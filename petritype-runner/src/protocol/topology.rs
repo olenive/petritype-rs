@@ -1,6 +1,7 @@
 //! A net's shape keyed by names: its places, transitions, arcs, groups
 //! and controls.
 
+use petritype::BindingBound;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -501,8 +502,14 @@ pub struct TransitionDetail {
 /// subnet place as `place` and the port as `port` (§12.7). A reader keys an
 /// arc by its transition, its direction and its name.
 ///
+/// An input arc that takes `"all"` carries its limits: `at_least`, and
+/// `at_most` where it declares one, each a number or a net parameter,
+/// `{"parameter": "<name>"}`.
+///
 /// Read, an input arc's `list_of` is a number of 1 or more or `"all"`, and
-/// an inhibitor arc's `count` a number; an output arc carries `count`, a
+/// an inhibitor arc's `count` a number; no other input arc carries an
+/// `at_most` or a limit that is a parameter, and none a least above its most
+/// where both are numbers; an output arc carries `count`, a
 /// number of 1 or more or [`Count::AsManyAs`], or `at_least` and
 /// `at_most`, the most a number of 1 or more and not below the least,
 /// `"any"` or as many as an input arc took; and each entry of `reaches` is
@@ -540,12 +547,21 @@ pub struct TopologyArc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Count>,
     /// The least number of tokens the arc carries, 0 included: for an input
-    /// arc written exactly when `list_of` is `"all"`, and for an output arc
-    /// exactly when it declares a range, with `at_most`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_least: Option<u32>,
-    /// The most tokens one firing produces along an output arc that
-    /// declares a range; written exactly then, with `at_least`.
+    /// arc written exactly when `list_of` is `"all"`, on one that takes a
+    /// number or a net parameter, `{"parameter": "<name>"}`; and for an output
+    /// arc, a number, exactly when it declares a range, with `at_most`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_least",
+        deserialize_with = "read_least"
+    )]
+    pub at_least: Option<BindingBound>,
+    /// The most tokens one firing moves through an input arc that takes
+    /// `"all"` and declares one, a number of 1 or more or
+    /// [`AtMost::Parameter`], the rest staying in the place; or produces along
+    /// an output arc that declares a range, written exactly then, with
+    /// `at_least`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<AtMost>,
     /// The input arc whose tokens an output arc passes on, by name;
@@ -642,6 +658,9 @@ impl Reach {
                     .to_owned(),
             );
         }
+        if let Some(AtMost::Parameter(_)) = self.at_most {
+            return Some("a most that is a net parameter".to_owned());
+        }
         let puts = match (&self.count, self.at_least, &self.at_most) {
             (None, Some(least), Some(most)) => most.below(least),
             (Some(_), None, None) | (None, None, None) => None,
@@ -656,6 +675,9 @@ impl Reach {
     fn removal_fault(&self) -> Option<String> {
         match self.removes_at_most {
             Some(AtMost::Number(0)) => return Some("a removal's most of 0".to_owned()),
+            Some(AtMost::Parameter(_)) => {
+                return Some("a removal's most that is a net parameter".to_owned());
+            }
             Some(AtMost::AsManyAs(ref arc)) => {
                 return Some(format!(
                     "a removal's most of as many as {arc:?}: a removal is a number or \"any\""
@@ -683,7 +705,8 @@ impl TopologyArc {
     /// `list_of`; no `count` on an arc that takes or reads, and its
     /// `at_least` where its `list_of` is `"all"`; an output arc's `count`,
     /// or its `at_least` and `at_most`, in their shapes and the least not
-    /// above a numeric most, and no `list_of`; each reach entry's; and
+    /// above a numeric most, and no `list_of`; an input arc's limits
+    /// ([`limits_fault`](TopologyArc::limits_fault)); each reach entry's; and
     /// `cancels_reserved`, only as true, and `chosen_by`, only as
     /// `"binding_function"`, on no arc that does not take.
     fn lacks(&self) -> Option<String> {
@@ -752,7 +775,20 @@ impl TopologyArc {
             if let Some(AtMost::Number(0)) = self.at_most {
                 return refused("output", "a most of 0".to_owned());
             }
-            return match (&self.count, self.at_least, &self.at_most) {
+            let least = match &self.at_least {
+                Some(BindingBound::Number(least)) => Some(*least),
+                _ => None,
+            };
+            if matches!(self.at_least, Some(BindingBound::Parameter(_)))
+                || matches!(self.at_most, Some(AtMost::Parameter(_)))
+            {
+                return refused(
+                    "output",
+                    "a limit that is a net parameter: an output arc's range is of numbers"
+                        .to_owned(),
+                );
+            }
+            return match (&self.count, least, &self.at_most) {
                 (None, Some(least), Some(most)) => {
                     most.below(least).and_then(|why| refused("output", why))
                 }
@@ -807,7 +843,12 @@ impl TopologyArc {
                 format!("`chosen_by` and {does}: a binding function decides only arcs that take"),
             );
         }
-        match (&self.does, &self.list_of, &self.count, self.at_least) {
+        match (
+            &self.does,
+            &self.list_of,
+            &self.count,
+            self.at_least.as_ref(),
+        ) {
             (None, ..) => missing("does"),
             (Some(Does::Take | Does::Read), _, Some(_), _) => refused(
                 "input",
@@ -820,6 +861,38 @@ impl TopologyArc {
                 "inhibitor",
                 format!("a count of {}", self.count.as_ref()?.words()),
             ),
+            (Some(Does::Take | Does::Read | Does::Inhibit), ..) => {
+                self.limits_fault().and_then(|why| refused("input", why))
+            }
+            _ => None,
+        }
+    }
+
+    /// What is wrong with an input arc's `at_least` and `at_most`, or `None`: a
+    /// most, or a net parameter, on one that does not take all, a most that is
+    /// no number of 1 or more, and a least above a most.
+    fn limits_fault(&self) -> Option<String> {
+        let takes_all = self.does == Some(Does::Take) && self.list_of == Some(ListOf::All);
+        let limit = match (&self.at_most, &self.at_least) {
+            (Some(most), _) => Some(format!("an `at_most` of {}", most.words())),
+            (None, Some(BindingBound::Parameter(name))) => {
+                Some(format!("an `at_least` of the parameter {name:?}"))
+            }
+            _ => None,
+        };
+        if !takes_all && let Some(limit) = limit {
+            return Some(format!(
+                "{limit}: only an arc that takes all carries an `at_most`, or a limit that is a \
+                 net parameter"
+            ));
+        }
+        match (&self.at_least, self.at_most.as_ref()?) {
+            (_, most @ (AtMost::Number(0) | AtMost::Any | AtMost::AsManyAs(_))) => Some(format!(
+                "an `at_most` of {}: the most of an input arc is a number of 1 or more, or a net \
+                 parameter",
+                most.words()
+            )),
+            (Some(BindingBound::Number(least)), most) => most.below(*least),
             _ => None,
         }
     }
@@ -1075,9 +1148,10 @@ impl<'de> Deserialize<'de> for BatchAtMost {
     }
 }
 
-/// The most tokens an output [`TopologyArc`] or a [`Reach`] carries in a
-/// firing, with its `at_least`: a number, `"any"`, or
-/// `{"as_many_as": "<input arc>"}`.
+/// The most tokens a [`TopologyArc`] or a [`Reach`] carries in a firing: of an
+/// output arc or a reach, with its `at_least`, a number, `"any"`, or
+/// `{"as_many_as": "<input arc>"}`; of an input arc that takes `"all"`, a
+/// number or `{"parameter": "<name>"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AtMost {
     /// A number, not below the least: 1 or more on an output arc, and 0 or
@@ -1088,9 +1162,22 @@ pub enum AtMost {
     Any,
     /// As many as the input arc of this name took in the same firing.
     AsManyAs(String),
+    /// `{"parameter": "<name>"}`: what the net parameter of this name holds, on
+    /// an input arc alone.
+    Parameter(String),
 }
 
 impl AtMost {
+    /// The most as a refusal names it.
+    fn words(&self) -> String {
+        match self {
+            AtMost::Number(most) => most.to_string(),
+            AtMost::Any => "any".to_owned(),
+            AtMost::AsManyAs(arc) => format!("as many as {arc:?}"),
+            AtMost::Parameter(name) => format!("the parameter {name:?}"),
+        }
+    }
+
     /// Where the most is a number below `least`, the two as a refusal names
     /// them; `None` otherwise, a most that is no number included, whose
     /// value is known only as a firing takes its tokens.
@@ -1113,7 +1200,57 @@ impl Serialize for AtMost {
                 as_many_as: arc.clone(),
             }
             .serialize(serializer),
+            AtMost::Parameter(name) => ParameterNamed {
+                parameter: name.clone(),
+            }
+            .serialize(serializer),
         }
+    }
+}
+
+/// The JSON object `{"parameter": "<name>"}`: the net parameter a limit of an
+/// input arc is read from.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParameterNamed {
+    parameter: String,
+}
+
+/// Writes an arc's `at_least`: a number, or `{"parameter": "<name>"}`.
+fn write_least<S: serde::Serializer>(
+    least: &Option<BindingBound>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match least {
+        None => serializer.serialize_none(),
+        Some(BindingBound::Number(least)) => serializer.serialize_u32(*least),
+        Some(BindingBound::Parameter(name)) => ParameterNamed {
+            parameter: name.clone(),
+        }
+        .serialize(serializer),
+    }
+}
+
+/// Reads what [`write_least`] writes, `null` being absent.
+fn read_least<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<BindingBound>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Number(u32),
+        Read(ParameterNamed),
+        Other(Value),
+    }
+    match Option::<Written>::deserialize(reader)? {
+        None => Ok(None),
+        Some(Written::Number(least)) => Ok(Some(BindingBound::Number(least))),
+        Some(Written::Read(ParameterNamed { parameter })) => {
+            Ok(Some(BindingBound::Parameter(parameter)))
+        }
+        Some(Written::Other(other)) => Err(serde::de::Error::custom(format!(
+            "a least is a number of 0 or more or {{\"parameter\": a net parameter}}, not {other}"
+        ))),
     }
 }
 
@@ -1125,17 +1262,20 @@ impl<'de> Deserialize<'de> for AtMost {
             Number(u32),
             Word(String),
             Follows(AsManyAs),
+            Read(ParameterNamed),
             Other(Value),
         }
         let refused = |what: String| {
             serde::de::Error::custom(format!(
-                "a most is a number, \"any\" or {{\"as_many_as\": an arc}}, not {what}"
+                "a most is a number, \"any\", {{\"as_many_as\": an arc}} or, on an input arc, \
+                 {{\"parameter\": a net parameter}}, not {what}"
             ))
         };
         match Written::deserialize(deserializer)? {
             Written::Number(most) => Ok(AtMost::Number(most)),
             Written::Word(word) if word == "any" => Ok(AtMost::Any),
             Written::Follows(AsManyAs { as_many_as }) => Ok(AtMost::AsManyAs(as_many_as)),
+            Written::Read(ParameterNamed { parameter }) => Ok(AtMost::Parameter(parameter)),
             Written::Word(word) => Err(refused(format!("{word:?}"))),
             Written::Other(other) => Err(refused(other.to_string())),
         }
@@ -1826,8 +1966,8 @@ mod tests {
             "list_of": "all", "at_least": 0}))
         .unwrap();
         assert_eq!(
-            (reset.list_of, reset.count.clone(), reset.at_least),
-            (Some(ListOf::All), None, Some(0))
+            (reset.list_of, reset.count.clone(), reset.at_least.clone()),
+            (Some(ListOf::All), None, Some(BindingBound::Number(0)))
         );
         assert_eq!(to_value(&reset)["list_of"], json!("all"));
         assert_eq!(to_value(&reset)["at_least"], json!(0));
@@ -2144,6 +2284,113 @@ mod tests {
         );
     }
 
+    /// An arc that takes `"all"` carries its limits, each a number or a net
+    /// parameter, and writes them back; on every other arc a most, or a limit
+    /// that is a parameter, is refused, naming the arc.
+    #[test]
+    fn the_limits_of_an_arc_that_takes_all_are_read_and_written_and_refused_on_another() {
+        let place = json!([{"name": "In", "type_name": "Case", "serializable": true}]);
+        let arc = |fields: Value| {
+            let mut arc = json!({"name": "x", "place": "In", "transition": "T",
+                                 "direction": "in"});
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for limits in [
+            json!({"at_least": 0}),
+            json!({"at_least": 0, "at_most": 5}),
+            json!({"at_least": {"parameter": "few"}, "at_most": {"parameter": "load"}}),
+        ] {
+            let mut written = arc(json!({"does": "take", "list_of": "all"}));
+            written
+                .as_object_mut()
+                .unwrap()
+                .extend(limits.as_object().unwrap().clone());
+            let read: Topology =
+                serde_json::from_value(shaped(place.clone(), json!([written.clone()]))).unwrap();
+            assert_eq!(to_value(&read.arcs[0]), written);
+        }
+        // An arc that does what this version does not know is not judged.
+        let unknown = arc(json!({"does": "sift", "at_most": 3}));
+        let read: Topology =
+            serde_json::from_value(shaped(place.clone(), json!([unknown.clone()]))).unwrap();
+        assert_eq!(to_value(&read.arcs[0]), unknown);
+        let alone = "only an arc that takes all carries an `at_most`, or a limit that is a net \
+                     parameter";
+        let number = "the most of an input arc is a number of 1 or more, or a net parameter";
+        for (fields, why) in [
+            (
+                json!({"does": "take", "at_most": 5}),
+                format!("an `at_most` of 5: {alone}"),
+            ),
+            (
+                json!({"does": "take", "list_of": 3, "at_most": 3}),
+                format!("an `at_most` of 3: {alone}"),
+            ),
+            (
+                json!({"does": "read", "list_of": "all", "at_least": 0, "at_most": 5}),
+                format!("an `at_most` of 5: {alone}"),
+            ),
+            (
+                json!({"does": "read", "list_of": "all", "at_least": {"parameter": "few"}}),
+                format!("an `at_least` of the parameter \"few\": {alone}"),
+            ),
+            (
+                json!({"does": "inhibit", "count": 1, "at_most": 5}),
+                format!("an `at_most` of 5: {alone}"),
+            ),
+            (
+                json!({"does": "take", "list_of": "all", "at_least": 0, "at_most": 0}),
+                format!("an `at_most` of 0: {number}"),
+            ),
+            (
+                json!({"does": "take", "list_of": "all", "at_least": 0, "at_most": "any"}),
+                format!("an `at_most` of any: {number}"),
+            ),
+            (
+                json!({"does": "take", "list_of": "all", "at_least": 0,
+                       "at_most": {"as_many_as": "y"}}),
+                format!("an `at_most` of as many as \"y\": {number}"),
+            ),
+            (
+                json!({"does": "take", "list_of": "all", "at_least": 6, "at_most": 5}),
+                "a least of 6 above a most of 5".to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                refusal(shaped(place.clone(), json!([arc(fields)]))),
+                format!(
+                    "input arc \"x\" of transition \"T\" carries {why}, which the protocol \
+                     refuses there"
+                )
+            );
+        }
+        for limits in [
+            json!({"at_least": 0, "at_most": {"parameter": "load"}}),
+            json!({"at_least": {"parameter": "few"}, "at_most": 5}),
+        ] {
+            let mut out = json!({"name": "x", "place": "In", "transition": "T",
+                                 "direction": "out"});
+            out.as_object_mut()
+                .unwrap()
+                .extend(limits.as_object().unwrap().clone());
+            assert_eq!(
+                refusal(shaped(place.clone(), json!([out]))),
+                "output arc \"x\" of transition \"T\" carries a limit that is a net parameter: \
+                 an output arc's range is of numbers, which the protocol refuses there"
+            );
+        }
+        let entry = json!({"place": "Notes", "at_least": 0, "at_most": {"parameter": "load"}});
+        let reaching = arc(json!({"does": "take", "reaches": [entry]}));
+        let refused = refusal(shaped(place, json!([reaching])));
+        assert!(
+            refused.contains("a reach entry for \"Notes\" with a most that is a net parameter"),
+            "{refused}"
+        );
+    }
+
     /// An arc that takes or reads says how many with `list_of`, never
     /// `count`, and only it carries a `list_of`: a `count` on it, or a
     /// `list_of` on an inhibitor or an output arc, is refused, naming the
@@ -2258,11 +2505,16 @@ mod tests {
             assert_eq!(
                 (
                     arc.count.clone(),
-                    arc.at_least,
+                    arc.at_least.clone(),
                     arc.at_most.clone(),
                     arc.passes_on.as_deref()
                 ),
-                (count, at_least, at_most, passes_on),
+                (
+                    count,
+                    at_least.map(BindingBound::Number),
+                    at_most,
+                    passes_on
+                ),
                 "{value}"
             );
             assert_eq!(to_value(&arc), value, "written back as it was");
@@ -2304,13 +2556,16 @@ mod tests {
                 json!({"at_least": 0, "at_most": "lots"}),
                 "a most is a number",
             ),
-            (json!({"at_least": -1, "at_most": 1}), "invalid value"),
+            (
+                json!({"at_least": -1, "at_most": 1}),
+                "a least is a number of 0 or more",
+            ),
         ] {
             let refused = refusal(shaped(place.clone(), json!([out(fields.clone())])));
             assert!(refused.contains(says), "{fields}: {refused}");
             if !says.starts_with("a count is")
                 && !says.starts_with("a most is")
-                && says != "invalid value"
+                && !says.starts_with("a least is")
             {
                 assert!(
                     refused.contains("output arc \"shelf\" of transition \"Stock\""),

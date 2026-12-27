@@ -1,19 +1,18 @@
 //! Binding functions on the wire: what a topology's transition says its
 //! binding function is.
 
-use petritype::BindingBound;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 /// A transition's binding function on the wire (PROTOCOL.md §5.1, §13.5),
-/// in a filter's shape: `{"function": "as_much_as_fits", "arc": "parcels",
-/// "least": 1, "most": {"parameter": "load"}}`, the least and the most only
-/// where given; `{"function": "declaration_order", "arcs": ["a", "b"]}` and
-/// `even_shares` alike, the arcs as named, `[]` naming none, so every arc of
-/// all; and a designer's by its name alone, `{"function": "heaviest_two"}`,
-/// what it reads not listed. A bound is a whole number or a net parameter,
-/// `{"parameter": "<name>"}`. The arcs it decides are marked on each,
-/// `chosen_by` ([`TopologyArc`](super::TopologyArc)).
+/// in a filter's shape: `{"function": "as_much_as_fits", "arc": "parcels"}`;
+/// `{"function": "declaration_order", "arcs": ["a", "b"]}` and `even_shares`
+/// alike, the arcs as named, `[]` naming none, so every arc of all;
+/// `{"function": "cut_to_limits", "binding_function": {"function":
+/// "heaviest_two"}}`, the designer's function whose answer is cut; and a
+/// designer's by its name alone, `{"function": "heaviest_two"}`, what it reads
+/// not listed. The arcs it decides are marked on each, `chosen_by`, and each
+/// carries its own limits ([`TopologyArc`](super::TopologyArc)).
 ///
 /// Read with [`BindingFunction::parse`], which a topology's transitions are
 /// read with too (its `Deserialize`): a function this reader does not know
@@ -24,10 +23,6 @@ pub enum BindingFunction {
     AsMuchAsFits {
         /// The arc it decides, as named.
         arc: String,
-        /// Its least, 0 or more, where given.
-        least: Option<BindingBound>,
-        /// Its most, 1 or more, where given.
-        most: Option<BindingBound>,
     },
     /// `declaration_order`: as much as fits along each arc it decides, in
     /// the order its transition declares them.
@@ -41,6 +36,12 @@ pub enum BindingFunction {
         /// The arcs of all it names, as named; none for every one.
         arcs: Vec<String>,
     },
+    /// `cut_to_limits`: what a designer's function decides, of whose answer it
+    /// keeps the first tokens up to each arc's most.
+    CutToLimits {
+        /// The name of the designer's function.
+        cuts: String,
+    },
     /// A designer's binding function, by its name.
     Function {
         /// Its name.
@@ -51,12 +52,11 @@ pub enum BindingFunction {
 impl BindingFunction {
     /// Reads a binding function: an object whose `function` is a string of
     /// one character or more, a member given as `null` being absent (§2).
-    /// `as_much_as_fits` has `arc`, a string of one character or more, and,
-    /// if given, `least`, a whole number of 0 or more, and `most`, one of 1
-    /// or more, each instead `{"parameter"}`, a string of one character or
-    /// more, alone; `declaration_order` and `even_shares` have `arcs` alone,
-    /// a list of strings of one character or more, empty for none; any
-    /// other function is a designer's, with nothing beside its name.
+    /// `as_much_as_fits` has `arc` alone, a string of one character or more;
+    /// `declaration_order` and `even_shares` have `arcs` alone, a list of
+    /// strings of one character or more, empty for none; `cut_to_limits` has
+    /// `binding_function` alone, a designer's; any other function is a
+    /// designer's, with nothing beside its name.
     ///
     /// # Errors
     ///
@@ -79,16 +79,27 @@ impl BindingFunction {
         if function.is_empty() {
             return Err("a binding function's \"function\" is named by the empty string".into());
         }
-        let (required, optional): (&[&str], &[&str]) = match function.as_str() {
-            "as_much_as_fits" => (&["arc"], &["least", "most"]),
-            "declaration_order" | "even_shares" => (&["arcs"], &[]),
-            _ => (&[], &[]),
+        let required: &[&str] = match function.as_str() {
+            "as_much_as_fits" => &["arc"],
+            "declaration_order" | "even_shares" => &["arcs"],
+            "cut_to_limits" => &["binding_function"],
+            _ => &[],
         };
-        if let Some(unknown) = object.keys().find(|member| {
-            *member != "function"
-                && !required.contains(&member.as_str())
-                && !optional.contains(&member.as_str())
-        }) {
+        let old: Vec<&str> = ["least", "most"]
+            .into_iter()
+            .filter(|bound| object.contains_key(*bound))
+            .collect();
+        if function == "as_much_as_fits" && !old.is_empty() {
+            return Err(format!(
+                "binding function \"as_much_as_fits\" has no {} of its own: the arc it decides \
+                 carries its limits, at_least and at_most",
+                old.join(" and no ")
+            ));
+        }
+        if let Some(unknown) = object
+            .keys()
+            .find(|member| *member != "function" && !required.contains(&member.as_str()))
+        {
             return Err(format!("binding function {function:?} has no {unknown:?}"));
         }
         if let Some(missing) = required
@@ -127,17 +138,19 @@ impl BindingFunction {
                         );
                     }
                 },
-                least: object
-                    .get("least")
-                    .map(|least| bound(least, "least", 0))
-                    .transpose()?,
-                most: object
-                    .get("most")
-                    .map(|most| bound(most, "most", 1))
-                    .transpose()?,
             }),
             "declaration_order" => Ok(BindingFunction::DeclarationOrder { arcs: arcs()? }),
             "even_shares" => Ok(BindingFunction::EvenShares { arcs: arcs()? }),
+            "cut_to_limits" => match BindingFunction::parse(&object["binding_function"])? {
+                BindingFunction::Function { name } => {
+                    Ok(BindingFunction::CutToLimits { cuts: name })
+                }
+                other => Err(format!(
+                    "binding function \"cut_to_limits\" has a \"binding_function\" that is a \
+                     designer's, not {:?}",
+                    other.function()
+                )),
+            },
             name => Ok(BindingFunction::Function {
                 name: name.to_owned(),
             }),
@@ -150,6 +163,7 @@ impl BindingFunction {
             BindingFunction::AsMuchAsFits { .. } => "as_much_as_fits",
             BindingFunction::DeclarationOrder { .. } => "declaration_order",
             BindingFunction::EvenShares { .. } => "even_shares",
+            BindingFunction::CutToLimits { .. } => "cut_to_limits",
             BindingFunction::Function { name } => name,
         }
     }
@@ -160,8 +174,6 @@ impl BindingFunction {
         match function.info() {
             petritype::BindingFunctionInfo::AsMuchAsFits { arc } => BindingFunction::AsMuchAsFits {
                 arc: arc.to_owned(),
-                least: None,
-                most: None,
             },
             petritype::BindingFunctionInfo::DeclarationOrder { arcs } => {
                 BindingFunction::DeclarationOrder {
@@ -170,6 +182,9 @@ impl BindingFunction {
             }
             petritype::BindingFunctionInfo::EvenShares { arcs } => BindingFunction::EvenShares {
                 arcs: arcs.to_vec(),
+            },
+            petritype::BindingFunctionInfo::CutToLimits { cuts } => BindingFunction::CutToLimits {
+                cuts: cuts.to_owned(),
             },
             // A designer's, and a binding function this runner does not
             // know yet, by its name.
@@ -180,68 +195,19 @@ impl BindingFunction {
     }
 }
 
-/// A bound of `as_much_as_fits`, its `member` `least` or `most`:
-/// `{"parameter": "<name>"}` alone, or a whole number of `lowest` or more
-/// that a `u32` holds.
-fn bound(given: &Value, member: &str, lowest: u32) -> Result<BindingBound, String> {
-    if let Value::Object(object) = given {
-        return match (object.len(), object.get("parameter")) {
-            (1, Some(Value::String(name))) if !name.is_empty() => {
-                Ok(BindingBound::Parameter(name.clone()))
-            }
-            _ => Err(format!(
-                "a binding function's {member:?} given as a parameter is \
-                 {{\"parameter\": \"<name>\"}} alone"
-            )),
-        };
-    }
-    given
-        .as_u64()
-        .and_then(|number| u32::try_from(number).ok())
-        .filter(|number| *number >= lowest)
-        .map(BindingBound::Number)
-        .ok_or_else(|| {
-            format!(
-                "binding function \"as_much_as_fits\" has a {member:?} that is a whole number, \
-                 {lowest} or more, or {{\"parameter\": \"<name>\"}}"
-            )
-        })
-}
-
-/// A bound as the wire writes it: the number, or `{"parameter": name}`.
-struct Bound<'a>(&'a BindingBound);
-
-impl Serialize for Bound<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        match self.0 {
-            BindingBound::Number(number) => serializer.serialize_u32(*number),
-            BindingBound::Parameter(name) => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("parameter", name)?;
-                map.end()
-            }
-        }
-    }
-}
-
 impl Serialize for BindingFunction {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("function", self.function())?;
         match self {
-            BindingFunction::AsMuchAsFits { arc, least, most } => {
-                map.serialize_entry("arc", arc)?;
-                if let Some(least) = least {
-                    map.serialize_entry("least", &Bound(least))?;
-                }
-                if let Some(most) = most {
-                    map.serialize_entry("most", &Bound(most))?;
-                }
-            }
+            BindingFunction::AsMuchAsFits { arc } => map.serialize_entry("arc", arc)?,
             BindingFunction::DeclarationOrder { arcs } | BindingFunction::EvenShares { arcs } => {
                 map.serialize_entry("arcs", arcs)?;
+            }
+            BindingFunction::CutToLimits { cuts } => {
+                let cut = BindingFunction::Function { name: cuts.clone() };
+                map.serialize_entry("binding_function", &cut)?;
             }
             BindingFunction::Function { .. } => {}
         }
@@ -263,17 +229,14 @@ mod tests {
     use serde_json::json;
 
     /// Each binding function reads as written and writes back the same,
-    /// byte for byte, a bound given as a parameter included, and a function
+    /// byte for byte, the designer's a cut one holds included, and a function
     /// this reader does not know is a designer's.
     #[test]
     fn a_binding_function_reads_strictly_and_writes_what_it_has() {
         for written in [
             r#"{"function":"heaviest_two"}"#,
             r#"{"function":"as_much_as_fits","arc":"a"}"#,
-            r#"{"function":"as_much_as_fits","arc":"a","least":0,"most":{"parameter":"high"}}"#,
-            r#"{"function":"as_much_as_fits","arc":"parcels","least":1,"most":{"parameter":"load"}}"#,
-            r#"{"function":"as_much_as_fits","arc":"b","least":{"parameter":"low"},"most":4}"#,
-            r#"{"function":"as_much_as_fits","arc":"b","most":2}"#,
+            r#"{"function":"cut_to_limits","binding_function":{"function":"heaviest_two"}}"#,
             r#"{"function":"declaration_order","arcs":[]}"#,
             r#"{"function":"declaration_order","arcs":["b","a"]}"#,
             r#"{"function":"even_shares","arcs":["a","b"]}"#,
@@ -285,17 +248,19 @@ mod tests {
             let read: BindingFunction = serde_json::from_str(written).unwrap();
             assert_eq!(read, function);
         }
-        let read = BindingFunction::parse(&json!({"function": "as_much_as_fits", "arc": "a",
-                                                  "least": null, "most": 3}))
-        .unwrap();
+        let read = json!({"function": "as_much_as_fits", "arc": "a", "least": null});
         assert_eq!(
-            read,
-            BindingFunction::AsMuchAsFits {
-                arc: "a".into(),
-                least: None,
-                most: Some(BindingBound::Number(3)),
-            },
+            BindingFunction::parse(&read).unwrap(),
+            BindingFunction::AsMuchAsFits { arc: "a".into() },
             "a null member is absent"
+        );
+        let read = json!({"function": "cut_to_limits",
+                          "binding_function": {"function": "heaviest_two"}});
+        assert_eq!(
+            BindingFunction::parse(&read).unwrap(),
+            BindingFunction::CutToLimits {
+                cuts: "heaviest_two".into()
+            }
         );
         assert_eq!(
             BindingFunction::parse(&json!({"function": "heaviest_two"})).unwrap(),
@@ -352,35 +317,34 @@ mod tests {
                  character or more",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a", "least": -1}),
-                "binding function \"as_much_as_fits\" has a \"least\" that is a whole number, \
-                 0 or more, or {\"parameter\": \"<name>\"}",
+                json!({"function": "as_much_as_fits", "arc": "a", "least": 1}),
+                "binding function \"as_much_as_fits\" has no least of its own: the arc it decides \
+                 carries its limits, at_least and at_most",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a", "most": 0}),
-                "binding function \"as_much_as_fits\" has a \"most\" that is a whole number, \
-                 1 or more, or {\"parameter\": \"<name>\"}",
+                json!({"function": "as_much_as_fits", "arc": "a", "least": 1,
+                       "most": {"parameter": "high"}}),
+                "binding function \"as_much_as_fits\" has no least and no most of its own: the \
+                 arc it decides carries its limits, at_least and at_most",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a", "most": true}),
-                "binding function \"as_much_as_fits\" has a \"most\" that is a whole number, \
-                 1 or more, or {\"parameter\": \"<name>\"}",
+                json!({"function": "cut_to_limits"}),
+                "binding function \"cut_to_limits\" needs \"binding_function\"",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a", "most": 1.5}),
-                "binding function \"as_much_as_fits\" has a \"most\" that is a whole number, \
-                 1 or more, or {\"parameter\": \"<name>\"}",
+                json!({"function": "cut_to_limits", "binding_function": "heaviest_two"}),
+                "a binding function is an object",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a", "most": {"parameter": ""}}),
-                "a binding function's \"most\" given as a parameter is {\"parameter\": \
-                 \"<name>\"} alone",
+                json!({"function": "cut_to_limits",
+                       "binding_function": {"function": "even_shares", "arcs": []}}),
+                "binding function \"cut_to_limits\" has a \"binding_function\" that is a \
+                 designer's, not \"even_shares\"",
             ),
             (
-                json!({"function": "as_much_as_fits", "arc": "a",
-                       "least": {"parameter": "low", "also": 1}}),
-                "a binding function's \"least\" given as a parameter is {\"parameter\": \
-                 \"<name>\"} alone",
+                json!({"function": "cut_to_limits", "arcs": [],
+                       "binding_function": {"function": "heaviest_two"}}),
+                "binding function \"cut_to_limits\" has no \"arcs\"",
             ),
             (
                 json!({"function": "even_shares", "arcs": "ab"}),

@@ -371,12 +371,12 @@ pub struct TransitionState {
 }
 
 /// Why a transition that has the tokens for a firing is not enabled, when
-/// a place's limit alone keeps it so, as its state and its entry in an
+/// a limit alone keeps it so, as its state and its entry in an
 /// `enabled` tell it (PROTOCOL.md §5.2): which limit, the transition's arc
 /// whose limit it is, and the place. It carries no numbers: the marking and
 /// the topology hold them.
 ///
-/// `arc` is the input arc for a minimum, the output arc for room, and the
+/// `arc` is the input arc for a minimum or for its own most, the output arc for room, and the
 /// input arc that reaches for room in a net its token carries. A place of
 /// the transition's own net is named as an arc names its place, `place`
 /// with `port` for a port of a subnet place; a place of a net a token
@@ -398,7 +398,8 @@ pub struct HeldBack {
     pub nested_id: Option<String>,
 }
 
-/// Which of a place's limits a [`HeldBack`] or a [`LeftBehind`] names.
+/// Which limit a [`HeldBack`] or a [`LeftBehind`] names: a place's, or, in a
+/// `HeldBack` alone, an arc's own.
 ///
 /// Read tolerantly: a word this version does not know is kept as
 /// [`Other`](Limit::Other), as written, and the rest is read.
@@ -409,6 +410,9 @@ pub enum Limit {
     Minimum,
     /// `"room"`: the room under the place's capacity.
     Room,
+    /// `"at_most"`: an input arc's own most, which its binding function's
+    /// answer is above.
+    AtMost,
     /// A word this version does not know, written back unchanged.
     #[serde(untagged)]
     Other(String),

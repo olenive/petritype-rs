@@ -371,9 +371,13 @@ mod tests {
             (
                 &topology.arcs[1].does,
                 topology.arcs[1].list_of,
-                topology.arcs[1].at_least
+                topology.arcs[1].at_least.clone()
             ),
-            (&Some(Does::Read), Some(ListOf::All), Some(0))
+            (
+                &Some(Does::Read),
+                Some(ListOf::All),
+                Some(petritype::BindingBound::Number(0))
+            )
         );
         assert_eq!(to_value(&topology.arcs[0])["does"], json!("glance"));
         assert!(

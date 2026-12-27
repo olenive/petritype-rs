@@ -2,9 +2,8 @@
 //! transition's topology carries `binding_function` in a filter's shape: a
 //! designer's by its name alone, a standard one with its members as
 //! declared, `arcs` for `declaration_order` and `even_shares`, `[]` where
-//! it names none, `arc` and, where given, `least` and `most` for
-//! `as_much_as_fits`, a bound that is a net parameter as
-//! `{"parameter": name}`. Each input arc it decides carries
+//! it names none, `arc` for `as_much_as_fits`, and the designer's
+//! `binding_function` for `cut_to_limits`. Each input arc it decides carries
 //! `chosen_by: "binding_function"`. A state and `enabled` carry
 //! `binding_failed: true` while it fails, and nothing otherwise; a `fire` or
 //! a `step` that meets the failure is answered `net_function_failed`, and a
@@ -14,7 +13,7 @@
 
 use std::time::Duration;
 
-use petritype::{BindingFunction, Candidates, Lent, NetBuilder};
+use petritype::{BindingFunction, Candidates, Lent, NetBuilder, Parameter};
 use petritype::{ResetArc, TakeArc};
 use petritype_runner::protocol::{self, Request, Topology};
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -151,12 +150,21 @@ fn merging(name: &'static str, binding: fn() -> BindingFunction) -> NetEntry {
 /// as the Python runner writes it, and the arcs it decides.
 type Kind = (fn() -> BindingFunction, &'static str, Vec<&'static str>);
 
+fn newest_first(a: Candidates<'_, String>) -> Option<(Vec<&String>,)> {
+    Some((a.iter().rev().copied().collect(),))
+}
+
 /// Each standard kind, Python's `KINDS`.
 fn kinds() -> Vec<Kind> {
     vec![
         (
             || BindingFunction::as_much_as_fits("a"),
             r#"{"function":"as_much_as_fits","arc":"a"}"#,
+            vec!["a"],
+        ),
+        (
+            || BindingFunction::cut_to_limits("newest_first", ("a",), ("a",), newest_first),
+            r#"{"function":"cut_to_limits","binding_function":{"function":"newest_first"}}"#,
             vec!["a"],
         ),
         (
@@ -386,6 +394,84 @@ fn a_step_that_meets_the_failure_is_answered_net_function_failed_and_a_run_stops
     );
 }
 
+/// Takes every case of `Shelf`.
+fn every(cases: Candidates<'_, u32>) -> Option<(Vec<&u32>,)> {
+    Some((cases.to_vec(),))
+}
+
+/// `Load` takes cases 1 to 8 from `Shelf`, at least the parameter `few`, 2,
+/// and at most `load`, 5, and its binding function answers all of them.
+fn loading_within_limits(_: &Params) -> Result<petritype::Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let (shelf, vans) = (b.place::<u32>("Shelf"), b.place::<u32>("Vans"));
+    b.seed(shelf, 1..=8);
+    b.param("few", 2_u32);
+    b.param("load", 5_u32);
+    let cases = ResetArc::new(shelf)
+        .at_least(Parameter::named("few"))
+        .at_most(Parameter::named("load"));
+    b.transition(
+        "Load",
+        (cases.named("cases"),),
+        (vans.named("vans").passing_on("cases"),),
+        |cases: Vec<Lent<u32>>| (cases.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+    )
+    .inline()
+    .binding_function(BindingFunction::function(
+        "every",
+        ("cases",),
+        ("cases",),
+        every,
+    ));
+    Ok(b.build()?)
+}
+
+#[test]
+fn the_wire_carries_the_limits_and_what_holds_a_transition_back() {
+    let nets = vec![NetEntry::new("loading", loading_within_limits)];
+    let mut h = H::loaded(nets, "loading");
+    let state = h.state();
+    let arcs = state["topology"]["arcs"].as_array().expect("arcs");
+    let arc = arcs.iter().find(|arc| arc["name"] == "cases").expect("it");
+    assert_eq!(arc["at_least"], json!({"parameter": "few"}));
+    assert_eq!(arc["at_most"], json!({"parameter": "load"}));
+    let read: Topology = serde_json::from_value(state["topology"].clone()).expect("it reads");
+    let read = read
+        .arcs
+        .iter()
+        .find(|arc| arc.name == "cases")
+        .expect("it");
+    assert_eq!(serde_json::to_value(read).expect("it writes"), *arc);
+    let held = json!({"limit": "at_most", "arc": "cases", "place": "Shelf"});
+    assert_eq!(state["transitions"]["Load"]["held_back"], held);
+    let lines = h.send("fire", json!({"transition": "Load"}));
+    let refused = error(&lines);
+    assert_eq!(refused["code"], "not_enabled");
+    let said = refused["message"].as_str().expect("words");
+    let why = "input arc \"cases\" takes at most 5: the firing would take 8";
+    assert!(said.contains(why), "{said}");
+}
+
+#[test]
+fn a_set_of_a_parameter_that_would_break_an_arc_s_limits_is_refused() {
+    let nets = vec![NetEntry::new("loading", loading_within_limits)];
+    let mut h = H::loaded(nets, "loading");
+    let lines = h.send("set_param", json!({"param": "load", "value": 1}));
+    let refused = error(&lines);
+    assert_eq!(refused["code"], "invalid_params", "{lines:#?}");
+    assert_eq!(
+        refused["message"],
+        "parameter \"load\" is refused: input arc \"cases\" of transition \"Load\" has an \
+         at_least of 2 above its at_most of 1, so nothing could ever move"
+    );
+    let state = h.state();
+    assert_eq!(state["transitions"]["Load"]["enabling_degree"], 0);
+    let lines = h.send("set_param", json!({"param": "load", "value": 8}));
+    let entry = enabled_entry(&lines, "Load");
+    assert_eq!(entry["enabling_degree"], 1, "{lines:#?}");
+    assert!(entry.get("held_back").is_none(), "{lines:#?}");
+}
+
 /// A transition entry of the Python library's topology, as its runner
 /// writes one: its `detail` its own, its fields in its order.
 fn python_transition(name: &str, function: &str, binding: Option<Value>) -> Value {
@@ -516,10 +602,9 @@ fn written_member<'a>(line: &'a str, field: &str) -> &'a str {
 fn what_the_python_library_writes_for_the_same_nets_reads_here_and_is_what_this_writes() {
     let mut cases: Vec<(NetEntry, Value, &str, Vec<&str>, protocol::BindingFunction)> = Vec::new();
     let read_as = [
-        protocol::BindingFunction::AsMuchAsFits {
-            arc: "a".into(),
-            least: None,
-            most: None,
+        protocol::BindingFunction::AsMuchAsFits { arc: "a".into() },
+        protocol::BindingFunction::CutToLimits {
+            cuts: "newest_first".into(),
         },
         protocol::BindingFunction::DeclarationOrder { arcs: Vec::new() },
         protocol::BindingFunction::DeclarationOrder {

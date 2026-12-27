@@ -59,6 +59,9 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // A parameter's value that a save does not keep: the request's
             // `value` is wrong.
             NetError::ParamNotSerializable { .. } => ErrorCode::InvalidParams,
+            // One with which an arc that reads a limit from the parameter
+            // would have none, or a least above its most.
+            NetError::ParamBreaksLimits { .. } => ErrorCode::InvalidParams,
             // A write the rule of encapsulated nets refuses (PROTOCOL.md §3): an
             // `inject` outside the ports of an encapsulated net, at the top
             // level or by path, or at any place of a net inside an

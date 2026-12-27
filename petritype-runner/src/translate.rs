@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::{ControlKind, Node};
 use petritype::{
-    ArcInfo, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetId,
+    ArcInfo, BindingBound, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetId,
     NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
 };
 use serde_json::Value;
@@ -112,7 +112,8 @@ pub(crate) struct Names {
     /// tell what they hold beyond the tokens present (PROTOCOL.md §5.3).
     capacities: HashSet<PlaceId>,
     /// The transitions an arc of which touches a limit: one that takes from
-    /// a place with a minimum, one into a place with a capacity, or one
+    /// a place with a minimum, one that declares a most of its own, one into a
+    /// place with a capacity, or one
     /// whose reach declares a most for what its transition function puts,
     /// which an entry that states a removal alone does not. Only these can
     /// be held back by a limit (§5.2).
@@ -133,13 +134,23 @@ impl Names {
             .filter(|p| p.minimum > 0)
             .map(|p| p.id)
             .collect();
+        let capped = |kind: &petritype::ArcKind| {
+            use petritype::Count;
+            matches!(
+                kind.count,
+                Count::All {
+                    at_most: Some(_),
+                    ..
+                }
+            )
+        };
         let limited = topology
             .transitions
             .iter()
             .filter(|t| {
                 t.inputs
                     .iter()
-                    .any(|(at, kind)| kind.consumes() && minimums.contains(at))
+                    .any(|(at, kind)| kind.consumes() && minimums.contains(at) || capped(kind))
                     || t.outputs.iter().any(|at| capacities.contains(at))
                     || t.reaches
                         .iter()
@@ -273,9 +284,16 @@ impl Names {
     }
 
     /// A transition's `held_back` (PROTOCOL.md §5.2): the limit `reason`
-    /// names, or `None` for a reason that is no place's limit.
+    /// names, or `None` for a reason that is no limit.
     pub(crate) fn held_back(&self, reason: &NotEnabledReason) -> Option<protocol::HeldBack> {
         let (limit, arc, (place, port, nested_id)) = match reason {
+            NotEnabledReason::AtMost {
+                arc, place, name, ..
+            } => (
+                protocol::Limit::AtMost,
+                arc,
+                self.limit_place(*place, name, None),
+            ),
             NotEnabledReason::KeepsMinimum {
                 arc, place, name, ..
             } => (
@@ -901,6 +919,22 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             )
         })
         .collect();
+    // The limits of each input arc, as the net declares them.
+    let declared: Vec<Vec<(&str, Limits<'_>)>> = net
+        .transitions()
+        .map(|(_, info)| {
+            let limits = info.at_least.iter().zip(info.at_most);
+            let limits = limits.map(|(least, most)| (least.as_ref(), most.as_ref()));
+            (info.input_names.iter().map(String::as_str))
+                .zip(limits)
+                .collect()
+        })
+        .collect();
+    let limits = |transition: TransitionId, arc: &str| {
+        let arcs = declared.get(transition.index() as usize);
+        let found = arcs.and_then(|arcs| arcs.iter().find(|(name, _)| *name == arc));
+        found.map_or((None, None), |(_, limits)| *limits)
+    };
     let chosen = |transition: TransitionId, arc: &str| {
         bindings
             .get(transition.index() as usize)
@@ -1007,6 +1041,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                         *cancels_reserved,
                         chosen(*transition, name),
                     ),
+                    limits(*transition, name),
                     names,
                 ),
                 // What an output arc declares: its count or its range, and
@@ -1020,6 +1055,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                     passes_on,
                 } => {
                     let (count, at_least, at_most) = produced(count)?;
+                    let at_least = at_least.map(BindingBound::Number);
                     let (place, port) = names.split(*place);
                     Some(protocol::TopologyArc {
                         name: name.clone(),
@@ -1187,6 +1223,9 @@ pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<prot
     }
 }
 
+/// The limits an input arc declares, its least and its most.
+type Limits<'a> = (Option<&'a BindingBound>, Option<&'a BindingBound>);
+
 /// An input arc as its definition declares it (PROTOCOL.md §5.1): its
 /// name, what it does, its `list_of` where an arc that takes or reads
 /// declares one and none for an arc of one token, an inhibitor arc's
@@ -1202,6 +1241,7 @@ fn input_arc(
     transition: TransitionId,
     kind: petritype::ArcKind,
     (filter, reaches, cancels_reserved, chosen): (Option<&Filter>, &[petritype::Reach], bool, bool),
+    (at_least, at_most): Limits<'_>,
     names: &Names,
 ) -> Option<protocol::TopologyArc> {
     use petritype::{Count, Does};
@@ -1211,11 +1251,11 @@ fn input_arc(
         Does::Inhibit => protocol::Does::Inhibit,
         _ => return None,
     };
-    let (list_of, count, at_least) = match (kind.does, kind.count) {
-        (_, Count::One) => (None, None, None),
-        (Does::Inhibit, Count::Number(count)) => (None, Some(protocol::Count::Number(count)), None),
-        (_, Count::Number(count)) => (Some(protocol::ListOf::Number(count)), None, None),
-        (_, Count::All { at_least, .. }) => (Some(protocol::ListOf::All), None, Some(at_least)),
+    let (list_of, count) = match (kind.does, kind.count) {
+        (_, Count::One) => (None, None),
+        (Does::Inhibit, Count::Number(count)) => (None, Some(protocol::Count::Number(count))),
+        (_, Count::Number(count)) => (Some(protocol::ListOf::Number(count)), None),
+        (_, Count::All { .. }) => (Some(protocol::ListOf::All), None),
     };
     let (place, port) = names.split(place);
     Some(protocol::TopologyArc {
@@ -1227,8 +1267,11 @@ fn input_arc(
         does: Some(does),
         list_of,
         count,
-        at_least,
-        at_most: None,
+        at_least: at_least.cloned(),
+        at_most: at_most.map(|most| match most {
+            BindingBound::Number(most) => protocol::AtMost::Number(*most),
+            BindingBound::Parameter(name) => protocol::AtMost::Parameter(name.clone()),
+        }),
         passes_on: None,
         filter: filter.map(filter_to_wire),
         reaches: reaches.iter().map(reach).collect(),
@@ -1836,6 +1879,14 @@ mod tests {
                 |_: Vec<Lent<u32>>| {},
             )
             .id();
+        let capped = b
+            .transition(
+                "Capped",
+                (ResetArc::new(plain).at_most(2).named("some"),),
+                (),
+                |_: Vec<Lent<u32>>| {},
+            )
+            .id();
         let mut reach = |name: &str, entry: Reach| {
             b.transition(
                 name,
@@ -1851,14 +1902,16 @@ mod tests {
         let net = b.build().unwrap();
         let names = Names::new(&net.topology());
         let limited: Vec<bool> = [
-            free, reads, takes, fills, ports, sweeps, names_only, none, most,
+            free, reads, takes, fills, ports, sweeps, capped, names_only, none, most,
         ]
         .into_iter()
         .map(|t| names.is_limited(t))
         .collect();
         assert_eq!(
             limited,
-            [false, false, true, true, true, true, false, false, true]
+            [
+                false, false, true, true, true, true, true, false, false, true
+            ]
         );
         let capacities: Vec<bool> = [plain.id(), float.id(), shelf.id(), window.id()]
             .into_iter()

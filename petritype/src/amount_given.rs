@@ -363,15 +363,15 @@ impl Net {
         produced: Produced,
     ) -> Result<(Produced, Given), AmountsRefused> {
         let slot = &self.transitions[transition.0 as usize];
-        let (Some(amounts), false) = (slot.amounts.as_deref(), slot.output_positions.is_empty())
-        else {
+        let amounts = slot.amounts.as_deref();
+        let Some(amounts) = amounts.filter(|amounts| !amounts.positions.is_empty()) else {
             return Ok((produced, Given::default()));
         };
         let mut tokens = Vec::with_capacity(produced.len());
         let mut gave: Vec<(usize, AnyAmount)> = Vec::new();
         for (target, output) in produced {
             match target {
-                OutputTarget::Index(at) => match slot.output_positions[at] {
+                OutputTarget::Index(at) => match amounts.positions[at] {
                     Position::Tokens(at) => tokens.push((OutputTarget::Index(at), output)),
                     Position::Amount(arc) => gave.push((arc, amount_of(&output))),
                 },

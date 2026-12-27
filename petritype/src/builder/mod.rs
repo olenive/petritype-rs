@@ -1819,9 +1819,6 @@ impl NetBuilder {
         let id = TransitionId::of(self.net, self.transitions.len());
         self.routing.push(problem);
         self.declared.push(declared);
-        if given.is_empty() {
-            positions.clear();
-        }
         // The shape of an amount says nothing of tokens.
         let mut of_tokens = positions
             .iter()
@@ -1851,8 +1848,7 @@ impl NetBuilder {
             output_counts: vec![crate::arc::OutputCount::ONE; outputs],
             passes_on: vec![None; outputs],
             output_rules: vec![crate::transition::OutputRule::ONE; outputs],
-            output_positions: positions,
-            amounts: (!given.is_empty()).then(|| Box::new(Amounts::of(given))),
+            amounts: (!given.is_empty()).then(|| Box::new(Amounts::of(given, positions))),
             limited: false,
             frees_room: false,
             frees_levels: false,

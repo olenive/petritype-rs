@@ -31,7 +31,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::amount_given::Given;
+use crate::amount_given::{Given, Position};
 use crate::amount_writes::{most_words, under_way_words};
 use crate::arc::{InputArc, InputSpec, NamedArc, Reads, owned_token};
 use crate::binding_function::Level;
@@ -568,6 +568,10 @@ pub(crate) struct DeclaredAmount {
 pub(crate) struct Amounts {
     /// Its arcs there, in the order declared.
     pub(crate) arcs: Vec<DeclaredAmount>,
+    /// What each position among its transition's outputs as written is, an arc
+    /// of tokens or one that leaves its amount to the function: empty where all
+    /// are of tokens, and a position is then the arc's index among those.
+    pub(crate) positions: Vec<Position>,
     /// The places they name, each with what a firing does there: those of the
     /// arcs that take in their order, then of those that put, and then the
     /// others. Empty until the net is built.
@@ -1152,10 +1156,12 @@ impl<Q: Quantity> Short<Q> {
 }
 
 impl Amounts {
-    /// Those of a transition with these arcs, declared among its outputs.
-    pub(crate) fn of(arcs: Vec<DeclaredAmount>) -> Self {
+    /// Those of a transition with these arcs, declared among its outputs, where
+    /// each position is as `positions` has it.
+    pub(crate) fn of(arcs: Vec<DeclaredAmount>, positions: Vec<Position>) -> Self {
         Amounts {
             arcs,
+            positions,
             at: Vec::new(),
         }
     }

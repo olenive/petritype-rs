@@ -6,7 +6,9 @@
 use std::sync::{Mutex, mpsc};
 
 use petritype::control::Control;
-use petritype::{Command, Lent, Net, NetBuilder, PlaceRef, QuantityRef, TakeArc};
+use petritype::{
+    AmountArc, BindingFunction, Command, Lent, Net, NetBuilder, PlaceRef, QuantityRef, TakeArc,
+};
 use petritype_runner::protocol::Notification;
 use serde_json::{Value, json};
 
@@ -569,5 +571,87 @@ fn a_reader_adds_and_subtracts_nothing() {
             of_sip("cancel"),
             press("fill"),
         ],
+    );
+}
+
+// ----- the teaching example -------------------------------------------------------------
+
+/// Of what reacts, the share that dissolves: in proportion to the room left in the
+/// water. The rest escapes.
+fn share_by_room(acid: &AmountArc<f64>, water: &AmountArc<f64>) -> Option<(f64, f64, f64)> {
+    let extent = acid.level.available.min(acid.at_most?);
+    if extent <= 0.0 {
+        return None;
+    }
+    let room = water.level.room?;
+    let into_water = (extent * room / water.level.capacity?).min(room);
+    Some((extent, into_water, extent - into_water))
+}
+
+/// Up to 1.0 of the 3.0 of acid reacts at each firing, into water of at most 2.0.
+fn reaction() -> Net {
+    let mut b = NetBuilder::new();
+    let acid = b.quantitative_place::<f64>("Acid");
+    b.seed_amount(acid, 3.0);
+    let water = b.quantitative_place::<f64>("Dissolved");
+    b.capacity(water, 2.0);
+    let air = b.quantitative_place::<f64>("Escaped");
+    b.transition_no_function("React")
+        .amount_arc(acid.take_named("extent").at_most(1.0).named("acid"))
+        .amount_arc(water.put_named("into_water").named("water"))
+        .amount_arc(air.put_named("into_air").named("air"))
+        .binding_function(BindingFunction::function(
+            "share_by_room",
+            ("acid", "water"),
+            ("extent", "into_water", "into_air"),
+            share_by_room,
+        ));
+    b.build().unwrap()
+}
+
+#[test]
+fn the_reaction_runs_over_the_wire_to_its_stated_end() {
+    let mut net = Served::new(reaction);
+    let arcs = net.state()["topology"]["arcs"].clone();
+    assert_eq!(
+        arcs[0],
+        json!({"name": "acid", "place": "Acid", "transition": "React", "direction": "in",
+               "does": "take", "amount": "extent", "at_most": 1.0}),
+        "it declares no least"
+    );
+    let lines = read(net.ask("start", json!({})));
+    let landed: Vec<Vec<f64>> = told(&lines, "landed")
+        .into_iter()
+        .map(|line| {
+            let amounts = line["amounts"].as_array().unwrap().iter();
+            amounts
+                .map(|each| each["amount"].as_f64().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        landed,
+        [[1.0, 1.0, 0.0], [1.0, 0.5, 0.5], [1.0, 0.25, 0.75]]
+    );
+    let stopped = told(&lines, "execution_stopped");
+    assert_eq!(stopped[0]["reason"], "no_enabled_transitions");
+    assert_eq!(
+        net.state()["marking"]["places"],
+        json!({
+            "Acid": {"amount": 0.0, "out": 0.0},
+            "Dissolved": {"amount": 1.75, "out": 0.0, "coming": 0.0},
+            "Escaped": {"amount": 1.25, "out": 0.0},
+        })
+    );
+    let log = net.ask("get_log", json!({}));
+    assert_eq!(result(&log)["entries"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_reader_follows_the_reaction_adding_nothing() {
+    let step = ("fire", json!({}));
+    followed(
+        &mut Served::new(reaction),
+        &[step.clone(), step.clone(), step.clone(), step],
     );
 }

@@ -945,3 +945,48 @@ fn other_arguments_are_a_usage_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("usage") && stderr.contains("--net <name>"));
 }
+
+/// However a request spells a real, it is read as the nearest number and goes out in
+/// the fewest digits that read back the same (PROTOCOL.md §2).
+#[test]
+fn a_process_serves_a_net_of_amounts_and_writes_a_real_as_its_shortest_text() {
+    let mut s = Session::start(common::example_named("amounts"), &[], "100");
+    let load = s.call("1", "load", json!({"net": "tank"}));
+    assert_eq!(load["result"]["status"], "loaded");
+    for spelt in ["1e-1", "0.100", "0.1000000000000000055511151231257827"] {
+        let line = format!(
+            r#"{{"id": "x{spelt}", "method": "inject", "params": {{"place": "Tank", "amount": {spelt}}}}}"#
+        );
+        writeln!(s.stdin, "{line}").unwrap();
+        s.stdin.flush().unwrap();
+        let mut added = None;
+        while added.is_none() {
+            let line = s.lines.recv_timeout(PATIENCE).expect("a line");
+            added = line.contains("\"amount_added\"").then_some(line);
+        }
+        let added = added.expect("it is told");
+        assert!(added.contains(r#""amount":0.1,"#), "{added}");
+        assert_eq!(
+            s.response(&format!("x{spelt}"))["result"]["status"],
+            "injected"
+        );
+    }
+    let fired = s.call("2", "fire", json!({}));
+    assert_eq!(fired["result"]["firings"][0]["status"], "landed");
+    let state = s.call("3", "get_state", json!({}));
+    assert_eq!(
+        state["result"]["marking"]["places"],
+        json!({"Tank": {"amount": 0.800_000_000_000_000_3, "out": 0.0, "coming": 0.0},
+               "Drain": {"amount": 1.0, "out": 0.0}})
+    );
+    let load = s.call("4", "load", json!({"net": "reaction"}));
+    assert_eq!(load["result"]["status"], "loaded");
+    s.call("5", "start", json!({}));
+    s.until("execution_stopped");
+    let state = s.call("6", "get_state", json!({}));
+    let places = &state["result"]["marking"]["places"];
+    let amounts = ["Acid", "Dissolved", "Escaped"].map(|name| places[name]["amount"].clone());
+    assert_eq!(amounts, [json!(0.0), json!(1.75), json!(1.25)]);
+    s.call("7", "shutdown", json!({}));
+    assert!(s.child.wait().expect("it ends").success());
+}

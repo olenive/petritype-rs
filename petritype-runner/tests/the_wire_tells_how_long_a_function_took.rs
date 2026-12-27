@@ -192,3 +192,79 @@ fn a_function_on_a_thread_is_told_with_the_time_it_took_and_not_until_it_landed(
     assert_eq!(landed(&lines), 10_000.0);
     assert_eq!(h.logged(), 10_000.0);
 }
+
+/// `Pump`, which has no transition function, waits for its launch.
+fn pump(b: &mut NetBuilder) {
+    let water = b.quantitative_place::<f64>("Water");
+    b.seed_amount(water, 3.0);
+    let mut pump = b.transition_no_function("Pump");
+    pump.amount_arc(water.take(1.0).named("water"));
+    pump.waits_for_launch();
+}
+
+/// Nothing ran, however long the firing stood reserved (PROTOCOL.md §7.1):
+/// in the loaded net and in a net inside, whether it is cancelled or
+/// launched.
+#[test]
+fn a_reservation_with_no_transition_function_is_told_with_no_time() {
+    for inside in [false, true] {
+        for end in ["cancel", "launch"] {
+            let case = format!("{end}, inside: {inside}");
+            let mut h = H::load(move |b, _| match inside {
+                false => pump(b),
+                true => {
+                    let mut inner = NetBuilder::new();
+                    inner.exposed();
+                    pump(&mut inner);
+                    b.subnet_place("Works", inner.build().unwrap());
+                }
+            });
+            let reserved = h.lines("fire", json!({}));
+            h.hand.move_on(secs(10));
+            let mut firing = json!({"firing": 1});
+            if inside {
+                let nested = reserved.iter().find(|line| line["method"] == "nested");
+                firing["nested_id"] = nested.expect("a line")["params"]["nested_id"].clone();
+            }
+            let lines = h.lines(end, firing);
+            if end == "launch" {
+                assert_eq!(landed(&lines), 0.0, "{case}");
+            }
+            assert_eq!(h.logged(), 0.0, "{case}");
+        }
+    }
+}
+
+/// The same in the log of a host program's net while no viewer listens.
+#[test]
+fn nor_with_no_one_listening() {
+    for cancelled in [false, true] {
+        let hand = ManualTime::new(UNIX_EPOCH);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::real().source(hand.clone()));
+        pump(&mut b);
+        let mut host = petritype_runner::Host::new("pump", b.build().unwrap());
+        host.set_listening(false);
+        host.change(|net| {
+            let pump = net.transition_named("Pump").expect("the transition");
+            net.fire(pump).expect("it is reserved");
+        });
+        hand.move_on(secs(10));
+        host.change(|net| {
+            let pump = net.transition_named("Pump").expect("the transition");
+            match cancelled {
+                true => drop(net.cancel(pump).expect("it is reserved")),
+                false => drop(
+                    net.launch(pump, petritype::control::Value::None)
+                        .expect("it is reserved"),
+                ),
+            }
+        });
+        let asked = json!({"id": "1", "method": "get_log", "params": {}}).to_string();
+        let answer: Value = serde_json::from_str(&host.request(&asked)[0]).unwrap();
+        let entries = answer["result"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{entries:#?}");
+        assert_eq!(entries[0]["duration_ms"], 0.0, "cancelled: {cancelled}");
+    }
+}

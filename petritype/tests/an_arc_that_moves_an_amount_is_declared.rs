@@ -1,8 +1,7 @@
 //! What an arc on a quantitative place may declare is judged as the net is
 //! built, telling every reason at once: a fixed amount a firing could move,
-//! asked for as what it is, and nothing that is not built yet. An amount of
-//! another type, an arc without a name and a token's words on one do not
-//! compile (`tests/ui`).
+//! asked for as what it is. An amount of another type, an arc without a name
+//! and a token's words on one do not compile (`tests/ui`).
 
 use petritype::{
     Amount, AmountArc, BindingFunction, BuildError, Candidates, Guard, Lent, Level, Net,

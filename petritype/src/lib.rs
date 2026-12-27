@@ -324,7 +324,7 @@
 //!   change it, told as [`Event::AmountAdded`] and [`Event::AmountRemoved`].
 //!   One of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
 //!   apart two amounts there may be and still be the same amount. A net that
-//!   holds one is not loaded or served by the runner yet.
+//!   holds one is saved, loaded and served by the runner as any other is.
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the
 //!   counters, for a renderer on another thread or a test comparing two

@@ -321,10 +321,6 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// A net with a
-    /// [quantitative place](crate::NetBuilder::quantitative_place), its own or
-    /// a subnet's, is not loaded yet, and is told that alone.
-    ///
     /// A rejected import leaves the net untouched and silent, subnets
     /// included. What is not there is told first and alone, all at once, the
     /// first leading and the others its `also`: each subnet's form saved from

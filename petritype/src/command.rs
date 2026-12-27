@@ -777,7 +777,7 @@ pub enum JsonCommand {
         place: String,
         /// The amount, a JSON number, read as the place's type: one with a
         /// fraction or an exponent is no whole number, and a whole one serves
-        /// for a real where an `f64` holds it exactly.
+        /// for a real, as the `f64` nearest to it.
         amount: serde_json::Value,
     },
     /// Remove an amount from a quantitative place: [`Command::RemoveAmount`].
@@ -786,7 +786,7 @@ pub enum JsonCommand {
         place: String,
         /// The amount, a JSON number, read as the place's type: one with a
         /// fraction or an exponent is no whole number, and a whole one serves
-        /// for a real where an `f64` holds it exactly.
+        /// for a real, as the `f64` nearest to it.
         amount: serde_json::Value,
     },
     /// Set the number of a quantitative place: [`Command::SetAmount`].
@@ -795,7 +795,7 @@ pub enum JsonCommand {
         place: String,
         /// The amount, a JSON number, read as the place's type: one with a
         /// fraction or an exponent is no whole number, and a whole one serves
-        /// for a real where an `f64` holds it exactly.
+        /// for a real, as the `f64` nearest to it.
         amount: serde_json::Value,
     },
     /// Switch a transition on: [`Command::SwitchOn`].

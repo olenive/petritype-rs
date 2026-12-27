@@ -24,14 +24,10 @@
 //! `tests/quantity_vectors.json`, written by the Python library, holds
 //! questions with its answers, and the tests below replay every one.
 
-// Named amounts and batch firings of amounts are not called yet: the piece
-// that calls the last of them removes this one attribute.
+// What only a save asks for is not called without the `serde` feature.
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "arcs of a fixed amount and surveys are the only ones built"
-    )
+    expect(dead_code, reason = "a net is saved with the `serde` feature alone")
 )]
 
 use std::fmt;
@@ -125,7 +121,8 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
 
     /// What is `given` for `what` as a number of this type, or why it is
     /// none, in words that begin with `what`: a whole number serves for a real
-    /// where an `f64` holds it exactly, and a real never for a whole number.
+    /// where an `f64` holds it exactly, or, written in JSON, as the nearest,
+    /// and a real never for a whole number.
     fn serve(given: Given, what: &str) -> Result<Self, String>;
 
     /// The number of this type that `any` is, `None` for one of the other.

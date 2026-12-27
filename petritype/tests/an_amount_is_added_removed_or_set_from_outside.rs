@@ -3,8 +3,7 @@
 //! whole numbers and at one of reals, up to each limit and one step past it,
 //! at a port and in a net inside a net. A write is done whole or refused
 //! whole, telling every reason. What firings hold there is written against in
-//! the library's own tests (`src/amount_writes.rs`), since no arc makes a
-//! hold yet.
+//! the library's own tests (`src/amount_writes.rs`).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

@@ -357,9 +357,8 @@ impl NetBuilder {
     ///
     /// A transition takes a fixed amount from it, reads one, surveys what is
     /// there, is inhibited by an amount or puts one, each along an arc of its own
-    /// ([`TransitionBuilder::amount_arc`]). A net that holds one
-    /// is not loaded or served by the protocol runner yet: each is refused,
-    /// saying so.
+    /// ([`TransitionBuilder::amount_arc`]). A net that holds one is saved,
+    /// loaded and served by the protocol runner as any other is.
     ///
     /// # Errors
     ///

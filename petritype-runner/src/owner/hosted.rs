@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use petritype::{Event, FiringId, Net, SystemTime};
 
+use crate::amounts;
 use crate::protocol::{LogEntry, LogOutcome};
 use crate::registry::{LoadError, NetEntry, Params};
 use crate::time::iso8601;
@@ -163,7 +164,8 @@ impl Owner {
                 loaded.cross(None, &changed, marking_stamp);
                 loaded.note_held(&moment);
             }
-            loaded.record_firing(event, now, None);
+            let took = loaded.took(None, event, None);
+            loaded.record_firing(event, now, took);
         }
         reconcile(&mut loaded.flights, &loaded.net);
     }
@@ -316,14 +318,18 @@ impl Loaded {
                 transition,
                 produced,
                 note,
-                amounts: _,
+                amounts,
             } => {
                 let (consumed, started_at, told) = ended(*firing);
                 (
                     *firing,
                     *transition,
                     self.names.log_taken(*transition, &consumed),
-                    (self.names.log_produced(*transition, produced), note.clone()),
+                    (
+                        self.names.log_produced(*transition, produced),
+                        amounts,
+                        note.clone(),
+                    ),
                     (started_at, told),
                     None,
                 )
@@ -333,6 +339,7 @@ impl Loaded {
                 transition,
                 put_back,
                 error,
+                amounts,
                 ..
             } => {
                 let (_, started_at, told) = ended(*firing);
@@ -340,15 +347,17 @@ impl Loaded {
                     *firing,
                     *transition,
                     self.names.log_put_back(*transition, put_back),
-                    (Vec::new(), None),
+                    (Vec::new(), amounts, None),
                     (started_at, told),
                     Some(error.clone()),
                 )
             }
             _ => return,
         };
-        // What it placed, and its note: none for a firing that failed.
-        let (produced, note) = made;
+        // What it placed, and its note: none for a firing that failed; and what it
+        // moved and read at quantitative places, or had held there.
+        let (produced, amounts, note) = made;
+        let amounts = amounts::without_levels(amounts::moved(&self.names, amounts));
         let name = self.names.transition(transition);
         self.log_seq += 1;
         let entry = LogEntry {
@@ -372,6 +381,7 @@ impl Loaded {
             },
             consumed,
             produced,
+            amounts,
             note,
             error: failure.clone(),
             path: None,

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use petritype::{Event, Net, NetId, PlaceId, SystemTime, TokenId};
 
+use crate::amounts;
 use crate::protocol::{LogEntry, LogOutcome, Notification, PathStep};
 use crate::time::iso8601;
 use crate::translate;
@@ -297,7 +298,7 @@ impl Loaded {
         took: Option<Duration>,
     ) {
         let nested_id = lifted.nested_id();
-        let (firing, transition, ended) = match lifted.event {
+        let (firing, transition, amounts, ended) = match lifted.event {
             Event::Reserved {
                 firing,
                 reserved_at,
@@ -371,15 +372,16 @@ impl Loaded {
                 transition,
                 produced,
                 note,
-                amounts: _,
-            } => (*firing, *transition, Ok((produced, note))),
+                amounts,
+            } => (*firing, *transition, amounts, Ok((produced, note))),
             Event::Failed {
                 firing,
                 transition,
                 put_back,
                 error,
+                amounts,
                 ..
-            } => (*firing, *transition, Err((put_back, error))),
+            } => (*firing, *transition, amounts, Err((put_back, error))),
             _ => return,
         };
         let flight = self.inner_flights.remove(&(nested_id, firing));
@@ -408,6 +410,7 @@ impl Loaded {
                 Some(error.clone()),
             ),
         };
+        let amounts = amounts::without_levels(amounts::moved(&inner.names, amounts));
         let transition = inner.names.transition(transition);
         if failure.is_none() {
             inner.progress.landed(&transition, now);
@@ -429,6 +432,7 @@ impl Loaded {
             },
             consumed,
             produced: made,
+            amounts,
             note,
             error: failure.clone(),
             path: Some(path.to_vec()),

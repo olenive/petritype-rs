@@ -796,7 +796,10 @@ impl Loaded {
                 | Event::Failed { .. } => changed_places(event)
                     .iter()
                     .any(|place| holding.contains(place)),
-                Event::Switched { .. } | Event::ParamChanged { .. } => false,
+                Event::AmountAdded { .. }
+                | Event::AmountRemoved { .. }
+                | Event::Switched { .. }
+                | Event::ParamChanged { .. } => false,
                 _ => true,
             }
         })

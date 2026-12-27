@@ -28,7 +28,8 @@ impl<'de> serde::Deserialize<'de> for Lucky {
     }
 }
 
-/// `In`, a port, and `Move`, which nothing enables.
+/// `In`, a port, `Ink`, a quantitative place that is one too, and `Move`, which
+/// nothing enables.
 fn room() -> NetBuilder {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -36,6 +37,9 @@ fn room() -> NetBuilder {
     let nothing = b.place::<u32>("Nothing");
     b.port(input);
     b.serializable(input);
+    let ink = b.quantitative_place::<f64>("Ink");
+    b.seed_amount(ink, 1.0);
+    b.port(ink);
     b.transition(
         "Move",
         (TakeArc::new(nothing).named("x"),),
@@ -66,6 +70,14 @@ fn house(_: &Params) -> Result<Net, LoadError> {
     b.param("limit", Lucky(1));
     let place = b.place::<u32>("Pressed");
     b.control(Control::inject("add", "Add", place, |_, _| 3));
+    let vat = b.quantitative_place::<i64>("Vat");
+    b.seed_amount(vat, 9);
+    b.control(Control::button("fill", "Fill", move |_, _| {
+        Ok(Some(Command::add_amount(vat, 1)))
+    }));
+    b.control(Control::button("drain", "Drain", move |_, _| {
+        Ok(Some(Command::remove_amount(vat, 1)))
+    }));
     b.control(Control::button("raise", "Raise", |_, _| {
         Ok(Some(Command::set_param("limit", Lucky(2))))
     }));
@@ -174,6 +186,8 @@ fn an_internal_error_whose_change_stands_takes_its_number() {
         ),
         ("press", json!({"control": "add"}), "added"),
         ("press", json!({"control": "raise"}), "param_changed"),
+        ("press", json!({"control": "fill"}), "amount_added"),
+        ("press", json!({"control": "drain"}), "amount_removed"),
     ] {
         let case = format!("{method} {params}");
         let mut h = H::loaded(house);

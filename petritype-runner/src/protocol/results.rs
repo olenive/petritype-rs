@@ -4,7 +4,7 @@ use petritype::KeyValue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FailureKind, InnerNet, PathStep, Produced, Token};
+use super::{FailureKind, FiringAmount, InnerNet, PathStep, Produced, Token};
 
 /// The answer to `describe` (PROTOCOL.md §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +248,10 @@ pub struct LogEntry {
     pub consumed: Vec<LogToken>,
     /// The tokens it placed, by output arc; none for a firing that failed.
     pub produced: Vec<LogToken>,
+    /// What the firing moved and read at quantitative places, as its `landed` or
+    /// `failed` told it but for the levels; written only when there is some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amounts: Vec<FiringAmount>,
     /// The note its transition function set, for a firing that landed with
     /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,6 +286,8 @@ struct UncheckedLogEntry {
     consumed: Vec<LogToken>,
     produced: Vec<LogToken>,
     #[serde(default)]
+    amounts: Vec<FiringAmount>,
+    #[serde(default)]
     note: Option<String>,
     #[serde(default)]
     error: Option<String>,
@@ -314,6 +320,7 @@ impl TryFrom<UncheckedLogEntry> for LogEntry {
             outcome: entry.outcome,
             consumed: entry.consumed,
             produced: entry.produced,
+            amounts: entry.amounts,
             note: entry.note,
             error: entry.error,
             path: entry.path,
@@ -398,6 +405,10 @@ pub struct Fired {
     /// What it produced, as its `landed` gave it, for one that landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub produced: Option<Vec<Produced>>,
+    /// What it moved and read at quantitative places, as its `landed` gave it, for
+    /// one that landed; written only when there is some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amounts: Vec<FiringAmount>,
     /// Its note, as its `landed` gave it, for one that landed with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

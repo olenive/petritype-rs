@@ -8,7 +8,10 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Does, HeldBack, Holder, LeftBehind, PathStep, RoomReserved, to_line};
+use super::{
+    Amount, Does, FiringAmount, HeldBack, Holder, LeftBehind, Level, PathStep, RoomReserved,
+    to_line,
+};
 
 /// A notification line: `{"method": ..., "params": {...}}`.
 ///
@@ -62,6 +65,11 @@ pub enum Notification {
         /// firing alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        /// What it moves and reads at quantitative places, from now: what it takes,
+        /// what it reads and then what it puts, each as declared, with what its place
+        /// then holds ([`FiringAmount`]); written only when there is some.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        amounts: Vec<FiringAmount>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subnet_marking_stamps: Option<BTreeMap<String, u64>>,
@@ -121,6 +129,11 @@ pub enum Notification {
         /// any firing of a transition that does not fire in batches.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        /// What it moves and reads at quantitative places, as a `reserved` tells it;
+        /// absent for a firing that was reserved, whose `reserved` told it, and where
+        /// there is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        amounts: Vec<FiringAmount>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subnet_marking_stamps: Option<BTreeMap<String, u64>>,
@@ -144,6 +157,11 @@ pub enum Notification {
         /// Each token produced, with its arc, label, fill and keys
         /// ([`Produced`]).
         produced: Vec<Produced>,
+        /// What it moved and read at quantitative places, one left to the transition
+        /// function as that gave it, each with what its place holds now; written only
+        /// when there is some.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        amounts: Vec<FiringAmount>,
         /// The note its transition function set, what the firing meant;
         /// absent when it set none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +195,10 @@ pub enum Notification {
         /// Each token the firing took, back where it was ([`PutBack`]). A
         /// token it read never left its place, and is not listed.
         put_back: Vec<PutBack>,
+        /// What it had held at quantitative places, given back at once, each with what
+        /// its place holds now; written only when there is some.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        amounts: Vec<FiringAmount>,
         /// Whether its function, abandoned, has not returned: it holds the
         /// tokens the firing read and those put back until its
         /// `function_returned`. Written only when true.
@@ -345,6 +367,57 @@ pub enum Notification {
         /// As in an `added`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         firing: Option<u64>,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_marking_stamp: Option<u64>,
+        /// See the type's documentation.
+        marking_stamp: u64,
+        /// See the type's documentation.
+        running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
+    },
+    /// An amount arrived at a quantitative place from outside a firing: an `inject`,
+    /// a command, a call of the program's.
+    AmountAdded {
+        /// Where: the place, or the subnet place of a port (§12.7).
+        place: String,
+        /// The port of the subnet place `place`, for a port place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<String>,
+        /// How much; of a number set, that number, which may be 0 or below.
+        amount: Amount,
+        /// What the place then holds.
+        level: Level,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_marking_stamp: Option<u64>,
+        /// See the type's documentation.
+        marking_stamp: u64,
+        /// See the type's documentation.
+        running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
+    },
+    /// An amount was removed from a quantitative place from outside a firing. A set
+    /// of the number is told as what was present removed and then the number added,
+    /// each with the level the set leaves.
+    AmountRemoved {
+        /// Where: the place, or the subnet place of a port (§12.7).
+        place: String,
+        /// The port of the subnet place `place`, for a port place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<String>,
+        /// How much; of a number set, what was present, which may be 0 or below.
+        amount: Amount,
+        /// What the place then holds.
+        level: Level,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subnet_marking_stamps: Option<BTreeMap<String, u64>>,
@@ -1142,6 +1215,8 @@ impl Notification {
                 | Notification::Held { .. }
                 | Notification::Added { .. }
                 | Notification::Removed { .. }
+                | Notification::AmountAdded { .. }
+                | Notification::AmountRemoved { .. }
                 | Notification::Mutated { .. }
                 | Notification::Hidden { .. }
                 | Notification::Switched { .. }
@@ -1174,6 +1249,8 @@ impl Notification {
             Notification::Held { .. } => "held",
             Notification::Added { .. } => "added",
             Notification::Removed { .. } => "removed",
+            Notification::AmountAdded { .. } => "amount_added",
+            Notification::AmountRemoved { .. } => "amount_removed",
             Notification::Mutated { .. } => "mutated",
             Notification::Hidden { .. } => "hidden",
             Notification::Switched { .. } => "switched",
@@ -1232,6 +1309,16 @@ impl Notification {
                 ..
             }
             | Notification::Removed {
+                subnet_marking_stamps,
+                outer_marking_stamp,
+                ..
+            }
+            | Notification::AmountAdded {
+                subnet_marking_stamps,
+                outer_marking_stamp,
+                ..
+            }
+            | Notification::AmountRemoved {
                 subnet_marking_stamps,
                 outer_marking_stamp,
                 ..
@@ -1523,6 +1610,7 @@ mod tests {
     #[test]
     fn a_reservation_tells_its_tokens_and_its_launch_tells_only_its_value() {
         let reserved = Notification::Reserved {
+            amounts: Vec::new(),
             due_at: None,
             firing: 3,
             transition: "Go".into(),
@@ -1549,6 +1637,7 @@ mod tests {
         );
         assert_eq!(reserved.method(), "reserved");
         let launched = |launch_value| Notification::Launched {
+            amounts: Vec::new(),
             deadline_at: None,
             due_at: None,
             firing: 3,
@@ -1609,6 +1698,7 @@ mod tests {
     #[test]
     fn the_firing_notifications_carry_the_firing_and_each_token_as_an_object() {
         let launched = Notification::Launched {
+            amounts: Vec::new(),
             deadline_at: None,
             due_at: None,
             firing: 7,
@@ -1649,6 +1739,7 @@ mod tests {
                 "marking_stamp": 12, "running": false, "running_stamp": 0}})
         );
         let landed = Notification::Landed {
+            amounts: Vec::new(),
             firing: 7,
             transition: "Sort".into(),
             produced: vec![Produced {
@@ -1677,6 +1768,7 @@ mod tests {
                 "duration_ms": 12.5, "marking_stamp": 13, "running": false, "running_stamp": 0}})
         );
         let failed = Notification::Failed {
+            amounts: Vec::new(),
             firing: 8,
             transition: "Glaze".into(),
             kind: FailureKind::TransitionFunction,

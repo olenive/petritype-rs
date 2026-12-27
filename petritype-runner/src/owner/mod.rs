@@ -685,9 +685,17 @@ struct End {
     nested_id: Option<String>,
     /// Its transition's name in its net.
     transition: String,
-    /// What it produced and its note, or how it failed.
-    how: Result<(Vec<protocol::Produced>, Option<String>), (protocol::FailureKind, String)>,
+    /// What it made, or how it failed.
+    how: Result<Made, (protocol::FailureKind, String)>,
 }
+
+/// What a firing that landed produced, what it moved and read at quantitative places,
+/// and its note, as its `landed` told them.
+type Made = (
+    Vec<protocol::Produced>,
+    Vec<protocol::FiringAmount>,
+    Option<String>,
+);
 
 /// A `fire`, a `step` or a `launch` to answer: at once, or, with `wait`,
 /// once each firing it launched has ended. No answer waits on a firing it

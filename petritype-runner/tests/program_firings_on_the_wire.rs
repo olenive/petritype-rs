@@ -10,6 +10,9 @@ mod gate;
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
 mod nets;
+#[path = "common/served.rs"]
+#[allow(dead_code)]
+mod served;
 
 mod a_catch_up_of_the_runners_own_tells_a_refused_thread;
 mod a_failure_that_returned_stops_the_run_before_a_request_is_served;
@@ -42,6 +45,7 @@ mod the_wire_says_whether_a_firing_s_cancel_was_asked;
 mod the_wire_tells_everything_an_advance_would_pass;
 mod the_wire_tells_how_long_a_function_took;
 mod the_wire_tells_how_often_running_has_changed;
+mod the_wire_tells_of_the_amounts_a_firing_moves;
 mod the_wire_tells_the_clock;
 mod the_wire_tells_the_timing;
 mod tries_on_the_wire;

@@ -28,30 +28,47 @@ use super::{Around, End, Inner, Loaded, Outgoing, Owner, Running, Seat, millis, 
 
 /// The places a state notification made of `event` changed, as its own net
 /// names them (PROTOCOL.md §12.7): what a firing took or put, what a failed
-/// one put back, and the place of a token that was added,
-/// removed or mutated. What happened counts, not what a connection's filter
+/// one put back, amounts and what was read of one among them, and the place of a
+/// token that was added, removed or mutated or of an amount added or removed. What happened counts, not what a connection's filter
 /// lets the notification list, and a reset arc on an empty place changes
 /// nothing. A token read changes who holds it, which [`Loaded::hold`] adds
 /// at each moment of the firing that reads it.
 pub(super) fn changed_places(event: &Event) -> Vec<PlaceId> {
     let placed = |tokens: &[PlacedToken]| tokens.iter().map(|token| token.place).collect();
+    // An amount read changes what its place's entry says is read there.
+    let with = |mut places: Vec<PlaceId>, amounts: &[petritype::FiringAmount]| {
+        places.extend(amounts.iter().map(|each| each.place));
+        places
+    };
     match event {
         // A firing takes its tokens when it is reserved; the `Launched` of
         // a firing that was reserved takes none.
-        Event::Reserved { tokens, .. }
+        Event::Reserved {
+            tokens, amounts, ..
+        }
         | Event::Launched {
             tokens: Some(tokens),
+            amounts,
             ..
-        } => tokens
-            .iter()
-            .filter(|token| token.does != Does::Read)
-            .map(|token| token.place)
-            .collect(),
-        Event::Landed { produced, .. } => placed(produced),
-        Event::Failed { put_back, .. } => placed(put_back),
+        } => with(
+            tokens
+                .iter()
+                .filter(|token| token.does != Does::Read)
+                .map(|token| token.place)
+                .collect(),
+            amounts,
+        ),
+        Event::Landed {
+            produced, amounts, ..
+        } => with(placed(produced), amounts),
+        Event::Failed {
+            put_back, amounts, ..
+        } => with(placed(put_back), amounts),
         Event::Added { place, .. }
         | Event::Removed { place, .. }
-        | Event::Mutated { place, .. } => {
+        | Event::Mutated { place, .. }
+        | Event::AmountAdded { place, .. }
+        | Event::AmountRemoved { place, .. } => {
             vec![*place]
         }
         _ => Vec::new(),
@@ -225,6 +242,8 @@ impl Flushed {
                     Event::Added { .. }
                         | Event::Removed { .. }
                         | Event::Mutated { .. }
+                        | Event::AmountAdded { .. }
+                        | Event::AmountRemoved { .. }
                         | Event::Switched { .. }
                         | Event::ParamChanged { .. }
                 )
@@ -234,8 +253,8 @@ impl Flushed {
 
 /// Whether a net's own event is told as a state notification, one that
 /// raises that net's marking stamp: a firing's, its reservation
-/// included, an abandoned function's return, a token's, a `switched` or a
-/// `param_changed`. A resync, and an event this runner does not know, are
+/// included, an abandoned function's return, a token's, an amount's, a `switched` or
+/// a `param_changed`. A resync, and an event this runner does not know, are
 /// told as a `reloaded`, which raises nothing. A `Nested` event raises the
 /// stamp of the net it happened in, which this does not answer for.
 pub(super) fn is_state_event(event: &Event) -> bool {
@@ -251,6 +270,8 @@ pub(super) fn is_state_event(event: &Event) -> bool {
             | Event::Added { .. }
             | Event::Removed { .. }
             | Event::Mutated { .. }
+            | Event::AmountAdded { .. }
+            | Event::AmountRemoved { .. }
             | Event::Switched { .. }
             | Event::ParamChanged { .. }
     )
@@ -616,7 +637,7 @@ impl Telling<'_> {
                 room_reserved,
                 left_behind,
                 times,
-                ..
+                amounts,
             } => Notification::Reserved {
                 firing: firing.get(),
                 transition: names.transition(*transition),
@@ -626,6 +647,7 @@ impl Telling<'_> {
                 room_reserved: names.room_reserved(room_reserved),
                 left_behind: names.left_behind(left_behind),
                 times: *times,
+                amounts: amounts::moved(names, amounts),
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
@@ -645,7 +667,7 @@ impl Telling<'_> {
                 room_reserved,
                 left_behind,
                 times,
-                ..
+                amounts,
             } => Notification::Launched {
                 firing: firing.get(),
                 transition: names.transition(*transition),
@@ -659,6 +681,7 @@ impl Telling<'_> {
                 room_reserved: names.room_reserved(room_reserved),
                 left_behind: names.left_behind(left_behind),
                 times: *times,
+                amounts: amounts::moved(names, amounts),
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
@@ -673,7 +696,7 @@ impl Telling<'_> {
                 transition,
                 produced,
                 note,
-                amounts: _,
+                amounts,
             } => Notification::Landed {
                 firing: firing.get(),
                 transition: names.transition(*transition),
@@ -696,6 +719,7 @@ impl Telling<'_> {
                         },
                     )
                 },
+                amounts: amounts::moved(names, amounts),
                 note: note.clone(),
                 duration_ms: took.map_or(0.0, millis),
                 subnet_marking_stamps: None,
@@ -711,12 +735,13 @@ impl Telling<'_> {
                 error,
                 put_back,
                 abandoned,
-                amounts: _,
+                amounts,
             } => Notification::Failed {
                 firing: firing.get(),
                 transition: names.transition(*transition),
                 kind: wire_kind(*kind),
                 error: error.clone(),
+                amounts: amounts::moved(names, amounts),
                 put_back: names.put_back(*transition, &lens.failed(*firing, put_back)),
                 abandoned: *abandoned,
                 subnet_marking_stamps: None,
@@ -791,6 +816,42 @@ impl Telling<'_> {
             event @ Event::Removed { .. } => {
                 token_line(names, net, lens, event, (None, None), stamp, running)
                     .expect("a token event")
+            }
+            Event::AmountAdded {
+                place,
+                amount,
+                level,
+            } => {
+                let (place, port) = names.split(*place);
+                Notification::AmountAdded {
+                    place,
+                    port,
+                    amount: *amount,
+                    level: protocol::Level::of(*level),
+                    subnet_marking_stamps: None,
+                    outer_marking_stamp: None,
+                    marking_stamp: stamp,
+                    running: running.is,
+                    running_stamp: running.stamp,
+                }
+            }
+            Event::AmountRemoved {
+                place,
+                amount,
+                level,
+            } => {
+                let (place, port) = names.split(*place);
+                Notification::AmountRemoved {
+                    place,
+                    port,
+                    amount: *amount,
+                    level: protocol::Level::of(*level),
+                    subnet_marking_stamps: None,
+                    outer_marking_stamp: None,
+                    marking_stamp: stamp,
+                    running: running.is,
+                    running_stamp: running.stamp,
+                }
             }
             Event::Switched {
                 transition,
@@ -1517,6 +1578,7 @@ impl Owner {
                         .map(|(_, at)| loaded.net.real_time().elapsed().saturating_sub(at)),
                     _ => None,
                 };
+                let took = loaded.took(Some(id), lifted.event, took);
                 let (line, moment) = loaded.lift(event, &mut placed, marking_stamp, now, took);
                 loaded.keep_end_inside(&lifted, &line);
                 push(out, line);
@@ -1548,6 +1610,7 @@ impl Owner {
                     }),
                 _ => None,
             };
+            let took = loaded.took(None, event, took);
             let returned = match event {
                 Event::FunctionReturned { firing, net, .. } => loaded.carried_return(*net, *firing),
                 _ => None,
@@ -1621,6 +1684,32 @@ impl Owner {
 }
 
 impl Loaded {
+    /// How long the firing `event` ends took, `took` as it was timed: 0 where its
+    /// transition, of the net `of`, the loaded net for `None`, has no transition
+    /// function, since then nothing ran (PROTOCOL.md §7.1).
+    pub(super) fn took(
+        &self,
+        of: Option<NetId>,
+        event: &Event,
+        took: Option<Duration>,
+    ) -> Option<Duration> {
+        let (Event::Landed { transition, .. } | Event::Failed { transition, .. }) = event else {
+            return took;
+        };
+        let topology = match of {
+            None => Some(&self.topology),
+            Some(id) => (self.inner.get(&id)).and_then(|record| record.topology.as_ref()),
+        };
+        let of_it = topology.and_then(|topology| {
+            let at = transition.index() as usize;
+            topology.transitions.get(at)
+        });
+        match of_it {
+            Some(each) if each.runs == petritype::Runs::None => Some(Duration::ZERO),
+            _ => took,
+        }
+    }
+
     /// Keeps the end of a firing of the loaded net, as `told` told it, for
     /// an answer that names it.
     fn keep_own_end(&mut self, event: &Event, told: &Notification) {
@@ -1673,9 +1762,13 @@ fn end_of(
         Notification::Landed {
             transition,
             produced,
+            amounts,
             note,
             ..
-        } => (transition, Ok((produced.clone(), note.clone()))),
+        } => {
+            let made = (produced.clone(), amounts.clone(), note.clone());
+            (transition, Ok(made))
+        }
         Notification::Failed {
             transition,
             kind,

@@ -1997,6 +1997,7 @@ impl Loaded {
                 nested_id: None,
                 status: None,
                 produced: None,
+                amounts: Vec::new(),
                 note: None,
                 kind: None,
                 error: None,
@@ -2006,10 +2007,11 @@ impl Loaded {
                 cancel_asked: false,
             };
         };
-        let (status, produced, note, kind, error) = match &end.how {
-            Ok((produced, note)) => (
+        let (status, produced, amounts, note, kind, error) = match &end.how {
+            Ok((produced, amounts, note)) => (
                 FiringStatus::Landed,
                 Some(produced.clone()),
+                amounts.clone(),
                 note.clone(),
                 None,
                 None,
@@ -2017,6 +2019,7 @@ impl Loaded {
             Err((kind, error)) => (
                 FiringStatus::Failed,
                 None,
+                Vec::new(),
                 None,
                 Some(kind.clone()),
                 Some(error.clone()),
@@ -2029,6 +2032,7 @@ impl Loaded {
             nested_id: end.nested_id.clone(),
             status: Some(status),
             produced,
+            amounts,
             note,
             kind,
             error,

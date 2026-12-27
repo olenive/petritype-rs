@@ -1089,18 +1089,40 @@ fn owned(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
-/// A limit of an arc that takes all tokens, its
-/// [`at_least`](crate::ResetArc::at_least) or its
-/// [`at_most`](crate::ResetArc::at_most): a whole number, or the net parameter
-/// of this name, a `u32`, as it stands.
+/// A limit an arc declares, its least or its most: a number, or the net
+/// parameter of this name, of the same type, as it stands.
 ///
-/// Made from a `u32` by `From`, and from a [`Parameter`].
+/// `N` is the type of the number: a `u32` of an arc that takes all tokens
+/// ([`ResetArc::at_least`](crate::ResetArc::at_least),
+/// [`ResetArc::at_most`](crate::ResetArc::at_most)), and at a
+/// [quantitative place](crate::NetBuilder::quantitative_place) that of the
+/// place, `i64` or `f64`.
+///
+/// Made from such a number by `From`, and from a [`Parameter`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BindingBound {
+pub enum BindingBound<N = u32> {
     /// A fixed number.
-    Number(u32),
+    Number(N),
     /// The current value of the net parameter of this name.
     Parameter(String),
+}
+
+impl<N> BindingBound<N> {
+    /// The parameter it is read from.
+    pub(crate) fn parameter(&self) -> Option<&str> {
+        match self {
+            BindingBound::Parameter(name) => Some(name),
+            BindingBound::Number(_) => None,
+        }
+    }
+
+    /// The same limit, its number as `number` makes it.
+    pub(crate) fn map<M>(self, number: impl FnOnce(N) -> M) -> BindingBound<M> {
+        match self {
+            BindingBound::Number(limit) => BindingBound::Number(number(limit)),
+            BindingBound::Parameter(name) => BindingBound::Parameter(name),
+        }
+    }
 }
 
 impl From<u32> for BindingBound {
@@ -1109,8 +1131,20 @@ impl From<u32> for BindingBound {
     }
 }
 
-impl From<Parameter> for BindingBound {
-    fn from(parameter: Parameter) -> BindingBound {
+impl From<i64> for BindingBound<i64> {
+    fn from(number: i64) -> BindingBound<i64> {
+        BindingBound::Number(number)
+    }
+}
+
+impl From<f64> for BindingBound<f64> {
+    fn from(number: f64) -> BindingBound<f64> {
+        BindingBound::Number(number)
+    }
+}
+
+impl<N> From<Parameter> for BindingBound<N> {
+    fn from(parameter: Parameter) -> BindingBound<N> {
         BindingBound::Parameter(parameter.name().to_owned())
     }
 }

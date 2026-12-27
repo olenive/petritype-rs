@@ -591,7 +591,9 @@ impl<'s> Search<'s> {
                 .amounts
                 .as_deref()
                 .map_or(AmountsFit::Fit, |amounts| {
-                    amounts.fit(places, aside.amounts(), !busy.passes_over_reads())
+                    amounts
+                        .as_declared()
+                        .fit(places, aside.amounts(), !busy.passes_over_reads())
                 }),
             take_all: Vec::new(),
             follows: Vec::new(),
@@ -2246,9 +2248,11 @@ impl<'s> Search<'s> {
         let asked = &self.transition.asked[guard];
         if self.amounts_fit != AmountsFit::Fit
             && let Some(amounts) = self.transition.amounts.as_deref()
-            && !asked
-                .amounts()
-                .all(|arc| amounts.fits_at(self.places, arc, self.aside.amounts()))
+            && !asked.amounts().all(|arc| {
+                amounts
+                    .as_declared()
+                    .fits_at(self.places, arc, self.aside.amounts())
+            })
         {
             return true;
         }
@@ -2327,7 +2331,9 @@ pub(crate) fn amounts_handed(
     asked
         .iter()
         .filter_map(|input| match input {
-            AskedInput::Amount(index) => Some(amounts.handed(places, *index, counted)),
+            AskedInput::Amount(index) => {
+                Some(amounts.as_declared().handed(places, *index, counted))
+            }
             AskedInput::Arc(_) | AskedInput::Param(_) => None,
         })
         .collect()

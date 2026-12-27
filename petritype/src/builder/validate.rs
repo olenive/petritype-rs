@@ -375,7 +375,7 @@ impl NetBuilder {
             }
         }
         self.check_limits()?;
-        crate::amount_arcs::settle_all(&mut self.transitions, &self.places)
+        crate::amount_arcs::settle_all(&mut self.transitions, &self.places, &self.params)
             .map_err(|reasons| BuildError::AmountArcsRefused { reasons })?;
         // What each output arc declares, which the limits of the arcs they
         // follow are judged against; checked with the rest of it below.

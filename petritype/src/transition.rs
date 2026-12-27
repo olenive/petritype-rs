@@ -568,6 +568,9 @@ pub(crate) struct Flight {
     /// Each arc of every token that took fewer than its filter accepted,
     /// and why.
     pub(crate) left_behind: Vec<crate::limits::LeftBehind>,
+    /// What it does at quantitative places, as its first moment had it; `None`
+    /// for a transition with no arc on one.
+    pub(crate) moves: Option<crate::amount_arcs::Moves>,
     /// For a batch firing, its times, fixed at its first moment; `None` for
     /// a firing of a transition that does not fire in batches.
     pub(crate) times: Option<u32>,

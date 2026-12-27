@@ -149,7 +149,7 @@ impl Aside {
 
     /// Counts one more firing that moves `amounts`, at the places of its net.
     pub(crate) fn count_amounts(&mut self, places: &[crate::place::PlaceSlot], amounts: &Amounts) {
-        amounts.count(places, &mut self.amounts);
+        amounts.as_declared().count(places, &mut self.amounts);
     }
 
     /// The room passed over as if reserved, by place.

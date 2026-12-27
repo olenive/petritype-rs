@@ -47,6 +47,8 @@ struct Landing {
     /// For a batch firing, its times: each output arc's fixed numbers
     /// count that many times over.
     times: Option<u32>,
+    /// What it does at quantitative places, as its first moment had it.
+    moves: Option<crate::amount_arcs::Moves>,
     /// Where its outcome is kept for the program.
     end: Arc<End>,
     /// The writes refused to its function, which its error may quote.
@@ -470,6 +472,7 @@ impl Net {
                 arcs: flight.arcs,
                 carried,
                 times: flight.times,
+                moves: flight.moves,
                 end: flight.end,
                 met: watch.refused(),
             };
@@ -558,6 +561,7 @@ impl Net {
                             arcs: flight.arcs.clone(),
                             carried: carried.clone(),
                             times: flight.times,
+                            moves: flight.moves.clone(),
                             end: Arc::clone(&flight.end),
                             met: Vec::new(),
                         };
@@ -660,6 +664,7 @@ impl Net {
             arcs: flight.arcs,
             carried,
             times: flight.times,
+            moves: flight.moves,
             end: flight.end,
             met: watch.refused(),
         };
@@ -738,6 +743,7 @@ impl Net {
             id,
             consumed,
             arcs,
+            moves,
             end: firing_end,
             ..
         } = firing;
@@ -838,7 +844,7 @@ impl Net {
             }
         });
         // Its amounts land once its tokens have, in the same change.
-        self.let_go_amounts(transition, id, Some(&given));
+        self.let_go_amounts(transition, (id, moves.as_ref()), Some(&given));
         self.end_change();
         // What it took and read was told at launch. Counted first, so that
         // an observer reads the net as the landing left it.
@@ -853,7 +859,7 @@ impl Net {
             note: note.clone(),
         });
         let told = TransitionId::of(self.id, transition.0 as usize);
-        let amounts = self.amounts_told(transition, Some(&given));
+        let amounts = self.amounts_told(transition, moves.as_ref(), Some(&given));
         self.emit(|| Event::Landed {
             firing: id,
             transition: told,
@@ -895,7 +901,12 @@ impl Net {
         // The amounts the function gave are judged first, every one at fault
         // told, before any token.
         let (produced, given) = self
-            .part_given(firing.transition, firing.id, produced)
+            .part_given(
+                firing.transition,
+                firing.id,
+                produced,
+                firing.moves.as_ref(),
+            )
             .map_err(|refused| Box::new(refused) as BoxedError)?;
         let placed = produced
             .iter()
@@ -1798,6 +1809,7 @@ impl Net {
             id,
             consumed,
             arcs,
+            moves,
             end,
             met,
             ..
@@ -1825,7 +1837,7 @@ impl Net {
         end.ended(Outcome::Failed(failed.clone()));
         self.put_back_failed(
             transition,
-            id,
+            (id, moves.as_ref()),
             (consumed, arcs),
             (kind, held_by),
             &failed,
@@ -1844,7 +1856,7 @@ impl Net {
     }
 
     /// The end of a failed firing, the one of transition `transition` with
-    /// id `id`, written once: every token it took, `consumed` in arc order
+    /// id `id`, which did as `moves` has it at quantitative places, written once: every token it took, `consumed` in arc order
     /// beside the arcs that took them, back in its place, where it was among
     /// the others, with its id; the [`Failed`](Event::Failed), of `kind`,
     /// saying what `failed` failed with; and the transition's failed count
@@ -1852,7 +1864,7 @@ impl Net {
     pub(super) fn put_back_failed(
         &mut self,
         transition: TransitionId,
-        id: FiringId,
+        (id, moves): (FiringId, Option<&crate::amount_arcs::Moves>),
         (consumed, arcs): (Vec<(PlaceId, TokenId)>, Vec<usize>),
         (kind, held_by): (FailureKind, HeldBy),
         failed: &FiringFailed,
@@ -1868,13 +1880,13 @@ impl Net {
         }
         // What it took of an amount is free at once, whoever still holds its
         // tokens: a function is handed numbers, which are copies.
-        self.let_go_amounts(transition, id, None);
+        self.let_go_amounts(transition, (id, moves), None);
         self.keep_put_back(id, held_by, &consumed);
         let abandoned = held_by == HeldBy::Function;
         self.transitions[transition.0 as usize].counts.failed += 1;
         // The text and the list are made only for a net something observes.
         let told = TransitionId::of(self.id, transition.0 as usize);
-        let amounts = self.amounts_told(transition, None);
+        let amounts = self.amounts_told(transition, moves, None);
         self.emit_said(|| {
             let event = Event::Failed {
                 firing: id,

@@ -411,6 +411,7 @@ impl Net {
             end,
             room,
             hold,
+            moves,
             ..
         } = self
             .take_flight(transition, id)
@@ -620,7 +621,7 @@ impl Net {
         };
         self.put_back_failed(
             transition,
-            id,
+            (id, moves.as_ref()),
             (consumed, arcs),
             (kind, held_by),
             &failed,
@@ -951,8 +952,11 @@ impl Net {
                 continue;
             };
             let amounts = self.transitions[index].amounts.as_deref();
-            let amounts = amounts.map_or_else(Vec::new, |amounts| {
-                amounts.told_as_failed(&self.places, flight.id, &mut quantities)
+            let amounts = amounts.zip(flight.moves.as_ref());
+            let amounts = amounts.map_or_else(Vec::new, |(amounts, moves)| {
+                amounts
+                    .of_a_firing(moves)
+                    .told_as_failed(&self.places, flight.id, &mut quantities)
             });
             let failed = self.failed_waiting(index, flight, ending);
             let transition = TransitionId::of(self.id, index);

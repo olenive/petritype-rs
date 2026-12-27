@@ -8,7 +8,8 @@
 //! given by its type, as a token of a [routed](crate::RoutedOutput) result is.
 //!
 //! The most it declares counts as the arc's put from the firing's first moment
-//! until it lands: room is kept for it, none where it is any. As the firing
+//! until it lands: room is kept for it, none where it is any. A limit may be a
+//! net parameter, read as it stands. As the firing
 //! lands, before any of its tokens is judged, each amount given is compared
 //! with its arc's limits, in the order the arcs are declared, and one at fault
 //! fails the firing, whatever tries remain ([`FailureKind::Unplaced`]).
@@ -19,8 +20,9 @@ use std::any::{TypeId, type_name};
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::amount_arcs::{AmountArcDoes, DeclaredAmount};
+use crate::amount_arcs::{AmountArcDoes, AmountLimit, ChosenAmount, DeclaredAmount, Moves};
 use crate::arc::{NamedArc, OutputArcRef, OutputSpec};
+use crate::binding_function::BindingBound;
 use crate::erased::{ErasedOutput, OutputTarget, Produced};
 use crate::ids::{FiringId, PlaceId, PlaceRef, QuantityRef, TransitionId};
 use crate::lent::Out;
@@ -39,12 +41,12 @@ use crate::transition_fn::{Accepts, IntoTokens, Shape};
 /// Hidden: its name is not settled.
 #[doc(hidden)]
 #[must_use = "an arc does nothing until it stands among a transition's outputs"]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PutByFunctionArc<Q, M = MostDeclared> {
     place: QuantityRef<Q>,
-    at_least: Option<Q>,
+    at_least: Option<BindingBound<Q>>,
     /// `None` for any.
-    at_most: Option<Q>,
+    at_most: Option<BindingBound<Q>>,
     most: PhantomData<fn() -> M>,
 }
 
@@ -72,14 +74,17 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// An output arc into this place whose amount the transition function
     /// gives, up to a most the arc declares: a number, `.at_most(2.0)`, or
     /// `.at_most_any()` into a place with no capacity. With `.at_least(0.1)` it
-    /// gives no less, 0 unless declared. Both are numbers of the place's own
-    /// type. Named last, `.named("dissolved")`, it stands among the
+    /// gives no less, 0 unless declared. Each is a number of the place's own
+    /// type, or a net parameter of that type,
+    /// `.at_most(Parameter::named("load"))`. Named last, `.named("dissolved")`, it stands among the
     /// transition's outputs, and the function gives a number in its position,
     /// or an `Option` of one, where `None` puts nothing. In a struct of outputs
     /// that `#[derive(Outputs)]` generated the field names it.
     ///
-    /// Room for the most is kept from the firing's first moment, and what the
-    /// function does not use is free as the firing lands. An amount that is not
+    /// Room for the most is kept from the firing's first moment, as it stands
+    /// then, and what the function does not use is free as the firing lands. What
+    /// it gives is judged by the limits as they stand as the firing lands, and is
+    /// never more than the room kept. An amount that is not
     /// finite, below 0 or outside the limits fails the firing as it lands,
     /// whatever tries remain, and nothing of it lands.
     ///
@@ -118,11 +123,13 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// # Errors
     ///
     /// [`build`](crate::NetBuilder::build) refuses a limit that is not finite,
-    /// a least below 0 or above the most, a most that is not above 0, that is
+    /// a least below 0 or above the most, a parameter the net lacks or that is of
+    /// another type, a most that is not above 0, that is
     /// no more than the place's [tolerance](crate::NetBuilder::tolerance) or
     /// more than its capacity less its minimum, any into a place with a
     /// capacity, and a [placement function](crate::PlacementFunction) on the
-    /// transition, which answers tokens alone.
+    /// transition, which answers tokens alone. A parameter set so that it would
+    /// cause this is refused, and keeps its value.
     pub fn put_by_function(self) -> PutByFunctionArc<Q, MostToDeclare> {
         PutByFunctionArc {
             place: self,
@@ -135,18 +142,20 @@ impl<Q: Quantity> QuantityRef<Q> {
 
 impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
     /// This arc with the least the function gives along it, a number of the
-    /// place's own type, 0 or more; 0 unless declared.
-    pub fn at_least(self, at_least: Q) -> Self {
+    /// place's own type, 0 or more, or a net parameter of that type; 0 unless
+    /// declared.
+    pub fn at_least(self, at_least: impl Into<BindingBound<Q>>) -> Self {
         PutByFunctionArc {
-            at_least: Some(at_least),
+            at_least: Some(at_least.into()),
             ..self
         }
     }
 
     /// This arc with the most the function gives along it, a number of the
-    /// place's own type, above 0, for which each firing keeps room.
-    pub fn at_most(self, at_most: Q) -> PutByFunctionArc<Q> {
-        self.with_most(Some(at_most))
+    /// place's own type, above 0, for which each firing keeps room, or a net
+    /// parameter of that type.
+    pub fn at_most(self, at_most: impl Into<BindingBound<Q>>) -> PutByFunctionArc<Q> {
+        self.with_most(Some(at_most.into()))
     }
 
     /// This arc with any amount for its most, into a place with no capacity:
@@ -155,7 +164,7 @@ impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
         self.with_most(None)
     }
 
-    fn with_most(self, at_most: Option<Q>) -> PutByFunctionArc<Q> {
+    fn with_most(self, at_most: Option<BindingBound<Q>>) -> PutByFunctionArc<Q> {
         PutByFunctionArc {
             place: self.place,
             at_least: self.at_least,
@@ -178,8 +187,9 @@ impl<Q: Quantity> PutByFunctionArc<Q> {
             name,
             declared: Default::default(),
             left: Some(LeftToFunction {
-                at_least: self.at_least.unwrap_or(Q::ZERO).any(),
-                at_most: self.at_most.map(Q::any),
+                zero: Q::ZERO.any(),
+                at_least: self.at_least.clone().map(|least| least.map(Q::any)),
+                at_most: self.at_most.clone().map(|most| most.map(Q::any)),
             }),
         }
     }
@@ -187,12 +197,14 @@ impl<Q: Quantity> PutByFunctionArc<Q> {
 
 /// The limits of an arc that leaves its amount to the transition function, as
 /// written.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LeftToFunction {
-    /// 0 where it declares none.
-    pub(crate) at_least: AnyAmount,
+    /// 0 of the place's type.
+    pub(crate) zero: AnyAmount,
+    /// `None` for 0.
+    pub(crate) at_least: Option<AmountLimit>,
     /// `None` for any.
-    pub(crate) at_most: Option<AnyAmount>,
+    pub(crate) at_most: Option<AmountLimit>,
 }
 
 /// It stands in a tuple of outputs beside those of tokens.
@@ -355,12 +367,14 @@ impl Net {
     /// `produced`, the result of the firing `by` of `transition`, parted: the
     /// tokens, addressed by the index of their arc among those of tokens, and
     /// the amounts given along the arcs that left theirs to the function, each
-    /// judged in the order declared; or every such arc at fault.
+    /// judged in the order declared; or every such arc at fault. `moves` is what
+    /// the firing has done since its first moment.
     pub(crate) fn part_given(
         &self,
         transition: TransitionId,
         by: FiringId,
         produced: Produced,
+        moves: Option<&Moves>,
     ) -> Result<(Produced, Given), AmountsRefused> {
         let slot = &self.transitions[transition.0 as usize];
         let amounts = slot.amounts.as_deref();
@@ -378,21 +392,23 @@ impl Net {
                 OutputTarget::Arc(_) => tokens.push((target, output)),
             }
         }
+        let kept = amounts.of_a_firing(moves.unwrap_or(amounts.moves()));
         let (mut given, mut faults) = (Vec::new(), Vec::new());
         for (arc, declared) in amounts.arcs.iter().enumerate() {
-            let Some(at_least) = declared.at_least else {
+            let Some(chosen) = &declared.chosen else {
                 continue;
             };
+            let (at_least, at_most) = chosen.stand;
             let gave = gave.iter().find(|(at, _)| *at == arc);
             let gave = gave.map(|&(_, amount)| amount);
-            match amounts.given(&self.places, arc, gave, by) {
+            match kept.given(&self.places, arc, chosen.stand, gave, by) {
                 Ok(amount) => given.push((arc, amount)),
                 Err(why) => faults.push(AmountFault {
                     arc: declared.name.clone(),
                     place: declared.place,
                     place_name: self.place_name(declared.place),
                     at_least,
-                    at_most: declared.amount,
+                    at_most,
                     gave,
                     why,
                 }),
@@ -436,8 +452,12 @@ pub(crate) fn declared(name: String, place: PlaceId, left: LeftToFunction) -> De
         name,
         place,
         does: AmountArcDoes::Put,
-        amount: left.at_most,
-        at_least: Some(left.at_least),
+        amount: None,
+        chosen: Some(Box::new(ChosenAmount {
+            at_least: left.at_least,
+            at_most: left.at_most,
+            stand: (left.zero, None),
+        })),
     }
 }
 

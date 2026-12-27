@@ -1321,46 +1321,74 @@ fn more_than_the_limits_leave<Q: Quantity>(
 pub(crate) fn declared_left<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
-    at_least: Q,
-    at_most: Option<Q>,
+    [at_least, at_most]: [LimitRead<'_, Q>; 2],
 ) -> Result<(Q, Option<Q>), Vec<String>> {
-    let finite = |number, what| settled_number(number, what).map_err(|unfit| unfit.to_string());
-    let least = finite(at_least, "the at_least").and_then(|least| {
-        if least < Q::ZERO {
-            let least = least.text();
-            return Err(format!("the at_least is {least}: an arc puts 0 or more"));
-        }
-        Ok(least)
-    });
-    let most = match (at_most, limits.capacity) {
-        (None, None) => Ok(None),
-        (None, Some(capacity)) => Err(format!(
+    let (the_least, the_most) = (at_least.said("at_least"), at_most.said("at_most"));
+    let finite = |number: Q, what: &str| {
+        let unfit = || format!("{what} is {}: a real number is finite", number.text());
+        number.settled().ok_or_else(unfit)
+    };
+    let least = match at_least.number {
+        Err(why) => Err(why),
+        Ok(least) => finite(least.unwrap_or(Q::ZERO), &the_least).and_then(|least| {
+            if least < Q::ZERO {
+                let least = least.text();
+                return Err(format!("{the_least} is {least}: an arc puts 0 or more"));
+            }
+            Ok(least)
+        }),
+    };
+    let most = match (at_most.number, limits.capacity) {
+        (Err(why), _) => Err(why),
+        (Ok(None), None) => Ok(None),
+        (Ok(None), Some(capacity)) => Err(format!(
             "the at_most is \"any\", and the place has a capacity of {}: a firing keeps room for \
              the most its transition function may give, so declare a number",
             capacity.text()
         )),
-        (Some(most), _) => finite(most, "the at_most").and_then(|most| {
+        (Ok(Some(most)), _) => finite(most, &the_most).and_then(|most| {
             if most <= Q::ZERO {
                 let most = most.text();
-                return Err(format!("the at_most is {most}: an arc's most is above 0"));
+                return Err(format!("{the_most} is {most}: an arc's most is above 0"));
             }
             let nothing = limits
                 .tolerance
                 .filter(|_| limits.is_nothing(most))
-                .map(|within| nothing_words(place, most.any(), within.any(), "the at_most"));
+                .map(|within| nothing_words(place, most.any(), within.any(), &the_most));
             let more =
-                || more_than_the_limits_leave(limits, most, "the at_most", FITS_BELOW_THE_MINIMUM);
+                || more_than_the_limits_leave(limits, most, &the_most, FITS_BELOW_THE_MINIMUM);
             nothing.or_else(more).map_or(Ok(Some(most)), Err)
         }),
     };
     match (least, most) {
         (Ok(least), Ok(Some(most))) if least > most => Err(vec![format!(
-            "the at_least is {}, above the at_most {}",
+            "{the_least} is {}, above {the_most}{} {}",
             least.text(),
+            if at_most.from.is_some() { "," } else { "" },
             most.text()
         )]),
         (Ok(least), Ok(most)) => Ok((least, most)),
         (least, most) => Err(least.err().into_iter().chain(most.err()).collect()),
+    }
+}
+
+/// A limit an arc declares for an amount chosen at each firing, as it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LimitRead<'n, Q> {
+    /// The net parameter it is read from, `None` for a number of its own.
+    pub(crate) from: Option<&'n str>,
+    /// The number, `None` for no such limit, or why the parameter holds none,
+    /// in words.
+    pub(crate) number: Result<Option<Q>, String>,
+}
+
+impl<Q> LimitRead<'_, Q> {
+    /// It, as a refusal calls the limit named `limit`.
+    fn said(&self, limit: &str) -> String {
+        match self.from {
+            Some(name) => format!("the {limit} from parameter {name:?}"),
+            None => format!("the {limit}"),
+        }
     }
 }
 

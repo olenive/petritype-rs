@@ -1,56 +1,50 @@
-error[E0308]: mismatched types
+error[E0277]: the trait bound `BindingBound<f64>: From<{integer}>` is not satisfied
   --> tests/ui/fail_amount_given_by_the_function.rs:21:45
    |
 21 |     let _ = water.put_by_function().at_most(2);
-   |                                     ------- ^ expected `f64`, found integer
+   |                                     ------- ^ the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
    |                                     |
-   |                                     arguments to this method are incorrect
+   |                                     required by a bound introduced by this call
    |
-help: the return type of this call is `{integer}` due to the type of the argument passed
-  --> tests/ui/fail_amount_given_by_the_function.rs:21:13
+help: the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
+      but trait `From<f64>` is implemented for it
+  --> src/binding_function.rs
    |
-21 |     let _ = water.put_by_function().at_most(2);
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-^
-   |                                             |
-   |                                             this argument influences the return type of `at_most`
-note: method defined here
+   | impl From<f64> for BindingBound<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `f64`, found `{integer}`
+   = note: required for `{integer}` to implement `Into<BindingBound<f64>>`
+note: required by a bound in `petritype::PutByFunctionArc::<Q, M>::at_most`
   --> src/amount_given.rs
    |
    | impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
 ...
-   |     pub fn at_most(self, at_most: Q) -> PutByFunctionArc<Q> {
-   |            ^^^^^^^
-help: use a float literal
-   |
-21 |     let _ = water.put_by_function().at_most(2.0);
-   |                                              ++
+   |     pub fn at_most(self, at_most: impl Into<BindingBound<Q>>) -> PutByFunctionArc<Q> {
+   |                                        ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `PutByFunctionArc::<Q, M>::at_most`
 
-error[E0308]: mismatched types
+error[E0277]: the trait bound `BindingBound<f64>: From<{integer}>` is not satisfied
   --> tests/ui/fail_amount_given_by_the_function.rs:22:46
    |
 22 |     let _ = water.put_by_function().at_least(1).at_most(2.0);
-   |                                     -------- ^ expected `f64`, found integer
+   |                                     -------- ^ the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
    |                                     |
-   |                                     arguments to this method are incorrect
+   |                                     required by a bound introduced by this call
    |
-help: the return type of this call is `{integer}` due to the type of the argument passed
-  --> tests/ui/fail_amount_given_by_the_function.rs:22:13
+help: the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
+      but trait `From<f64>` is implemented for it
+  --> src/binding_function.rs
    |
-22 |     let _ = water.put_by_function().at_least(1).at_most(2.0);
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-^
-   |                                              |
-   |                                              this argument influences the return type of `at_least`
-note: method defined here
+   | impl From<f64> for BindingBound<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `f64`, found `{integer}`
+   = note: required for `{integer}` to implement `Into<BindingBound<f64>>`
+note: required by a bound in `petritype::PutByFunctionArc::<Q, M>::at_least`
   --> src/amount_given.rs
    |
    | impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
 ...
-   |     pub fn at_least(self, at_least: Q) -> Self {
-   |            ^^^^^^^^
-help: use a float literal
-   |
-22 |     let _ = water.put_by_function().at_least(1.0).at_most(2.0);
-   |                                               ++
+   |     pub fn at_least(self, at_least: impl Into<BindingBound<Q>>) -> Self {
+   |                                          ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `PutByFunctionArc::<Q, M>::at_least`
 
 error[E0599]: no method named `named` found for struct `petritype::PutByFunctionArc<f64, petritype::MostToDeclare>` in the current scope
   --> tests/ui/fail_amount_given_by_the_function.rs:23:51

@@ -178,9 +178,11 @@ pub(crate) fn arc_attrs(arc: &AmountArcInfo, highlight: Option<&str>) -> String 
         AnyAmount::Whole(whole) => *whole == 1,
         AnyAmount::Real(real) => *real == 1.0,
     };
-    if let Some(least) = arc.at_least {
-        let most = amount.map_or_else(|| "any".to_owned(), |most| most.to_string());
-        attrs.push(format!("headlabel=\"{least}..{most}\""));
+    if let Some(least) = &arc.at_least {
+        let most = arc.at_most.as_ref();
+        let most = most.map_or_else(|| "any".to_owned(), crate::bound_words);
+        let words = format!("{}..{most}", crate::bound_words(least));
+        attrs.push(format!("headlabel=\"{}\"", crate::escape(&words)));
     } else if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
         let end = match does {
             AmountArcDoes::Put => "headlabel",

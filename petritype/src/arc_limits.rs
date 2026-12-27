@@ -27,25 +27,19 @@ use crate::transition::TransitionSlot;
 /// are to blame, by name, none where each limit is a number, and the reason in
 /// words.
 pub(crate) struct Contradiction {
-    parameters: Vec<String>,
+    pub(crate) parameters: Vec<String>,
     pub(crate) why: String,
 }
 
-/// The names of the parameters the limits of the arcs of `slot` read.
+/// The names of the parameters the limits of the arcs of `slot` read, those of
+/// tokens and then those of amounts.
 pub(crate) fn parameters(slot: &TransitionSlot) -> impl Iterator<Item = &str> {
     slot.at_least
         .iter()
         .chain(&slot.at_most)
         .flatten()
-        .filter_map(name_of)
-}
-
-/// The parameter `limit` is read from.
-fn name_of(limit: &BindingBound) -> Option<&str> {
-    match limit {
-        BindingBound::Parameter(name) => Some(name),
-        BindingBound::Number(_) => None,
-    }
+        .filter_map(BindingBound::parameter)
+        .chain(crate::amount_arcs::limit_parameters(slot))
 }
 
 /// `limit` as it stands, a net parameter read from `params`, which hold one
@@ -151,7 +145,7 @@ pub(crate) fn contradictions<'v>(
         let named: Vec<String> = [least, most]
             .into_iter()
             .flatten()
-            .filter_map(name_of)
+            .filter_map(BindingBound::parameter)
             .map(str::to_owned)
             .collect();
         let above = if named.is_empty() {
@@ -200,7 +194,7 @@ fn followed<'v>(
 ) -> Vec<Contradiction> {
     let mosts: Vec<(&str, &str, u32)> = (slot.input_names.iter().zip(&slot.at_most))
         .filter_map(|(arc, most)| {
-            let name = name_of(most.as_ref()?)?;
+            let name = most.as_ref()?.parameter()?;
             // What holds no such number is told as that.
             let most = *value(name)?.0.downcast_ref::<u32>()?;
             (most > 0).then_some((arc.as_str(), name, most))
@@ -267,6 +261,7 @@ impl Net {
             refused.extend(
                 contradictions(slot, value)
                     .into_iter()
+                    .chain(crate::amount_arcs::limits_broken(slot, &self.places, value))
                     .filter_map(|broken| {
                         let to_blame = |name: &String| given(name).is_some();
                         let name = broken.parameters.into_iter().find(to_blame)?;
@@ -289,6 +284,7 @@ impl Net {
         for slot in &mut self.transitions {
             if parameters(slot).next().is_some() {
                 settle(slot, params);
+                crate::amount_arcs::settle_limits(slot, &self.places, params);
             }
         }
     }

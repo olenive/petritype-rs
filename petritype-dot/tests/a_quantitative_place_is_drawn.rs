@@ -2,7 +2,7 @@
 //! the place declares a capacity, and its number alone where it declares
 //! none.
 
-use petritype::{Net, NetBuilder};
+use petritype::{Net, NetBuilder, Parameter};
 use petritype_dot::{Highlight, Style, dot, dot_with};
 
 fn net(declare: impl FnOnce(&mut NetBuilder)) -> Net {
@@ -213,6 +213,8 @@ macro_rules! left {
     ($number:ty, .$($limit:ident($($value:expr)?)).+) => {{
         let net = net(|b| {
             let vat = b.quantitative_place::<$number>("Vat");
+            b.param("few", 0.5);
+            b.param("load", 2.0);
             let mix = vat.put_by_function().$($limit($($value)?)).+.named("mix");
             b.transition("Pour", (), (mix,), || (None::<$number>,));
         });
@@ -239,6 +241,19 @@ fn an_arc_that_leaves_its_amount_to_the_function_has_its_limits_at_its_place_end
     assert_eq!(left!(f64, .at_most(2.0)), "0.0..2.0");
     assert_eq!(left!(f64, .at_least(0.25).at_most(1.5)), "0.25..1.5");
     assert_eq!(left!(f64, .at_least(1.0).at_most_any()), "1.0..any");
+}
+
+/// A limit read from a net parameter is written by the parameter's name.
+#[test]
+fn a_parameter_is_written_at_the_place_in_angle_brackets() {
+    let (few, load) = (|| Parameter::named("few"), || Parameter::named("load"));
+    assert_eq!(left!(f64, .at_most(load())), "0.0..<load>");
+    assert_eq!(left!(f64, .at_least(few()).at_most(2.0)), "<few>..2.0");
+    assert_eq!(
+        left!(f64, .at_least(few()).at_most(load())),
+        "<few>..<load>"
+    );
+    assert_eq!(left!(f64, .at_least(few()).at_most_any()), "<few>..any");
 }
 
 /// The box of a transition with no transition function names none, and nothing

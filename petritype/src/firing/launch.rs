@@ -405,7 +405,7 @@ impl Net {
         }
         // The room it reserves is held from its first moment.
         self.reserve_room(&room);
-        self.hold_amounts(transition, id);
+        let moves = self.hold_amounts(transition, id);
         self.mark_transition(transition);
         // Chosen: its start is set again as the event is noted.
         self.chosen(index);
@@ -475,6 +475,7 @@ impl Net {
             room,
             room_reserved: room_reserved.clone(),
             left_behind: left_behind.clone(),
+            moves: moves.clone(),
             times,
             try_number: u32::from(!reserve),
             shape,
@@ -482,7 +483,7 @@ impl Net {
         });
         // Told once the firing is kept and its tokens taken: an observer
         // reads the net as the firing left it.
-        let amounts = self.amounts_told(transition, None);
+        let amounts = self.amounts_told(transition, moves.as_ref(), None);
         if reserve {
             let told = TransitionId::of(self.id, index);
             self.emit(|| Event::Reserved {
@@ -1023,7 +1024,7 @@ fn binding(
                 let (amounts, (index, _)) = amounts
                     .and_then(|amounts| Some((amounts, amounts.asked(name)?)))
                     .expect("the build checked that an arc of this name hands an amount");
-                bound.push(Bound::Amount(amounts.handed(
+                bound.push(Bound::Amount(amounts.as_declared().handed(
                     places,
                     index,
                     &crate::amount_arcs::CountedAmounts::default(),

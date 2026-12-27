@@ -1345,7 +1345,12 @@ impl Net {
         let index = transition.0 as usize;
         let slot = &self.transitions[index];
         let oldest = self.kept_enabling(index)?;
-        let amount = || slot.amounts.as_deref()?.being_read(&self.places);
+        let amount = || {
+            slot.amounts
+                .as_deref()?
+                .as_declared()
+                .being_read(&self.places)
+        };
         let mut used = self.arcs_in_use(slot, &oldest);
         if used.len() > 1 || !used.is_empty() && amount().is_some() {
             used = self.with_free_tokens(index, used);
@@ -1524,7 +1529,8 @@ impl Net {
         notes: &std::cell::RefCell<crate::search::Notes>,
     ) -> Option<NotEnabledReason> {
         let amounts = slot.amounts.as_deref();
-        let Some(short) = amounts.and_then(|amounts| amounts.held_back(&self.places)) else {
+        let Some(short) = amounts.and_then(|amounts| amounts.as_declared().held_back(&self.places))
+        else {
             return self.held_back_by_tokens(slot, notes);
         };
         search_without_limits(self, slot, Busy::enabling(), notes)?;

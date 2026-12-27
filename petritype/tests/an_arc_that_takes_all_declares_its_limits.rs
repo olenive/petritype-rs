@@ -869,6 +869,28 @@ fn two_arcs_left_to_the_default_that_share_a_room_are_named_for_what_they_are() 
     assert!(refused.contains(said), "{refused}");
 }
 
+/// Two arcs that take all on one place are refused as two reset arcs are,
+/// whether or not one has a most.
+#[test]
+fn two_arcs_that_take_all_on_one_place_are_still_refused_where_one_has_a_most() {
+    let mut b = NetBuilder::new();
+    let shelf = b.place::<u32>("Shelf");
+    b.transition(
+        "Load",
+        (
+            ResetArc::new(shelf).at_most(2).named("cases"),
+            ResetArc::new(shelf).named("others"),
+        ),
+        (),
+        |_: Vec<Lent<u32>>, _: Vec<Lent<u32>>| (),
+    );
+    let refused = b.build().map(|_| ()).unwrap_err();
+    assert!(
+        matches!(&refused, BuildError::ArcCannotSharePlace { place, .. } if place == "Shelf"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_least_that_is_a_parameter_counts_as_it_stands_where_the_net_is_asked_whether_it_ends() {
     for (few, a_source) in [(0_u32, true), (1, false)] {

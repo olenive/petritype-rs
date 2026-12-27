@@ -8,7 +8,8 @@ use crate::support::gate::Gate;
 
 use petritype::{
     BindingFunction, Candidates, Filter, Guard, Lent, Net, NetBuilder, NetError, PlaceRef,
-    QuantityRef, ReadArc, ResetArc, SurveyArc, TakeArc, TransitionBuilder, TransitionId, Waiting,
+    Priority, QuantityRef, ReadArc, ResetArc, SurveyArc, TakeArc, TransitionBuilder, TransitionId,
+    Waiting,
 };
 
 type Slip = &'static str;
@@ -103,6 +104,26 @@ fn an_amount_being_read_is_named_where_a_free_token_would_do() {
     let said = net.fire(pour).unwrap_err().to_string();
     let read = "firing 1 of transition \"Gauge\" reads 5 of the 6 that place \"Vat\"";
     assert!(said.contains(read), "{said}");
+}
+
+/// Only the explanation looks further than the oldest binding.
+#[test]
+fn a_priority_is_still_asked_of_the_oldest_binding_counting_the_tokens_in_use() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&asked);
+    let (mut net, pour) = pouring(&["a", "b"], None, move |pour| {
+        let noting = Priority::function("noting", ("slip",), move |slip: &Slip| {
+            noted.lock().unwrap().push(*slip);
+            0.0
+        });
+        pour.priority(noting);
+    });
+    asked.lock().unwrap().clear();
+    assert_eq!(net.priority_of(pour).expect("a number"), Some(0.0));
+    assert_eq!(refused(&mut net, pour), ("Gauge".to_owned(), true));
+    let asked = asked.lock().unwrap();
+    assert!(!asked.is_empty(), "it was asked");
+    assert!(asked.iter().all(|slip| *slip == "a"), "{asked:?}");
 }
 
 #[test]

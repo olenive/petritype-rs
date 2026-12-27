@@ -228,6 +228,8 @@ struct Arc {
     does: Does,
     count: Count,
     accepts: Accepts,
+    /// The most an arc of all takes of its own.
+    at_most: Option<u32>,
     /// What its reach puts at most in the net of the token it takes, whose
     /// value is the room there.
     puts: Option<Most>,
@@ -240,6 +242,7 @@ fn arc(place: usize, does: Does, count: Count) -> Arc {
         does,
         count,
         accepts: |_| true,
+        at_most: None,
         puts: None,
     }
 }
@@ -449,6 +452,9 @@ impl Plan {
                     let room = marking.tokens[reaching.place][chosen[carrier][0]].value;
                     most = most.min(room as usize);
                 }
+            }
+            if let Some(own) = arc.at_most {
+                most = most.min(own as usize);
             }
             let mut takes = self.candidates(at, marking, &chosen);
             takes.truncate(most);
@@ -722,20 +728,44 @@ fn an_arc_of_all_that_a_reach_follows_is_chosen_with_its_carrier() {
         for order in ORDERS {
             for xv in [&[2, 1][..], &[2], &[1, 2], &[3, 1, 2]] {
                 for rooms in [&[1, 2][..], &[2, 1], &[1, 3, 2], &[0, 2, 2]] {
-                    for (goods, at_least) in [(2, 0), (2, 1), (3, 1), (3, 2), (1, 1)] {
+                    for (goods, at_least, at_most) in [
+                        (2, 0, None),
+                        (2, 1, None),
+                        (3, 1, None),
+                        (3, 2, None),
+                        (1, 1, None),
+                        (3, 1, Some(2)),
+                        (3, 0, Some(1)),
+                    ] {
                         for in_use in [None, Some(rooms[0])] {
                             let context = format!(
                                 "guard {which}, {order:?}, X {xv:?}, rooms {rooms:?}, {goods} \
-                                 goods, at least {at_least}, in use {in_use:?}"
+                                 goods, at least {at_least}, at most {at_most:?}, in use \
+                                 {in_use:?}"
                             );
                             carrier_case(
-                                guard, order, xv, rooms, goods, at_least, in_use, &context,
+                                guard,
+                                order,
+                                xv,
+                                rooms,
+                                goods,
+                                (at_least, at_most),
+                                in_use,
+                                &context,
                             );
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// `arc` with the most `at_most`, where given.
+fn within(arc: ResetArc<u32>, at_most: Option<u32>) -> ResetArc<u32> {
+    match at_most {
+        Some(most) => arc.at_most(most),
+        None => arc,
     }
 }
 
@@ -746,7 +776,7 @@ fn carrier_case(
     xv: &[u32],
     rooms: &[u32],
     goods: u32,
-    at_least: u32,
+    (at_least, at_most): (u32, Option<u32>),
     in_use: Option<u32>,
     context: &str,
 ) {
@@ -759,7 +789,7 @@ fn carrier_case(
     let carrier = TakeArc::new(carriers)
         .reaching([Reach::new("Bays").at_most_as_many_as("xs")])
         .named("carrier");
-    let xs = ResetArc::new(xs).at_least(at_least).named("xs");
+    let xs = within(ResetArc::new(xs).at_least(at_least), at_most).named("xs");
     let mut t = match order {
         ["x", "carrier", "xs"] => c.b.transition(
             "T",
@@ -792,7 +822,10 @@ fn carrier_case(
             },
             _ => {
                 let at_least = at_least as usize;
-                arc(2, Does::Take, Count::All { at_least })
+                Arc {
+                    at_most,
+                    ..arc(2, Does::Take, Count::All { at_least })
+                }
             }
         });
     }
@@ -919,11 +952,20 @@ fn arcs_that_share_a_place_go_back_for_each_other() {
             &[5, 2, 3, 1, 4],
         ] {
             for number in [1, 2] {
-                for (at_least, minimum) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)] {
+                for (at_least, at_most, minimum) in [
+                    (0, None, 0),
+                    (1, None, 0),
+                    (2, None, 0),
+                    (0, None, 1),
+                    (1, None, 1),
+                    (0, Some(1), 0),
+                    (1, Some(1), 1),
+                    (2, Some(2), 0),
+                ] {
                     for in_use in [None, Some(held[0]), Some(held[1])] {
                         let context = format!(
                             "guard {:?}, {held:?}, b takes {number}, at least {at_least}, \
-                             minimum {minimum}, in use {in_use:?}",
+                             at most {at_most:?}, minimum {minimum}, in use {in_use:?}",
                             guard.map(|(arcs, _)| arcs)
                         );
                         let mut c = Compared::new();
@@ -934,7 +976,7 @@ fn arcs_that_share_a_place_go_back_for_each_other() {
                             "T",
                             (
                                 TakeArc::new(p).named("a"),
-                                ResetArc::new(p)
+                                within(ResetArc::new(p), at_most)
                                     .filter(filter("odd", |x| !even(x)))
                                     .at_least(at_least)
                                     .named("rest"),
@@ -953,6 +995,7 @@ fn arcs_that_share_a_place_go_back_for_each_other() {
                                 arc(0, Does::Take, ONE),
                                 Arc {
                                     accepts: |x| !even(x),
+                                    at_most,
                                     ..arc(
                                         0,
                                         Does::Take,

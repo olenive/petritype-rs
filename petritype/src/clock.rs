@@ -246,6 +246,10 @@ impl ManualTime {
     }
 
     /// The real time passed since it was made: what it was moved on by.
+    // Kept out of line, or the look at each firing's limits, which reads a
+    // source of real time, can grow too large for the compiler to inline: a
+    // firing beside 1,000 others reserved then costs about 5 % more.
+    #[inline(never)]
     pub fn elapsed(&self) -> Duration {
         self.lock().elapsed
     }

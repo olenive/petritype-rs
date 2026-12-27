@@ -26,12 +26,18 @@ const READ: ArcKind = ArcKind {
 /// A survey arc with no least.
 const SURVEY: ArcKind = ArcKind {
     does: Does::Read,
-    count: Count::All { at_least: 0 },
+    count: Count::All {
+        at_least: 0,
+        at_most: None,
+    },
 };
 /// A reset arc that waits for a token.
 const RESET_AT_LEAST_1: ArcKind = ArcKind {
     does: Does::Take,
-    count: Count::All { at_least: 1 },
+    count: Count::All {
+        at_least: 1,
+        at_most: None,
+    },
 };
 /// A take arc of one token.
 const TAKE: ArcKind = ArcKind {

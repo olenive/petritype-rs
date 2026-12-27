@@ -1559,7 +1559,10 @@ mod several_arcs_per_position {
     };
     const SURVEY: ArcKind = ArcKind {
         does: Does::Read,
-        count: Count::All { at_least: 0 },
+        count: Count::All {
+            at_least: 0,
+            at_most: None,
+        },
     };
 
     /// Two inputs in one position, the transition function handed both as a

@@ -576,6 +576,7 @@ mod amount_arcs;
 mod amount_given;
 mod amount_writes;
 mod arc;
+mod arc_limits;
 mod arity;
 mod aside;
 pub mod binding_function;

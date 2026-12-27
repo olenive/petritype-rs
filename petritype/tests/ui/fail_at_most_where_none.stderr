@@ -1,0 +1,168 @@
+error[E0277]: only an arc that takes all tokens declares `at_most`
+ --> tests/ui/fail_at_most_where_none.rs:9:29
+  |
+9 |     let _ = TakeArc::new(p).at_most(2);
+  |                             ^^^^^^^ this arc moves a number of tokens, or none
+  |
+  = help: the trait `petritype::sealed::AtMostOnAll` is not implemented for `TakeArc<u32>`
+  = note: `ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the rest in the place; an arc of a number always moves that many, a `SurveyArc` reads every token that is left, and an `InhibitorArc` moves nothing
+note: required by a bound in `TakeArc::<T>::at_most`
+ --> src/arc.rs
+  |
+  |           impl<$t> $name<$t> {
+  |               pub fn at_most<L>(self, _at_most: L) -> Self
+  |               where
+  |                   Self: AtMostOnAll,
+  |                         ^^^^^^^^^^^ required by this bound in `TakeArc::<T>::at_most`
+...
+  | / no_at_most!(
+  | |     TakeArc<T>,
+  | |     ReadArc<T>,
+  | |     SurveyArc<T>,
+  | |     InhibitorArc<T>,
+  | |     ListOf<A>
+  | | );
+  | |_- in this macro invocation
+  = note: this error originates in the macro `no_at_most` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes all tokens declares `at_most`
+  --> tests/ui/fail_at_most_where_none.rs:10:40
+   |
+10 |     let _ = TakeArc::new(p).list_of(3).at_most(2);
+   |                                        ^^^^^^^ this arc moves a number of tokens, or none
+   |
+   = help: the trait `petritype::sealed::AtMostOnAll` is not implemented for `ListOf<TakeArc<u32>>`
+   = note: `ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the rest in the place; an arc of a number always moves that many, a `SurveyArc` reads every token that is left, and an `InhibitorArc` moves nothing
+note: required by a bound in `ListOf::<A>::at_most`
+  --> src/arc.rs
+   |
+   |           impl<$t> $name<$t> {
+   |               pub fn at_most<L>(self, _at_most: L) -> Self
+   |               where
+   |                   Self: AtMostOnAll,
+   |                         ^^^^^^^^^^^ required by this bound in `ListOf::<A>::at_most`
+...
+   | / no_at_most!(
+   | |     TakeArc<T>,
+   | |     ReadArc<T>,
+   | |     SurveyArc<T>,
+   | |     InhibitorArc<T>,
+   | |     ListOf<A>
+   | | );
+   | |_- in this macro invocation
+   = note: this error originates in the macro `no_at_most` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes all tokens declares `at_most`
+  --> tests/ui/fail_at_most_where_none.rs:11:29
+   |
+11 |     let _ = ReadArc::new(p).at_most(2);
+   |                             ^^^^^^^ this arc moves a number of tokens, or none
+   |
+   = help: the trait `petritype::sealed::AtMostOnAll` is not implemented for `ReadArc<u32>`
+   = note: `ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the rest in the place; an arc of a number always moves that many, a `SurveyArc` reads every token that is left, and an `InhibitorArc` moves nothing
+note: required by a bound in `ReadArc::<T>::at_most`
+  --> src/arc.rs
+   |
+   |           impl<$t> $name<$t> {
+   |               pub fn at_most<L>(self, _at_most: L) -> Self
+   |               where
+   |                   Self: AtMostOnAll,
+   |                         ^^^^^^^^^^^ required by this bound in `ReadArc::<T>::at_most`
+...
+   | / no_at_most!(
+   | |     TakeArc<T>,
+   | |     ReadArc<T>,
+   | |     SurveyArc<T>,
+   | |     InhibitorArc<T>,
+   | |     ListOf<A>
+   | | );
+   | |_- in this macro invocation
+   = note: this error originates in the macro `no_at_most` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes all tokens declares `at_most`
+  --> tests/ui/fail_at_most_where_none.rs:12:31
+   |
+12 |     let _ = SurveyArc::new(p).at_most(Parameter::named("load"));
+   |                               ^^^^^^^ this arc moves a number of tokens, or none
+   |
+   = help: the trait `petritype::sealed::AtMostOnAll` is not implemented for `SurveyArc<u32>`
+   = note: `ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the rest in the place; an arc of a number always moves that many, a `SurveyArc` reads every token that is left, and an `InhibitorArc` moves nothing
+note: required by a bound in `SurveyArc::<T>::at_most`
+  --> src/arc.rs
+   |
+   |           impl<$t> $name<$t> {
+   |               pub fn at_most<L>(self, _at_most: L) -> Self
+   |               where
+   |                   Self: AtMostOnAll,
+   |                         ^^^^^^^^^^^ required by this bound in `SurveyArc::<T>::at_most`
+...
+   | / no_at_most!(
+   | |     TakeArc<T>,
+   | |     ReadArc<T>,
+   | |     SurveyArc<T>,
+   | |     InhibitorArc<T>,
+   | |     ListOf<A>
+   | | );
+   | |_- in this macro invocation
+   = note: this error originates in the macro `no_at_most` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes all tokens declares `at_most`
+  --> tests/ui/fail_at_most_where_none.rs:13:34
+   |
+13 |     let _ = InhibitorArc::new(p).at_most(2);
+   |                                  ^^^^^^^ this arc moves a number of tokens, or none
+   |
+   = help: the trait `petritype::sealed::AtMostOnAll` is not implemented for `InhibitorArc<u32>`
+   = note: `ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the rest in the place; an arc of a number always moves that many, a `SurveyArc` reads every token that is left, and an `InhibitorArc` moves nothing
+note: required by a bound in `InhibitorArc::<T>::at_most`
+  --> src/arc.rs
+   |
+   |           impl<$t> $name<$t> {
+   |               pub fn at_most<L>(self, _at_most: L) -> Self
+   |               where
+   |                   Self: AtMostOnAll,
+   |                         ^^^^^^^^^^^ required by this bound in `InhibitorArc::<T>::at_most`
+...
+   | / no_at_most!(
+   | |     TakeArc<T>,
+   | |     ReadArc<T>,
+   | |     SurveyArc<T>,
+   | |     InhibitorArc<T>,
+   | |     ListOf<A>
+   | | );
+   | |_- in this macro invocation
+   = note: this error originates in the macro `no_at_most` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_at_most_where_none.rs:14:40
+   |
+14 |     let _ = SurveyArc::new(p).at_least(Parameter::named("few"));
+   |                               -------- ^^^^^^^^^^^^^^^^^^^^^^^ expected `u32`, found `Parameter`
+   |                               |
+   |                               arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/arc.rs
+   |
+   | impl<T> SurveyArc<T> {
+...
+   |     pub fn at_least(mut self, at_least: u32) -> Self {
+   |            ^^^^^^^^
+
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_at_most_where_none.rs:15:45
+   |
+15 |     let _ = ResetArc::new(p).named("cases").at_most(2);
+   |                                             ^^^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<ResetArc<u32>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::at_most`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn at_most<L>(self, _at_most: L) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::at_most`

@@ -1746,6 +1746,8 @@ impl NetBuilder {
         let mut filters = Vec::with_capacity(described.len());
         let mut reaches = Vec::with_capacity(described.len());
         let mut cancels_reserved = Vec::with_capacity(described.len());
+        let mut at_least = Vec::with_capacity(described.len());
+        let mut at_most = Vec::with_capacity(described.len());
         let mut params = Vec::new();
         let mut param_names = Vec::new();
         // The tuple is the transition function's parameter list, so its
@@ -1761,6 +1763,8 @@ impl NetBuilder {
                     filter,
                     reaches: reach,
                     cancels_reserved: cancels,
+                    at_least: least,
+                    at_most: most,
                 } => {
                     self.index_of_erased(place, net, "transition");
                     args.push(ArgSource::Arc(arcs.len()));
@@ -1769,6 +1773,8 @@ impl NetBuilder {
                     filters.push(filter);
                     reaches.push(reach);
                     cancels_reserved.push(cancels);
+                    at_least.push(least);
+                    at_most.push(most);
                 }
                 InputSpec::Param {
                     name,
@@ -1838,6 +1844,9 @@ impl NetBuilder {
             reach_room: false,
             reach_removes: false,
             cancels_reserved,
+            at_least,
+            at_most,
+            capped: false,
             chosen_by_binding_function: Vec::new(),
             whole: Vec::new(),
             params,
@@ -2310,6 +2319,8 @@ impl NetBuilder {
             filter,
             reaches: reach,
             cancels_reserved,
+            at_least,
+            at_most,
         } = spec
         else {
             unreachable!("a named arc describes an arc")
@@ -2323,6 +2334,8 @@ impl NetBuilder {
         slot.input_names.push(name);
         slot.filters.push(filter);
         slot.cancels_reserved.push(cancels_reserved);
+        slot.at_least.push(at_least);
+        slot.at_most.push(at_most);
         let mut reaches = slot.reaches.to_vec();
         reaches.push(reach);
         slot.reaches = reaches.into();

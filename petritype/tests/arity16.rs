@@ -27,7 +27,10 @@ const READ: ArcKind = ArcKind {
 /// A survey arc.
 const SURVEY: ArcKind = ArcKind {
     does: Does::Read,
-    count: Count::All { at_least: 0 },
+    count: Count::All {
+        at_least: 0,
+        at_most: None,
+    },
 };
 /// A take arc of one token.
 const TAKE: ArcKind = ArcKind {

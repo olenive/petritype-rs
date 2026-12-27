@@ -88,7 +88,7 @@ pub enum Limit {
 }
 
 /// An arc that takes every token, which took fewer than its filter
-/// accepted, and why: what a firing's
+/// accepted and its own [`at_most`](crate::ResetArc::at_most) allows, and why: what a firing's
 /// [`Launched`](crate::Event::Launched) or [`Reserved`](crate::Event::Reserved),
 /// and [`FiringInFlight`](crate::FiringInFlight) or
 /// [`FiringReserved`](crate::FiringReserved), tell.
@@ -100,7 +100,8 @@ pub enum Limit {
 pub struct LeftBehind {
     /// The input arc's name.
     pub arc: String,
-    /// How many tokens its filter accepted that it left in its place.
+    /// How many tokens it left in its place for that limit: those its filter
+    /// accepted, up to its own most, that it did not take.
     pub left: u32,
     /// The place whose limit it was: the arc's own for a minimum, the place
     /// it feeds for room, of the firing's own net unless `path` names
@@ -209,7 +210,7 @@ pub(crate) fn reach_needs(
         return None;
     }
     let takes = |arc: usize| match transition.inputs[arc].1.count {
-        Count::All { at_least } => (None, at_least),
+        Count::All { at_least, .. } => (None, at_least),
         count => (count.weight(), count.weight().unwrap_or_default()),
     };
     let (most, follows) = match rule.at_most? {
@@ -557,7 +558,7 @@ fn fed(transition: &TransitionSlot, arc: usize, place: PlaceId) -> (u32, u32) {
             }
             Some(Amount::Number(most)) => most,
             Some(Amount::Took(other)) => match transition.inputs[other].1.count {
-                Count::All { at_least } => at_least,
+                Count::All { at_least, .. } => at_least,
                 count => count.weight().unwrap_or(1),
             },
             // A range with no most is refused at build at a place with a
@@ -887,7 +888,7 @@ pub(crate) fn held_back(
     }
     let mut counts: Vec<u32> = found.iter().map(chosen_count).collect();
     for (arc, &(own, kind)) in transition.inputs.iter().enumerate() {
-        let (true, Count::All { at_least }) = (kind.takes_every(), kind.count) else {
+        let (true, Count::All { at_least, .. }) = (kind.takes_every(), kind.count) else {
             continue;
         };
         let Some((most, place, limit)) = take_all_limit(places, transition, arc, 0, reserved)
@@ -1119,7 +1120,7 @@ pub(crate) fn take_all_limit_after(
                 Some(Amount::Took(other)) => {
                     match (counts[other], transition.inputs[other].1.count) {
                         (Some(count), _) => count,
-                        (None, Count::All { at_least }) => at_least,
+                        (None, Count::All { at_least, .. }) => at_least,
                         (None, count) => count.weight().unwrap_or(1),
                     }
                 }
@@ -1230,7 +1231,7 @@ fn held_back_deciding(
     let mut counts: Vec<u32> = found.iter().map(chosen_count).collect();
     if let Some(standard) = &binding.standard {
         for &arc in decides {
-            if let Count::All { at_least } = transition.inputs[arc].1.count {
+            if let Count::All { at_least, .. } = transition.inputs[arc].1.count {
                 counts[arc] = at_least;
             }
         }
@@ -1262,7 +1263,7 @@ fn held_back_deciding(
         return Some(unfit);
     }
     for (arc, &(own, kind)) in transition.inputs.iter().enumerate() {
-        let (true, Count::All { at_least }) = (kind.takes_every(), kind.count) else {
+        let (true, Count::All { at_least, .. }) = (kind.takes_every(), kind.count) else {
             continue;
         };
         if decides.contains(&arc) {
@@ -1299,7 +1300,7 @@ fn held_back_deciding(
                         Amount::Took(other) if other == arc => at_least,
                         Amount::Took(other) => {
                             known[other].unwrap_or(match transition.inputs[other].1.count {
-                                Count::All { at_least } => at_least,
+                                Count::All { at_least, .. } => at_least,
                                 count => count.weight().unwrap_or(1),
                             })
                         }

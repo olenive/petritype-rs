@@ -82,7 +82,7 @@ pub enum BuildError {
         "{}",
         room_shared_words(
             .transition,
-            .arcs,
+            (.arcs, *.capped),
             .place,
             *.capacity,
             .binding_function.as_deref()
@@ -93,6 +93,8 @@ pub enum BuildError {
         transition: String,
         /// The two arcs of all, in declaration order.
         arcs: Vec<String>,
+        /// Which of them declare an [`at_most`](crate::ResetArc::at_most).
+        capped: [bool; 2],
         /// The place with a capacity whose room they share.
         place: String,
         /// Its capacity.
@@ -207,6 +209,18 @@ pub enum BuildError {
     #[doc(hidden)]
     #[error("{}", reasons.join(ALSO))]
     AmountArcsRefused {
+        /// Each reason, in words.
+        reasons: Vec<String>,
+    },
+    /// Arcs of every token declare limits no firing could keep to
+    /// ([`ResetArc::at_least`](crate::ResetArc::at_least),
+    /// [`ResetArc::at_most`](crate::ResetArc::at_most)): a most of 0, a least
+    /// above a most, or a parameter that is none of the net's or holds no such
+    /// number. Every reason of the net, transition by transition, arc by arc.
+    /// Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error("{}", reasons.join(ALSO))]
+    ArcLimitsRefused {
         /// Each reason, in words.
         reasons: Vec<String>,
     },
@@ -2455,7 +2469,7 @@ impl BindingFunctionRefusal {
 /// binding function, `binding_function` names it.
 fn room_shared_words(
     transition: &str,
-    arcs: &[String],
+    (arcs, capped): (&[String], [bool; 2]),
     place: &str,
     capacity: u32,
     binding_function: Option<&str>,
@@ -2475,21 +2489,28 @@ fn room_shared_words(
              rest"
         ),
     };
+    let left = if capped == [false; 2] {
+        format!("reset arcs {first:?} and {second:?}")
+    } else {
+        let [one, other] = capped.map(|capped| if capped { "input arc" } else { "reset arc" });
+        format!("{one} {first:?} and {other} {second:?}")
+    };
     format!(
-        "transition {transition:?} leaves reset arcs {first:?} and {second:?} to the default, and \
+        "transition {transition:?} leaves {left} to the default, and \
          output arcs into place {place:?}, which has a capacity of {capacity}, follow the numbers \
          of both, so how its room is shared between them is not settled: {settle}"
     )
 }
 
 /// An input arc for a message, by the literature's name for what it does:
-/// a reset arc takes all, an input arc a number, a survey arc reads all, a
-/// read arc a number, and an inhibitor arc counts.
+/// a reset arc takes all, an input arc a number, or all up to a most, since
+/// the literature's reset arc takes everything, a survey arc reads all, a read
+/// arc a number, and an inhibitor arc counts.
 fn arc_words(kind: crate::arc::ArcKind) -> &'static str {
     use crate::arc::{Count, Does};
     match (kind.does, kind.count) {
         (Does::Inhibit, _) => "inhibitor arc",
-        (Does::Take, Count::All { .. }) => "reset arc",
+        (Does::Take, Count::All { at_most: None, .. }) => "reset arc",
         (Does::Take, _) => "input arc",
         (Does::Read, Count::All { .. }) => "survey arc",
         (_, _) => "read arc",
@@ -3082,6 +3103,26 @@ pub enum NetError {
         /// out.
         #[source]
         source: Option<serde_json::Error>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
+    /// [`Net::set_param`](crate::Net::set_param), a
+    /// [`Command::SetParam`](crate::Command::SetParam) or a load gave a
+    /// parameter a value with which an arc that reads its
+    /// [`at_least`](crate::ResetArc::at_least) or
+    /// [`at_most`](crate::ResetArc::at_most) from it would have no such limit,
+    /// or a least above its most. The parameter keeps its value. Hidden: its
+    /// name is not settled.
+    #[doc(hidden)]
+    #[error("{}", refusal_words(self))]
+    ParamBreaksLimits {
+        /// The parameter.
+        name: String,
+        /// The transition whose arc it is.
+        transition: TransitionId,
+        /// Why, in words.
+        why: String,
         /// The other reasons the write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
@@ -8681,6 +8722,9 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         NetError::ParamNotSerializable { name, why, .. } => {
             vec![Piece::text(param_not_kept_words(name, why))]
         }
+        NetError::ParamBreaksLimits { name, why, .. } => {
+            vec![Piece::text(format!("parameter {name:?} is refused: {why}"))]
+        }
         NetError::NetsShareName { place, name, .. } => {
             vec![Piece::text(nets_share_name_words(place, name))]
         }
@@ -9208,6 +9252,7 @@ impl NetError {
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
+            | NetError::ParamBreaksLimits { also, .. }
             | NetError::KeyRefused { also, .. } => Some(also),
             #[cfg(feature = "serde")]
             NetError::ParamNotSerializable { also, .. }
@@ -9253,6 +9298,7 @@ impl NetError {
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
+            | NetError::ParamBreaksLimits { also, .. }
             | NetError::KeyRefused { also, .. } => **also = reasons.collect(),
             #[cfg(feature = "serde")]
             NetError::ParamNotSerializable { also, .. }

@@ -1,0 +1,224 @@
+//! The limits an input arc that takes all tokens declares, its
+//! [`at_least`](crate::ResetArc::at_least) and
+//! [`at_most`](crate::ResetArc::at_most): the least and the most one firing
+//! moves through it, each a whole number or a net parameter.
+//!
+//! What each arc declares stands beside its transition's arcs
+//! ([`TransitionSlot::at_least`], [`TransitionSlot::at_most`]). The numbers
+//! themselves stand in the arc's [`Count::All`], where everything that
+//! chooses tokens reads them: a parameter's is read as the net is built and
+//! again whenever that parameter changes ([`Net::settle_limits`]), so that no
+//! search looks one up. A value that would give an arc no such limit, or a
+//! least above its most, is refused before anything changes
+//! ([`contradictions`]).
+
+use std::any::Any;
+
+use crate::arc::Count;
+use crate::binding_function::BindingBound;
+use crate::error::NetError;
+use crate::ids::TransitionId;
+use crate::net::Net;
+use crate::param::{ParamSlot, param_slot};
+use crate::place::ErasedToken;
+use crate::transition::TransitionSlot;
+
+/// Why an arc of a transition can have no such limits: the parameters that
+/// are to blame, by name, none where each limit is a number, and the reason in
+/// words.
+pub(crate) struct Contradiction {
+    parameters: Vec<String>,
+    pub(crate) why: String,
+}
+
+/// The names of the parameters the limits of the arcs of `slot` read.
+pub(crate) fn parameters(slot: &TransitionSlot) -> impl Iterator<Item = &str> {
+    slot.at_least
+        .iter()
+        .chain(&slot.at_most)
+        .flatten()
+        .filter_map(name_of)
+}
+
+/// The parameter `limit` is read from.
+fn name_of(limit: &BindingBound) -> Option<&str> {
+    match limit {
+        BindingBound::Parameter(name) => Some(name),
+        BindingBound::Number(_) => None,
+    }
+}
+
+/// `limit` as it stands, a net parameter read from `params`, which hold one
+/// ([`contradictions`]).
+fn read(limit: Option<&BindingBound>, params: &[ParamSlot]) -> Option<u32> {
+    match limit? {
+        BindingBound::Number(number) => Some(*number),
+        BindingBound::Parameter(name) => {
+            let value = &param_slot(params, name)?.value;
+            value.downcast_ref::<u32>().copied()
+        }
+    }
+}
+
+/// Reads each most of `slot` as it stands in `params`: what the checks of a
+/// net being built need of a most is that there is one.
+pub(crate) fn settle_mosts(slot: &mut TransitionSlot, params: &[ParamSlot]) {
+    for ((_, kind), most) in slot.inputs.iter_mut().zip(&slot.at_most) {
+        if let Count::All { at_most, .. } = &mut kind.count {
+            *at_most = read(most.as_ref(), params);
+        }
+    }
+    slot.capped = (slot.inputs.iter()).any(|(_, kind)| kind.at_most().is_some());
+}
+
+/// Reads each limit of `slot` as it stands in `params`. Of a net being built
+/// only once what no firing could ever meet has been judged, with a least that
+/// is a net parameter at 0, since it may be set to one that fits.
+pub(crate) fn settle(slot: &mut TransitionSlot, params: &[ParamSlot]) {
+    settle_mosts(slot, params);
+    for ((_, kind), least) in slot.inputs.iter_mut().zip(&slot.at_least) {
+        if let Count::All { at_least, .. } = &mut kind.count {
+            *at_least = read(least.as_ref(), params).unwrap_or(0);
+        }
+    }
+}
+
+/// Why the arcs of `slot` can have no such limits as they declare, arc by
+/// arc, with the parameters' values as `value` gives them, each with the name of its
+/// type: a parameter the net lacks, one that holds no such number, a most of
+/// 0, or a least above a most.
+pub(crate) fn contradictions<'v>(
+    slot: &TransitionSlot,
+    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
+) -> Vec<Contradiction> {
+    let mut found = Vec::new();
+    for (arc, (least, most)) in slot.at_least.iter().zip(&slot.at_most).enumerate() {
+        let said = format!(
+            "input arc {:?} of transition {:?}",
+            slot.input_names[arc], slot.name
+        );
+        let before = found.len();
+        // Each limit's number, or why it has none.
+        let mut read = |what: &str, limit: Option<&BindingBound>, lowest: u32| -> Option<u32> {
+            let name = match limit? {
+                BindingBound::Number(number) if *number < lowest => {
+                    found.push(Contradiction {
+                        parameters: Vec::new(),
+                        why: format!(
+                            "{said} has {what}={number}; a most is a number of tokens, 1 or more"
+                        ),
+                    });
+                    return None;
+                }
+                BindingBound::Number(number) => return Some(*number),
+                BindingBound::Parameter(name) => name,
+            };
+            let why = match value(name) {
+                None => String::from("which is no parameter of the net"),
+                Some((value, type_name)) => match value.downcast_ref::<u32>() {
+                    None => format!(
+                        "of type `{type_name}`; an {what} is a whole number, {lowest} or more, of \
+                         type `u32`"
+                    ),
+                    Some(number) if *number < lowest => {
+                        format!(
+                            "which holds {number}; an {what} is a whole number, {lowest} or more"
+                        )
+                    }
+                    Some(number) => return Some(*number),
+                },
+            };
+            found.push(Contradiction {
+                parameters: vec![name.clone()],
+                why: format!("{said} reads its {what} from parameter {name:?}, {why}"),
+            });
+            None
+        };
+        let (low, high) = (
+            read("at_least", least.as_ref(), 0),
+            read("at_most", most.as_ref(), 1),
+        );
+        if found.len() > before {
+            continue;
+        }
+        let (Some(low), Some(high)) = (low, high) else {
+            continue;
+        };
+        if low <= high {
+            continue;
+        }
+        let named: Vec<String> = [least, most]
+            .into_iter()
+            .flatten()
+            .filter_map(name_of)
+            .map(str::to_owned)
+            .collect();
+        let above = if named.is_empty() {
+            format!("has at_least={low} above at_most={high}")
+        } else {
+            format!("has an at_least of {low} above its at_most of {high}")
+        };
+        found.push(Contradiction {
+            parameters: named,
+            why: format!("{said} {above}, so nothing could ever move"),
+        });
+    }
+    found
+}
+
+/// The value of the parameter `name` of `params` as it stands, with the name
+/// of its type, as [`contradictions`] reads it.
+pub(crate) fn as_it_stands<'v>(
+    params: &'v [ParamSlot],
+    name: &str,
+) -> Option<(&'v dyn Any, &'static str)> {
+    param_slot(params, name).map(|slot| (&*slot.value as &dyn Any, slot.type_name))
+}
+
+impl Net {
+    /// Why the parameters may not hold `values`, given together by index: each
+    /// arc of this net that would then have no such limits as it declares, by
+    /// the first of them to blame.
+    pub(crate) fn limits_broken_by(&self, values: &[(usize, &ErasedToken)]) -> Vec<NetError> {
+        let given = |name: &str| {
+            let mut given = values.iter();
+            given.find(|&&(index, _)| self.params[index].name == name)
+        };
+        let mut refused = Vec::new();
+        for (index, slot) in self.transitions.iter().enumerate() {
+            if !parameters(slot).any(|name| given(name).is_some()) {
+                continue;
+            }
+            let value = |name: &str| match given(name) {
+                Some(&(index, value)) => Some((&**value as &dyn Any, self.params[index].type_name)),
+                None => as_it_stands(&self.params, name),
+            };
+            refused.extend(
+                contradictions(slot, value)
+                    .into_iter()
+                    .filter_map(|broken| {
+                        let to_blame = |name: &String| given(name).is_some();
+                        let name = broken.parameters.into_iter().find(to_blame)?;
+                        Some(NetError::ParamBreaksLimits {
+                            name,
+                            transition: TransitionId::of(self.id, index),
+                            why: broken.why,
+                            also: Box::default(),
+                        })
+                    }),
+            );
+        }
+        refused
+    }
+
+    /// Reads again the limits of every arc of this net that are a parameter,
+    /// one of which has changed.
+    pub(crate) fn settle_limits(&mut self) {
+        let params = &self.params;
+        for slot in &mut self.transitions {
+            if parameters(slot).next().is_some() {
+                settle(slot, params);
+            }
+        }
+    }
+}

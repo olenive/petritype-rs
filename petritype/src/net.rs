@@ -457,6 +457,8 @@ impl Net {
                 filters: &slot.filters,
                 reaches: &slot.reaches,
                 cancels_reserved: &slot.cancels_reserved,
+                at_least: &slot.at_least,
+                at_most: &slot.at_most,
                 chosen_by_binding_function: &slot.chosen_by_binding_function,
                 params: &slot.params,
                 param_names: &slot.param_names,
@@ -2122,7 +2124,9 @@ impl Net {
         if let Some(not_kept) = (slot.form.not_kept)(&*value) {
             return Err(self.param_not_kept(name, not_kept));
         }
+        NetError::first_of(self.limits_broken_by(&[(index, &value)]))?;
         self.params[index].set(value);
+        self.settle_limits();
         self.kept.mark_param(index);
         self.kept.shared_answers.forget_param(name);
         // A wait between tries that reads it works its due instant out

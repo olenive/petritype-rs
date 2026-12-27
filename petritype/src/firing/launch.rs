@@ -818,7 +818,8 @@ impl Net {
 }
 
 /// Each arc of every token of `transition` that a place's limit held to
-/// fewer tokens than its filter accepts, with how many it leaves and why:
+/// fewer tokens than its filter accepts and its own most allows, with how many
+/// it leaves for that and why:
 /// `counts` is what each arc chose. A filter is asked of no token `notes`
 /// hold its answer about.
 fn left_behind(
@@ -850,7 +851,7 @@ fn left_behind(
         .iter()
         .enumerate()
         .filter(|&(arc, (_, kind))| kind.takes_every() && !decides.contains(&arc))
-        .filter_map(|(arc, _)| {
+        .filter_map(|(arc, (_, kind))| {
             let own = if transition.binding.is_some() {
                 crate::limits::take_all_limit_after(places, transition, arc, 0, &[], &known)
             } else {
@@ -893,7 +894,10 @@ fn left_behind(
             // place chose is no candidate, so neither is left behind.
             let accepted =
                 crate::search::accepted_beside(firing_net, transition, arc, found, notes);
-            let left = crate::place::count_u32(accepted).saturating_sub(counts[arc]);
+            // What its own most leaves is no limit's doing.
+            let accepted = crate::place::count_u32(accepted);
+            let within = kind.at_most().map_or(accepted, |most| accepted.min(most));
+            let left = within.saturating_sub(counts[arc]);
             (left > 0).then(|| crate::limits::LeftBehind {
                 arc: transition.input_names[arc].clone(),
                 left,

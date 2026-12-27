@@ -670,7 +670,17 @@ impl Net {
             let why = "a saved net names the template that rebuilds it";
             found.tokens.push(malformed("template", why.to_owned()));
         }
+        let refused = found.params.len();
         let params = self.decode_params("params", form.params, found);
+        // Together, as they are loaded; where one is refused, what refuses it
+        // would be told of an arc that reads it too.
+        if found.params.len() == refused {
+            let values: Vec<_> = (params.iter().map(|(index, value)| (*index, value))).collect();
+            let broken = self.limits_broken_by(&values);
+            found
+                .params
+                .extend(broken.into_iter().map(CommandError::from));
+        }
         // Judged as the parameters are; the net is built by now.
         self.decode_params(BUILT_WITH, form.built_with, found);
         let switched_on = self.decode_switches(form.switched_on, found);

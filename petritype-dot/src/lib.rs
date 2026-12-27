@@ -37,7 +37,7 @@
 //! | highlighted node | `color=magenta` (`color=red` for a failure), `penwidth=2` on a place and `3` on a transition; an in-flight transition keeps its gold, as in Python |
 //! | input arc, the head at the transition: what it does | an arc that takes or reads keeps Graphviz's arrowhead; an [`InhibitorArc`](petritype::InhibitorArc), the literature's small circle, `arrowhead=odot`; an arc of a kind this version does not know, `arrowhead=none, headlabel="?"` |
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
-//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
+//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it, or, for one with a [most](petritype::ResetArc::at_most), both limits, `taillabel="0..5"`, a net parameter in angle brackets, `taillabel="2..<load>"`; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
 //! | an arc that moves a fixed [amount](petritype::TransitionBuilder::amount_arc) at a quantitative place | as an arc of tokens that takes or produces: `color=black, penwidth=1`, and at the place the amount where it is not 1, `taillabel="0.5"` where it is taken and `headlabel="0.5"` where it is put |
 //! | an arc that [leaves its amount](petritype::QuantityRef::put_by_function) to the transition function | as an arc of tokens that is produced: `color=black, penwidth=1`, and at the place its least and its most as the place keeps them, `headlabel="0..2"`, `headlabel="0.0..2.0"`, the least also where it declares none, and `headlabel="0..any"` |
 //! | an arc that reads, surveys or is inhibited by an amount there | as such an arc of tokens: `style=dotted, color=dimgray`, `arrowhead=normal` or, inhibited, `arrowhead=odot`, `penwidth=1`; the amount read or inhibiting as one taken; for a survey `dir=both, arrowtail=obox`, a hollow square, or, with a least, `arrowtail=box`, a filled one, and that least as `taillabel="0.5"` beside it, also 0 and 1. Of the arcs of one transition that take, read and survey at one place each has its name written, as arcs of tokens have |
@@ -765,6 +765,19 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 .map(move |(name, _)| (transition, name.as_str()))
         })
         .collect();
+    // The words of the limits of each arc of every token, by transition and
+    // name, as declared.
+    let limits: Vec<(TransitionId, &str, String)> = source
+        .transitions()
+        .flat_map(|(transition, info)| {
+            let declared = info.at_least.iter().zip(info.at_most);
+            let arcs = info.input_names.iter().zip(declared);
+            arcs.filter_map(move |(name, (least, most))| {
+                let words = limits_words(least.as_ref()?, most.as_ref())?;
+                Some((transition, name.as_str(), words))
+            })
+        })
+        .collect();
     // Of each transition, the arcs that take or read on each place, and the
     // output arcs into it: an arc that shares its place with another of its
     // transition in the same direction has its name written at it. An
@@ -827,6 +840,10 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 let mut attrs = input_attrs(
                     kind,
                     (filter.as_ref(), cancels_reserved, decided),
+                    limits
+                        .iter()
+                        .find(|(t, arc, _)| *t == transition && *arc == name)
+                        .map(|(_, _, words)| words.as_str()),
                     highlight,
                 );
                 if matches!(kind.does, Does::Take | Does::Read) {
@@ -1538,10 +1555,12 @@ fn transition_tooltip(rows: &[(String, String)]) -> String {
 /// line whether its tokens stay and whether it has a filter, the tail how
 /// many, under `cancels reserved` for an arc that declares it and `chosen`
 /// for one its transition's binding function decides (`chosen`), the
-/// latter with a tooltip line saying so.
+/// latter with a tooltip line saying so. `limits` are the words of the limits
+/// of an arc of every token ([`limits_words`]).
 fn input_attrs(
     kind: ArcKind,
     (filter, cancels_reserved, chosen): (Option<&Filter>, bool, bool),
+    limits: Option<&str>,
     highlight: Option<&str>,
 ) -> String {
     let stays = kind.does != Does::Take;
@@ -1577,21 +1596,24 @@ fn input_attrs(
     let number = match kind.count {
         Count::One => None,
         Count::Number(1) if kind.does == Does::Inhibit => None,
-        Count::Number(count) => Some(count),
-        Count::All { at_least } => {
+        Count::Number(count) => Some(count.to_string()),
+        Count::All { at_least, .. } => {
             attrs.push(String::from("dir=both"));
-            attrs.push(String::from(if at_least == 0 {
+            // A least that is a net parameter is not 0 as declared, whatever
+            // it holds.
+            let read = limits.is_some_and(|limits| limits.starts_with('<'));
+            attrs.push(String::from(if at_least == 0 && !read {
                 "arrowtail=obox"
             } else {
                 "arrowtail=box"
             }));
-            (at_least > 1).then_some(at_least)
+            limits.map(str::to_owned)
         }
     };
     let tail: Vec<String> = [
         cancels_reserved.then(|| String::from("cancels reserved")),
         chosen.then(|| String::from("chosen")),
-        number.map(|number| number.to_string()),
+        number,
     ]
     .into_iter()
     .flatten()
@@ -1608,22 +1630,37 @@ fn input_attrs(
     join_attrs(attrs, highlight)
 }
 
+/// The limits of an arc of every token as its tail writes them: a least above
+/// 1 alone, `2`, or with a most both, `0..5` or `2..<load>`, a net parameter
+/// in angle brackets; `None` for neither.
+fn limits_words(least: &BindingBound, most: Option<&BindingBound>) -> Option<String> {
+    match (least, most) {
+        (BindingBound::Number(0 | 1), None) => None,
+        (least, None) => Some(bound_words(least)),
+        (least, Some(most)) => Some(format!("{}..{}", bound_words(least), bound_words(most))),
+    }
+}
+
+/// A number, or a net parameter in angle brackets.
+fn bound_words(bound: &BindingBound) -> String {
+    match bound {
+        BindingBound::Number(number) => number.to_string(),
+        BindingBound::Parameter(name) => format!("<{name}>"),
+    }
+}
+
 /// A transition's binding function in the words its row writes after
 /// `binding`: a designer's by its name, `declaration order`, `even shares`,
 /// whatever arcs they name, and `parcels as much as fits` with `, at least
 /// 1` and `, up to 4` where given, a net parameter in angle brackets, `up
 /// to <load>`.
 fn binding_words(binding: &BindingFunction) -> String {
-    let bound = |bound: &BindingBound| match bound {
-        BindingBound::Number(number) => number.to_string(),
-        BindingBound::Parameter(name) => format!("<{name}>"),
-    };
     match binding.info() {
         BindingFunctionInfo::AsMuchAsFits { arc, least, most } => {
             let mut words = format!("{arc} as much as fits");
             for (said, given) in [("at least", least), ("up to", most)] {
                 if let Some(given) = given {
-                    words.push_str(&format!(", {said} {}", bound(given)));
+                    words.push_str(&format!(", {said} {}", bound_words(given)));
                 }
             }
             words

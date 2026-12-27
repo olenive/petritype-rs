@@ -377,6 +377,21 @@ impl NetBuilder {
         self.check_limits()?;
         crate::amount_arcs::settle_all(&mut self.transitions, &self.places)
             .map_err(|reasons| BuildError::AmountArcsRefused { reasons })?;
+        let reasons: Vec<String> = self
+            .transitions
+            .iter()
+            .flat_map(|slot| {
+                let stands = |name: &str| crate::arc_limits::as_it_stands(&self.params, name);
+                crate::arc_limits::contradictions(slot, stands)
+            })
+            .map(|contradiction| contradiction.why)
+            .collect();
+        if !reasons.is_empty() {
+            return Err(BuildError::ArcLimitsRefused { reasons });
+        }
+        for slot in &mut self.transitions {
+            crate::arc_limits::settle_mosts(slot, &self.params);
+        }
 
         let mut seen = HashSet::with_capacity(self.transitions.len());
         // Each transition's guard checked, found below with its other
@@ -576,6 +591,17 @@ impl NetBuilder {
                     refusal: Box::new(refusal),
                 })?,
             );
+            let decides =
+                (bindings.last().and_then(Option::as_ref)).map_or(&[][..], |b| &b.decides);
+            if let Some(&arc) = decides.iter().find(|&&arc| slot.at_most[arc].is_some()) {
+                return Err(BuildError::ArcLimitsRefused {
+                    reasons: vec![format!(
+                        "the binding function of transition {:?} decides input arc {:?}, which has \
+                         an at_most; that is not built yet",
+                        slot.name, slot.input_names[arc]
+                    )],
+                });
+            }
             // The priority: a finite number, or a function asked of what
             // the transition's arcs and the net's parameters hand it.
             priorities.push(match &slot.priority {
@@ -687,7 +713,7 @@ impl NetBuilder {
                              transition could never be enabled",
                                 slot.input_names[arc]
                             ),
-                            (_, Count::All { at_least }) if at_least > capacity => format!(
+                            (_, Count::All { at_least, .. }) if at_least > capacity => format!(
                                 "{} takes at least {at_least}, so a firing needs room there for at \
                              least {at_least}, and the transition could never be enabled",
                                 slot.input_names[arc]
@@ -732,6 +758,7 @@ impl NetBuilder {
             .zip(reach_rules)
             .zip(wholes)
         {
+            crate::arc_limits::settle(slot, &self.params);
             slot.pins = checked.pins;
             slot.whole = whole;
             slot.asked = checked.asked;
@@ -1831,10 +1858,10 @@ fn never_present(
     }
     match (kind.does, kind.count, kind.count.weight()) {
         (Does::Read, _, Some(n)) if n > capacity => Some(count(n, to_read(n))),
-        (Does::Read, Count::All { at_least }, _) if at_least > capacity => {
+        (Does::Read, Count::All { at_least, .. }, _) if at_least > capacity => {
             Some(least(at_least, to_read(at_least)))
         }
-        (Does::Take, Count::All { at_least }, _) if at_least > gives => {
+        (Does::Take, Count::All { at_least, .. }, _) if at_least > gives => {
             Some(least(at_least, to_give(at_least)))
         }
         (Does::Take, _, Some(n)) if n > gives => Some(count(n, to_give(n))),
@@ -1905,6 +1932,7 @@ fn room_shared_by_default(
             .iter()
             .map(|&arc| transition.input_names[arc].clone())
             .collect(),
+        capped: [arcs[0], arcs[1]].map(|arc| transition.inputs[arc].1.at_most().is_some()),
         place: meta.name.clone(),
         capacity: meta.capacity.unwrap_or(0),
         binding_function: transition
@@ -1945,7 +1973,7 @@ fn never_room_together(
         let most = |at: usize| match resolved[at].rule.at_most {
             Some(Amount::Number(most)) => u64::from(most) * times,
             Some(Amount::Took(arc)) => match transition.inputs[arc].1.count {
-                Count::All { at_least } => u64::from(at_least),
+                Count::All { at_least, .. } => u64::from(at_least),
                 count => u64::from(count.weight().unwrap_or(1)) * times,
             },
             None => 0,
@@ -2009,7 +2037,7 @@ fn never_present_together(
             continue;
         }
         let (number, what) = match other_kind.count {
-            Count::All { at_least } => (at_least, "all, at least "),
+            Count::All { at_least, .. } => (at_least, "all, at least "),
             count => (count.weight().unwrap_or(1), ""),
         };
         let does = match other_kind.does {
@@ -2069,7 +2097,7 @@ fn never_present_together(
     );
     let (transition, arc) = (transition.name.clone(), transition.input_names[at].clone());
     Some(match kind.count {
-        Count::All { at_least } => BuildError::InvalidAtLeast {
+        Count::All { at_least, .. } => BuildError::InvalidAtLeast {
             transition,
             arc,
             at_least,
@@ -2231,6 +2259,8 @@ mod tests {
                     filter: None,
                     reaches: Vec::new(),
                     cancels_reserved: true,
+                    at_least: None,
+                    at_most: None,
                 });
             }
         }
@@ -2283,6 +2313,8 @@ mod tests {
                     filter: None,
                     reaches: vec![crate::Reach::from("Bay")],
                     cancels_reserved: false,
+                    at_least: None,
+                    at_most: None,
                 });
             }
         }

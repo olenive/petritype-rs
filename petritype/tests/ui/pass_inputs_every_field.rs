@@ -7,7 +7,7 @@ use petritype::{ArcKind, Inputs, Lent, NetBuilder, SurveyArc, TakeArc, Count, Do
 /// A survey arc with no least.
 const SURVEY: ArcKind = ArcKind {
     does: Does::Read,
-    count: Count::All { at_least: 0 },
+    count: Count::All { at_least: 0, at_most: None },
 };
 /// A take arc of one token.
 const TAKE: ArcKind = ArcKind {

@@ -24,7 +24,10 @@ const READ: ArcKind = ArcKind {
 /// A reset arc that waits for a token.
 const RESET_AT_LEAST_1: ArcKind = ArcKind {
     does: Does::Take,
-    count: Count::All { at_least: 1 },
+    count: Count::All {
+        at_least: 1,
+        at_most: None,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +94,7 @@ fn shown(kind: ArcKind) -> String {
     match kind.count {
         Count::One => format!("{:?} 1", kind.does),
         Count::Number(count) => format!("{:?} list {count}", kind.does),
-        Count::All { at_least } => format!("{:?} all {at_least}", kind.does),
+        Count::All { at_least, .. } => format!("{:?} all {at_least}", kind.does),
     }
 }
 

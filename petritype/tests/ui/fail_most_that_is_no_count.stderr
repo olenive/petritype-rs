@@ -1,0 +1,60 @@
+error[E0277]: the trait bound `BindingBound: From<{float}>` is not satisfied
+ --> tests/ui/fail_most_that_is_no_count.rs:8:38
+  |
+8 |     let _ = ResetArc::new(p).at_most(2.5);
+  |                              ------- ^^^ the trait `From<{float}>` is not implemented for `BindingBound`
+  |                              |
+  |                              required by a bound introduced by this call
+  |
+help: `BindingBound` implements trait `From<T>`
+ --> src/binding_function.rs
+  |
+  | impl From<u32> for BindingBound {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<u32>`
+...
+  | impl From<Parameter> for BindingBound {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<petritype::Parameter>`
+  = note: required for `{float}` to implement `Into<BindingBound>`
+note: required by a bound in `ResetArc::<T>::at_most`
+ --> src/arc.rs
+  |
+  | impl<T> ResetArc<T> {
+...
+  |     pub fn at_most(mut self, at_most: impl Into<BindingBound>) -> Self {
+  |                                            ^^^^^^^^^^^^^^^^^^ required by this bound in `ResetArc::<T>::at_most`
+
+error[E0277]: the trait bound `u32: Neg` is not satisfied
+ --> tests/ui/fail_most_that_is_no_count.rs:9:38
+  |
+9 |     let _ = ResetArc::new(p).at_most(-2);
+  |                                      ^^ the trait `Neg` is not implemented for `u32`
+  |
+help: consider specifying an integer type that can be negative
+  |
+9 |     let _ = ResetArc::new(p).at_most(-2i32);
+  |                                        +++
+
+error[E0277]: the trait bound `BindingBound: From<&str>` is not satisfied
+  --> tests/ui/fail_most_that_is_no_count.rs:10:38
+   |
+10 |     let _ = ResetArc::new(p).at_most("any");
+   |                              ------- ^^^^^ the trait `From<&str>` is not implemented for `BindingBound`
+   |                              |
+   |                              required by a bound introduced by this call
+   |
+help: `BindingBound` implements trait `From<T>`
+  --> src/binding_function.rs
+   |
+   | impl From<u32> for BindingBound {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<u32>`
+...
+   | impl From<Parameter> for BindingBound {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<petritype::Parameter>`
+   = note: required for `&str` to implement `Into<BindingBound>`
+note: required by a bound in `ResetArc::<T>::at_most`
+  --> src/arc.rs
+   |
+   | impl<T> ResetArc<T> {
+...
+   |     pub fn at_most(mut self, at_most: impl Into<BindingBound>) -> Self {
+   |                                            ^^^^^^^^^^^^^^^^^^ required by this bound in `ResetArc::<T>::at_most`

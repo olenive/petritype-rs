@@ -120,6 +120,15 @@ pub trait NameWrittenLast {}
 pub trait ListOfOnTakeOrRead {}
 
 #[diagnostic::on_unimplemented(
+    message = "only an arc that takes all tokens declares `at_most`",
+    label = "this arc moves a number of tokens, or none",
+    note = "`ResetArc::new(p).at_most(n)` moves no more than `n` tokens a firing and leaves the \
+            rest in the place; an arc of a number always moves that many, a `SurveyArc` reads \
+            every token that is left, and an `InhibitorArc` moves nothing"
+)]
+pub trait AtMostOnAll {}
+
+#[diagnostic::on_unimplemented(
     message = "only an inhibitor arc or an output arc has a count",
     label = "this arc has no count",
     note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a \

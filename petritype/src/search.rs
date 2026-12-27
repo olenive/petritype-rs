@@ -13,8 +13,9 @@
 //!   arrival;
 //! - an arc of all: one candidate, every token its filter keeps (or what
 //!   its filter over all returns) of those the other arcs on its place
-//!   leave, which must meet its least; one that takes, the oldest of them
-//!   a place's limits let it take ([`limits`](crate::limits)).
+//!   leave, which must meet its least; one that takes, the oldest of them,
+//!   up to its own most ([`arc_limits`](crate::arc_limits)) and to what a
+//!   place's limits let it take ([`limits`](crate::limits)).
 //!
 //! A transition with a place's limit to look at
 //! ([`TransitionSlot::limited`]) has a binding only where every place an
@@ -534,8 +535,10 @@ struct Search<'s> {
     /// holds the transition back asks no guard of an amount that does not fit;
     /// where an arc is not met there is no binding.
     amounts_fit: AmountsFit,
-    /// Per input arc, for an arc of every token that takes, the most a
-    /// place's limit lets it take; `None` for every other arc.
+    /// Per input arc, for an arc of every token that takes, the most it may
+    /// take: its own `at_most`, whether or not the limits are looked at, or
+    /// what a place's limit leaves it where that is less; `None` for no such
+    /// bound and for every other arc. Empty where no arc has one.
     take_all: Vec<Option<u32>>,
     /// Per input arc, whether it is an arc of every token whose number an
     /// entry of another arc's reach follows, which chooses after that arc
@@ -599,13 +602,13 @@ impl<'s> Search<'s> {
             asking: RefCell::default(),
             never_fits: Cell::new(false),
         };
-        if search.limited {
+        if search.limited || transition.capped {
             search.take_all = transition
                 .inputs
                 .iter()
                 .enumerate()
                 .map(|(arc, &(place, kind))| {
-                    kind.takes_every()
+                    let of_places = (search.limited && kind.takes_every())
                         .then(|| {
                             crate::limits::take_all_limit(
                                 places,
@@ -616,14 +619,15 @@ impl<'s> Search<'s> {
                             )
                         })
                         .flatten()
-                        .map(|(most, _, _)| most)
+                        .map(|(most, _, _)| most);
+                    fewer(kind.at_most(), of_places)
                 })
                 .collect();
-            if transition.reach_room {
-                search.follows = (0..transition.inputs.len())
-                    .map(|arc| crate::limits::follows_reach(transition, arc))
-                    .collect();
-            }
+        }
+        if search.limited && transition.reach_room {
+            search.follows = (0..transition.inputs.len())
+                .map(|arc| crate::limits::follows_reach(transition, arc))
+                .collect();
         }
         search
     }
@@ -684,8 +688,8 @@ impl<'s> Search<'s> {
         }
     }
 
-    /// The most a place's limit lets the arc at `arc` take, for an arc of
-    /// every token that takes; `None` for no such limit.
+    /// The most the arc at `arc` may take, its own or a place's limit, for an
+    /// arc of every token that takes; `None` for neither.
     fn take_all_limit(&self, arc: usize) -> Option<u32> {
         self.take_all.get(arc).copied().flatten()
     }
@@ -1090,7 +1094,7 @@ impl<'s> Search<'s> {
             let needed = match kind.count {
                 Count::One => 1,
                 Count::Number(count) => count as usize,
-                Count::All { at_least } => at_least as usize,
+                Count::All { at_least, .. } => at_least as usize,
             };
             let found = self.free_matches(arc, place, None, &[], needed);
             if found.len() >= needed {
@@ -1281,9 +1285,9 @@ impl<'s> Search<'s> {
         self.candidates_bounded(arc, chosen, first, self.take_all_limit(arc))
     }
 
-    /// [`candidates`](Search::candidates), where `own_limit` is the most a
-    /// place's limit lets an arc of every token that takes take, `None` for
-    /// no such limit.
+    /// [`candidates`](Search::candidates), where `own_limit` is the most an
+    /// arc of every token that takes may take, its own or a place's limit,
+    /// `None` for neither.
     fn candidates_bounded(
         &self,
         arc: usize,
@@ -1314,7 +1318,7 @@ impl<'s> Search<'s> {
             .filter(|_| kind.does == crate::arc::Does::Read)
             .filter(|_| !reads_the_rest_of_a_batch(transition, arc))
             .map(|first| &first[arc]);
-        if let Count::All { at_least } = kind.count
+        if let Count::All { at_least, .. } = kind.count
             && self.aside.is_counting()
             && listed_last(transition, arc)
         {
@@ -1337,7 +1341,7 @@ impl<'s> Search<'s> {
             return Candidates::list(vec![held.clone()]);
         }
         let n = match kind.count {
-            Count::All { at_least } => {
+            Count::All { at_least, .. } => {
                 // An arc of all has what the other arcs on its place leave.
                 let left = |at: usize| !holds(aside, at) && taken.binary_search(&at).is_err();
                 // The room in the nets of the token an arc that reaches
@@ -1354,11 +1358,7 @@ impl<'s> Search<'s> {
                     })
                     .flatten()
                     .map(|(most, ..)| most);
-                let limit = match (own_limit, reach) {
-                    (Some(own), Some(reach)) => Some(own.min(reach)),
-                    (own, reach) => own.or(reach),
-                };
-                if let Some(limit) = limit {
+                if let Some(limit) = fewer(own_limit, reach) {
                     // A filter over all is handed no token in use, so it
                     // waits while any token the other arcs leave is in use.
                     if filter.is_some_and(|filter| filter.over_all().is_some())
@@ -1558,7 +1558,7 @@ impl<'s> Search<'s> {
                 let needed = match kind.count {
                     Count::One => 1,
                     Count::Number(count) => count as usize,
-                    Count::All { at_least } => at_least as usize,
+                    Count::All { at_least, .. } => at_least as usize,
                 };
                 self.free_matches(arc, place, None, &[], needed).len() < needed
             })
@@ -1615,7 +1615,7 @@ impl<'s> Search<'s> {
         };
         for (arc, positions) in answer {
             let (place, kind) = transition.inputs[arc];
-            if let Count::All { at_least } = kind.count
+            if let Count::All { at_least, .. } = kind.count
                 && positions.len() < at_least as usize
             {
                 return false;
@@ -1662,6 +1662,7 @@ impl<'s> Search<'s> {
                 })
                 .flatten()
                 .map(|(most, _, _)| most);
+            let limit = fewer(kind.at_most(), limit);
             // A reset arc alone on its place, no limit bounding it, waits
             // while a token it would take is busy.
             if kind.takes_every()
@@ -1728,7 +1729,7 @@ impl<'s> Search<'s> {
             let short = match transition.inputs[arc].1.count {
                 // The arc's own first, so that no parameter is read where it
                 // decides.
-                Count::All { at_least } => {
+                Count::All { at_least, .. } => {
                     free.len() < at_least as usize || free.len() < self.least_of(at_least) as usize
                 }
                 Count::One => free.is_empty(),
@@ -1801,7 +1802,7 @@ impl<'s> Search<'s> {
             .expect("the build checked a binding function");
         let decides = &binding.decides;
         let at_least = |arc: usize| match transition.inputs[arc].1.count {
-            Count::All { at_least } => at_least,
+            Count::All { at_least, .. } => at_least,
             _ => 0,
         };
         let mut leasts: Vec<u32> = decides.iter().map(|&arc| at_least(arc)).collect();
@@ -2317,6 +2318,14 @@ impl<'s> Search<'s> {
     }
 }
 
+/// The fewer of two bounds, each `None` for none.
+pub(crate) fn fewer(one: Option<u32>, other: Option<u32>) -> Option<u32> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(one.min(other)),
+        (one, other) => one.or(other),
+    }
+}
+
 /// Why [`amounts_handed`] has what each arc of an amount hands.
 const HANDED: &str = "an amount is made for each arc of one that is asked for";
 
@@ -2776,6 +2785,24 @@ mod tests {
         assert_eq!(looked_at_to_tell(&[1], &both), (1, "Slips".to_owned()));
         // The two slips and the van; then the two slips and the van again.
         assert_eq!(looked_at_to_tell(&[1, 2], &both), (6, "Vans".to_owned()));
+    }
+
+    /// An arc of every token with a most looks at no more tokens than that:
+    /// what stands beyond it costs a search nothing.
+    #[test]
+    fn a_most_bounds_what_a_search_looks_at() {
+        let looked = |most: Option<u32>| {
+            let mut b = NetBuilder::new();
+            let shelf = stock(&mut b, "Shelf", 1000);
+            let mut cases = crate::ResetArc::new(shelf);
+            if let Some(most) = most {
+                cases = cases.at_most(most);
+            }
+            b.transition("Load", (cases.named("cases"),), (), |_: Vec<Lent<u32>>| ());
+            let net = b.build().expect("it builds");
+            counted(&net).1
+        };
+        assert_eq!((looked(None), looked(Some(5))), (1000, 5));
     }
 
     /// Working out how many times a batch firing does its transition, and an

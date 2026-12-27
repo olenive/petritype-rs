@@ -130,7 +130,10 @@ mod tests {
     const fn reset(at_least: u32) -> ArcKind {
         ArcKind {
             does: Does::Take,
-            count: Count::All { at_least },
+            count: Count::All {
+                at_least,
+                at_most: None,
+            },
         }
     }
 

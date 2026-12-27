@@ -1215,7 +1215,7 @@ fn input_arc(
         (_, Count::One) => (None, None, None),
         (Does::Inhibit, Count::Number(count)) => (None, Some(protocol::Count::Number(count)), None),
         (_, Count::Number(count)) => (Some(protocol::ListOf::Number(count)), None, None),
-        (_, Count::All { at_least }) => (Some(protocol::ListOf::All), None, Some(at_least)),
+        (_, Count::All { at_least, .. }) => (Some(protocol::ListOf::All), None, Some(at_least)),
     };
     let (place, port) = names.split(place);
     Some(protocol::TopologyArc {

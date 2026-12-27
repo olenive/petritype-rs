@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::arc::{ArcKind, OutputCount};
+use crate::binding_function::BindingBound;
 use crate::clock::SystemTime;
 use crate::erased::Function;
 use crate::event::FailureKind;
@@ -127,6 +128,16 @@ pub(crate) struct TransitionSlot {
     /// whether it cancels the firings reserved in the nets of the tokens it
     /// takes ([`cancels_reserved`](crate::TakeArc::cancels_reserved)).
     pub(crate) cancels_reserved: Vec<bool>,
+    /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs),
+    /// whose kinds have the numbers these come to as the net's parameters
+    /// stand ([`arc_limits`](crate::arc_limits)): the least an arc of every
+    /// token declares, `None` for every other arc.
+    pub(crate) at_least: Vec<Option<BindingBound>>,
+    /// Beside it, the most an arc of every token that takes declares.
+    pub(crate) at_most: Vec<Option<BindingBound>>,
+    /// Whether an arc has a most, so that a search reads one: set with the
+    /// numbers.
+    pub(crate) capped: bool,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
     /// whether its binding function decides it, choosing its tokens; set
     /// when the net is built, from the arcs the build found it decides
@@ -1064,6 +1075,15 @@ pub struct TransitionInfo<'a> {
     /// reserved in the nets of the tokens it takes, as declared with
     /// [`cancels_reserved`](crate::TakeArc::cancels_reserved).
     pub cancels_reserved: &'a [bool],
+    /// One entry per input arc, in the order of
+    /// [`inputs`](TransitionInfo::inputs): the least one firing moves through
+    /// an arc of every token, as declared, a number or a net parameter by its
+    /// name, `None` for every other arc. The arc's
+    /// [`Count::All`](crate::Count::All) has the number it comes to now.
+    pub at_least: &'a [Option<BindingBound>],
+    /// Beside it, the most, `None` for an arc that declares none
+    /// ([`ResetArc::at_most`](crate::ResetArc::at_most)).
+    pub at_most: &'a [Option<BindingBound>],
     /// One entry per input arc, in the order of
     /// [`inputs`](TransitionInfo::inputs): whether the transition's
     /// [binding function](TransitionInfo::binding_function) decides it,

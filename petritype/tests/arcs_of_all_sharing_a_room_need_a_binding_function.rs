@@ -168,7 +168,7 @@ fn two_arcs_of_all_passed_on_into_one_place_with_a_capacity() {
     assert!(
         matches!(
             &built,
-            Err(BuildError::ArcsOfAllShareRoom { transition, arcs, place, capacity: 5, binding_function: None })
+            Err(BuildError::ArcsOfAllShareRoom { transition, arcs, place, capacity: 5, binding_function: None, .. })
                 if transition == "Merge" && arcs == &["a", "b"] && place == "C"
         ),
         "{built:?}"

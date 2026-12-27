@@ -12,7 +12,7 @@
 //! |---|---|---|---|---|
 //! | [`TakeArc<T>`] | takes, lent | 1 | [`Lent<T>`](Lent) | one its filter accepts |
 //! | [`TakeArc::list_of`] | takes, lent | `n`, 1 or more | `Vec<Lent<T>>`, oldest first | `n` its filter accepts |
-//! | [`ResetArc<T>`] | takes, lent | all its filter accepts | `Vec<Lent<T>>`, oldest first | its [least](ResetArc::at_least), 0 unless declared |
+//! | [`ResetArc<T>`] | takes, lent | all its filter accepts, or up to its [most](ResetArc::at_most) | `Vec<Lent<T>>`, oldest first | its [least](ResetArc::at_least), 0 unless declared |
 //! | [`ReadArc<T>`] | reads, lent where it lies | 1 | `&T` | one its filter accepts |
 //! | [`ReadArc::list_of`] | reads, lent where they lie | `n`, 1 or more | `Vec<&T>`, oldest first | `n` its filter accepts |
 //! | [`SurveyArc<T>`] | reads, lent where they lie | all its filter accepts | `Vec<&T>`, oldest first | its [least](SurveyArc::at_least), 0 unless declared |
@@ -92,6 +92,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::arity::for_each_arity;
+use crate::binding_function::BindingBound;
 use crate::erased::{ArcAddress, TakenToken};
 use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
@@ -101,8 +102,8 @@ use crate::loan::{Loan, ReadLoan};
 use crate::place::into_value;
 use crate::reach::Reach;
 use crate::sealed::{
-    ArcSealed, ArcTupleSealed, AsyncArcSealed, CancelsOnTake, CountOnInhibitorOrOutput,
-    FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
+    ArcSealed, ArcTupleSealed, AsyncArcSealed, AtMostOnAll, CancelsOnTake,
+    CountOnInhibitorOrOutput, FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
 };
 use crate::wiring::Extract;
 
@@ -147,8 +148,15 @@ pub enum Count {
     /// at least `at_least` must be there: [`ResetArc`] and [`SurveyArc`].
     All {
         /// How many such tokens must be present: 0 unless declared with
-        /// [`ResetArc::at_least`] or [`SurveyArc::at_least`].
+        /// [`ResetArc::at_least`] or [`SurveyArc::at_least`]. A net
+        /// parameter's value as it stands, where the arc's least is one
+        /// ([`TransitionInfo::at_least`](crate::TransitionInfo::at_least)).
         at_least: u32,
+        /// The most of them one firing moves, the rest staying in the place:
+        /// `None` unless declared with [`ResetArc::at_most`], and never on a
+        /// [`SurveyArc`]. A net parameter's value as it stands, as the
+        /// least's.
+        at_most: Option<u32>,
     },
 }
 
@@ -161,7 +169,7 @@ impl Count {
     /// use petritype::Count;
     /// assert_eq!(Count::One.weight(), Some(1));
     /// assert_eq!(Count::Number(1).weight(), Some(1));
-    /// assert_eq!(Count::All { at_least: 2 }.weight(), None);
+    /// assert_eq!(Count::All { at_least: 2, at_most: None }.weight(), None);
     /// ```
     pub fn weight(self) -> Option<u32> {
         match self {
@@ -196,7 +204,8 @@ impl Count {
 /// fields of a definition's arc, in the protocol's words, for logs and
 /// tests: `{"does": "take"}` for an arc of one token, `{"does": "take",
 /// "list_of": 2}` for a list of a number, `{"does": "take", "list_of":
-/// "all", "at_least": 1}` for every token, and `{"does": "inhibit",
+/// "all", "at_least": 1}` for every token, with its `"at_most"` where it has
+/// one, and `{"does": "inhibit",
 /// "count": 1}` for an inhibitor arc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ArcKind {
@@ -223,11 +232,16 @@ impl serde::Serialize for ArcKind {
                 kind.serialize_field(number, &count)?;
                 kind.end()
             }
-            Count::All { at_least } => {
-                let mut kind = serializer.serialize_struct("ArcKind", 3)?;
+            Count::All { at_least, at_most } => {
+                let fields = 3 + usize::from(at_most.is_some());
+                let mut kind = serializer.serialize_struct("ArcKind", fields)?;
                 kind.serialize_field("does", &self.does)?;
                 kind.serialize_field(number, "all")?;
                 kind.serialize_field("at_least", &at_least)?;
+                match at_most {
+                    Some(at_most) => kind.serialize_field("at_most", &at_most)?,
+                    None => kind.skip_field("at_most")?,
+                }
                 kind.end()
             }
         }
@@ -264,7 +278,16 @@ impl ArcKind {
         match (self.does, self.count) {
             (Does::Inhibit, _) => false,
             (_, Count::One | Count::Number(_)) => true,
-            (_, Count::All { at_least }) => at_least > 0,
+            (_, Count::All { at_least, .. }) => at_least > 0,
+        }
+    }
+
+    /// The most tokens one firing moves through an arc of every token that
+    /// declares one; `None` for every other arc.
+    pub(crate) fn at_most(self) -> Option<u32> {
+        match self.count {
+            Count::All { at_most, .. } => at_most,
+            Count::One | Count::Number(_) => None,
         }
     }
 
@@ -360,6 +383,11 @@ pub enum InputSpec {
         /// Whether it cancels the firings reserved in the nets of the tokens
         /// it takes ([`cancels_reserved`](TakeArc::cancels_reserved)).
         cancels_reserved: bool,
+        /// For an arc of every token, its least; `None` for every other.
+        at_least: Option<BindingBound>,
+        /// For an arc of every token that takes, its most, where it declares
+        /// one.
+        at_most: Option<BindingBound>,
     },
     /// A [`Param<T>`](crate::Param): no place, no net, just the name and
     /// the type of the parameter whose value the transition function is
@@ -786,12 +814,18 @@ pub struct TakeArc<T> {
 /// tokens the filter accepts and leaves every other where it is, with its
 /// id, and its least counts the tokens it would take.
 ///
+/// With [`at_most(n)`](ResetArc::at_most) it takes no more than `n`, the
+/// oldest, and leaves the rest in the place. It is then no reset arc in the
+/// literature's sense, which takes everything, and a message calls it an
+/// input arc.
+///
 /// A place's limits bound it: it takes only the tokens that may leave,
 /// those above the place's [minimum](crate::NetBuilder::minimum), and no
 /// more than an output arc that takes its number from it has room for in a
 /// place with a [capacity](crate::NetBuilder::capacity), the oldest first,
 /// so that it fills such a place rather than jam. A firing held to fewer
-/// than its filter accepts says so ([`LeftBehind`](crate::LeftBehind)), and
+/// than its filter accepts and its most allows says so
+/// ([`LeftBehind`](crate::LeftBehind)), and
 /// its least counts what it may take. On a place with a minimum it no
 /// longer empties its place, as the literature's reset arc does.
 ///
@@ -848,7 +882,8 @@ pub struct TakeArc<T> {
 pub struct ResetArc<T> {
     place: PlaceRef<T>,
     filter: Option<Filter>,
-    at_least: u32,
+    at_least: BindingBound,
+    at_most: Option<BindingBound>,
     reaches: Vec<Reach>,
     cancels_reserved: bool,
 }
@@ -1096,7 +1131,14 @@ impl<A> NamedArc<A> {
         self
     }
 
-    pub fn at_least(self, _at_least: u32) -> Self
+    pub fn at_least<L>(self, _at_least: L) -> Self
+    where
+        Self: NameWrittenLast,
+    {
+        self
+    }
+
+    pub fn at_most<L>(self, _at_most: L) -> Self
     where
         Self: NameWrittenLast,
     {
@@ -1507,7 +1549,8 @@ impl<T> ResetArc<T> {
         ResetArc {
             place,
             filter: None,
-            at_least: 0,
+            at_least: BindingBound::Number(0),
+            at_most: None,
             reaches: Vec::new(),
             cancels_reserved: false,
         }
@@ -1574,11 +1617,45 @@ impl<T> ResetArc<T> {
         self
     }
 
-    /// Holds the transition back until the place holds at least `at_least`
-    /// tokens the arc would take; 0 unless declared. A second call replaces
-    /// the first.
-    pub fn at_least(mut self, at_least: u32) -> Self {
-        self.at_least = at_least;
+    /// The least one firing moves through the arc: holds the transition back
+    /// until at least `at_least` tokens may be taken; 0 unless declared. A
+    /// whole number or a net parameter, `Parameter::named("few")`, a `u32`
+    /// read as it stands. A second call replaces the first.
+    pub fn at_least(mut self, at_least: impl Into<BindingBound>) -> Self {
+        self.at_least = at_least.into();
+        self
+    }
+
+    /// The most one firing moves through the arc, 1 or more: the oldest its
+    /// filter accepts, unless its transition's
+    /// [binding function](crate::binding_function) chooses them, and what is
+    /// beyond it stays in the place. No most unless declared. A whole number
+    /// or a net parameter, as [`at_least`](ResetArc::at_least) is, and no
+    /// less than it: a net that declares otherwise is refused as it is built,
+    /// and so is a value of a parameter that would make it so
+    /// ([`Net::set_param`](crate::Net::set_param)). A second call replaces the
+    /// first.
+    ///
+    /// ```
+    /// use petritype::{Launch, Lent, NetBuilder, Parameter, ResetArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let shelf = b.place::<u32>("Shelf");
+    /// b.seed(shelf, 1..=8);
+    /// b.param("load", 5_u32);
+    /// b.transition(
+    ///     "Load",
+    ///     (ResetArc::new(shelf).at_most(Parameter::named("load")).named("cases"),),
+    ///     (),
+    ///     |_: Vec<Lent<u32>>| (),
+    /// );
+    /// let mut net = b.build()?;
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// assert_eq!(net.count(shelf.id()), 3, "the five oldest went");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn at_most(mut self, at_most: impl Into<BindingBound>) -> Self {
+        self.at_most = Some(at_most.into());
         self
     }
 }
@@ -1747,6 +1824,31 @@ macro_rules! no_list_of {
 }
 
 no_list_of!(ResetArc<T>, SurveyArc<T>);
+
+/// `at_most` on the arcs that do not take all, each refused when the program
+/// compiles (`AtMostOnAll` has no implementor). Here so that the refusal says
+/// which arc has one, where a missing method would say nothing.
+macro_rules! no_at_most {
+    ($($name:ident<$t:ident>),*) => {$(
+        #[doc(hidden)]
+        impl<$t> $name<$t> {
+            pub fn at_most<L>(self, _at_most: L) -> Self
+            where
+                Self: AtMostOnAll,
+            {
+                self
+            }
+        }
+    )*};
+}
+
+no_at_most!(
+    TakeArc<T>,
+    ReadArc<T>,
+    SurveyArc<T>,
+    InhibitorArc<T>,
+    ListOf<A>
+);
 
 /// `count` on the arcs that take or read, each refused when the program
 /// compiles (`CountOnInhibitorOrOutput` has no implementor). Here so that
@@ -2125,6 +2227,15 @@ pub(crate) fn lent_tokens<'a, T: 'static>(input: &mut ErasedInput<'a>) -> Vec<&'
         .collect()
 }
 
+/// The number of a limit in the kind of an arc of every token, `none` where
+/// it is a net parameter, read once the net has them all.
+fn as_declared<N>(limit: &BindingBound, number: impl Fn(u32) -> N, none: N) -> N {
+    match limit {
+        BindingBound::Number(limit) => number(*limit),
+        BindingBound::Parameter(_) => none,
+    }
+}
+
 /// The spec of an arc, written once: its place and net, its kind, a clone
 /// of its filter and of its reach, and no name yet, which
 /// [`NamedArc`] or the field of a wiring gives it.
@@ -2142,6 +2253,11 @@ fn spec<T>(
         filter: filter.clone(),
         reaches: reaches.to_vec(),
         cancels_reserved,
+        at_least: match kind.count {
+            Count::All { at_least, .. } => Some(BindingBound::Number(at_least)),
+            Count::One | Count::Number(_) => None,
+        },
+        at_most: None,
     }
 }
 
@@ -2177,15 +2293,24 @@ impl<T: Send + Sync + 'static> ArcSealed for ResetArc<T> {
         let kind = ArcKind {
             does: Does::Take,
             count: Count::All {
-                at_least: self.at_least,
+                at_least: as_declared(&self.at_least, |least| least, 0),
+                at_most: (self.at_most.as_ref()).and_then(|most| as_declared(most, Some, None)),
             },
         };
-        out.push(spec(
+        let mut described = spec(
             self.place,
             kind,
             &self.filter,
             (&self.reaches, self.cancels_reserved),
-        ));
+        );
+        if let InputSpec::Arc {
+            at_least, at_most, ..
+        } = &mut described
+        {
+            *at_least = Some(self.at_least.clone());
+            at_most.clone_from(&self.at_most);
+        }
+        out.push(described);
     }
 }
 
@@ -2219,6 +2344,7 @@ impl<T: Send + Sync + 'static> ArcSealed for SurveyArc<T> {
             does: Does::Read,
             count: Count::All {
                 at_least: self.at_least,
+                at_most: None,
             },
         };
         out.push(spec(self.place, kind, &self.filter, (&[], false)));
@@ -2533,7 +2659,8 @@ impl<T> Clone for ResetArc<T> {
         ResetArc {
             place: self.place,
             filter: self.filter.clone(),
-            at_least: self.at_least,
+            at_least: self.at_least.clone(),
+            at_most: self.at_most.clone(),
             reaches: self.reaches.clone(),
             cancels_reserved: self.cancels_reserved,
         }
@@ -2546,6 +2673,7 @@ impl<T> fmt::Debug for ResetArc<T> {
             .field("place", &self.place)
             .field("filter", &self.filter)
             .field("at_least", &self.at_least)
+            .field("at_most", &self.at_most)
             .field("reaches", &self.reaches)
             .field("cancels_reserved", &self.cancels_reserved)
             .finish()
@@ -2726,11 +2854,17 @@ mod tests {
         },
         ArcKind {
             does: Does::Take,
-            count: Count::All { at_least: 1 },
+            count: Count::All {
+                at_least: 1,
+                at_most: None,
+            },
         },
         ArcKind {
             does: Does::Take,
-            count: Count::All { at_least: 0 },
+            count: Count::All {
+                at_least: 0,
+                at_most: None,
+            },
         },
         ArcKind {
             does: Does::Read,
@@ -2742,11 +2876,17 @@ mod tests {
         },
         ArcKind {
             does: Does::Read,
-            count: Count::All { at_least: 0 },
+            count: Count::All {
+                at_least: 0,
+                at_most: None,
+            },
         },
         ArcKind {
             does: Does::Read,
-            count: Count::All { at_least: 1 },
+            count: Count::All {
+                at_least: 1,
+                at_most: None,
+            },
         },
         ArcKind {
             does: Does::Take,
@@ -2773,7 +2913,7 @@ mod tests {
         ALL.into_iter()
             .filter(|&kind| predicate(kind))
             .map(|kind| match kind.count {
-                Count::All { at_least } => format!("{} {at_least}", kind.written()),
+                Count::All { at_least, .. } => format!("{} {at_least}", kind.written()),
                 Count::One => kind.written().to_owned(),
                 Count::Number(1) if kind.inhibits() => kind.written().to_owned(),
                 Count::Number(count) if kind.inhibits() => {
@@ -2873,6 +3013,11 @@ mod tests {
             filter: None,
             reaches: reaches.iter().map(|&port| Reach::from(port)).collect(),
             cancels_reserved: false,
+            at_least: match count {
+                Count::All { at_least, .. } => Some(BindingBound::Number(at_least)),
+                _ => None,
+            },
+            at_most: None,
         };
         assert_eq!(
             out,
@@ -2880,8 +3025,26 @@ mod tests {
                 arc("n", 0, Does::Take, Count::One, &[]),
                 arc("s", 1, Does::Read, Count::One, &[]),
                 arc("r", 0, Does::Read, Count::One, &[]),
-                arc("all", 0, Does::Take, Count::All { at_least: 1 }, &["Port"]),
-                arc("every", 1, Does::Read, Count::All { at_least: 0 }, &[]),
+                arc(
+                    "all",
+                    0,
+                    Does::Take,
+                    Count::All {
+                        at_least: 1,
+                        at_most: None
+                    },
+                    &["Port"]
+                ),
+                arc(
+                    "every",
+                    1,
+                    Does::Read,
+                    Count::All {
+                        at_least: 0,
+                        at_most: None
+                    },
+                    &[]
+                ),
                 arc("one", 0, Does::Take, Count::Number(1), &[]),
                 arc("glance", 1, Does::Read, Count::Number(1), &[]),
                 arc("pair", 0, Does::Take, Count::Number(2), &["Port"]),
@@ -2918,6 +3081,8 @@ mod tests {
                     filter: Some(birds),
                     reaches: Vec::new(),
                     cancels_reserved: false,
+                    at_least: None,
+                    at_most: None,
                 },
                 InputSpec::Arc {
                     name: "any".to_owned(),
@@ -2930,6 +3095,8 @@ mod tests {
                     filter: Some(any),
                     reaches: Vec::new(),
                     cancels_reserved: false,
+                    at_least: None,
+                    at_most: None,
                 },
             ]
         );

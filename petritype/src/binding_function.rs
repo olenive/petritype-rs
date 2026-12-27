@@ -1038,10 +1038,11 @@ impl From<AsMuchAsFits> for BindingFunction {
     }
 }
 
-/// A bound of [`BindingFunction::as_much_as_fits`], its
-/// [least](AsMuchAsFits::least) or its [most](AsMuchAsFits::most): a whole
-/// number, or the net parameter of this name, a `u32`, read each time the
-/// function is worked out.
+/// A limit of an arc that takes all tokens, its
+/// [`at_least`](crate::ResetArc::at_least) or its
+/// [`at_most`](crate::ResetArc::at_most), or a bound of
+/// [`BindingFunction::as_much_as_fits`]: a whole number, or the net parameter
+/// of this name, a `u32`, as it stands.
 ///
 /// Made from a `u32` by `From`, and from a [`Parameter`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1593,7 +1594,7 @@ fn check_standard(
         decidable(transition, function, arc, reach_rules)?;
     }
     if standard.kind == StandardKind::AsMuchAsFits {
-        let Count::All { at_least } = transition.inputs[first].1.count else {
+        let Count::All { at_least, .. } = transition.inputs[first].1.count else {
             unreachable!("it decides an arc of all");
         };
         standard.bounds(at_least, params)?;

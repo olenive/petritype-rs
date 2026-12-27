@@ -1,0 +1,11 @@
+error[E0599]: no method named `at_least` found for struct `petritype::FixedAmountArc<Q>` in the current scope
+ --> tests/ui/fail_limit_of_an_amount.rs:8:25
+  |
+8 |     let _ = vat.take(3).at_least(1);
+  |                         ^^^^^^^^ method not found in `petritype::FixedAmountArc<i64>`
+
+error[E0599]: no method named `at_most` found for struct `petritype::FixedAmountArc<Q>` in the current scope
+ --> tests/ui/fail_limit_of_an_amount.rs:9:25
+  |
+9 |     let _ = vat.take(3).at_most(5);
+  |                         ^^^^^^^ method not found in `petritype::FixedAmountArc<i64>`

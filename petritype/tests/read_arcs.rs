@@ -30,7 +30,10 @@ const READ: ArcKind = ArcKind {
 /// A survey arc.
 const SURVEY: ArcKind = ArcKind {
     does: Does::Read,
-    count: Count::All { at_least: 0 },
+    count: Count::All {
+        at_least: 0,
+        at_most: None,
+    },
 };
 
 /// A token type that is not `Clone`: what a read arc never asks for.

@@ -1320,7 +1320,13 @@ impl Amounts {
         let (does, count) = match self.arcs.iter().find(input)?.does {
             AmountArcDoes::Take => (Does::Take, Count::One),
             AmountArcDoes::Read => (Does::Read, Count::One),
-            AmountArcDoes::Survey => (Does::Read, Count::All { at_least: 0 }),
+            AmountArcDoes::Survey => (
+                Does::Read,
+                Count::All {
+                    at_least: 0,
+                    at_most: None,
+                },
+            ),
             AmountArcDoes::Inhibit => (Does::Inhibit, Count::One),
             AmountArcDoes::Put => return None,
         };

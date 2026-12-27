@@ -96,7 +96,7 @@ note: required by a bound in `NamedArc::<A>::at_least`
    |
    | impl<A> NamedArc<A> {
 ...
-   |     pub fn at_least(self, _at_least: u32) -> Self
+   |     pub fn at_least<L>(self, _at_least: L) -> Self
    |     where
    |         Self: NameWrittenLast,
    |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::at_least`

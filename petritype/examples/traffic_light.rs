@@ -399,7 +399,10 @@ mod tests {
     /// A reset arc with no least.
     const RESET: ArcKind = ArcKind {
         does: Does::Take,
-        count: Count::All { at_least: 0 },
+        count: Count::All {
+            at_least: 0,
+            at_most: None,
+        },
     };
 
     /// A take arc of one token.

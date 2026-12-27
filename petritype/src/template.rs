@@ -566,6 +566,7 @@ impl Net {
                 }
             }
         }
+        self.settle_limits();
         for slot in &original.transitions {
             if let Some(transition) = self.transition_named(&slot.name) {
                 let copy = &mut self.transitions[transition.0 as usize];

@@ -342,7 +342,7 @@ pub(crate) struct Kept {
     /// an output arc only where the place has a capacity.
     on_place: Vec<Vec<TransitionId>>,
     /// Per parameter, by index, the transitions whose guard, filter,
-    /// priority or binding function names it.
+    /// priority, binding function or an arc's limit names it.
     on_param: Vec<Vec<TransitionId>>,
     /// Per place, by index, the transitions whose binding function is
     /// handed its level: what a landing that lets go of tokens out of it
@@ -795,8 +795,8 @@ pub(crate) fn levels_read(slot: &TransitionSlot) -> impl Iterator<Item = PlaceId
         })
 }
 
-/// The names of the parameters a transition's guard, filters, priority or
-/// binding function read: the parameters whose change reaches its answer. A parameter only
+/// The names of the parameters a transition's guard, filters, priority,
+/// binding function or the limits of its arcs read: the parameters whose change reaches its answer. A parameter only
 /// its transition function is handed reaches no answer.
 fn names_params(slot: &TransitionSlot) -> Vec<&str> {
     let asked = slot
@@ -831,7 +831,9 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
         .timing
         .iter()
         .flat_map(crate::timing::Timing::parameters);
-    asked.chain(bound).chain(filtered).chain(timing).collect()
+    let limits = crate::arc_limits::parameters(slot);
+    let named = asked.chain(bound).chain(filtered).chain(timing);
+    named.chain(limits).collect()
 }
 
 impl Net {

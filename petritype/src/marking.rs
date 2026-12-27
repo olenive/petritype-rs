@@ -487,6 +487,7 @@ impl Net {
             // What a timing makes of it is worked out again.
             self.kept.mark_param(param);
         }
+        self.settle_limits();
         for (transition, switched_on) in decoded.switched_on {
             self.transitions[transition.0 as usize].switched_on = switched_on;
         }

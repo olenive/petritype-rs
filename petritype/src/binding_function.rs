@@ -163,11 +163,12 @@ use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::quantity::{
-    Quantity, QuantityContradiction, above, larger, room, tolerance_contradiction,
+    Quantity, QuantityContradiction, QuantitySealed as _, above, larger, room,
+    tolerance_contradiction,
 };
 use crate::sealed::{
-    BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
-    BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
+    Answered, BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
+    BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, Gives, GivesNames, Handed,
     LimitsOnTheArc,
 };
 use crate::transition::{Amount, OutputRule, TransitionSlot};
@@ -709,7 +710,7 @@ pub struct BindingFunction {
     handed: Vec<BindingHanded>,
     /// What each element of its answer holds, beside
     /// [`gives`](BindingFunction::gives).
-    given: Vec<Handed>,
+    given: Vec<Gives>,
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     function: TypeId,
@@ -892,6 +893,19 @@ impl BindingFunction {
         }
     }
 
+    /// What it gives for `name`, `None` where it does not name it among its
+    /// gives.
+    pub(crate) fn gives_for(&self, name: &str) -> Option<Gives> {
+        let at = self.gives.iter().position(|given| given == name)?;
+        Some(self.given[at])
+    }
+
+    /// The name "as much as fits" was given: an arc's, or an amount's.
+    pub(crate) fn fits(&self) -> Option<&str> {
+        let standard = self.standard.as_ref()?;
+        (standard.kind == StandardKind::AsMuchAsFits).then(|| &*standard.arcs[0])
+    }
+
     /// Whether it asks for `arc`, or, a standard one, decides it.
     pub(crate) fn names(&self, arc: &str) -> bool {
         let decided = self.standard.iter().flat_map(|standard| &standard.arcs);
@@ -987,9 +1001,9 @@ impl BindingFunction {
     }
 
     /// Asks it of these inputs, one per name it asks for, in that order:
-    /// `None` where it says nothing can move, else where each token it
-    /// answered stands, arc by arc in the order of its gives.
-    pub(crate) fn ask(&self, inputs: &[BindingInput<'_>]) -> Option<Vec<Vec<*const ()>>> {
+    /// `None` where it says nothing can move, else what it answered for each
+    /// name it gives, in the order of its gives.
+    pub(crate) fn ask(&self, inputs: &[BindingInput<'_>]) -> Option<Vec<Answered>> {
         let call = self
             .call
             .as_ref()
@@ -1198,6 +1212,16 @@ pub(crate) enum Asked {
     Param(String),
 }
 
+/// What one name a binding function gives is, found when the net was built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GivenFor {
+    /// An arc it decides, by the position among its names of the arc's
+    /// candidates.
+    Tokens(usize),
+    /// An amount, by its index among those its transition's arcs name.
+    Amount(usize),
+}
+
 /// The binding function of a transition with each name it asks for found
 /// when the net was built: what the search asks.
 #[derive(Clone, Debug)]
@@ -1207,9 +1231,9 @@ pub(crate) struct Checked {
     pub(crate) inputs: Vec<Asked>,
     /// The input arcs it decides, by index, in declaration order.
     pub(crate) decides: Vec<usize>,
-    /// For each arc it gives, in the order of its gives, the position among
-    /// its names of the arc's candidates; none for a standard one.
-    pub(crate) gives: Vec<usize>,
+    /// What each name it gives is, in the order of its gives; none for a
+    /// standard one.
+    pub(crate) gives: Vec<GivenFor>,
     /// A standard one as declared, which the engine works out; `None` for
     /// a designer's.
     pub(crate) standard: Option<Standard>,
@@ -1462,6 +1486,14 @@ pub(crate) fn check(
         .filter(|(_, input)| matches!(input, Asked::Decided(_)))
         .map(|(name, _)| name.clone())
         .collect();
+    let amounts = transition.amounts.as_deref();
+    let amounts: Vec<String> = amounts.map_or_else(Vec::new, |amounts| {
+        amounts
+            .named
+            .iter()
+            .map(|named| named.name.clone())
+            .collect()
+    });
     let mut gives = Vec::with_capacity(function.gives.len());
     for (at, (name, given)) in function.gives.iter().zip(&function.given).enumerate() {
         if function.gives[..at].contains(name) {
@@ -1470,28 +1502,42 @@ pub(crate) fn check(
                 name: name.clone(),
             });
         }
-        let Some(asked) = function
+        // An amount that arcs of the transition name, of whose type the number is
+        // (`amount_arcs`).
+        if let Gives::Amount(_) = given
+            && let Some(amount) = amounts.iter().position(|amount| amount == name)
+        {
+            gives.push(GivenFor::Amount(amount));
+            continue;
+        }
+        let asked = function
             .asks
             .iter()
             .zip(&inputs)
-            .position(|(asked, input)| asked == name && matches!(input, Asked::Decided(_)))
-        else {
+            .position(|(asked, input)| asked == name && matches!(input, Asked::Decided(_)));
+        let Some(asked) = asked else {
             return Err(R::GivesUndecided {
                 function: named(),
                 name: name.clone(),
                 decides: decided,
+                amounts,
             });
         };
         let holds = &function.handed[asked].handed;
-        if holds.type_id != given.type_id {
+        let gives_as = match given {
+            Gives::Tokens(tokens) if tokens.type_id == holds.type_id => None,
+            Gives::Tokens(tokens) => Some(format!("Vec<&{}>", tokens.type_name)),
+            Gives::Amount(kind) => Some(kind.number_type().to_owned()),
+        };
+        if let Some(gives) = gives_as {
             return Err(R::GivesTypeMismatch {
                 function: named(),
                 arc: name.clone(),
-                gives: format!("Vec<&{}>", given.type_name),
+                gives,
                 holds: holds.type_name.to_owned(),
             });
         }
-        gives.push(asked);
+        gives.push(GivenFor::Tokens(asked));
     }
     if let Some(arc) = decided.iter().find(|arc| !function.gives.contains(arc)) {
         return Err(R::NotGiven {
@@ -1850,20 +1896,39 @@ fn typed<'a, T: 'static>(values: &[&'a dyn Any]) -> Vec<&'a T> {
 impl<T: 'static> BindingGive for Vec<&T> {
     type Of<'v> = Vec<&'v T>;
 
-    fn given() -> Handed {
-        Handed {
+    fn given() -> Gives {
+        Gives::Tokens(Handed {
             list: true,
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
-        }
+        })
     }
 
-    fn addresses(of: Vec<&T>) -> Vec<*const ()> {
-        of.into_iter()
-            .map(|token| std::ptr::from_ref(token).cast::<()>())
-            .collect()
+    fn answered(of: Vec<&T>) -> Answered {
+        Answered::Tokens(
+            of.into_iter()
+                .map(|token| std::ptr::from_ref(token).cast::<()>())
+                .collect(),
+        )
     }
 }
+
+macro_rules! gives_an_amount {
+    ($($number:ty),*) => {$(
+        impl BindingGive for $number {
+            type Of<'v> = $number;
+
+            fn given() -> Gives {
+                Gives::Amount(<$number>::KIND)
+            }
+
+            fn answered(of: $number) -> Answered {
+                Answered::Amount(of.any())
+            }
+        }
+    )*};
+}
+gives_an_amount!(i64, f64);
 
 // Each argument's type is read off the function twice, as a guard's is: as
 // written, `Fn(A0, ..) -> Option<Answer>`, which is how it is inferred from
@@ -1930,7 +1995,7 @@ macro_rules! impl_binding_function {
                             &self,
                             <($($t,)*) as BindingArgs>::view(&gathered),
                         );
-                        answer.map(<Answer as BindingAnswer>::addresses)
+                        answer.map(<Answer as BindingAnswer>::answered)
                     }),
                 }
             }
@@ -1952,13 +2017,13 @@ macro_rules! impl_binding_function {
         impl<$($t: BindingGive,)*> BindingAnswer for ($($t,)*) {
             type Of<'v> = ($(<$t as BindingGive>::Of<'v>,)*);
 
-            fn given() -> Vec<Handed> {
+            fn given() -> Vec<Gives> {
                 vec![$(<$t as BindingGive>::given()),*]
             }
 
             #[allow(unused_variables)]
-            fn addresses(of: Self::Of<'_>) -> Vec<Vec<*const ()>> {
-                vec![$(<$t as BindingGive>::addresses(of.$i)),*]
+            fn answered(of: Self::Of<'_>) -> Vec<Answered> {
+                vec![$(<$t as BindingGive>::answered(of.$i)),*]
             }
         }
 
@@ -2050,7 +2115,10 @@ mod tests {
             ]
         );
         assert_eq!(made.given.len(), 1);
-        assert_eq!(made.given[0].type_id, TypeId::of::<u32>());
+        let Gives::Tokens(given) = made.given[0] else {
+            panic!("it gives tokens")
+        };
+        assert_eq!(given.type_id, TypeId::of::<u32>());
     }
 
     #[test]
@@ -2067,7 +2135,7 @@ mod tests {
         let at = |i: usize| std::ptr::from_ref(&tokens[i]).cast::<()>();
         assert_eq!(
             answered,
-            [vec![at(1), at(3)]],
+            [Answered::Tokens(vec![at(1), at(3)])],
             "the two nines, the older first"
         );
     }
@@ -2125,7 +2193,8 @@ mod tests {
             ]
         );
         assert_eq!(checked.decides, [1], "the arc it takes as candidates");
-        assert_eq!(checked.gives, [1], "its gives found among its names");
+        let gives = [GivenFor::Tokens(1)];
+        assert_eq!(checked.gives, gives, "its gives found among its names");
     }
 
     /// Which arcs it picks is recorded with its transition, and the place of

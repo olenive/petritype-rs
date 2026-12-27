@@ -29,6 +29,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::error::Panicked;
 use crate::filter::FunctionId;
 use crate::ids::{PlaceId, TokenId, TransitionId};
+use crate::quantity_place::AnyAmount;
 
 /// What a function is asked: which function, and what it is handed, in the
 /// order of its arguments.
@@ -37,7 +38,8 @@ pub(crate) struct Question {
     pub(crate) function: FunctionId,
     pub(crate) handed: Vec<Part>,
     /// For a binding function, which of its arguments each element of its
-    /// answer gives tokens of, by position; empty for any other.
+    /// answer gives tokens of, by position, the largest number of all for one
+    /// that gives an amount; empty for any other.
     pub(crate) gives: Vec<usize>,
 }
 
@@ -62,11 +64,21 @@ pub(crate) enum Part {
     Offered(Vec<TransitionId>),
 }
 
-/// What a binding function gives: `None` where nothing can move, else for
-/// each arc it gives, in the order of its gives, each token it answered, by
-/// its position among the candidates of that arc; `None` in its place for a
-/// token that is not one of them, or was answered already.
-pub(crate) type Given = Option<Vec<Vec<Option<usize>>>>;
+/// What a binding function gives: `None` where nothing can move, else what it
+/// answered for each name it gives, in the order of its gives.
+pub(crate) type Given = Option<Vec<GivenPart>>;
+
+/// What a binding function answered for one name it gives.
+#[derive(Debug, Clone)]
+pub(crate) enum GivenPart {
+    /// For an arc, each token by its position among the candidates of that arc;
+    /// `None` in its place for a token that is not one of them, or was answered
+    /// already.
+    Tokens(Vec<Option<usize>>),
+    /// For an amount, the number: read once such amounts are moved.
+    #[allow(dead_code)]
+    Amount(AnyAmount),
+}
 
 /// What the functions of one kind answered: the answer to a question, or
 /// the words of the panic it failed with.

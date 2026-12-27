@@ -38,6 +38,14 @@ impl QuantityKind {
         }
     }
 
+    /// The type of its numbers: `i64`, or `f64`.
+    pub(crate) fn number_type(self) -> &'static str {
+        match self {
+            QuantityKind::Whole => "i64",
+            QuantityKind::Real => "f64",
+        }
+    }
+
     /// The kind in a sentence: a `whole` number, or a `real` one.
     pub(crate) fn word(self) -> &'static str {
         match self {

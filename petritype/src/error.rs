@@ -2064,14 +2064,15 @@ pub enum BindingFunctionRefusal {
         /// What its argument is.
         asked: String,
     },
-    /// It gives one arc twice.
+    /// It gives one arc, or one amount, twice.
     GivesTwice {
         /// The function's name.
         function: String,
-        /// The arc.
+        /// The name.
         name: String,
     },
-    /// It gives a name that is no arc it decides.
+    /// It gives a name that is no arc it decides and no amount its
+    /// transition's arcs name.
     GivesUndecided {
         /// The function's name.
         function: String,
@@ -2079,6 +2080,9 @@ pub enum BindingFunctionRefusal {
         name: String,
         /// The arcs it decides, in the order it asks for them.
         decides: Vec<String>,
+        /// The amounts its transition's arcs name, in the order declared, input
+        /// arcs first.
+        amounts: Vec<String>,
     },
     /// It gives tokens of another type than its arc's candidates.
     GivesTypeMismatch {
@@ -2322,6 +2326,21 @@ impl BindingFunctionRefusal {
                 function,
                 name,
                 decides,
+                amounts,
+            } if !amounts.is_empty() => format!(
+                "{} gives {name:?}, which is no arc it decides and no amount of its transition; it \
+                 gives the tokens of each arc it asks for as Candidates and the amounts its \
+                 transition's arcs name, and nothing else. The arcs it decides: {}. The amounts it \
+                 gives: {}",
+                said(function),
+                listed(decides),
+                listed(amounts)
+            ),
+            R::GivesUndecided {
+                function,
+                name,
+                decides,
+                ..
             } => format!(
                 "{} gives {name:?}, which is no arc it decides; it gives the tokens of each arc it \
                  asks for as Candidates, and of no other. The arcs it decides: {}",

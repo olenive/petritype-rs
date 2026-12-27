@@ -1,0 +1,155 @@
+error[E0277]: the trait bound `BindingBound<f64>: From<{integer}>` is not satisfied
+  --> tests/ui/fail_named_amount_arc.rs:18:46
+   |
+18 |     let _ = vat.take_named("extent").at_most(5);
+   |                                      ------- ^ the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
+   |                                      |
+   |                                      required by a bound introduced by this call
+   |
+help: the trait `From<{integer}>` is not implemented for `BindingBound<f64>`
+      but trait `From<f64>` is implemented for it
+  --> src/binding_function.rs
+   |
+   | impl From<f64> for BindingBound<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `f64`, found `{integer}`
+   = note: required for `{integer}` to implement `Into<BindingBound<f64>>`
+note: required by a bound in `petritype::NamedAmountArc::<Q>::at_most`
+  --> src/amount_arcs.rs
+   |
+   | impl<Q: Quantity> NamedAmountArc<Q> {
+...
+   |     pub fn at_most(mut self, at_most: impl Into<BindingBound<Q>>) -> Self {
+   |                                            ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NamedAmountArc::<Q>::at_most`
+
+error[E0277]: the trait bound `BindingBound<f64>: From<&str>` is not satisfied
+  --> tests/ui/fail_named_amount_arc.rs:19:46
+   |
+19 |     let _ = vat.put_named("extent").at_least("any");
+   |                                     -------- ^^^^^ the trait `From<&str>` is not implemented for `BindingBound<f64>`
+   |                                     |
+   |                                     required by a bound introduced by this call
+   |
+help: the trait `From<&str>` is not implemented for `BindingBound<f64>`
+      but trait `From<f64>` is implemented for it
+  --> src/binding_function.rs
+   |
+   | impl From<f64> for BindingBound<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `f64`, found `&str`
+   = note: required for `&str` to implement `Into<BindingBound<f64>>`
+note: required by a bound in `petritype::NamedAmountArc::<Q>::at_least`
+  --> src/amount_arcs.rs
+   |
+   | impl<Q: Quantity> NamedAmountArc<Q> {
+...
+   |     pub fn at_least(mut self, at_least: impl Into<BindingBound<Q>>) -> Self {
+   |                                              ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NamedAmountArc::<Q>::at_least`
+
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_named_amount_arc.rs:20:51
+   |
+20 |     let _ = vat.take_named("extent").named("vat").at_most(5.0);
+   |                                                   ^^^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<petritype::FixedAmountArc<f64>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::at_most`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn at_most<L>(self, _at_most: L) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::at_most`
+
+error[E0599]: no method named `at_most` found for struct `petritype::FixedAmountArc<Q>` in the current scope
+  --> tests/ui/fail_named_amount_arc.rs:21:27
+   |
+21 |     let _ = vat.read(5.0).at_most(6.0);
+   |                           ^^^^^^^ method not found in `petritype::FixedAmountArc<f64>`
+
+error[E0277]: a binding function answers `Vec<&T>` for an arc it decides and an `i64` or an `f64` for an amount, not `f32`
+  --> tests/ui/fail_named_amount_arc.rs:22:71
+   |
+22 |     let _ = BindingFunction::function("short", ("vat",), ("extent",), short);
+   |             -------------------------                                 ^^^^^ neither the tokens of an arc it decides nor an amount
+   |             |
+   |             required by a bound introduced by this call
+   |
+   = help: the trait `petritype::sealed::BindingGive` is not implemented for `f32`
+   = note: a binding function answers `Option` of a tuple, in the order of the names it gives: for an arc a `Vec<&T>` of the candidates it was handed for that arc, and for an amount named with `take_named` or `put_named` a number of its place's type
+help: the following other types implement trait `petritype::sealed::BindingGive`
+  --> src/binding_function.rs
+   |
+   |         impl BindingGive for $number {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         `f64`
+   |         `i64`
+...
+   | gives_an_amount!(i64, f64);
+   | -------------------------- in this macro invocation
+   = note: required for `(f32,)` to implement `petritype::sealed::BindingAnswer`
+   = note: required for `for<'a> fn(&'a AmountArc<f64>) -> Option<(f32,)> {short}` to implement `BindingFn<(&str,), (&str,), (&AmountArc<f64>,), (f32,)>`
+note: required by a bound in `BindingFunction::function`
+  --> src/binding_function.rs
+   |
+   | impl BindingFunction {
+...
+   |     pub fn function<Names, Gives, Args, Answer, F>(
+...
+   |         F: BindingFn<Names, Gives, Args, Answer> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `BindingFunction::function`
+   = note: this error originates in the macro `gives_an_amount` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `f64: petritype::sealed::BindingAnswer` is not satisfied
+  --> tests/ui/fail_named_amount_arc.rs:23:71
+   |
+23 |     let _ = BindingFunction::function("alone", ("vat",), ("extent",), alone);
+   |             -------------------------                                 ^^^^^ the trait `petritype::sealed::BindingAnswer` is not implemented for `f64`
+   |             |
+   |             required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `petritype::sealed::BindingAnswer`:
+             (T₁, T₂, …, Tₙ) up to tuples of arity 16
+   = note: required for `for<'a> fn(&'a AmountArc<f64>) -> Option<f64> {alone}` to implement `BindingFn<(&str,), (&str,), (&AmountArc<f64>,), f64>`
+note: required by a bound in `BindingFunction::function`
+  --> src/binding_function.rs
+   |
+   | impl BindingFunction {
+...
+   |     pub fn function<Names, Gives, Args, Answer, F>(
+...
+   |         F: BindingFn<Names, Gives, Args, Answer> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `BindingFunction::function`
+
+error[E0277]: the trait bound `(&str,): petritype::sealed::GivesNames<f64>` is not satisfied
+  --> tests/ui/fail_named_amount_arc.rs:23:71
+   |
+23 |     let _ = BindingFunction::function("alone", ("vat",), ("extent",), alone);
+   |             -------------------------                                 ^^^^^ the trait `petritype::sealed::GivesNames<f64>` is not implemented for `(&str,)`
+   |             |
+   |             required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `petritype::sealed::GivesNames<Answer>`:
+             `()` implements `petritype::sealed::GivesNames<()>`
+             `(R0,)` implements `petritype::sealed::GivesNames<(A0,)>`
+             `(R0, R1)` implements `petritype::sealed::GivesNames<(A0, A1)>`
+             `(R0, R1, R2)` implements `petritype::sealed::GivesNames<(A0, A1, A2)>`
+             `(R0, R1, R2, R3)` implements `petritype::sealed::GivesNames<(A0, A1, A2, A3)>`
+             `(R0, R1, R2, R3, R4)` implements `petritype::sealed::GivesNames<(A0, A1, A2, A3, A4)>`
+             `(R0, R1, R2, R3, R4, R5)` implements `petritype::sealed::GivesNames<(A0, A1, A2, A3, A4, A5)>`
+             `(R0, R1, R2, R3, R4, R5, R6)` implements `petritype::sealed::GivesNames<(A0, A1, A2, A3, A4, A5, A6)>`
+           and $N others
+   = note: required for `for<'a> fn(&'a AmountArc<f64>) -> Option<f64> {alone}` to implement `BindingFn<(&str,), (&str,), (&AmountArc<f64>,), f64>`
+note: required by a bound in `BindingFunction::function`
+  --> src/binding_function.rs
+   |
+   | impl BindingFunction {
+...
+   |     pub fn function<Names, Gives, Args, Answer, F>(
+...
+   |         F: BindingFn<Names, Gives, Args, Answer> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `BindingFunction::function`

@@ -395,7 +395,8 @@ impl Net {
         let kept = amounts.of_a_firing(moves.unwrap_or(amounts.moves()));
         let (mut given, mut faults) = (Vec::new(), Vec::new());
         for (arc, declared) in amounts.arcs.iter().enumerate() {
-            let Some(chosen) = &declared.chosen else {
+            let left = declared.chosen.as_ref();
+            let Some(chosen) = left.filter(|chosen| chosen.named.is_none()) else {
                 continue;
             };
             let (at_least, at_most) = chosen.stand;
@@ -454,6 +455,7 @@ pub(crate) fn declared(name: String, place: PlaceId, left: LeftToFunction) -> De
         does: AmountArcDoes::Put,
         amount: None,
         chosen: Some(Box::new(ChosenAmount {
+            named: None,
             at_least: left.at_least,
             at_most: left.at_most,
             stand: (left.zero, None),

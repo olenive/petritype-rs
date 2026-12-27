@@ -89,6 +89,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use crate::amount_arcs::{AmountsFit, AnyAmountArc, CountedAmounts};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
+use crate::binding_function::GivenFor;
 use crate::deep::Busy;
 use crate::filter::{Filter, FilterFunction, FilterOverAll, FunctionId, Resolved, resolve};
 use crate::filter_answers::{Asking, FilterAnswers};
@@ -99,8 +100,8 @@ use crate::keys::{key_at, keys_at};
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
-use crate::sealed::{BindingInput, GuardInput};
-use crate::shared_answers::{Given, Part};
+use crate::sealed::{Answered, BindingInput, GuardInput};
+use crate::shared_answers::{Given, GivenPart, Part};
 use crate::transition::TransitionSlot;
 
 /// What one input arc chose, by position in its place's queue (its port's,
@@ -1891,8 +1892,16 @@ impl<'s> Search<'s> {
         Some(
             answer
                 .into_iter()
-                .zip(&binding.gives)
-                .map(|(positions, &asked)| {
+                .zip(
+                    binding
+                        .gives
+                        .iter()
+                        .filter(|gives| matches!(gives, GivenFor::Tokens(_))),
+                )
+                .map(|(positions, gives)| {
+                    let GivenFor::Tokens(asked) = *gives else {
+                        unreachable!("the amounts are left out");
+                    };
                     let Asked::Decided(arc) = binding.inputs[asked] else {
                         unreachable!("the build checked it gives the arcs it decides");
                     };
@@ -2063,15 +2072,19 @@ impl<'s> Search<'s> {
             let given = answer.into_iter().zip(&binding.gives);
             Some(
                 given
-                    .map(|(answered, &asked)| match &inputs[asked] {
-                        BindingInput::Candidates(tokens, ..) => {
+                    .map(|(answered, gives)| match (answered, gives) {
+                        (Answered::Amount(amount), _) => GivenPart::Amount(amount),
+                        (Answered::Tokens(answered), GivenFor::Tokens(asked)) => {
+                            let BindingInput::Candidates(tokens, ..) = &inputs[*asked] else {
+                                unreachable!("the build checked it gives the arcs it decides")
+                            };
                             let tokens: Vec<*const ()> = tokens
                                 .iter()
                                 .map(|&token| std::ptr::from_ref(token).cast::<()>())
                                 .collect();
-                            found_among(&tokens, &answered)
+                            GivenPart::Tokens(found_among(&tokens, &answered))
                         }
-                        _ => unreachable!("the build checked it gives the arcs it decides"),
+                        _ => unreachable!("the build checked what it gives for each name"),
                     })
                     .collect(),
             )
@@ -2099,7 +2112,11 @@ impl<'s> Search<'s> {
                     let level = level.map(Part::Level);
                     tokens.into_iter().chain(level).chain(limits)
                 });
-            (parts.collect(), binding.gives.clone())
+            let gives = binding.gives.iter().map(|gives| match gives {
+                GivenFor::Tokens(asked) => *asked,
+                GivenFor::Amount(_) => usize::MAX,
+            });
+            (parts.collect(), gives.collect())
         };
         let shared = &self.net.kept.shared_answers;
         shared.once(id, self.works(), question, ask)
@@ -2117,7 +2134,7 @@ impl<'s> Search<'s> {
     /// Where it answered a token it was not handed for that arc, or one
     /// token twice, or one token for two arcs: its error, which goes on to
     /// the caller as its panic does.
-    fn judged(&self, handed: &[Handing], given: Vec<Vec<Option<usize>>>) -> Vec<Vec<usize>> {
+    fn judged(&self, handed: &[Handing], given: Vec<GivenPart>) -> Vec<Vec<usize>> {
         use crate::binding_function::Asked;
         let transition = self.transition;
         let binding = transition
@@ -2138,7 +2155,10 @@ impl<'s> Search<'s> {
         let cuts = function.is_some_and(|function| function.cuts());
         let mut taken = Marks::default();
         let mut judged = Vec::with_capacity(given.len());
-        for (found, &asked) in given.into_iter().zip(&binding.gives) {
+        for (found, gives) in given.into_iter().zip(&binding.gives) {
+            let (GivenPart::Tokens(found), GivenFor::Tokens(asked)) = (found, *gives) else {
+                continue;
+            };
             let Asked::Decided(arc) = binding.inputs[asked] else {
                 unreachable!("the build checked it gives the arcs it decides");
             };

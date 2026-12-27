@@ -1279,13 +1279,16 @@ pub(crate) fn declared_amount<Q: Quantity>(
     let never = if puts {
         FITS_BELOW_THE_MINIMUM
     } else {
-        "no firing could take it"
+        NEVER_TAKEN
     };
     match more_than_the_limits_leave(limits, amount, "the amount", never) {
         Some(more) => Err(more),
         None => Ok(amount),
     }
 }
+
+/// Why no arc may take more than the capacity less the minimum.
+const NEVER_TAKEN: &str = "no firing could take it";
 
 /// Why no arc may put more than the capacity less the minimum.
 const FITS_BELOW_THE_MINIMUM: &str = "it would fit only while the place stands below its minimum";
@@ -1310,17 +1313,34 @@ fn more_than_the_limits_leave<Q: Quantity>(
     })
 }
 
-/// The limits `at_least` and `at_most`, `None` for any, that an arc into the
-/// place named `place`, of these `limits`, declares for an amount it leaves to
-/// the transition function, as the place keeps them; or every reason it may
-/// not, in words. The least is 0 or more; the most is above 0, more than the
-/// place's tolerance and no more than the capacity less the minimum, since a
-/// firing keeps room for it, and any only where no capacity is declared; and
-/// the least is no more than the most, asked only where each alone is sound.
-/// They are compared exactly, as every figure declared is.
-pub(crate) fn declared_left<Q: Quantity>(
+/// Who chooses the amount of an arc at each firing, and what the arc does with
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChosenBy {
+    /// The transition function gives what an output arc puts, and a firing
+    /// keeps room for the most.
+    TransitionFunction,
+    /// The binding function gives what an input arc takes.
+    NamedTake,
+    /// The binding function gives what an output arc puts.
+    NamedPut,
+}
+
+/// The limits `at_least` and `at_most` that an arc on the place named `place`,
+/// of these `limits`, declares for an amount chosen `by` one of a transition's
+/// functions, as the place keeps them; or every reason it may not, in words.
+/// The least is 0 or more; the most is above 0, more than the place's
+/// tolerance and no more than the capacity less the minimum, since the place
+/// could never give or take more, and neither is a least of its own that has no
+/// most beside it; and the least is no more than the most, asked only where each
+/// alone is sound. A most of `None` is any of an amount left to the transition
+/// function, only where no capacity is declared, since a firing keeps room for
+/// the most, and no most at all of a named one. They are compared exactly, as
+/// every figure declared is.
+pub(crate) fn declared_limits<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
+    by: ChosenBy,
     [at_least, at_most]: [LimitRead<'_, Q>; 2],
 ) -> Result<(Q, Option<Q>), Vec<String>> {
     let (the_least, the_most) = (at_least.said("at_least"), at_most.said("at_most"));
@@ -1328,24 +1348,38 @@ pub(crate) fn declared_left<Q: Quantity>(
         let unfit = || format!("{what} is {}: a real number is finite", number.text());
         number.settled().ok_or_else(unfit)
     };
+    let named = by != ChosenBy::TransitionFunction;
+    let never = if by == ChosenBy::NamedTake {
+        NEVER_TAKEN
+    } else {
+        FITS_BELOW_THE_MINIMUM
+    };
     let least = match at_least.number {
         Err(why) => Err(why),
         Ok(least) => finite(least.unwrap_or(Q::ZERO), &the_least).and_then(|least| {
             if least < Q::ZERO {
+                let does = if by == ChosenBy::NamedTake {
+                    "takes"
+                } else {
+                    "puts"
+                };
                 let least = least.text();
-                return Err(format!("{the_least} is {least}: an arc puts 0 or more"));
+                return Err(format!("{the_least} is {least}: an arc {does} 0 or more"));
             }
-            Ok(least)
+            // One that is a parameter may be set to a least that fits.
+            let alone = named && at_most.number == Ok(None) && at_least.from.is_none();
+            let more = alone.then(|| more_than_the_limits_leave(limits, least, &the_least, never));
+            more.flatten().map_or(Ok(least), Err)
         }),
     };
     let most = match (at_most.number, limits.capacity) {
         (Err(why), _) => Err(why),
-        (Ok(None), None) => Ok(None),
-        (Ok(None), Some(capacity)) => Err(format!(
+        (Ok(None), Some(capacity)) if !named => Err(format!(
             "the at_most is \"any\", and the place has a capacity of {}: a firing keeps room for \
              the most its transition function may give, so declare a number",
             capacity.text()
         )),
+        (Ok(None), _) => Ok(None),
         (Ok(Some(most)), _) => finite(most, &the_most).and_then(|most| {
             if most <= Q::ZERO {
                 let most = most.text();
@@ -1355,8 +1389,7 @@ pub(crate) fn declared_left<Q: Quantity>(
                 .tolerance
                 .filter(|_| limits.is_nothing(most))
                 .map(|within| nothing_words(place, most.any(), within.any(), &the_most));
-            let more =
-                || more_than_the_limits_leave(limits, most, &the_most, FITS_BELOW_THE_MINIMUM);
+            let more = || more_than_the_limits_leave(limits, most, &the_most, never);
             nothing.or_else(more).map_or(Ok(Some(most)), Err)
         }),
     };

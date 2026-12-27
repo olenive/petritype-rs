@@ -22,6 +22,7 @@ mod a_transition_handle_records_its_net;
 mod a_transition_with_no_transition_function_is_declared;
 mod acyclic_through_subnets;
 mod an_amount_is_added_removed_or_set_from_outside;
+mod an_arc_declares_a_named_amount;
 mod an_arc_that_cancels_what_is_reserved;
 mod an_arc_that_leaves_its_amount_to_the_transition_function_is_declared;
 mod an_arc_that_moves_an_amount_is_declared;

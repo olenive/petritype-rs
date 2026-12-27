@@ -585,12 +585,30 @@ pub trait BindingFnSealed<Names, Gives, Args, Answer> {
 }
 
 /// The erased form of a binding function, asked of what it names, in the
-/// order of its names: `None` where it says nothing can move, else for
-/// each arc it gives, in the order of its gives, the address of each token
-/// it answered, in the order answered. The engine finds each among the
-/// candidates it handed for that arc.
+/// order of its names: `None` where it says nothing can move, else what it
+/// answered for each name it gives, in the order of its gives.
 pub(crate) type ErasedBindingFn =
-    dyn Fn(&[BindingInput<'_>]) -> Option<Vec<Vec<*const ()>>> + Send + Sync;
+    dyn Fn(&[BindingInput<'_>]) -> Option<Vec<Answered>> + Send + Sync;
+
+/// What a binding function answered for one name it gives.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answered {
+    /// For an arc it decides, the address of each token, in the order
+    /// answered. The engine finds each among the candidates it handed for that
+    /// arc.
+    Tokens(Vec<*const ()>),
+    /// For an amount its transition's arcs name, the number.
+    Amount(crate::AnyAmount),
+}
+
+/// What one element of a binding function's answer holds.
+#[derive(Clone, Copy, Debug)]
+pub enum Gives {
+    /// Tokens of this type, `Vec<&T>`.
+    Tokens(Handed),
+    /// An amount, `i64` or `f64`.
+    Amount(crate::quantity_place::QuantityKind),
+}
 
 /// A binding function erased: the names it asks for and gives, what each
 /// argument is and each arc it gives holds, and the wrapper.
@@ -598,7 +616,7 @@ pub struct ErasedBinding {
     pub(crate) asks: Vec<String>,
     pub(crate) gives: Vec<String>,
     pub(crate) handed: Vec<BindingHanded>,
-    pub(crate) given: Vec<Handed>,
+    pub(crate) given: Vec<Gives>,
     pub(crate) call: Arc<ErasedBindingFn>,
 }
 
@@ -692,39 +710,42 @@ pub trait BindingCall<'v, Args: BindingArgs, Answer: BindingAnswer> {
     fn call_with(&self, args: Args::Of<'v>) -> Option<Answer::Of<'v>>;
 }
 
-/// What a binding function answers for one arc it gives: `Vec<&T>`, some
-/// of the candidates it was handed for that arc.
+/// What a binding function answers for one name it gives: `Vec<&T>`, some
+/// of the candidates it was handed for an arc, or an amount that arcs of its
+/// transition name, an `i64` or an `f64`, as their places hold.
 #[diagnostic::on_unimplemented(
-    message = "a binding function answers `Vec<&T>` for an arc it decides, not `{Self}`",
-    label = "not the tokens of an arc it decides",
-    note = "a binding function answers `Option` of a tuple, in the order of the arcs it gives, \
-            each a `Vec<&T>` of the candidates it was handed for that arc"
+    message = "a binding function answers `Vec<&T>` for an arc it decides and an `i64` or an \
+               `f64` for an amount, not `{Self}`",
+    label = "neither the tokens of an arc it decides nor an amount",
+    note = "a binding function answers `Option` of a tuple, in the order of the names it gives: \
+            for an arc a `Vec<&T>` of the candidates it was handed for that arc, and for an \
+            amount named with `take_named` or `put_named` a number of its place's type"
 )]
 pub trait BindingGive {
-    /// The tokens as answered, borrowed for `'v`.
+    /// The tokens as answered, borrowed for `'v`, or the number.
     type Of<'v>;
 
-    /// The type of the tokens, as an argument of one value is written.
-    fn given() -> Handed;
+    /// What it is, for the build to check against its name.
+    fn given() -> Gives;
 
-    /// Where each token answered stands, in the order answered.
-    fn addresses(of: Self::Of<'_>) -> Vec<*const ()>;
+    /// It, erased.
+    fn answered(of: Self::Of<'_>) -> Answered;
 }
 
 /// What a binding function answers where something can move: a tuple of
-/// one [`BindingGive`] for each arc it gives, in order.
+/// one [`BindingGive`] for each name it gives, in order.
 pub trait BindingAnswer {
     /// The answer, borrowed for `'v`.
     type Of<'v>;
 
-    /// What each arc it gives holds, in order.
-    fn given() -> Vec<Handed>;
+    /// What each element holds, in order.
+    fn given() -> Vec<Gives>;
 
-    /// Where each token answered stands, arc by arc.
-    fn addresses(of: Self::Of<'_>) -> Vec<Vec<*const ()>>;
+    /// Each element, erased.
+    fn answered(of: Self::Of<'_>) -> Vec<Answered>;
 }
 
-/// The names of the arcs a binding function gives, a tuple of one name for
+/// The names a binding function gives, a tuple of one name for
 /// each element of its answer `Answer`.
 pub trait GivesNames<Answer> {
     /// The names, in order.

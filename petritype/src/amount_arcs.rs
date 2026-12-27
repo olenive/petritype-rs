@@ -1,4 +1,4 @@
-//! The arcs on a quantitative place, which take a fixed amount there, read one,
+//! The arcs on a quantitative place, which take an amount there, read one,
 //! survey what is there, are inhibited by an amount or put one: what a
 //! transition declares, what the build refuses, how a firing is judged by
 //! them, what it holds until it ends, and what a designer's function is handed
@@ -40,18 +40,18 @@ use crate::erased::ErasedCursor;
 use crate::error::{AmountReadBy, NotEnabledReason};
 use crate::ids::{FiringId, NetId, PlaceId, QuantityRef, TransitionId};
 use crate::net::Net;
-use crate::param::ParamSlot;
+use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
-    LeavesTooLittle, LimitRead, Quantity, QuantityBound, QuantityHeldBack, QuantityHold,
+    ChosenBy, LeavesTooLittle, LimitRead, Quantity, QuantityBound, QuantityHeldBack, QuantityHold,
     QuantityLimits, QuantityStanding, QuantityTotals, declared_amount, declared_inhibitor,
-    declared_least, declared_left, declared_read, leaves_too_little, passed_limit, rounding_words,
-    settled_number, waits_for_a_read,
+    declared_least, declared_limits, declared_read, leaves_too_little, passed_limit,
+    rounding_words, settled_number, waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
 };
-use crate::sealed::{ArcSealed, Handed};
+use crate::sealed::{ArcSealed, Gives, Handed};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
 use crate::wiring::Extract;
 
@@ -239,16 +239,41 @@ pub enum AmountArcDoes {
 /// An arc on a quantitative place, before it is named: one of a fixed amount,
 /// which [`QuantityRef::take`], [`read`](QuantityRef::read),
 /// [`inhibit_from`](QuantityRef::inhibit_from) and [`put`](QuantityRef::put)
-/// make, or, once it is named, a survey ([`QuantityRef::survey`]). Hidden: its
-/// name is not settled.
+/// make, or, once it is named, a survey ([`QuantityRef::survey`]) or one that
+/// names its amount ([`QuantityRef::take_named`]). Hidden: its name is not
+/// settled.
 #[doc(hidden)]
 #[must_use = "an arc does nothing until a transition declares it, with `amount_arc`"]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FixedAmountArc<Q> {
     place: QuantityRef<Q>,
     does: AmountArcDoes,
     /// Its amount, or a survey's least, `None` where that declares none.
     amount: Option<Q>,
+    /// The name of its amount and its limits, where a binding function gives
+    /// it; `None` of every other arc.
+    names: Option<Named<Q>>,
+}
+
+/// The name of an amount a binding function gives and the limits one arc
+/// declares for it.
+#[derive(Debug, Clone, PartialEq)]
+struct Named<Q> {
+    amount: String,
+    at_least: Option<BindingBound<Q>>,
+    at_most: Option<BindingBound<Q>>,
+}
+
+/// An arc on a quantitative place that names its amount, before it is named
+/// itself: what [`QuantityRef::take_named`] and [`QuantityRef::put_named`]
+/// make. Hidden: its name is not settled.
+#[doc(hidden)]
+#[must_use = "an arc does nothing until a transition declares it, with `amount_arc`"]
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedAmountArc<Q> {
+    place: QuantityRef<Q>,
+    does: AmountArcDoes,
+    names: Named<Q>,
 }
 
 /// An arc that surveys a quantitative place, before it is named: what
@@ -301,6 +326,35 @@ impl<Q: Quantity> AmountSurveyArc<Q> {
     }
 }
 
+impl<Q: Quantity> NamedAmountArc<Q> {
+    /// This arc with the least that one firing moves through it, a number of the
+    /// place's own type, 0 or more, or a net parameter of that type; 0 unless
+    /// declared. Where its binding function gives less nothing can move.
+    pub fn at_least(mut self, at_least: impl Into<BindingBound<Q>>) -> Self {
+        self.names.at_least = Some(at_least.into());
+        self
+    }
+
+    /// This arc with the most that one firing moves through it, a number of the
+    /// place's own type, above 0, or a net parameter of that type; none unless
+    /// declared. Where its binding function gives more its transition is held
+    /// back.
+    pub fn at_most(mut self, at_most: impl Into<BindingBound<Q>>) -> Self {
+        self.names.at_most = Some(at_most.into());
+        self
+    }
+
+    /// This arc with its own name, for
+    /// [`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc).
+    pub fn named(self, name: impl Into<String>) -> NamedArc<FixedAmountArc<Q>> {
+        let arc = FixedAmountArc {
+            names: Some(self.names),
+            ..self.place.arc(self.does, None)
+        };
+        arc.named(name)
+    }
+}
+
 impl<Q: Quantity> FixedAmountArc<Q> {
     /// This arc with its name, for
     /// [`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc).
@@ -316,6 +370,7 @@ impl<Q: Quantity> QuantityRef<Q> {
             place: self,
             does,
             amount,
+            names: None,
         }
     }
 
@@ -325,6 +380,51 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// is.
     pub fn take(self, amount: Q) -> FixedAmountArc<Q> {
         self.arc(AmountArcDoes::Take, Some(amount))
+    }
+
+    /// An arc that takes from this place, in each firing, the amount named
+    /// `amount`, which its transition's
+    /// [binding function](crate::BindingFunction) gives before the firing
+    /// starts. Arcs of one transition that name one amount move the same. It may
+    /// declare the least and the most that one firing moves through it,
+    /// `.at_least(0.5).at_most(2.0)`, each a number of the place's own type or a
+    /// net parameter of it. Named with `named` last, it is declared with
+    /// [`TransitionBuilder::amount_arc`].
+    ///
+    /// ```
+    /// use petritype::{NetBuilder, Parameter};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let vat = b.quantitative_place::<f64>("Vat");
+    /// let arc = vat
+    ///     .take_named("extent")
+    ///     .at_least(0.5)
+    ///     .at_most(Parameter::named("load"))
+    ///     .named("vat");
+    /// ```
+    ///
+    /// An amount's name is that of no input arc of its transition and of no
+    /// parameter of its net, and not `all`, `any` or `firing`.
+    pub fn take_named(self, amount: impl Into<String>) -> NamedAmountArc<Q> {
+        self.names(AmountArcDoes::Take, amount.into())
+    }
+
+    /// An arc that puts into this place, as each firing lands, the amount named
+    /// `amount`, as [`take_named`](QuantityRef::take_named) takes one.
+    pub fn put_named(self, amount: impl Into<String>) -> NamedAmountArc<Q> {
+        self.names(AmountArcDoes::Put, amount.into())
+    }
+
+    fn names(self, does: AmountArcDoes, amount: String) -> NamedAmountArc<Q> {
+        NamedAmountArc {
+            place: self,
+            does,
+            names: Named {
+                amount,
+                at_least: None,
+                at_most: None,
+            },
+        }
     }
 
     /// An arc that reads `amount` at this place, a number of the place's own
@@ -494,13 +594,22 @@ impl<F> TransitionBuilder<'_, F> {
             place,
             does,
             amount,
-        } = *arc.arc();
+            names,
+        } = arc.arc().clone();
+        let chosen = names.map(|names| {
+            Box::new(ChosenAmount {
+                named: Some(names.amount),
+                at_least: names.at_least.map(|least| least.map(Q::any)),
+                at_most: names.at_most.map(|most| most.map(Q::any)),
+                stand: (Q::ZERO.any(), None),
+            })
+        });
         let declared = DeclaredAmount {
             name: arc.name().to_owned(),
             place: place.id(),
             does,
             amount: amount.map(Q::any),
-            chosen: None,
+            chosen,
         };
         self.builder.record_amount(self.id(), place.net(), declared);
         self
@@ -519,10 +628,12 @@ pub struct AmountArcInfo {
     /// Its fixed amount; of a survey its least, `None` where that declares
     /// none; `None` of an arc whose amount is chosen at each firing.
     pub amount: Option<AnyAmount>,
+    /// The name of the amount, of an arc whose amount a binding function gives.
+    pub named: Option<String>,
     /// The least of an arc whose amount is chosen at each firing, 0 where it
     /// declares none; `None` of every other arc.
     pub at_least: Option<BindingBound<AnyAmount>>,
-    /// The most of such an arc, `None` for any.
+    /// The most of such an arc, `None` for any or none.
     pub at_most: Option<BindingBound<AnyAmount>>,
 }
 
@@ -565,9 +676,24 @@ pub(crate) struct DeclaredAmount {
     pub(crate) chosen: Option<Box<ChosenAmount>>,
 }
 
+impl DeclaredAmount {
+    /// The name of its amount, where its transition's binding function gives it.
+    pub(crate) fn amount_name(&self) -> Option<&str> {
+        self.chosen.as_ref()?.named.as_deref()
+    }
+
+    /// Whether it leaves its amount to the transition function.
+    fn is_left(&self) -> bool {
+        (self.chosen.as_ref()).is_some_and(|chosen| chosen.named.is_none())
+    }
+}
+
 /// The limits an arc declares whose amount is chosen at each firing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ChosenAmount {
+    /// The name of the amount, which the transition's binding function gives;
+    /// `None` of one left to the transition function.
+    pub(crate) named: Option<String>,
     /// The least as declared, `None` for 0.
     pub(crate) at_least: Option<AmountLimit>,
     /// The most as declared, `None` for any.
@@ -576,6 +702,9 @@ pub(crate) struct ChosenAmount {
     /// set as the net is built, and again as such a parameter changes.
     pub(crate) stand: (AnyAmount, Option<AnyAmount>),
 }
+
+/// The least and the most of an arc whose amount is chosen at each firing.
+type Limits = (AnyAmount, Option<AnyAmount>);
 
 /// A limit of an arc of an amount: a number of its place's type, or the net
 /// parameter of this name.
@@ -615,6 +744,9 @@ pub(crate) struct Amounts {
     /// of tokens or one that leaves its amount to the function: empty where all
     /// are of tokens, and a position is then the arc's index among those.
     pub(crate) positions: Vec<Position>,
+    /// The amounts its arcs name, which its binding function gives, in the order
+    /// their arcs are declared, input arcs first. Empty until the net is built.
+    pub(crate) named: Vec<NamedAmount>,
     /// The places they name, each with what a firing does there: those of the
     /// arcs that take in their order, then of those that put, and then the
     /// others. Empty until the net is built.
@@ -634,6 +766,15 @@ pub(crate) struct Moves(Arc<[AnyAmountAt]>);
 pub(crate) struct Moving<'a> {
     arcs: &'a [DeclaredAmount],
     at: &'a [AnyAmountAt],
+}
+
+/// An amount that arcs of a transition name, which its binding function gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedAmount {
+    pub(crate) name: String,
+    /// The arcs that move it, by their index in [`Amounts::arcs`], input arcs
+    /// first, each in the order declared.
+    pub(crate) arcs: Vec<usize>,
 }
 
 /// What the arcs of one transition do at one place.
@@ -1239,6 +1380,7 @@ impl Amounts {
         Amounts {
             arcs,
             positions,
+            named: Vec::new(),
             at: Moves::default(),
         }
     }
@@ -1703,6 +1845,7 @@ pub(crate) fn amount_arcs_of(
                     place: arc.place,
                     does: arc.does,
                     amount: arc.amount,
+                    named: arc.amount_name().map(str::to_owned),
                     at_least,
                     at_most: at_most.flatten(),
                 }
@@ -1768,6 +1911,10 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
         .map(|arc| arc.name.clone())
         .collect();
     let stands = |name: &str| crate::arc_limits::as_it_stands(params, name);
+    let mut named = amounts_named(amounts.as_deref().map_or(&[], |amounts| &amounts.arcs));
+    if let Some(amounts) = &mut amounts {
+        amounts.named.clone_from(&named);
+    }
     // The places where an arc may not stand, where its arcs are not judged
     // together.
     let mut unsound: Vec<PlaceId> = Vec::new();
@@ -1777,17 +1924,19 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
             found.extend(of_tokens(way, outputs.collect()));
         }
         let arcs = amounts.iter_mut().flat_map(|amounts| &mut amounts.arcs);
-        for arc in arcs.filter(|arc| arc.does.way() == way) {
+        for (at, arc) in (arcs.enumerate()).filter(|(_, arc)| arc.does.way() == way) {
             let refused = settled(arc, places, stands);
             let told = |reason| format!("{}: {reason}", said(way, &arc.name, arc.place));
             let refused = match refused {
                 Ok(()) => {
-                    let left = arc.chosen.is_some();
+                    let left = arc.is_left();
                     let refused = left.then(|| crate::amount_given::refused_result(slot));
                     refused.flatten().into_iter().collect()
                 }
                 Err(reasons) => {
                     unsound.push(arc.place);
+                    // Its amount is judged by the limits of no other arc.
+                    named.retain(|named| !named.arcs.contains(&at));
                     reasons
                 }
             };
@@ -1802,6 +1951,14 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
     let arcs = amounts.as_ref().map_or(&[][..], |amounts| &amounts.arcs);
     found.extend(refused_arguments(slot, arcs, places, &said));
     found.extend(refused_at_one_place(slot, arcs, places, &unsound));
+    let all_named = amounts.as_ref().map_or(&[][..], |amounts| &amounts.named);
+    found.extend(refused_amounts(slot, (arcs, all_named), params));
+    for named in &named {
+        found.extend(refused_gift(slot, named, arcs, places));
+        let stand = |arc: &DeclaredAmount| Some(arc.chosen.as_ref()?.stand);
+        let shared = refused_together(slot, named, arcs, stand);
+        found.extend(shared.map(|broken| broken.why));
+    }
     found.extend(refused_names(slot, arcs, places));
     if slot.batch.is_some() && !arcs.is_empty() {
         let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.iter().partition(|arc| arc.does.is_input());
@@ -1816,6 +1973,16 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
             named.join(", "),
             if moves { "move" } else { "declare" },
             if named.len() == 1 { "s" } else { "" }
+        ));
+    }
+    // What the function gives is not moved yet.
+    if found.is_empty()
+        && let Some(named) = named.first()
+    {
+        found.push(format!(
+            "transition {:?} names the amount {:?}, and an amount that a binding function gives is \
+             not built yet",
+            slot.name, named.name
         ));
     }
     if found.is_empty()
@@ -1880,8 +2047,14 @@ fn settled<'v>(
         };
         settled.map(Q::any).map_err(|reason| vec![reason])
     }
+    if let Some(name) = arc.amount_name().filter(|name| names_none(name)) {
+        return Err(vec![format!(
+            "the amount is {name:?}, which names none: declare a number, or a name, such as \
+             \"extent\", which a binding function gives"
+        )]);
+    }
     if let Some(chosen) = &mut arc.chosen {
-        chosen.stand = limits_as_they_stand(chosen, arc.place, places, value)?;
+        chosen.stand = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)?;
         return Ok(());
     }
     let slot = &places[arc.place.0 as usize];
@@ -1916,12 +2089,18 @@ pub(crate) fn limits_broken<'v>(
     value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)> + Copy,
 ) -> Vec<Contradiction> {
     let mut found = Vec::new();
-    for arc in slot.amounts.iter().flat_map(|amounts| &amounts.arcs) {
+    let Some(amounts) = slot.amounts.as_deref() else {
+        return found;
+    };
+    let (inputs, outputs): (Vec<_>, Vec<_>) =
+        (amounts.arcs.iter()).partition(|arc| arc.does.is_input());
+    for arc in inputs.into_iter().chain(outputs) {
         let chosen = arc.chosen.as_deref();
         let Some(chosen) = chosen.filter(|chosen| chosen.parameters().next().is_some()) else {
             continue;
         };
-        let Err(reasons) = limits_as_they_stand(chosen, arc.place, places, value) else {
+        let Err(reasons) = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)
+        else {
             continue;
         };
         let said = arc_words(slot, arc, places);
@@ -1930,7 +2109,203 @@ pub(crate) fn limits_broken<'v>(
             why: format!("{said}: {reason}"),
         }));
     }
+    // None of an arc told of above, whose amount is judged by the limits of no
+    // other arc.
+    let stand = |arc: &DeclaredAmount| {
+        let chosen = arc.chosen.as_deref()?;
+        limits_as_they_stand(chosen, (arc.does, arc.place), places, value).ok()
+    };
+    let together = |named| refused_together(slot, named, &amounts.arcs, stand);
+    found.extend(amounts.named.iter().filter_map(together));
     found
+}
+
+/// The amounts that `arcs` name, each with those that move it.
+fn amounts_named(arcs: &[DeclaredAmount]) -> Vec<NamedAmount> {
+    let mut found: Vec<NamedAmount> = Vec::new();
+    for input in [true, false] {
+        for (at, arc) in arcs.iter().enumerate() {
+            let names = |name: &&str| arc.does.is_input() == input && !names_none(name);
+            let Some(name) = arc.amount_name().filter(names) else {
+                continue;
+            };
+            match found.iter_mut().find(|named| named.name == name) {
+                Some(named) => named.arcs.push(at),
+                None => found.push(NamedAmount {
+                    name: name.to_owned(),
+                    arcs: vec![at],
+                }),
+            }
+        }
+    }
+    found
+}
+
+/// Whether `name` is no name of an amount: a word for how much an arc moves, or
+/// nothing.
+fn names_none(name: &str) -> bool {
+    matches!(name, "" | "all" | "any")
+}
+
+/// The argument by which the Python library's transition functions ask for
+/// their firing, a name no amount has in either library.
+const FIRING: &str = "firing";
+
+/// `input arc "vat"`, as a message names an arc of a transition named already.
+fn way_words(arc: &DeclaredAmount) -> String {
+    format!("{} arc {:?}", arc.does.way(), arc.name)
+}
+
+/// Why each of the amounts `named` that the arcs of `slot` name may not be named
+/// so, or is given by no binding function: its name is that of another argument
+/// a function may be handed, or the transition has no binding function that gives
+/// it.
+fn refused_amounts(
+    slot: &TransitionSlot,
+    (arcs, named): (&[DeclaredAmount], &[NamedAmount]),
+    params: &[ParamSlot],
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for NamedAmount { name, arcs: movers } in named {
+        let input = arcs.iter().filter(|arc| arc.does.is_input());
+        let mut inputs = slot.input_names.iter().chain(input.map(|arc| &arc.name));
+        let taken = [
+            (inputs.any(|input| input == name)).then(|| format!("its input arc {name:?}")),
+            param_slot(params, name).map(|_| format!("the net parameter {name:?}")),
+            (name == FIRING).then(|| {
+                "the argument by which a transition function asks for its firing".to_owned()
+            }),
+        ];
+        found.extend(taken.into_iter().flatten().map(|by| {
+            format!(
+                "transition {:?} names an amount {name:?} as {by} is named: a function is handed \
+                 one argument by that name. Name one of them otherwise",
+                slot.name
+            )
+        }));
+        let movers: Vec<String> = movers.iter().map(|&arc| way_words(&arcs[arc])).collect();
+        let said = format!(
+            "transition {:?} names the amount {name:?}, along {}",
+            slot.name,
+            movers.join(" and ")
+        );
+        let Some(binding) = slot.binding_function.as_deref() else {
+            found.push(format!(
+                "{said}, and has no binding function to give it: declare one, \
+                 BindingFunction::function(name, asks, gives, f), whose answer gives it by name"
+            ));
+            continue;
+        };
+        let gives_none = if binding.is_standard() {
+            (binding.fits() != Some(name)).then_some("it decides arcs that take all tokens")
+        } else {
+            binding.gives_for(name).is_none().then_some(
+                "it answers each amount its transition's arcs name, an `i64` or an `f64`, named \
+                 among what it gives",
+            )
+        };
+        found.extend(gives_none.map(|why| {
+            let function = binding.own_name();
+            format!("{said}, and its binding function {function:?} gives no such amount: {why}")
+        }));
+    }
+    found
+}
+
+/// Why the arcs that move `named`, each of which may stand alone, may not all
+/// name it, or why what the binding function of `slot` answers for it is no
+/// number of their places.
+fn refused_gift(
+    slot: &TransitionSlot,
+    named: &NamedAmount,
+    arcs: &[DeclaredAmount],
+    places: &[PlaceSlot],
+) -> Option<String> {
+    let kind = |arc: &DeclaredAmount| places[arc.place.0 as usize].meta.quantity;
+    let said = |arc: &DeclaredAmount| {
+        let word = kind(arc).map_or("", QuantityKind::word);
+        format!("{}, at a place of {word} numbers", way_words(arc))
+    };
+    let name = &named.name;
+    let mut movers = named.arcs.iter().map(|&arc| &arcs[arc]);
+    let first = movers.next()?;
+    let before = format!(
+        "transition {:?} moves the amount {name:?} along {}",
+        slot.name,
+        said(first)
+    );
+    if let Some(other) = movers.find(|&other| kind(other) != kind(first)) {
+        return Some(format!(
+            "{before}, and {}: one amount is of one kind",
+            said(other)
+        ));
+    }
+    let binding = slot.binding_function.as_deref()?;
+    let answers = match binding.gives_for(name)? {
+        Gives::Amount(answers) if Some(answers) == kind(first) => return None,
+        Gives::Amount(answers) => format!("an `{}`", answers.number_type()),
+        Gives::Tokens(_) => "tokens".to_owned(),
+    };
+    Some(format!(
+        "{before}, and its binding function {:?} answers {answers} for it: answer an `{}`",
+        binding.own_name(),
+        kind(first)?.number_type()
+    ))
+}
+
+/// Why no amount is within the limits of all the arcs that move `named`, each of
+/// which it may be within alone: the largest least is above the smallest most.
+/// With the parameters those two limits read. `stand` gives the limits of each
+/// arc.
+fn refused_together(
+    slot: &TransitionSlot,
+    named: &NamedAmount,
+    arcs: &[DeclaredAmount],
+    stand: impl Fn(&DeclaredAmount) -> Option<Limits>,
+) -> Option<Contradiction> {
+    fn of<Q: Quantity>(limits: &[Limits]) -> Option<(usize, usize, String, String)> {
+        let least = |arc: &(usize, &Limits)| Q::of_any(arc.1.0);
+        let most = |arc: &(usize, &Limits)| Q::of_any(arc.1.1?);
+        // The first of several as large, or as small.
+        let (mut lowest, mut highest) = (None, None);
+        for arc in limits.iter().enumerate() {
+            let (low, high) = (least(&arc)?, most(&arc));
+            if lowest.is_none_or(|(_, least)| low > least) {
+                lowest = Some((arc.0, low));
+            }
+            if let Some(high) = high
+                && highest.is_none_or(|(_, most)| high < most)
+            {
+                highest = Some((arc.0, high));
+            }
+        }
+        let ((lowest, least), (highest, most)) = (lowest?, highest?);
+        (least > most).then(|| (lowest, highest, least.text(), most.text()))
+    }
+    let movers: Vec<&DeclaredAmount> = named.arcs.iter().map(|&arc| &arcs[arc]).collect();
+    let limits: Vec<Limits> = movers.iter().map(|arc| stand(arc)).collect::<Option<_>>()?;
+    let (lowest, highest, least, most) = match limits.first()?.0 {
+        AnyAmount::Whole(_) => of::<i64>(&limits),
+        AnyAmount::Real(_) => of::<f64>(&limits),
+    }?;
+    let (lowest, highest) = (movers[lowest], movers[highest]);
+    let read = [lowest, highest]
+        .into_iter()
+        .filter_map(|arc| arc.chosen.as_deref());
+    Some(Contradiction {
+        parameters: read
+            .flat_map(ChosenAmount::parameters)
+            .map(str::to_owned)
+            .collect(),
+        why: format!(
+            "transition {:?} moves the amount {:?} along {}, with an at_least of {least}, and {}, \
+             with an at_most of {most}, so nothing could ever move",
+            slot.name,
+            named.name,
+            way_words(lowest),
+            way_words(highest)
+        ),
+    })
 }
 
 /// Reads again the limits of the arcs of `slot` on quantitative places that
@@ -1946,7 +2321,7 @@ pub(crate) fn settle_limits(slot: &mut TransitionSlot, places: &[PlaceSlot], par
     };
     for arc in &mut amounts.arcs {
         if let Some(chosen) = arc.chosen.as_deref_mut()
-            && let Ok(stand) = limits_as_they_stand(chosen, arc.place, places, value)
+            && let Ok(stand) = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)
         {
             chosen.stand = stand;
         }
@@ -1970,12 +2345,13 @@ fn arc_words(slot: &TransitionSlot, arc: &DeclaredAmount, places: &[PlaceSlot]) 
 /// the name of its type; or every reason there are none such, in words.
 fn limits_as_they_stand<'v>(
     chosen: &ChosenAmount,
-    place: PlaceId,
+    (does, place): (AmountArcDoes, PlaceId),
     places: &[PlaceSlot],
     value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)> + Copy,
 ) -> Result<(AnyAmount, Option<AnyAmount>), Vec<String>> {
     fn of<'v, Q: Quantity>(
         chosen: &ChosenAmount,
+        does: AmountArcDoes,
         (place, limits): (&str, &QuantityLimits<Q>),
         value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
     ) -> Result<(AnyAmount, Option<AnyAmount>), Vec<String>> {
@@ -2015,14 +2391,19 @@ fn limits_as_they_stand<'v>(
             from: limit.as_ref().and_then(BindingBound::parameter),
             number: read(limit).map_err(|why| format!("the {which} {why}")),
         });
-        let (least, most) = declared_left(place, limits, limits_read)?;
+        let by = match (&chosen.named, does) {
+            (None, _) => ChosenBy::TransitionFunction,
+            (Some(_), AmountArcDoes::Take) => ChosenBy::NamedTake,
+            (Some(_), _) => ChosenBy::NamedPut,
+        };
+        let (least, most) = declared_limits(place, limits, by, limits_read)?;
         Ok((least.any(), most.map(Q::any)))
     }
     let slot = &places[place.0 as usize];
     let name = &slot.meta.name;
     match slot.quantity.as_deref().expect(HOLDS_A_NUMBER) {
-        AnyQuantity::Whole(place) => of(chosen, (name, place.limits()), value),
-        AnyQuantity::Real(place) => of(chosen, (name, place.limits()), value),
+        AnyQuantity::Whole(place) => of(chosen, does, (name, place.limits()), value),
+        AnyQuantity::Real(place) => of(chosen, does, (name, place.limits()), value),
     }
 }
 
@@ -2084,10 +2465,6 @@ fn refused_arguments(
     places: &[PlaceSlot],
     said: &impl Fn(&str, &str, PlaceId) -> String,
 ) -> Vec<String> {
-    let number = |kind| match kind {
-        QuantityKind::Whole => "i64",
-        QuantityKind::Real => "f64",
-    };
     let refused = |source: &ArgSource| {
         let ArgSource::Amount { name, kind } = source else {
             return None;
@@ -2111,9 +2488,9 @@ fn refused_arguments(
                 "{}: the transition function asks for it as Amount::<{}>, and the place holds a \
                  {} number: ask with Amount::<{}>",
                 said("input", name, arc.place),
-                number(*kind),
+                kind.number_type(),
                 holds.word(),
-                number(holds)
+                holds.number_type()
             )
         })
     };
@@ -2262,7 +2639,8 @@ fn places_of(arcs: &[DeclaredAmount], places: &[PlaceSlot]) -> Vec<AnyAmountAt> 
             let on_it = |arc: &DeclaredAmount| arc.place == place && arc.does == does;
             let arc = arcs.iter().position(on_it)?;
             // Of an amount left to the transition function, the most it may be.
-            let most = || arcs[arc].chosen.as_ref()?.stand.1;
+            let left = arcs[arc].is_left();
+            let most = || arcs[arc].chosen.as_ref().filter(|_| left)?.stand.1;
             Some((Q::of_any(arcs[arc].amount.or_else(most)?)?, arc))
         };
         let amount = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
@@ -2273,7 +2651,7 @@ fn places_of(arcs: &[DeclaredAmount], places: &[PlaceSlot]) -> Vec<AnyAmountAt> 
         );
         let left = arcs
             .iter()
-            .position(|arc| arc.place == place && arc.chosen.is_some());
+            .position(|arc| arc.place == place && arc.is_left());
         let holds = take.or(read).or(put).is_some() || left.is_some();
         Q::at(AmountAt {
             place,

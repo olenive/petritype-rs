@@ -74,4 +74,9 @@ error[E0599]: no method named `named` found for struct `QuantityRef<Q>` in the c
   --> tests/ui/fail_arc_on_quantitative_place.rs:15:70
    |
 15 |     b.transition("Pay", (TakeArc::new(inbox).named("inbox"),), (till.named("till"),), |n: Lent<i64>| (*n,));
-   |                                                                      ^^^^^ method not found in `QuantityRef<i64>`
+   |                                                                      ^^^^^
+   |
+help: there is a method `put_named` with a similar name
+   |
+15 |     b.transition("Pay", (TakeArc::new(inbox).named("inbox"),), (till.put_named("till"),), |n: Lent<i64>| (*n,));
+   |                                                                      ++++

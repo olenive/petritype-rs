@@ -773,7 +773,8 @@ fn what_it_gives_is_the_arcs_it_decides_each_once() {
         BindingFunctionRefusal::GivesUndecided {
             function: "picks".to_owned(),
             name: "b".to_owned(),
-            decides: vec!["a".to_owned()]
+            decides: vec!["a".to_owned()],
+            amounts: Vec::new(),
         }
     );
     assert_eq!(

@@ -62,7 +62,8 @@ fn cases() -> Vec<(Kind, How, By)> {
     cases
 }
 
-/// A cellar: nine `Jobs`, or 9 in a `Keg`, and `Tap`, which takes 1.
+/// A cellar: nine `Jobs`, or 9 in a `Keg`, `Tap`, which takes 1, and `Order`, which
+/// takes 1 and waits for its launch.
 fn cellar(kind: Kind) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -73,6 +74,9 @@ fn cellar(kind: Kind) -> Net {
             b.seed(jobs, 0..9);
             let job = (TakeArc::new(jobs).named("job"),);
             b.transition("Tap", job, (), |_: Lent<u32>| ()).inline();
+            let job = (TakeArc::new(jobs).named("job"),);
+            b.transition("Order", job, (), |_: Lent<u32>| ())
+                .waits_for_launch();
         }
         Kind::Amount => {
             let keg = b.quantitative_place::<i64>("Keg");
@@ -80,6 +84,9 @@ fn cellar(kind: Kind) -> Net {
             b.seed_amount(keg, 9);
             b.transition("Tap", (), (), || ())
                 .inline()
+                .amount_arc(keg.take(1).named("beer"));
+            b.transition("Order", (), (), || ())
+                .waits_for_launch()
                 .amount_arc(keg.take(1).named("beer"));
         }
     }
@@ -751,6 +758,279 @@ fn one_a_firing_took_out_of_the_observed_net_is_told_as_one_taken_out() {
             drained(&log);
             world.fire(come).expect("it can launch");
             assert!(drained(&log).is_empty(), "{case}: told up to here");
+        }
+    }
+}
+
+// ----- a firing that writes into the net it brings ------------------------------------------------
+
+/// What a transition function does in a net it brings, at one place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Writes {
+    Nothing,
+    PutsOne,
+    RemovesOne,
+}
+
+impl Writes {
+    fn reach(self, place: &str) -> Reach {
+        match self {
+            Writes::RemovesOne => Reach::new(place).removes(1),
+            Writes::Nothing | Writes::PutsOne => Reach::new(place),
+        }
+    }
+
+    fn into(self, net: &Lent<Net>, place: &str) -> Result<(), NetError> {
+        let place = net.place_ref::<u32>(place).expect("a place of numbers");
+        match self {
+            Writes::Nothing => {}
+            Writes::PutsOne => drop(net.net().put(place, 10)?),
+            Writes::RemovesOne => {
+                let (oldest, _) = net.tokens(place.id()).next().expect("one is there");
+                net.net().remove(place, oldest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// How many a place of `held` tokens holds after it.
+    fn leaves(self, held: usize) -> usize {
+        match self {
+            Writes::Nothing => held,
+            Writes::PutsOne => held + 1,
+            Writes::RemovesOne => held - 1,
+        }
+    }
+}
+
+/// [`contents`] of a tavern with `coins` in its `Till`.
+fn contents_with(coins: usize, kind: Kind, how: How, left: usize) -> Vec<String> {
+    let mut told = lines(&[("tavern: added Till", coins)]);
+    told.extend(contents(kind, how, left).split_off(1));
+    told
+}
+
+/// A world that nothing observes around a town whose observer writes `log`: `Come`
+/// takes a net from the `Yard` and puts it on the town's road, a port.
+struct World {
+    net: Net,
+    town: PlaceId,
+    road: PlaceRef<Net>,
+    yard: PlaceRef<Net>,
+    come: TransitionId,
+    log: Log,
+}
+
+/// `Come` takes the net by the arc `taken` makes of the yard, and does `act` in it.
+fn world(
+    town: Town,
+    taken: impl FnOnce(PlaceRef<Net>) -> TakeArc<Net>,
+    act: impl Fn(&Lent<Net>) -> Result<(), NetError> + Send + Sync + 'static,
+) -> World {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let place = b.subnet_place("Town", town.net);
+    let port = b.port_of::<Net>(place, "Road");
+    let yard = b.place_nested::<Net>("Yard");
+    b.stepping(yard, Stepping::Passive);
+    let on = (port.named("same").passing_on("brought"),);
+    let come = b
+        .transition("Come", (taken(yard).named("brought"),), on, {
+            move |brought: Lent<Net>| {
+                act(&brought)?;
+                Ok::<_, NetError>((brought.pass_on(),))
+            }
+        })
+        .inline()
+        .id();
+    World {
+        net: b.build().expect("a world"),
+        town: place.id(),
+        road: town.road,
+        yard,
+        come,
+        log: town.log,
+    }
+}
+
+impl World {
+    /// What the town's observer is told as `Come` brings `net` from the yard, knowing
+    /// then what every net on the road holds, and that it was told up to there.
+    fn brings(&mut self, net: Net) -> Vec<String> {
+        self.net.put(self.yard, net);
+        self.comes()
+    }
+
+    /// [`brings`](World::brings), with the net in the yard already.
+    fn comes(&mut self) -> Vec<String> {
+        drained(&self.log);
+        self.net.fire(self.come).expect("it can launch");
+        let told = drained(&self.log);
+        let town = self.net.subnet(self.town).expect("the town");
+        assert_eq!(nets_inside(town).len(), 1, "it is on the road");
+        for net in nets_inside(town) {
+            known(&self.log, net);
+        }
+        let road = self.road;
+        self.net
+            .subnet_scope(self.town, |town| {
+                let net = town.take(road, 1).pop().expect("on the road");
+                town.put(road, net);
+            })
+            .expect("nothing holds it");
+        let again = drained(&self.log);
+        assert_eq!(again, ["town: removed Road", "town: added Road"]);
+        told
+    }
+}
+
+/// The tavern changed out of hearing, and the firing that brings it takes a coin
+/// from its till, or puts one in: all it holds is told, and that write not by itself.
+#[test]
+fn one_a_firing_wrote_into_as_it_brought_it_is_told_as_it_stands() {
+    for writes in [Writes::PutsOne, Writes::RemovesOne] {
+        for told_before in [false, true] {
+            for (kind, how, by) in cases() {
+                let ((mut net, ways), mut town) = (tavern(kind, how), town());
+                if told_before {
+                    net = town.told_of_once(net, &ways);
+                }
+                change(&mut net, &ways, by);
+                let mut world = world(
+                    town,
+                    |yard| TakeArc::new(yard).reaching([writes.reach("Till")]),
+                    move |tavern| writes.into(tavern, "Till"),
+                );
+                let told = world.brings(net);
+                let whole = if told_before {
+                    read_again()
+                } else {
+                    contents_with(writes.leaves(1), kind, how, left(by))
+                };
+                let case = format!("{writes:?} {kind:?} {how:?} {by:?}, told: {told_before}");
+                assert_eq!(told, whole, "{case}");
+            }
+        }
+    }
+}
+
+/// The same where the firing changes the very place that changed out of hearing: a
+/// job put in or removed, or a firing reserved there cancelled, which is how a firing
+/// changes an amount in a net it brings, since its function writes none there.
+#[test]
+fn one_whose_own_jobs_or_keg_the_firing_changed_is_told_as_it_stands() {
+    let written = [Writes::PutsOne, Writes::RemovesOne].map(|writes| (Kind::Tokens, writes));
+    let cancelled = [Kind::Tokens, Kind::Amount].map(|kind| (kind, Writes::Nothing));
+    for (kind, writes) in written.into_iter().chain(cancelled) {
+        for told_before in [false, true] {
+            let (mut net, mut town) = (cellar(kind), town());
+            if told_before {
+                tap(&mut net);
+                town.is_told_all(net);
+                net = town.leaves();
+            }
+            tap(&mut net);
+            let cancels = writes == Writes::Nothing;
+            let mut world = world(
+                town,
+                |yard| {
+                    if cancels {
+                        TakeArc::new(yard).cancels_reserved()
+                    } else {
+                        TakeArc::new(yard).reaching([writes.reach("Jobs")])
+                    }
+                },
+                move |cellar| match writes {
+                    Writes::Nothing => Ok(()),
+                    _ => writes.into(cellar, "Jobs"),
+                },
+            );
+            let there = world.net.put(world.yard, net);
+            if cancels {
+                let reserved = world
+                    .net
+                    .nested_scope(world.yard.id(), there, |nets| {
+                        let order = nets[0].1.transition_named("Order").expect("it has one");
+                        nets[0].1.fire(order).expect("it can be reserved")
+                    })
+                    .expect("nothing holds it");
+                assert!(reserved.is_some_and(|firing| firing.is_reserved()));
+            }
+            let told = world.comes();
+            let whole = match kind {
+                _ if told_before => lines(&[("cellar: resynced", 1)]),
+                Kind::Tokens => lines(&[("cellar: added Jobs", writes.leaves(8))]),
+                Kind::Amount => lines(&[("cellar: amount added Keg 8", 1)]),
+            };
+            assert_eq!(told, whole, "{kind:?} {writes:?}, told: {told_before}");
+        }
+    }
+}
+
+// ----- a function that moves it into a net it took ------------------------------------------------
+
+/// A transition function moves a tavern that changed into a town the world carries,
+/// which has an observer of its own; the function may write into the tavern first. The
+/// tavern comes from the world's own yard: a function takes no token out of a net it
+/// took.
+#[test]
+fn one_a_function_moves_into_a_carried_net_is_told_as_it_stands() {
+    for writes in [Writes::Nothing, Writes::PutsOne, Writes::RemovesOne] {
+        for told_before in [false, true] {
+            for (kind, how, by) in cases() {
+                let ((mut net, ways), mut town) = (tavern(kind, how), town());
+                if told_before {
+                    net = town.told_of_once(net, &ways);
+                }
+                change(&mut net, &ways, by);
+                let Town {
+                    net: carried,
+                    road,
+                    log,
+                } = town;
+                let mut b = NetBuilder::new();
+                b.exposed();
+                let yard = b.place_nested::<Net>("Yard");
+                let towns = b.place_nested::<Net>("Towns");
+                b.stepping(yard, Stepping::Passive);
+                b.stepping(towns, Stepping::Passive);
+                b.seed(yard, [net]);
+                b.seed(towns, [carried]);
+                let taken = (
+                    TakeArc::new(yard)
+                        .reaching([writes.reach("Till")])
+                        .named("tavern"),
+                    TakeArc::new(towns)
+                        .reaching([Reach::new("Road").passing_on("tavern")])
+                        .named("town"),
+                );
+                let back = (towns.named("same").passing_on("town"),);
+                let moves = b
+                    .transition("Move", taken, back, {
+                        move |tavern: Lent<Net>, town: Lent<Net>| {
+                            writes.into(&tavern, "Till")?;
+                            town.net().put_lent(road, tavern)?;
+                            Ok::<_, NetError>((town.pass_on(),))
+                        }
+                    })
+                    .inline()
+                    .id();
+                let mut world = b.build().expect("a world");
+                drained(&log);
+                world.fire(moves).expect("it can launch");
+                let case = format!("{writes:?} {kind:?} {how:?} {by:?}, told: {told_before}");
+                let mut told = drained(&log);
+                assert_eq!(told.remove(0), "town: added Road", "{case}");
+                let whole = if told_before {
+                    read_again()
+                } else {
+                    contents_with(writes.leaves(1), kind, how, left(by))
+                };
+                assert_eq!(told, whole, "{case}");
+                let carried = nets_inside(&world).pop().expect("the town");
+                assert_eq!(nets_inside(carried).len(), 1, "it is on the road");
+                known(&log, carried);
+            }
         }
     }
 }

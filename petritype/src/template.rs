@@ -220,6 +220,11 @@ impl Templates {
     /// numbered one more than the landed and failed firings the save counts,
     /// and so in each net inside it by its own ([`FiringId`]).
     ///
+    /// Every number is loaded as `value` has it. `serde_json` reads about 8
+    /// in 100 reals of a text a last digit off, unless its feature
+    /// `float_roundtrip` is on, so a program that reads a saved text itself
+    /// turns that on where the last digit matters to it.
+    ///
     /// # Errors
     ///
     /// A serde error for a value that names no template, an unknown template
@@ -816,8 +821,6 @@ fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Res
     let given = built_with.and_then(Value::as_object).cloned();
     let mut net = build_stamped(template, factory, &given.unwrap_or_default())
         .map_err(|error| words_without_ids(&*error))?;
-    net.check_loads_quantities("loading a saved form")
-        .map_err(|refused| refused.to_string())?;
     net.clear_counts();
     let decoded = net
         .judge_load(&Form::of_saved(form))

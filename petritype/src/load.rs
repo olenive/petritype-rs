@@ -1023,8 +1023,7 @@ impl Net {
 #[cfg(test)]
 mod tests {
     //! How a load of a net with a quantitative place is judged and carried
-    //! out. The library's calls refuse one for now
-    //! ([`Net::check_loads_quantities`]), so these begin past that.
+    //! out.
 
     use serde_json::json;
 
@@ -1090,12 +1089,7 @@ mod tests {
 
     /// Loads a marking alone.
     fn import(net: &mut Net, marking: Value) -> Result<(), CommandError> {
-        let marking: Marking = serde_json::from_value(marking).expect("a marking");
-        let decoded = net
-            .judge_load(&Form::of_marking(&marking))
-            .map_err(CommandError::first_of_a_load)?;
-        net.load(decoded, |_| {});
-        Ok(())
+        net.import_marking(&serde_json::from_value(marking).expect("a marking"))
     }
 
     /// The saved form of `net` with `entries` in its marking, `None` for one
@@ -1122,6 +1116,14 @@ mod tests {
         let refused = load(net).expect_err("refused");
         assert_eq!(net.saved_value().expect("a form"), before);
         refused
+    }
+
+    /// One place of a real number, with no capacity and no least.
+    fn lake() -> Net {
+        let mut b = NetBuilder::new();
+        let lake = b.quantitative_place::<f64>("Lake");
+        b.minimum(lake, f64::MIN);
+        b.build().expect("a lake")
     }
 
     fn levels(net: &Net) -> Vec<AnyLevel> {
@@ -1295,10 +1297,24 @@ mod tests {
                 ("Till", format!("the number of \"Till\" {words}"), 0)
             );
         }
-        let mut net = of("a cellar");
-        let form = with_marking(&net, &[("Keg", Some(json!((1_i64 << 53) + 1)))]);
-        let told = refused(&mut net, |net| load(net, &form));
-        assert!(told.to_string().contains("no f64 holds exactly"), "{told}");
+    }
+
+    /// JSON has one kind of number: `2` and `2.0` are one, and digits that no
+    /// `f64` holds are the `f64` nearest to them.
+    #[test]
+    fn a_whole_number_in_json_serves_for_the_real_nearest_to_it() {
+        for (given, kept) in [
+            (json!((1_i64 << 53) + 1), 9_007_199_254_740_992.0_f64),
+            (json!(u64::MAX), 18_446_744_073_709_551_616.0),
+            (json!(-3), -3.0),
+        ] {
+            let mut lake = lake();
+            import(&mut lake, json!({"Lake": given})).expect("loaded");
+            let Some(AnyLevel::Real(level)) = lake.any_level(PlaceId(0)) else {
+                panic!("a real place")
+            };
+            assert_eq!(level.amount.to_bits(), kept.to_bits());
+        }
     }
 
     #[test]

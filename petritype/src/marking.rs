@@ -405,7 +405,6 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import_marking(&mut self, marking: &Marking) -> Result<(), CommandError> {
-        self.check_loads_quantities("loading a marking")?;
         let decoded = self
             .judge_load(&Form::of_marking(marking))
             .map_err(CommandError::first_of_a_load)?;

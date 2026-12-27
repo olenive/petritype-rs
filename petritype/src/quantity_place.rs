@@ -145,6 +145,11 @@ pub enum AnyAmount {
 pub enum Given {
     /// A whole number of any size, `i64` or not.
     Whole(i128),
+    /// One that JSON spells with no fraction and no exponent. JSON has one
+    /// kind of number, so for a real one it is the `f64` nearest to it
+    /// (PROTOCOL.md §2).
+    #[cfg(feature = "serde")]
+    Spelt(i128),
     Real(f64),
     /// No number at all: what it is, in words.
     #[cfg(feature = "serde")]
@@ -161,7 +166,7 @@ impl From<AnyAmount> for Given {
 }
 
 /// A number with a fraction or an exponent is a real one, and any other a
-/// whole one, as it is written.
+/// whole one, as it is written, which serves for a real too.
 #[cfg(feature = "serde")]
 impl From<&serde_json::Value> for Given {
     fn from(value: &serde_json::Value) -> Given {
@@ -175,7 +180,7 @@ impl From<&serde_json::Value> for Given {
             Value::Number(number) => {
                 let whole = number.as_i64().map(i128::from);
                 match whole.or_else(|| number.as_u64().map(i128::from)) {
-                    Some(whole) => Given::Whole(whole),
+                    Some(whole) => Given::Spelt(whole),
                     None => Given::Real(number.as_f64().unwrap_or(f64::INFINITY)),
                 }
             }
@@ -700,15 +705,6 @@ impl Net {
             holds_a_subnet: meta.subnet,
             act,
         })
-    }
-
-    /// Refuses `act`, a load of this net, where it or a subnet has a
-    /// quantitative place: `serde_json` reads some reals from text a last
-    /// digit off unless its feature `float_roundtrip` is on, and a load gives
-    /// each number exactly or not at all.
-    #[cfg(feature = "serde")]
-    pub(crate) fn check_loads_quantities(&self, act: &'static str) -> Result<(), NetError> {
-        self.check_built_for_quantities(act, "whose number might be read a last digit off")
     }
 
     /// Refuses `act` on this net as a whole where it or a subnet has a

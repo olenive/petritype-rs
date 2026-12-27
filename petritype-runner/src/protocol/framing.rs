@@ -42,7 +42,7 @@ impl Request {
     /// [`Malformed`] for a line that is not a JSON object, or whose `id` or
     /// `method` is missing or not a string.
     pub fn parse(line: &str) -> Result<Request, Malformed> {
-        let value: Value = serde_json::from_str(line).map_err(|error| {
+        let value = petritype::json_from_text(line).map_err(|error| {
             // JSON may say what no `Value` holds: a list too many deep, a
             // number out of range, half a character. The line still has its
             // `id`.
@@ -436,6 +436,20 @@ mod tests {
         assert_eq!(r.params, json!({}));
         let r = Request::parse(r#"{"id":"7","method":"step","params":[1]}"#).unwrap();
         assert_eq!(r.params, json!([1]), "kept for the method to reject");
+    }
+
+    /// PROTOCOL.md §2: however it is spelt.
+    #[test]
+    fn a_real_is_the_nearest_to_its_text() {
+        for (text, real) in [
+            ("1.7546217903306627", 1.754_621_790_330_662_7),
+            ("1e-07", 1e-7),
+            ("123456789012345680000", 1.234_567_890_123_456_8e20),
+        ] {
+            let line = format!(r#"{{"id":"7","method":"inject","params":{{"amount":{text}}}}}"#);
+            let read = Request::parse(&line).unwrap();
+            assert_eq!(read.params["amount"], json!(real), "{text}");
+        }
     }
 
     #[test]

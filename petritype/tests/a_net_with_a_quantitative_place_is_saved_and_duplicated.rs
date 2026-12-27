@@ -1,9 +1,8 @@
 //! A net with quantitative places is saved, duplicated and taken a snapshot
 //! of with their numbers, each as it stands: a real one to the last bit,
 //! below its minimum or not. A duplicate is equal to the original and goes
-//! its own way. Loading one is refused for now
-//! (`what_is_not_built_for_a_quantitative_place_says_so.rs`); how a load is
-//! judged is in the library's own tests (`src/load.rs`).
+//! its own way. Loading one is in
+//! `a_net_with_a_quantitative_place_is_loaded.rs`.
 
 use petritype::serde_json::{Value, json, to_string, to_value};
 use petritype::{Marking, Net, NetBuilder, Params, PlaceId, QuantityRef, Snapshot, Templates};

@@ -447,16 +447,16 @@ mod as_json {
             );
             assert_eq!(reasons(&refused)[0], words);
         }
-        let (mut net, _) = vat();
+    }
+
+    /// JSON has one kind of number, so digits that no `f64` holds are the
+    /// `f64` nearest to them, where a program's own `i64` is refused.
+    #[test]
+    fn a_whole_number_in_json_serves_for_the_real_nearest_to_it() {
+        let (mut net, vat) = vat();
         let given = json!({"command": "add_amount", "place": "Vat", "amount": u64::MAX});
-        let refused = core(net.apply_json(read(given)).expect_err("no f64 holds it"));
-        assert_eq!(
-            reasons(&refused),
-            [
-                "place \"Vat\": the amount is 18446744073709551615, a whole number that no f64 holds \
-              exactly: a whole number serves for a real one only where one does"
-            ]
-        );
+        net.apply_json(read(given)).expect("done");
+        assert_eq!(net.level(vat).amount, 2.0_f64.powi(64));
     }
 
     #[test]

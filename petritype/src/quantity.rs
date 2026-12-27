@@ -254,6 +254,8 @@ impl QuantitySealed for i64 {
                 real.text()
             )),
             #[cfg(feature = "serde")]
+            Given::Spelt(whole) => Self::serve(Given::Whole(whole), what),
+            #[cfg(feature = "serde")]
             Given::NoNumber(kind) => Err(format!("{what} is {kind}, not a whole number")),
         }
     }
@@ -345,6 +347,9 @@ impl QuantitySealed for f64 {
                      serves for a real one only where one does"
                 )
             }),
+            // The cast takes the nearest.
+            #[cfg(feature = "serde")]
+            Given::Spelt(whole) => Ok(whole as f64),
             #[cfg(feature = "serde")]
             Given::NoNumber(kind) => Err(format!("{what} is {kind}, not a real number")),
         }

@@ -591,6 +591,8 @@ mod encapsulated;
 mod erased;
 mod error;
 mod event;
+#[cfg(feature = "serde")]
+mod exact_reals;
 pub mod filter;
 mod filter_answers;
 mod firing;
@@ -690,6 +692,9 @@ pub use error::{
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
 pub use event::{Event, FailureKind, InputToken, PlacedToken};
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub use exact_reals::json_from_text;
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{
     Firing, FiringBetweenTries, FiringInFlight, FiringReserved, FiringTask, Holder, Launch,

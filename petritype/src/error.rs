@@ -2107,7 +2107,8 @@ pub enum BindingFunctionRefusal {
         function: String,
         /// The arc.
         arc: String,
-        /// What the arc is.
+        /// What the arc is: at a quantitative place, as an arc of tokens
+        /// that does the same.
         kind: crate::arc::ArcKind,
     },
     /// A standard one names no arc, so it decides every input arc of its

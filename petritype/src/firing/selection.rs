@@ -5,6 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::amount_arcs::AmountHeld;
+use crate::aside::Aside;
 use crate::deep::{Busy, FiringInside};
 use crate::error::{
     NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault, TokenUse,
@@ -17,7 +18,7 @@ use crate::param::param_slot;
 use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
-use crate::search::{Found, search_without_limits};
+use crate::search::{Found, search_setting_aside, search_without_limits};
 use crate::transition::{TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
@@ -1249,12 +1250,13 @@ impl Net {
     /// or else, for an arc that takes and does not pass on every token it
     /// takes, reserved or between tries. A reset arc whose filter is handed the tokens is
     /// judged by every token the arcs of a number on its place leave, those
-    /// it would take first. Where none of those is in use, as where a filter
-    /// over all answers otherwise once a busy carrier is left out, the
-    /// first token at one of its places whose nets have such a firing; else
-    /// the first amount it would take that fits but for what other firings
-    /// read there ([`NetError::AmountBeingRead`]); where none is, which no
-    /// state reaches, it is told as not enabled.
+    /// it would take first. A token is named only where no free token would
+    /// do ([`token_in_use`](Net::token_in_use)). Where none of those is in
+    /// use, the first amount it would take that fits but for what other
+    /// firings read there ([`NetError::AmountBeingRead`]); else, as where a
+    /// filter over all answers otherwise once a busy carrier is left out, the
+    /// first token at one of its places whose nets have such a firing; where
+    /// none is, which no state reaches, it is told as not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let name = self.transitions[transition.0 as usize].name.clone();
         match self.token_in_use(transition) {
@@ -1331,46 +1333,98 @@ impl Net {
     /// a firing that holds it, as [`cannot_launch`](Net::cannot_launch)
     /// names it, and why: a token being read, with whether the transition
     /// would take it, or one whose nets have a firing in flight, reserved or
-    /// between tries; or, where no token at its places is in use, the first
-    /// amount being read that it would take. `None` where none is.
+    /// between tries; or, where none of those is in use, the first amount being
+    /// read that it would take; or else the first in use among the other
+    /// tokens of those arcs' places. `None` where none is.
+    ///
+    /// The oldest binding counting the tokens in use may have one where a
+    /// free token would do as well. Where something else is in the way too,
+    /// a token in use along another arc or an amount being read, the binding
+    /// told of has none of those ([`with_free_tokens`](Net::with_free_tokens)).
     pub(crate) fn token_in_use(&self, transition: TransitionId) -> Option<Held> {
-        let slot = &self.transitions[transition.0 as usize];
-        let found = self.kept_enabling(transition.0 as usize);
-        // Each arc that takes or reads, in declaration order, with its place.
-        let arcs = || {
-            slot.inputs
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, kind))| !kind.inhibits())
-                .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
-        };
-        found.as_ref().and_then(|found| {
-            arcs()
-                .find_map(|(arc, holder)| {
-                    let taken = found[arc].positions();
-                    // Its filter over all is handed no token in use, so it
-                    // cannot say it would not take one.
-                    let handed: Vec<usize> = looked_at(slot, found, arc, holder)
-                        .into_iter()
-                        .filter(|at| !taken.contains(at))
-                        .collect();
-                    let tokens = taken
-                        .iter()
-                        .map(|&at| (at, Role::Chosen))
-                        .chain(handed.into_iter().map(|at| (at, Role::Handed)));
-                    self.first_token_in_use(slot, arc, holder, tokens)
-                })
-                .or_else(|| {
-                    arcs().find_map(|(arc, holder)| {
-                        let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
-                        self.first_token_in_use(slot, arc, holder, tokens)
-                    })
-                })
-                .or_else(|| {
-                    let amounts = slot.amounts.as_deref()?;
-                    amounts.being_read(&self.places).map(Held::Amount)
-                })
+        let index = transition.0 as usize;
+        let slot = &self.transitions[index];
+        let oldest = self.kept_enabling(index)?;
+        let amount = || slot.amounts.as_deref()?.being_read(&self.places);
+        let mut used = self.arcs_in_use(slot, &oldest);
+        if used.len() > 1 || !used.is_empty() && amount().is_some() {
+            used = self.with_free_tokens(index, used);
+        }
+        if let Some((_, held)) = used.into_iter().next() {
+            return Some(held);
+        }
+        amount().map(Held::Amount).or_else(|| {
+            self.arcs_with_tokens(slot).find_map(|(arc, holder)| {
+                let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
+                self.first_token_in_use(slot, arc, holder, tokens)
+            })
         })
+    }
+
+    /// Each arc of `slot` that takes or reads, by index, in declaration
+    /// order, with its place.
+    fn arcs_with_tokens<'a>(
+        &'a self,
+        slot: &'a TransitionSlot,
+    ) -> impl Iterator<Item = (usize, &'a PlaceSlot)> {
+        slot.inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, kind))| !kind.inhibits())
+            .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
+    }
+
+    /// The arcs of `slot` that have a token in use in the binding `found`,
+    /// by index, in declaration order, each with the first of its tokens that
+    /// is: those it chose, then those its filter over all would be handed.
+    fn arcs_in_use(&self, slot: &TransitionSlot, found: &Found) -> Vec<(usize, Held)> {
+        self.arcs_with_tokens(slot)
+            .filter_map(|(arc, holder)| {
+                let taken = found[arc].positions();
+                // Its filter over all is handed no token in use, so it
+                // cannot say it would not take one.
+                let handed: Vec<usize> = looked_at(slot, found, arc, holder)
+                    .into_iter()
+                    .filter(|at| !taken.contains(at))
+                    .collect();
+                let tokens = taken
+                    .iter()
+                    .map(|&at| (at, Role::Chosen))
+                    .chain(handed.into_iter().map(|at| (at, Role::Handed)));
+                Some((arc, self.first_token_in_use(slot, arc, holder, tokens)?))
+            })
+            .collect()
+    }
+
+    /// The [`arcs_in_use`](Net::arcs_in_use) of a binding of the transition
+    /// at `index` whose first arc with a token in use has none free that
+    /// would do, found from `used`, those of its oldest binding counting the
+    /// tokens in use: each arc in declaration order that has
+    /// one is given free tokens alone, as the arcs before it are, until no
+    /// binding is found. At most one search for each such arc, made only as
+    /// what holds a launch back is told; what the guards and the filters
+    /// answered before stands ([`with_notes`](Net::with_notes)). A search in
+    /// which a designer's function panics finds nothing, and the token in use
+    /// is named: the function was asked only to say more.
+    fn with_free_tokens(&self, index: usize, mut used: Vec<(usize, Held)>) -> Vec<(usize, Held)> {
+        let slot = &self.transitions[index];
+        let mut next = 0;
+        while let Some(at) = used.iter().position(|&(arc, _)| arc >= next) {
+            let arc = used[at].0;
+            let search = AssertUnwindSafe(|| {
+                self.with_notes(index, |notes| {
+                    let mut aside = Aside::reserving(&self.held_room());
+                    search_setting_aside(self, slot, Busy::free_up_to(arc), &mut aside, notes)
+                })
+            });
+            let Ok(Some(found)) = catch_unwind(search) else {
+                // This arc needs a token in use, and those before it none.
+                break;
+            };
+            used = self.arcs_in_use(slot, &found);
+            next = arc + 1;
+        }
+        used
     }
 
     /// The first of `tokens`, positions in `holder`, the place of the input

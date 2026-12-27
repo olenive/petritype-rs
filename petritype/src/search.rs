@@ -2710,6 +2710,74 @@ mod tests {
         ((degree, times_of(slot, &launch)), looks)
     }
 
+    /// How many tokens the searches looked at that `token_in_use` made to
+    /// tell what `Load` waits for: it takes a slip and a van, which its guard
+    /// is asked of, and `reads` names the tokens other firings read.
+    fn looked_at_to_tell(slips: &[u32], reads: &[(&str, u32)]) -> (u64, String) {
+        let mut b = NetBuilder::new();
+        let places = [("Slips", slips), ("Vans", &[1])].map(|(name, tokens)| {
+            let place = b.place::<u32>(name);
+            b.seed(place, tokens.iter().copied());
+            place
+        });
+        for &(name, token) in reads {
+            let at = places[usize::from(name == "Vans")];
+            let read = ReadArc::new(at).filter(Filter::function(
+                format!("is_{token}"),
+                move |each: &u32| *each == token,
+            ));
+            b.transition(
+                format!("Read {name}"),
+                (read.named("one"),),
+                (),
+                |_: &u32| (),
+            )
+            .waits_for_launch();
+        }
+        let (slip, van) = (
+            TakeArc::new(places[0]).named("slip"),
+            TakeArc::new(places[1]).named("van"),
+        );
+        let both = Guard::function("both", ("slip", "van"), |_: &u32, _: &u32| true);
+        let load = b
+            .transition("Load", (slip, van), (), |_: Lent<u32>, _: Lent<u32>| ())
+            .guard(both)
+            .id();
+        let mut net = b.build().expect("it builds");
+        for &(name, _) in reads {
+            let reader = net
+                .transition_named(&format!("Read {name}"))
+                .expect("a reader");
+            net.fire(reader).expect("it can launch");
+        }
+        let index = load.0 as usize;
+        let looks = |net: &Net| net.with_notes(index, |notes| notes.borrow().looks);
+        assert!(net.kept_enabling(index).is_some());
+        let before = looks(&net);
+        let held = net.token_in_use(load).expect("it waits for a token");
+        let crate::firing::Held::Read(place, ..) = held else {
+            panic!("it waits for a token that is read")
+        };
+        (looks(&net) - before, net.place_name(place))
+    }
+
+    /// A transition that waits for one token and nothing else is searched
+    /// for no further: the launch found no binding with that arc's free
+    /// tokens. Where several are in use the search stops at the first arc
+    /// no free token would do for.
+    #[test]
+    fn what_a_transition_waits_for_is_searched_for_no_further_than_it_must() {
+        assert_eq!(
+            looked_at_to_tell(&[1], &[("Slips", 1)]),
+            (0, "Slips".to_owned())
+        );
+        // The slip in use, and no van is looked at.
+        let both = [("Slips", 1), ("Vans", 1)];
+        assert_eq!(looked_at_to_tell(&[1], &both), (1, "Slips".to_owned()));
+        // The two slips and the van; then the two slips and the van again.
+        assert_eq!(looked_at_to_tell(&[1, 2], &both), (6, "Vans".to_owned()));
+    }
+
     /// Working out how many times a batch firing does its transition, and an
     /// enabling degree, sets each firing's tokens aside and searches again:
     /// what was set aside, or a filter or a guard refused, is not gone

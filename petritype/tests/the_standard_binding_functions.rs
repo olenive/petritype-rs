@@ -22,9 +22,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Value;
 use petritype::{
-    BindingFunction, BindingFunctionRefusal, BuildError, Event, Filter, Lent, Net, NetBuilder,
-    NetError, NotEnabledReason, Parameter, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc,
-    TransitionId, TransitionStatus,
+    BindingFunction, BindingFunctionRefusal, BuildError, Event, Filter, InhibitorArc, Lent, Net,
+    NetBuilder, NetError, NotEnabledReason, Parameter, PlaceRef, ReadArc, ResetArc, SurveyArc,
+    TakeArc, TransitionBuilder, TransitionId, TransitionStatus,
 };
 
 /// The values a place holds, oldest first.
@@ -651,6 +651,63 @@ fn a_name_that_is_no_arc_of_all_that_takes() {
          arc of the transition",
         "Rust only: the empty name, which the Python library refuses as the function is made"
     );
+}
+
+/// `as_much_as_fits` that names an arc which hands no tokens to choose from
+/// is told what the arc is, on a place of tokens and on a quantitative one.
+#[test]
+fn an_arc_that_hands_no_tokens_is_named_for_what_it_is() {
+    use petritype::QuantityRef;
+    type Declare = fn(&mut TransitionBuilder<'_>, QuantityRef<i64>, PlaceRef<u32>);
+    let arcs: [(Declare, &str); 4] = [
+        (
+            |t, vat, _| {
+                t.amount_arc(vat.inhibit_from(5).named("full"));
+            },
+            "inhibitor arc \"full\"",
+        ),
+        (
+            |t, _, b| {
+                t.inhibitor(InhibitorArc::new(b).named("full"));
+            },
+            "inhibitor arc \"full\"",
+        ),
+        (
+            |t, vat, _| {
+                t.amount_arc(vat.read(5).named("full"));
+            },
+            "read arc \"full\"",
+        ),
+        (
+            |t, vat, _| {
+                t.amount_arc(vat.survey().named("full"));
+            },
+            "survey arc \"full\"",
+        ),
+    ];
+    for (declare, arc) in arcs {
+        let mut b = NetBuilder::new();
+        let a = b.place::<u32>("A");
+        let other = b.place::<u32>("B");
+        let vat = b.quantitative_place::<i64>("Vat");
+        let mut t = b.transition(
+            "T",
+            (ResetArc::new(a).named("a"),),
+            (),
+            |_: Vec<Lent<u32>>| (),
+        );
+        t.binding_function(BindingFunction::as_much_as_fits("full"));
+        declare(&mut t, vat, other);
+        let (_, words) = refused(b.build());
+        assert_eq!(
+            words,
+            format!(
+                "the binding function \"as_much_as_fits\" of transition \"T\" names {arc}, which \
+                 does not take all; a standard binding function decides only input arcs that take \
+                 all"
+            )
+        );
+    }
 }
 
 #[test]

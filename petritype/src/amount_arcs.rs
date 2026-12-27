@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use crate::amount_given::{Given, Position};
 use crate::amount_writes::{most_words, under_way_words};
-use crate::arc::{InputArc, InputSpec, NamedArc, Reads, owned_token};
+use crate::arc::{ArcKind, Count, Does, InputArc, InputSpec, NamedArc, Reads, owned_token};
 use crate::binding_function::Level;
 use crate::erased::ErasedCursor;
 use crate::error::{AmountReadBy, NotEnabledReason};
@@ -1312,6 +1312,21 @@ impl Amounts {
             .any(|arc| arc.name == name && inhibitor(arc))
     }
 
+    /// What the input arc named `name` is, as an arc of tokens that does the
+    /// same would be: of one token where it moves or reads an amount, of all
+    /// where it surveys. `None` for no such arc.
+    pub(crate) fn kind_of(&self, name: &str) -> Option<ArcKind> {
+        let input = |arc: &&DeclaredAmount| arc.name == name && arc.does.is_input();
+        let (does, count) = match self.arcs.iter().find(input)?.does {
+            AmountArcDoes::Take => (Does::Take, Count::One),
+            AmountArcDoes::Read => (Does::Read, Count::One),
+            AmountArcDoes::Survey => (Does::Read, Count::All { at_least: 0 }),
+            AmountArcDoes::Inhibit => (Does::Inhibit, Count::One),
+            AmountArcDoes::Put => return None,
+        };
+        Some(ArcKind { does, count })
+    }
+
     /// What a function is handed for the arc [`asked`](Self::asked) found at
     /// `arc`: what it takes, reads or surveys, with the level of its place as
     /// the transition's own arcs there leave it.
@@ -1807,9 +1822,12 @@ fn refused_askers(
             }));
         });
     }
+    // A standard one decides arcs that take, so any other it names is refused
+    // as one it cannot decide, with the arcs of tokens.
     if let Some(binding) = &slot.binding_function
         && declared.does.hands()
-        && binding.names(arc)
+        && (binding.asks().contains(arc)
+            || declared.does == AmountArcDoes::Take && binding.names(arc))
     {
         found.push(asked_for(binding.name()));
     }

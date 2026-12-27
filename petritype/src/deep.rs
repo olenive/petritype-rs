@@ -191,6 +191,10 @@ pub(crate) struct Busy {
     /// reserved: for an arc that takes and does not pass on every token it
     /// takes.
     reserved: bool,
+    /// The first input arc, by index, that passes over nothing, nor does any
+    /// after it; `usize::MAX` where every arc passes over what it does
+    /// ([`free_up_to`](Busy::free_up_to)).
+    counting_from: usize,
 }
 
 impl Busy {
@@ -200,6 +204,7 @@ impl Busy {
             reads: false,
             nets: false,
             reserved: false,
+            counting_from: usize::MAX,
         }
     }
 
@@ -210,6 +215,18 @@ impl Busy {
             reads: true,
             nets: true,
             reserved: true,
+            counting_from: usize::MAX,
+        }
+    }
+
+    /// [`launching`](Busy::launching) for the input arcs up to the one at
+    /// `arc`, and [`enabling`](Busy::enabling) for those after it and for
+    /// the amounts the transition would take: whether the first arcs could
+    /// each have free tokens, were nothing else in the way.
+    pub(crate) fn free_up_to(arc: usize) -> Busy {
+        Busy {
+            counting_from: arc + 1,
+            ..Busy::launching()
         }
     }
 
@@ -221,6 +238,7 @@ impl Busy {
             reads: false,
             nets: true,
             reserved: false,
+            counting_from: usize::MAX,
         }
     }
 
@@ -228,12 +246,13 @@ impl Busy {
     /// then holds back a take that leaves less, and else the take fits, as a
     /// token being read is in its place.
     pub(crate) fn passes_over_reads(self) -> bool {
-        self.reads
+        self.reads && self.counting_from == usize::MAX
     }
 
     /// This, for the input arc at `arc` of `transition` on the place `slot`
     /// holds the tokens of: `None`, so that every token may be chosen, for
-    /// an inhibitor arc, and when the arc passes over nothing there. A place
+    /// an inhibitor arc, for one that counts the tokens in use
+    /// ([`free_up_to`](Busy::free_up_to)), and when the arc passes over nothing there. A place
     /// that holds no nets is never asked about firings in flight or
     /// reserved.
     pub(crate) fn for_arc(
@@ -243,7 +262,7 @@ impl Busy {
         slot: Option<&PlaceSlot>,
     ) -> Option<Busy> {
         let (_, kind) = transition.inputs[arc];
-        if kind.inhibits() {
+        if kind.inhibits() || arc >= self.counting_from {
             return None;
         }
         let reads = self.reads && kind.consumes();
@@ -261,6 +280,7 @@ impl Busy {
             reads,
             nets,
             reserved,
+            counting_from: usize::MAX,
         })
     }
 

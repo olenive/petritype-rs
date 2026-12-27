@@ -1568,13 +1568,15 @@ fn check_standard(
         });
     }
     for name in &standard.arcs {
-        let Some(arc) = transition.input_names.iter().position(|arc| arc == name) else {
+        let arc = transition.input_names.iter().position(|arc| arc == name);
+        let of_an_amount = || transition.amounts.as_deref()?.kind_of(name);
+        let kind = arc.map(|arc| transition.inputs[arc].1);
+        let Some(kind) = kind.or_else(of_an_amount) else {
             return Err(R::NoSuchArc {
                 function: named(),
                 name: name.clone(),
             });
         };
-        let (_, kind) = transition.inputs[arc];
         if !kind.takes_every() {
             return Err(R::NotAnArcOfAll {
                 function: named(),

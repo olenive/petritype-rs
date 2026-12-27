@@ -808,6 +808,7 @@ mod tests {
             group: None,
             capacity: None,
             minimum: None,
+            quantity: None,
         };
         assert_eq!(
             to_value(&place),
@@ -867,6 +868,7 @@ mod tests {
             group: None,
             capacity: None,
             minimum: None,
+            quantity: None,
         };
         let level = Place {
             name: "Level 3".into(),

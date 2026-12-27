@@ -19,8 +19,12 @@ use crate::quantity::{
     QuantityStanding, QuantityTotals,
 };
 
-/// Which type of number a quantitative place holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which type of number a quantitative place holds. With serde it is `"whole"`
+/// or `"real"`. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum QuantityKind {
     /// `i64`.
     Whole,
@@ -139,6 +143,82 @@ pub enum AnyAmount {
     Real(f64),
 }
 
+/// A number as JSON spells it: one with a fraction, an exponent or more digits
+/// than 64 bits hold is a real one, and any other a whole one.
+/// [`AnyAmount::spelt_for`] makes it one of its place's kind.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for AnyAmount {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Number;
+
+        impl serde::de::Visitor<'_> for Number {
+            type Value = AnyAmount;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a number")
+            }
+
+            fn visit_i64<E>(self, whole: i64) -> Result<AnyAmount, E> {
+                Ok(AnyAmount::Whole(whole))
+            }
+
+            fn visit_u64<E>(self, whole: u64) -> Result<AnyAmount, E> {
+                Ok(i64::try_from(whole).map_or(AnyAmount::Real(whole as f64), AnyAmount::Whole))
+            }
+
+            fn visit_f64<E>(self, real: f64) -> Result<AnyAmount, E> {
+                Ok(AnyAmount::Real(real))
+            }
+        }
+
+        deserializer.deserialize_any(Number)
+    }
+}
+
+/// Why no quantitative place of `kind` declares this `minimum`, `capacity` and
+/// `tolerance`, the first reason in words, or `None`: each a number of that
+/// kind. Hidden: for the runner's reader, which judges a place as the builder
+/// does.
+#[doc(hidden)]
+pub fn limits_contradiction(
+    kind: QuantityKind,
+    (minimum, capacity, tolerance): (Option<AnyAmount>, Option<AnyAmount>, Option<AnyAmount>),
+) -> Option<String> {
+    // With no initial number to judge: its capacity is within its limits.
+    fn first<Q: Quantity>(limits: QuantityLimits<Q>, within: Q) -> Option<String> {
+        let found = limits.contradictions(within);
+        found.first().map(ToString::to_string)
+    }
+    let whole = |amount| match amount {
+        Some(AnyAmount::Whole(whole)) => Some(whole),
+        _ => None,
+    };
+    let real = |amount| match amount {
+        Some(AnyAmount::Real(real)) => Some(real),
+        _ => None,
+    };
+    match kind {
+        QuantityKind::Whole if tolerance.is_some() => Some(
+            "a tolerance is declared, and whole numbers are compared exactly: only a real place \
+             may declare one"
+                .to_owned(),
+        ),
+        QuantityKind::Whole => {
+            let (minimum, capacity) = (whole(minimum).unwrap_or_default(), whole(capacity));
+            let limits = QuantityLimits::declared(minimum, capacity);
+            first(limits, capacity.unwrap_or_default())
+        }
+        QuantityKind::Real => {
+            let (minimum, capacity) = (real(minimum).unwrap_or_default(), real(capacity));
+            let mut limits = QuantityLimits::declared(minimum, capacity);
+            if let Some(tolerance) = real(tolerance) {
+                limits.declare_tolerance(tolerance);
+            }
+            first(limits, capacity.unwrap_or_default())
+        }
+    }
+}
+
 /// What is given for a number of a quantitative place by a sender that does
 /// not know the type of its number.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,6 +276,19 @@ impl AnyAmount {
             QuantityKind::Whole => i64::serve(given, what).map(AnyAmount::Whole),
             QuantityKind::Real => f64::serve(given, what).map(AnyAmount::Real),
         }
+    }
+
+    /// This, read from JSON for `what`, as a number of `kind`, a whole number
+    /// serving for the real nearest to it, or why it is none. Hidden: for the
+    /// runner's reader.
+    #[cfg(feature = "serde")]
+    #[doc(hidden)]
+    pub fn spelt_for(self, kind: QuantityKind, what: &str) -> Result<Self, String> {
+        let spelt = match self {
+            AnyAmount::Whole(whole) => Given::Spelt(whole.into()),
+            AnyAmount::Real(real) => Given::Real(real),
+        };
+        AnyAmount::of_kind(kind, spelt, what)
     }
 
     /// The number as JSON, `None` for a real that is not finite, which JSON

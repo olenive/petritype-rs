@@ -227,9 +227,12 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
     let transition = json!({"name": "Sort", "runs": "thread", "waits_for_launch": false,
         "real_time_limit": 300.0, "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
         "tries": 1, "switched_off_when_failed": false});
-    for detail in [
-        None,
-        Some(json!({"signature": "(parcel: Parcel) -> Sorted"})),
+    for (detail, told) in [
+        (None, None),
+        (
+            Some(json!({"signature": "(parcel: Parcel) -> Sorted"})),
+            Some(TransitionDetail::default()),
+        ),
     ] {
         let mut transition = transition.clone();
         if let Some(detail) = detail {
@@ -237,7 +240,7 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
         }
         let read: Transition = serde_json::from_value(transition.clone())
             .unwrap_or_else(|error| panic!("{transition}: {error}"));
-        assert_eq!(read.detail, TransitionDetail::default(), "{transition}");
+        assert_eq!(read.detail, told, "{transition}");
     }
 }
 

@@ -5,7 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 /// A transition's binding function on the wire (PROTOCOL.md §5.1, §13.5),
-/// in a filter's shape: `{"function": "as_much_as_fits", "arc": "parcels"}`;
+/// in a filter's shape: `{"function": "as_much_as_fits", "arc": "parcels"}`, or
+/// `"amount": "extent"` in place of the arc, an amount its transition's arcs name;
 /// `{"function": "declaration_order", "arcs": ["a", "b"]}` and `even_shares`
 /// alike, the arcs as named, `[]` naming none, so every arc of all;
 /// `{"function": "cut_to_limits", "binding_function": {"function":
@@ -23,6 +24,12 @@ pub enum BindingFunction {
     AsMuchAsFits {
         /// The arc it decides, as named.
         arc: String,
+    },
+    /// `as_much_as_fits` of an amount: the most that fits at every arc that
+    /// names it.
+    AsMuchAsFitsOfAnAmount {
+        /// The amount it gives, as the arcs name it.
+        amount: String,
     },
     /// `declaration_order`: as much as fits along each arc it decides, in
     /// the order its transition declares them.
@@ -52,7 +59,8 @@ pub enum BindingFunction {
 impl BindingFunction {
     /// Reads a binding function: an object whose `function` is a string of
     /// one character or more, a member given as `null` being absent (§2).
-    /// `as_much_as_fits` has `arc` alone, a string of one character or more;
+    /// `as_much_as_fits` has `arc` or `amount` alone, a string of one character or
+    /// more;
     /// `declaration_order` and `even_shares` have `arcs` alone, a list of
     /// strings of one character or more, empty for none; `cut_to_limits` has
     /// `binding_function` alone, a designer's; any other function is a
@@ -80,6 +88,7 @@ impl BindingFunction {
             return Err("a binding function's \"function\" is named by the empty string".into());
         }
         let required: &[&str] = match function.as_str() {
+            "as_much_as_fits" if object.contains_key("amount") => &["amount"],
             "as_much_as_fits" => &["arc"],
             "declaration_order" | "even_shares" => &["arcs"],
             "cut_to_limits" => &["binding_function"],
@@ -127,18 +136,21 @@ impl BindingFunction {
             })
         };
         match function.as_str() {
-            "as_much_as_fits" => Ok(BindingFunction::AsMuchAsFits {
-                arc: match &object["arc"] {
-                    Value::String(arc) if !arc.is_empty() => arc.clone(),
-                    _ => {
-                        return Err(
-                            "binding function \"as_much_as_fits\" has an \"arc\" that is a \
-                             string of one character or more"
-                                .into(),
-                        );
-                    }
-                },
-            }),
+            "as_much_as_fits" => match (object.get("arc"), object.get("amount")) {
+                (Some(Value::String(arc)), _) if !arc.is_empty() => {
+                    Ok(BindingFunction::AsMuchAsFits { arc: arc.clone() })
+                }
+                (_, Some(Value::String(amount))) if !amount.is_empty() => {
+                    Ok(BindingFunction::AsMuchAsFitsOfAnAmount {
+                        amount: amount.clone(),
+                    })
+                }
+                _ => Err(format!(
+                    "binding function \"as_much_as_fits\" has an {:?} that is a string of one \
+                     character or more",
+                    required[0]
+                )),
+            },
             "declaration_order" => Ok(BindingFunction::DeclarationOrder { arcs: arcs()? }),
             "even_shares" => Ok(BindingFunction::EvenShares { arcs: arcs()? }),
             "cut_to_limits" => match BindingFunction::parse(&object["binding_function"])? {
@@ -160,7 +172,8 @@ impl BindingFunction {
     /// The function's name, as it is written first.
     pub fn function(&self) -> &str {
         match self {
-            BindingFunction::AsMuchAsFits { .. } => "as_much_as_fits",
+            BindingFunction::AsMuchAsFits { .. }
+            | BindingFunction::AsMuchAsFitsOfAnAmount { .. } => "as_much_as_fits",
             BindingFunction::DeclarationOrder { .. } => "declaration_order",
             BindingFunction::EvenShares { .. } => "even_shares",
             BindingFunction::CutToLimits { .. } => "cut_to_limits",
@@ -169,9 +182,17 @@ impl BindingFunction {
     }
 
     /// The wire's form of a binding function the core holds, its members as
-    /// declared.
-    pub(crate) fn of(function: &petritype::BindingFunction) -> BindingFunction {
+    /// declared. "As much as fits" names an arc of its transition's `inputs`, or
+    /// else an amount.
+    pub(crate) fn of(function: &petritype::BindingFunction, inputs: &[String]) -> BindingFunction {
         match function.info() {
+            petritype::BindingFunctionInfo::AsMuchAsFits { arc }
+                if !inputs.iter().any(|input| input == arc) =>
+            {
+                BindingFunction::AsMuchAsFitsOfAnAmount {
+                    amount: arc.to_owned(),
+                }
+            }
             petritype::BindingFunctionInfo::AsMuchAsFits { arc } => BindingFunction::AsMuchAsFits {
                 arc: arc.to_owned(),
             },
@@ -202,6 +223,9 @@ impl Serialize for BindingFunction {
         map.serialize_entry("function", self.function())?;
         match self {
             BindingFunction::AsMuchAsFits { arc } => map.serialize_entry("arc", arc)?,
+            BindingFunction::AsMuchAsFitsOfAnAmount { amount } => {
+                map.serialize_entry("amount", amount)?;
+            }
             BindingFunction::DeclarationOrder { arcs } | BindingFunction::EvenShares { arcs } => {
                 map.serialize_entry("arcs", arcs)?;
             }

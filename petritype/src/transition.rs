@@ -865,8 +865,6 @@ pub enum Runs {
     Async,
     /// Not at all: the transition has no transition function
     /// ([`NetBuilder::transition_no_function`](crate::NetBuilder::transition_no_function)).
-    /// Hidden: no net that has one is sent over the wire yet.
-    #[doc(hidden)]
     None,
 }
 

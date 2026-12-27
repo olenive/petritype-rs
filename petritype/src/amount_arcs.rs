@@ -659,6 +659,8 @@ pub struct AmountArcInfo {
     /// The least of an arc whose amount is chosen at each firing, 0 where it
     /// declares none; `None` of every other arc.
     pub at_least: Option<BindingBound<AnyAmount>>,
+    /// Whether it declares that least.
+    pub declares_a_least: bool,
     /// The most of such an arc, `None` for any or none.
     pub at_most: Option<BindingBound<AnyAmount>>,
 }
@@ -2430,6 +2432,8 @@ pub(crate) fn amount_arcs_of(
                     does: arc.does,
                     amount: arc.amount,
                     named: arc.amount_name().map(str::to_owned),
+                    declares_a_least: (arc.chosen.as_ref())
+                        .is_some_and(|chosen| chosen.at_least.is_some()),
                     at_least,
                     at_most: at_most.flatten(),
                 }

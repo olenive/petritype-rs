@@ -1,10 +1,13 @@
 //! A net's shape keyed by names: its places, transitions, arcs, groups
 //! and controls.
 
+use std::collections::HashMap;
+
 use petritype::BindingBound;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use super::amount::{Amount, ArcAmount, Moves, NO_AMOUNT_PUT, PlaceQuantity, QuantityKind};
 use super::{BindingFunction, Filter, Guard, Timing};
 
 /// The net's shape keyed by names (PROTOCOL.md §5.1). No `hints`: nothing in
@@ -25,7 +28,14 @@ use super::{BindingFunction, Filter, Guard, Timing};
 /// subnet place's `ports` included, with a `capacity` of 0, and a
 /// transition that carries one of `batch_at_least` and `batch_at_most`
 /// without the other, a bound of 0, or a least above a numeric most.
+///
+/// So it does an arc that does not fit its place: on a quantitative place one
+/// with no amount, with what goes with tokens, or with a number not of the
+/// place's kind; and on a place of tokens one with an amount. The numbers of an
+/// arc and of a place are those of its kind once they are read, however they
+/// were spelt. An arc on a place the topology does not list is not judged by it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Topology {
     /// Every place, in id order.
     #[serde(deserialize_with = "places_in_full")]
@@ -34,7 +44,6 @@ pub struct Topology {
     #[serde(deserialize_with = "transitions_in_full")]
     pub transitions: Vec<Transition>,
     /// Every arc, transition by transition, inputs then outputs.
-    #[serde(deserialize_with = "arcs_in_full")]
     pub arcs: Vec<TopologyArc>,
     /// The net's own groups, in declared order (§5.1); written only when
     /// there are some. An inner net's topology carries its own groups and
@@ -62,6 +71,54 @@ pub struct Topology {
     /// for a net with one, which then does not use its tie-break.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+}
+
+impl Serialize for Topology {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Topology::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Topology {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Topology, D::Error> {
+        let mut read = Topology::deserialize(reader)?;
+        let places = Holding::of(&read.places);
+        let arcs = std::mem::take(&mut read.arcs).into_iter();
+        let fitted = arcs.map(|arc| {
+            let holds = places.get(&arc);
+            arc.fitted_to(holds)
+        });
+        read.arcs = fitted
+            .collect::<Result<_, _>>()
+            .map_err(serde::de::Error::custom)?;
+        Ok(read)
+    }
+}
+
+/// What each place of a topology holds, as an arc names it: tokens, `None`, or a
+/// number of a kind. Empty where no place holds a number.
+struct Holding(HashMap<(String, Option<String>), Option<QuantityKind>>);
+
+impl Holding {
+    fn of(places: &[Place]) -> Holding {
+        let kind = |place: &Place| place.quantity.map(|quantity| quantity.kind);
+        let mut holding = HashMap::new();
+        for place in places {
+            for port in place.ports.iter().flatten() {
+                holding.insert((place.name.clone(), Some(port.name.clone())), kind(port));
+            }
+            if !place.subnet {
+                holding.insert((place.name.clone(), None), kind(place));
+            }
+        }
+        Holding(holding)
+    }
+
+    /// What the place of `arc` holds; `None` where the topology lists no such
+    /// place.
+    fn get(&self, arc: &TopologyArc) -> Option<Option<QuantityKind>> {
+        self.0.get(&(arc.place.clone(), arc.port.clone())).copied()
+    }
 }
 
 /// A [`Topology`]'s `tie_break` (§5.1): how a net with no selector breaks a
@@ -153,12 +210,20 @@ impl ControlConfig {
 /// declaration order, each as the subnet's own topology has it but without
 /// `port` and `group`. It is not serializable, holding no tokens of its
 /// own.
+///
+/// A quantitative place, which holds one number in place of tokens, is `{name,
+/// quantity, port?, capacity?, minimum?, tolerance?, group?}`: what it declares is
+/// its [`quantity`](Place::quantity), and it carries nothing that goes with
+/// tokens. Read, one is refused that does, and one whose limits contradict each
+/// other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Place {
     /// Unique within the net.
     pub name: String,
     /// The Rust type name of its tokens, for display; for a subnet place,
-    /// its subnet's template, or `""`.
+    /// its subnet's template, or `""`. `""`, and not written, for a
+    /// quantitative place, which has none.
     pub type_name: String,
     /// Whether its tokens have a JSON form. Not written for a subnet place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,9 +273,95 @@ pub struct Place {
     /// listed in a subnet place's `ports` included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<u32>,
+    /// What a quantitative place declares, whose own `capacity` and `minimum`
+    /// these are; `None` for a place of tokens and a subnet place.
+    #[serde(skip)]
+    pub quantity: Option<PlaceQuantity>,
+}
+
+impl Serialize for Place {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct OfAnAmount<'a> {
+            name: &'a str,
+            #[serde(flatten)]
+            quantity: &'a PlaceQuantity,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            port: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            group: Option<&'a str>,
+        }
+        let Some(quantity) = &self.quantity else {
+            return Place::serialize(self, serializer);
+        };
+        OfAnAmount {
+            name: &self.name,
+            quantity,
+            port: self.port,
+            group: self.group.as_deref(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Place {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Place, D::Error> {
+        #[derive(Deserialize)]
+        struct OfAnAmount {
+            name: String,
+            #[serde(default)]
+            port: Option<bool>,
+            #[serde(default)]
+            group: Option<String>,
+        }
+        use serde::de::Error;
+        let written = Map::deserialize(reader)?;
+        if written.get("quantity").is_none_or(Value::is_null) {
+            return Place::deserialize(Value::Object(written)).map_err(Error::custom);
+        }
+        let quantity = PlaceQuantity::parse(&written);
+        let OfAnAmount { name, port, group } =
+            OfAnAmount::deserialize(Value::Object(written)).map_err(Error::custom)?;
+        let quantity = quantity.map_err(|why| {
+            Error::custom(format!(
+                "quantitative place {name:?} is one that no net has: {why}"
+            ))
+        })?;
+        Ok(Place::of_an_amount(
+            name,
+            quantity,
+            port == Some(true),
+            group,
+        ))
+    }
 }
 
 impl Place {
+    /// A quantitative place, which carries nothing that goes with tokens.
+    pub fn of_an_amount(
+        name: String,
+        quantity: PlaceQuantity,
+        port: bool,
+        group: Option<String>,
+    ) -> Place {
+        Place {
+            name,
+            type_name: String::new(),
+            serializable: None,
+            nested: false,
+            subnet: false,
+            ports: None,
+            port,
+            stepping: None,
+            keys: Vec::new(),
+            style: None,
+            group,
+            capacity: None,
+            minimum: None,
+            quantity: Some(quantity),
+        }
+    }
+
     /// The first field the protocol always sends for a place like this one
     /// that it lacks, or a value it may not carry, the ports' included
     /// (§5.1, §12.7): `serializable` on any place but a subnet place,
@@ -226,7 +377,7 @@ impl Place {
         if self.subnet && self.ports.is_none() {
             return missing("ports");
         }
-        if !self.subnet && self.serializable.is_none() {
+        if !self.subnet && self.quantity.is_none() && self.serializable.is_none() {
             return missing("serializable");
         }
         if (self.subnet || self.nested) && self.stepping.is_none() {
@@ -322,16 +473,18 @@ pub enum Fill {
 /// A transition in [`Topology`]. Its `auto_concurrency`, `per_thread`,
 /// `priority`, `inline`, `waits_for_launch`, `real_time_limit`, `tries` and
 /// `switched_off_when_failed` are always written, and a topology that
-/// leaves one out is refused, naming it.
+/// leaves one out is refused, naming it: but for the `real_time_limit` of one
+/// that [runs](Transition::runs) nothing, which has none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Transition {
     /// Unique within the net.
     pub name: String,
     /// Rust's introspection: the parameter type names. Optional in the
-    /// contract, a free object no reader depends on, so one left out, or
-    /// another runtime's, reads as empty.
-    #[serde(default)]
-    pub detail: TransitionDetail,
+    /// contract, a free object no reader depends on; another runtime's reads as
+    /// empty. Absent for a transition with no transition function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<TransitionDetail>,
     /// The most of its firings that may be reserved, in flight or between
     /// tries at once, at least 1 (§5.1).
     pub auto_concurrency: u32,
@@ -355,17 +508,19 @@ pub struct Transition {
     /// declares none, or its priority function's name.
     pub priority: Priority,
     /// How its transition function runs (§5.1): `"thread"`, on a thread of
-    /// its own; `"inline"`, on the thread that runs its firing; or
+    /// its own; `"inline"`, on the thread that runs its firing;
     /// `"async"`, as a task of the runtime's executor, using no thread
-    /// (§6.3).
+    /// (§6.3); or `"none"`, where it has none and only moves amounts.
     pub runs: petritype::Runs,
     /// Whether its firings wait to be launched (§5.1): one chosen is
     /// reserved, its tokens held, and its transition function starts at a
     /// `launch`.
     pub waits_for_launch: bool,
     /// The seconds of real time one of its firings may take, its own or its
-    /// net's (§5.1, §6.3).
-    pub real_time_limit: f64,
+    /// net's (§5.1, §6.3). `None`, and not written, exactly for one that runs
+    /// nothing, which can run out of no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_time_limit: Option<f64>,
     /// The name of the group the transition is in, one of
     /// [`Topology::groups`] (§5.1); written only for a transition in a
     /// group.
@@ -517,7 +672,14 @@ pub struct TransitionDetail {
 /// takes or reads or `list_of` on any other, is refused, naming the arc.
 /// An arc whose `does` this version does not know is read with whichever
 /// it carries.
+///
+/// An arc on a quantitative place carries its [`amount`](TopologyArc::amount)
+/// and none of `list_of`, `count`, `passes_on`, `filter`, `reaches`,
+/// `cancels_reserved` and `chosen_by`. A topology with one that carries any of
+/// these, no amount, or numbers that no arc there declares is refused, naming
+/// the arc, and so is one with an amount on a place of tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TopologyArc {
     /// Unique among its transition's arcs of the same direction.
     pub name: String,
@@ -589,6 +751,69 @@ pub struct TopologyArc {
     /// inhibits, and as any other word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_by: Option<String>,
+    /// What an arc on a quantitative place moves or looks at, its limits, the
+    /// `at_least` and `at_most` of the wire, among it; `None` for an arc of
+    /// tokens. An output arc read alone, with a range of whole numbers, is read
+    /// as one of tokens: which it is, its place says ([`Topology`]).
+    #[serde(skip)]
+    pub amount: Option<ArcAmount>,
+}
+
+impl Serialize for TopologyArc {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct OfAnAmount<'a> {
+            name: &'a str,
+            place: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            port: Option<&'a str>,
+            transition: &'a str,
+            direction: Direction,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            does: Option<&'a Does>,
+            #[serde(flatten)]
+            amount: &'a ArcAmount,
+        }
+        let Some(amount) = &self.amount else {
+            return TopologyArc::serialize(self, serializer);
+        };
+        OfAnAmount {
+            name: &self.name,
+            place: &self.place,
+            port: self.port.as_deref(),
+            transition: &self.transition,
+            direction: self.direction,
+            does: self.does.as_ref(),
+            amount,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TopologyArc {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<TopologyArc, D::Error> {
+        use serde::de::Error;
+        let mut written = Map::deserialize(reader)?;
+        let moves = match (written.get("direction"), written.get("does")) {
+            (Some(Value::String(out)), _) if out == "out" => Moves::Puts,
+            (_, Some(Value::String(does))) => match does.as_str() {
+                "take" => Moves::Takes,
+                "read" => Moves::Reads,
+                "inhibit" => Moves::Inhibits,
+                _ => Moves::Unknown,
+            },
+            _ => Moves::Unknown,
+        };
+        let amount = ArcAmount::parse(&written, moves);
+        if !matches!(amount, Ok(None)) {
+            for name in ["amount", "at_least", "at_most"] {
+                written.remove(name);
+            }
+        }
+        let mut arc = TopologyArc::deserialize(Value::Object(written)).map_err(Error::custom)?;
+        arc.amount = amount.map_err(|why| Error::custom(arc.refused(&why)))?;
+        Ok(arc)
+    }
 }
 
 /// An entry of an input [`TopologyArc`]'s `reaches`: `{"place"}`, a place
@@ -699,6 +924,77 @@ impl Reach {
 }
 
 impl TopologyArc {
+    /// The refusal of this arc for `why`, what it carries.
+    fn refused(&self, why: &str) -> String {
+        let direction = match self.direction {
+            Direction::In => "input",
+            Direction::Out => "output",
+        };
+        format!(
+            "{direction} arc {:?} of transition {:?} carries {why}, which the protocol refuses \
+             there",
+            self.name, self.transition
+        )
+    }
+
+    /// This arc on a place that holds `holds`, `None` where the topology lists none,
+    /// its amount's numbers of the place's kind, or why no net has it there.
+    fn fitted_to(mut self, holds: Option<Option<QuantityKind>>) -> Result<TopologyArc, String> {
+        let amount = self.amount.take();
+        let knows_what_it_does = !matches!(self.does, Some(Does::Other(_)));
+        let Some(Some(kind)) = holds.filter(|_| knows_what_it_does) else {
+            let Some(amount) = amount else {
+                return self.lacks().map_or(Ok(self), Err);
+            };
+            if holds.is_some() && knows_what_it_does {
+                return Err(self.refused(&amount.on_a_place_of_tokens(&self.place)));
+            }
+            self.amount = Some(amount);
+            return Ok(self);
+        };
+        let of_tokens = [
+            ("list_of", self.list_of.is_some()),
+            ("count", self.count.is_some()),
+            ("passes_on", self.passes_on.is_some()),
+            ("filter", self.filter.is_some()),
+            ("reaches", !self.reaches.is_empty()),
+            ("cancels_reserved", self.cancels_reserved.is_some()),
+            ("chosen_by", self.chosen_by.is_some()),
+        ];
+        if let Some((name, _)) = of_tokens.into_iter().find(|(_, carried)| *carried) {
+            return Err(self.refused(&format!(
+                "`{name}`, which goes with tokens, and {:?} is a quantitative place",
+                self.place
+            )));
+        }
+        let least = self.at_least.take();
+        let amount = match (amount, self.direction, least, self.at_most.take()) {
+            (Some(amount), ..) => amount,
+            (None, Direction::Out, Some(BindingBound::Number(least)), Some(most)) => {
+                ArcAmount::Left {
+                    at_least: BindingBound::Number(Amount::Whole(least.into())),
+                    at_most: match most {
+                        AtMost::Any => None,
+                        AtMost::Number(most) => {
+                            Some(BindingBound::Number(Amount::Whole(most.into())))
+                        }
+                        most => {
+                            let words = most.words();
+                            return Err(self.refused(&format!("a most of {words}")));
+                        }
+                    },
+                }
+            }
+            (None, Direction::Out, ..) => return Err(self.refused(NO_AMOUNT_PUT)),
+            (None, Direction::In, ..) => {
+                let place = &self.place;
+                return Err(self.refused(&format!("no `amount`, on quantitative place {place:?}")));
+            }
+        };
+        self.amount = Some(amount.at(kind).map_err(|why| self.refused(&why))?);
+        Ok(self)
+    }
+
     /// The first field the protocol always sends for an arc like this one
     /// that it lacks, or a field or a value it may not carry there (§5.1):
     /// an input arc's `does`; an inhibitor arc's `count`, a number, and no
@@ -898,16 +1194,6 @@ impl TopologyArc {
     }
 }
 
-/// [`Topology::arcs`] read, refused where an arc lacks a field the protocol
-/// always sends for it ([`TopologyArc::lacks`]).
-fn arcs_in_full<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<TopologyArc>, D::Error> {
-    let arcs = Vec::<TopologyArc>::deserialize(reader)?;
-    match arcs.iter().find_map(TopologyArc::lacks) {
-        Some(why) => Err(serde::de::Error::custom(why)),
-        None => Ok(arcs),
-    }
-}
-
 /// Which way an [`TopologyArc`] points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1052,7 +1338,53 @@ impl<'de> Deserialize<'de> for Count {
     }
 }
 
+impl Serialize for Transition {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Transition::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Transition {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Transition, D::Error> {
+        let read = Transition::deserialize(reader)?;
+        match read.runs_what_it_says() {
+            Some(why) => Err(serde::de::Error::custom(why)),
+            None => Ok(read),
+        }
+    }
+}
+
 impl Transition {
+    /// What it lacks of a transition with a transition function, or carries that
+    /// one without cannot have (§5.1).
+    fn runs_what_it_says(&self) -> Option<String> {
+        if self.runs != petritype::Runs::None {
+            return self.real_time_limit.is_none().then(|| {
+                format!(
+                    "missing field `real_time_limit` on transition {:?}, which the protocol always \
+                     sends for one with a transition function",
+                    self.name
+                )
+            });
+        }
+        let carried = [
+            ("`detail`", self.detail.is_some()),
+            ("`real_time_limit`", self.real_time_limit.is_some()),
+            ("`tries` above 1", self.tries > 1),
+            ("`switched_off_when_failed`", self.switched_off_when_failed),
+        ];
+        let carried = carried.into_iter().filter(|(_, carried)| *carried);
+        let carried: Vec<&str> = carried.map(|(name, _)| name).collect();
+        (!carried.is_empty()).then(|| {
+            format!(
+                "transition {:?} has no transition function and carries {}, which the protocol \
+                 refuses there",
+                self.name,
+                carried.join(" and ")
+            )
+        })
+    }
+
     /// What it carries that the protocol refuses (§5.1): one of
     /// `batch_at_least` and `batch_at_most` without the other, a bound of 0,
     /// and a least above a numeric most.
@@ -1305,6 +1637,7 @@ mod tests {
             group: None,
             capacity: None,
             minimum: None,
+            quantity: None,
         };
         assert_eq!(
             to_value(&place),
@@ -1374,9 +1707,9 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Weigh".into(),
-            detail: TransitionDetail {
+            detail: Some(TransitionDetail {
                 params: vec!["f64".into()],
-            },
+            }),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1384,7 +1717,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1416,7 +1749,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Sort".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1424,7 +1757,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1455,7 +1788,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Go".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1463,7 +1796,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: true,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1492,7 +1825,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Tick".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1500,7 +1833,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1561,7 +1894,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Cook".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 3,
             batch_at_least: None,
             batch_at_most: None,
@@ -1569,7 +1902,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1591,7 +1924,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Fetch".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 20,
             batch_at_least: None,
             batch_at_most: None,
@@ -1599,7 +1932,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1682,7 +2015,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Urgent".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1690,7 +2023,7 @@ mod tests {
             priority: Priority::Number(5.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1737,7 +2070,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Plain".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1745,7 +2078,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Inline,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1771,7 +2104,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Charge".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1779,7 +2112,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Thread,
             waits_for_launch: false,
-            real_time_limit: 300.0,
+            real_time_limit: Some(300.0),
             group: None,
             binding_function: None,
             guard: None,
@@ -1834,6 +2167,7 @@ mod tests {
             group: Some("Sorting".into()),
             capacity: None,
             minimum: None,
+            quantity: None,
         };
         let sort = Transition {
             net_time_deadline: None,
@@ -1842,7 +2176,7 @@ mod tests {
             wait_between_tries: None,
             timing: None,
             name: "Sort".into(),
-            detail: TransitionDetail { params: Vec::new() },
+            detail: Some(TransitionDetail::default()),
             auto_concurrency: 1,
             batch_at_least: None,
             batch_at_most: None,
@@ -1850,7 +2184,7 @@ mod tests {
             priority: Priority::Number(0.0),
             runs: petritype::Runs::Inline,
             waits_for_launch: false,
-            real_time_limit: 0.05,
+            real_time_limit: Some(0.05),
             group: Some("Sorting".into()),
             binding_function: None,
             guard: None,

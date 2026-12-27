@@ -20,6 +20,7 @@
 //! character in a name has a special meaning.
 
 mod address;
+mod amount;
 mod binding_function;
 mod filter;
 mod framing;
@@ -32,6 +33,7 @@ mod timing;
 mod topology;
 
 pub use address::{PathStep, PlaceName, parse_path};
+pub use amount::{Amount, AmountLimit, ArcAmount, PlaceQuantity, QuantityKind};
 pub use binding_function::BindingFunction;
 pub use filter::Filter;
 pub use framing::{

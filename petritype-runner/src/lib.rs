@@ -167,6 +167,7 @@
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
 
+mod amounts;
 mod errors;
 mod host;
 mod io;

@@ -12,6 +12,7 @@ use petritype::{
 };
 use serde_json::Value;
 
+use crate::amounts;
 use crate::protocol::{self, PathStep};
 
 /// The protocol's cap on a label, in characters (PROTOCOL.md §5.3).
@@ -859,28 +860,34 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// Every net's topology is written from its own core topology, so an inner
 /// net shows its own groups and none of the net around it.
 pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protocol::Topology {
-    let place = |p: &petritype::TopologyPlace, port: bool| protocol::Place {
-        name: p.name.clone(),
-        type_name: p.type_name.to_owned(),
-        serializable: Some(p.serializable),
-        nested: p.nested,
-        subnet: false,
-        ports: None,
-        port,
-        stepping: p.stepping.and_then(stepping),
-        keys: p
-            .keys
-            .iter()
-            .map(|key| protocol::Key {
-                name: key.name.to_owned(),
-                kind: key_kind(key.kind),
-                optional: key.optional,
-            })
-            .collect(),
-        style: p.style.and_then(place_style),
-        group: p.group.clone(),
-        capacity: p.capacity,
-        minimum: (p.minimum > 0).then_some(p.minimum),
+    let place = |held_in: &Net, p: &petritype::TopologyPlace, port: bool| {
+        if let Some(quantity) = amounts::declared(held_in, p.id) {
+            return protocol::Place::of_an_amount(p.name.clone(), quantity, port, p.group.clone());
+        }
+        protocol::Place {
+            name: p.name.clone(),
+            type_name: p.type_name.to_owned(),
+            serializable: Some(p.serializable),
+            nested: p.nested,
+            subnet: false,
+            ports: None,
+            port,
+            stepping: p.stepping.and_then(stepping),
+            keys: p
+                .keys
+                .iter()
+                .map(|key| protocol::Key {
+                    name: key.name.to_owned(),
+                    kind: key_kind(key.kind),
+                    optional: key.optional,
+                })
+                .collect(),
+            style: p.style.and_then(place_style),
+            group: p.group.clone(),
+            capacity: p.capacity,
+            minimum: (p.minimum > 0).then_some(p.minimum),
+            quantity: None,
+        }
     };
     // Each transition's timing and net-time deadline, as the net declares
     // them, and its tries, as it resolves them (§5.1).
@@ -909,7 +916,8 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
         .transitions()
         .map(|(_, info)| {
             (
-                info.binding_function.map(protocol::BindingFunction::of),
+                info.binding_function
+                    .map(|function| protocol::BindingFunction::of(function, info.input_names)),
                 info.input_names
                     .iter()
                     .zip(info.chosen_by_binding_function)
@@ -946,7 +954,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             .iter()
             .filter(|p| p.port_of.is_none())
             .map(|p| match net.subnet(p.id).filter(|_| p.subnet) {
-                None => place(p, p.port),
+                None => place(net, p, p.port),
                 Some(inside) => protocol::Place {
                     type_name: inside.template().unwrap_or_default().to_owned(),
                     serializable: None,
@@ -959,13 +967,13 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                             .filter(|port| port.port)
                             .map(|port| protocol::Place {
                                 group: None,
-                                ..place(port, false)
+                                ..place(inside, port, false)
                             })
                             .collect(),
                     ),
                     keys: Vec::new(),
                     style: None,
-                    ..place(p, false)
+                    ..place(net, p, false)
                 },
             })
             .collect(),
@@ -974,9 +982,11 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             .iter()
             .map(|t| protocol::Transition {
                 name: t.name.clone(),
-                detail: protocol::TransitionDetail {
+                // With no transition function there is none to describe or to
+                // time.
+                detail: has_function(t).then(|| protocol::TransitionDetail {
                     params: t.params.iter().map(|p| (*p).to_owned()).collect(),
-                },
+                }),
                 auto_concurrency: t.auto_concurrency,
                 batch_at_least: t.batch.map(|batch| batch.at_least),
                 batch_at_most: t
@@ -986,7 +996,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                 priority: protocol::Priority::of(&t.priority),
                 runs: t.runs,
                 waits_for_launch: t.waits_for_launch,
-                real_time_limit: t.real_time_limit.as_secs_f64(),
+                real_time_limit: has_function(t).then_some(t.real_time_limit.as_secs_f64()),
                 group: t.group.clone(),
                 binding_function: bindings
                     .get(t.id.index() as usize)
@@ -1018,68 +1028,74 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             .collect(),
         // In the core's order, which a reader may rely on (PROTOCOL.md §5.1):
         // a transition's consuming arcs in the order `consumed` names their tokens.
-        arcs: topology
-            .arcs
-            .iter()
-            .filter_map(|arc| match arc {
-                ArcInfo::Input {
-                    name,
-                    place,
-                    transition,
-                    kind,
-                    filter,
-                    reaches,
-                    cancels_reserved,
-                } => input_arc(
-                    name,
-                    *place,
-                    *transition,
-                    *kind,
-                    (
-                        filter.as_ref(),
-                        reaches,
-                        *cancels_reserved,
-                        chosen(*transition, name),
-                    ),
-                    limits(*transition, name),
-                    names,
-                ),
-                // What an output arc declares: its count or its range, and
-                // the input arc it passes on. A count this runner does not
-                // know leaves the arc out, as a reader would skip it.
-                ArcInfo::Output {
-                    name,
-                    transition,
-                    place,
-                    count,
-                    passes_on,
-                } => {
-                    let (count, at_least, at_most) = produced(count)?;
-                    let at_least = at_least.map(BindingBound::Number);
-                    let (place, port) = names.split(*place);
-                    Some(protocol::TopologyArc {
-                        name: name.clone(),
+        // Those of amounts stand among them.
+        arcs: amounts::with_arcs(
+            net,
+            names,
+            topology
+                .arcs
+                .iter()
+                .filter_map(|arc| match arc {
+                    ArcInfo::Input {
+                        name,
                         place,
-                        port,
-                        transition: names.transition(*transition),
-                        direction: protocol::Direction::Out,
-                        does: None,
-                        list_of: None,
+                        transition,
+                        kind,
+                        filter,
+                        reaches,
+                        cancels_reserved,
+                    } => input_arc(
+                        name,
+                        *place,
+                        *transition,
+                        *kind,
+                        (
+                            filter.as_ref(),
+                            reaches,
+                            *cancels_reserved,
+                            chosen(*transition, name),
+                        ),
+                        limits(*transition, name),
+                        names,
+                    ),
+                    // What an output arc declares: its count or its range, and
+                    // the input arc it passes on. A count this runner does not
+                    // know leaves the arc out, as a reader would skip it.
+                    ArcInfo::Output {
+                        name,
+                        transition,
+                        place,
                         count,
-                        at_least,
-                        at_most,
-                        passes_on: passes_on.clone(),
-                        filter: None,
-                        reaches: Vec::new(),
-                        cancels_reserved: None,
-                        chosen_by: None,
-                    })
-                }
-                // A kind of arc this runner does not know yet: left out, as
-                // a reader of the protocol would skip it.
-                _ => None,
-            })
-            .collect(),
+                        passes_on,
+                    } => {
+                        let (count, at_least, at_most) = produced(count)?;
+                        let at_least = at_least.map(BindingBound::Number);
+                        let (place, port) = names.split(*place);
+                        Some(protocol::TopologyArc {
+                            name: name.clone(),
+                            place,
+                            port,
+                            transition: names.transition(*transition),
+                            direction: protocol::Direction::Out,
+                            does: None,
+                            list_of: None,
+                            count,
+                            at_least,
+                            at_most,
+                            passes_on: passes_on.clone(),
+                            filter: None,
+                            reaches: Vec::new(),
+                            cancels_reserved: None,
+                            chosen_by: None,
+                            amount: None,
+                        })
+                    }
+                    // A kind of arc this runner does not know yet: left out, as
+                    // a reader of the protocol would skip it.
+                    _ => None,
+                })
+                .collect(),
+        ),
         groups: topology.groups.clone(),
         // From the net, not its topology: see `controls`.
         controls: Vec::new(),
@@ -1092,6 +1108,12 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
         tie_break: protocol::TieBreak::of(topology.tie_break),
         selector: topology.selector.clone(),
     }
+}
+
+/// Whether `transition` has a transition function: one with none only moves
+/// amounts.
+fn has_function(transition: &petritype::TopologyTransition) -> bool {
+    transition.runs != petritype::Runs::None
 }
 
 /// A place's limit by its protocol word (PROTOCOL.md §5.2): a limit this
@@ -1277,6 +1299,7 @@ fn input_arc(
         reaches: reaches.iter().map(reach).collect(),
         cancels_reserved: cancels_reserved.then_some(true),
         chosen_by: chosen.then(|| "binding_function".to_owned()),
+        amount: None,
     })
 }
 

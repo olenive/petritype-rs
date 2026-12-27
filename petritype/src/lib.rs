@@ -726,7 +726,7 @@ pub use priority::{
 #[doc(hidden)]
 pub use quantity::text_of_a_real;
 #[doc(hidden)]
-pub use quantity_place::{AnyAmount, AnyLevel};
+pub use quantity_place::{AnyAmount, AnyLevel, QuantityKind, limits_contradiction};
 pub use reach::{Reach, Removal};
 pub use routing::{Either, RoutedOutput};
 pub use said::NetMention;

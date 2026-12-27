@@ -1282,16 +1282,17 @@ mod tests {
             phrases(WireNet::not_loaded(&format!("{id:?}"), Some(id))),
             bare
         );
-        assert_eq!(phrases(WireNet::not_loaded("NetId(70)", None)), bare);
+        assert_eq!(phrases(WireNet::not_loaded("NetId(7000000)", None)), bare);
         assert_eq!(
             phrases(WireNet::not_loaded("Cabin", Some(id))),
             (cabin.clone(), cabin)
         );
-        // A template named like an id names its own net while the id says
+        // A template named like an id, of a net this process has not made,
+        // names its own net while the id says
         // otherwise; with no id, the core's spelling of one is taken for it.
-        let odd = "net \"NetId(70)\" (not loaded)".to_owned();
+        let odd = "net \"NetId(7000000)\" (not loaded)".to_owned();
         assert_eq!(
-            phrases(WireNet::not_loaded("NetId(70)", Some(id))),
+            phrases(WireNet::not_loaded("NetId(7000000)", Some(id))),
             (odd.clone(), odd)
         );
         for spelled in ["NetId(07)", "NetId(+7)", "NetId()", "NetId(7) "] {

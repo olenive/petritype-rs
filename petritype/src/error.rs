@@ -134,7 +134,8 @@ pub enum BuildError {
     /// arc that does not [pass on](crate::OutputArc::passing_on), on an arc
     /// that passes on, a count, a least or a most above what the arc it
     /// passes on takes, where that arc takes a number, or as many as another
-    /// input arc took; or, on an
+    /// input arc took, a count or a least above the most of the arc of every
+    /// token it follows or passes on; or, on an
     /// arc into a place with a [capacity](crate::NetBuilder::capacity),
     /// where each firing reserves room for its most, no most at all, or an
     /// exact count or a most above the capacity: a number, as many as an
@@ -215,8 +216,9 @@ pub enum BuildError {
     /// Arcs of every token declare limits no firing could keep to
     /// ([`ResetArc::at_least`](crate::ResetArc::at_least),
     /// [`ResetArc::at_most`](crate::ResetArc::at_most)): a most of 0, a least
-    /// above a most, or a parameter that is none of the net's or holds no such
-    /// number. Every reason of the net, transition by transition, arc by arc.
+    /// above a most, a parameter that is none of the net's or holds no such
+    /// number, or one that holds a most below what an output arc or a reach that
+    /// follows the arc asks for. Every reason of the net, transition by transition, arc by arc.
     /// Hidden: its name is not settled.
     #[doc(hidden)]
     #[error("{}", reasons.join(ALSO))]

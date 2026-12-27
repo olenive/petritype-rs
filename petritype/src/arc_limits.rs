@@ -14,7 +14,7 @@
 
 use std::any::Any;
 
-use crate::arc::Count;
+use crate::arc::{Count, OutputCount};
 use crate::binding_function::BindingBound;
 use crate::error::NetError;
 use crate::ids::TransitionId;
@@ -86,10 +86,11 @@ pub(crate) fn settle(slot: &mut TransitionSlot, params: &[ParamSlot]) {
 /// Why the arcs of `slot` can have no such limits as they declare, arc by
 /// arc, with the parameters' values as `value` gives them, each with the name of its
 /// type: a parameter the net lacks, one that holds no such number, a most of
-/// 0, or a least above a most.
+/// 0, a least above a most, or a most read from a parameter that is below what
+/// an output arc or a reach that follows the arc asks for.
 pub(crate) fn contradictions<'v>(
     slot: &TransitionSlot,
-    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
+    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)> + Copy,
 ) -> Vec<Contradiction> {
     let mut found = Vec::new();
     for (arc, (least, most)) in slot.at_least.iter().zip(&slot.at_most).enumerate() {
@@ -163,7 +164,77 @@ pub(crate) fn contradictions<'v>(
             why: format!("{said} {above}, so nothing could ever move"),
         });
     }
+    found.extend(followed(slot, value));
     found
+}
+
+/// Why no firing could keep to `count`, what an output arc or an entry of a
+/// reach declares, whose number follows, or whose tokens are, those of the arc
+/// of every token named `followed`, which takes at most `most`: its least, or
+/// its exact count, is above that.
+pub(crate) fn asks_more_than_it_follows(
+    count: &OutputCount,
+    followed: &str,
+    most: u32,
+) -> Option<String> {
+    let least = match count {
+        OutputCount::Exactly(count) => *count,
+        OutputCount::Range { at_least, .. } => *at_least,
+        OutputCount::AsManyAs(_) => return None,
+    };
+    (least > most).then(|| {
+        format!(
+            "declares {count}, and input arc {followed:?} takes at most {most}: a least above its \
+             most, so no firing can keep to it"
+        )
+    })
+}
+
+/// Each output arc of `slot`, and each entry of its reaches, that asks for
+/// more than the arc of every token it follows takes, where that arc reads its
+/// most from a parameter. One whose most is a number is refused with the other
+/// faults of what an output arc declares, as the net is built.
+fn followed<'v>(
+    slot: &TransitionSlot,
+    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
+) -> Vec<Contradiction> {
+    let mosts: Vec<(&str, &str, u32)> = (slot.input_names.iter().zip(&slot.at_most))
+        .filter_map(|(arc, most)| {
+            let name = name_of(most.as_ref()?)?;
+            // What holds no such number is told as that.
+            let most = *value(name)?.0.downcast_ref::<u32>()?;
+            (most > 0).then_some((arc.as_str(), name, most))
+        })
+        .collect();
+    if mosts.is_empty() {
+        return Vec::new();
+    }
+    let judged = |said: String, count: &OutputCount, passes_on: Option<&str>| {
+        let follows = count.names().or(passes_on)?;
+        let &(arc, name, most) = mosts.iter().find(|&&(arc, ..)| arc == follows)?;
+        let why = asks_more_than_it_follows(count, arc, most)?;
+        Some(Contradiction {
+            parameters: vec![name.to_owned()],
+            why: format!("{said} {why}"),
+        })
+    };
+    let outputs = (slot.output_names.iter())
+        .zip(slot.output_counts.iter().zip(&slot.passes_on))
+        .filter_map(|(arc, (count, passes_on))| {
+            let said = format!("output arc {arc:?} of transition {:?}", slot.name);
+            judged(said, count, passes_on.as_deref())
+        });
+    let reaches = (slot.input_names.iter())
+        .zip(slot.reaches.iter())
+        .flat_map(|(arc, reaches)| reaches.iter().map(move |reach| (arc, reach)))
+        .filter_map(|(arc, reach)| {
+            let said = format!(
+                "arc {arc:?} of transition {:?} reaches {:?} and",
+                slot.name, reach.place
+            );
+            judged(said, reach.count.as_ref()?, reach.passes_on.as_deref())
+        });
+    outputs.chain(reaches).collect()
 }
 
 /// The value of the parameter `name` of `params` as it stands, with the name

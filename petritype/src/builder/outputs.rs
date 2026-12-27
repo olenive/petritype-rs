@@ -336,6 +336,17 @@ impl Arc<'_> {
                 "declares {count}, a least above its most: no firing can keep to it"
             )));
         }
+        // An arc of every token takes no more than its own most.
+        if let Some(followed) = named.or(passes_on)
+            && let Some(most) = self.slot.inputs[followed].1.at_most()
+            && let Some(why) = crate::arc_limits::asks_more_than_it_follows(
+                &count,
+                &self.slot.input_names[followed],
+                most,
+            )
+        {
+            return Err(self.invalid(why));
+        }
         if let Some(passed) = passes_on
             && let Some(took) = self.takes_a_number(passed)
             && [least, most]

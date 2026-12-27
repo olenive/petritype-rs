@@ -15,6 +15,9 @@ mod gate;
 mod nets;
 #[path = "../../petritype/tests/support/picking_calls.rs"]
 mod picking_calls;
+#[path = "common/served.rs"]
+#[allow(dead_code)]
+mod served;
 
 mod a_conformance_net_is_the_same_net_as_its_twins;
 mod a_host_looks_at_the_net_reached_alone;
@@ -34,6 +37,7 @@ mod a_request_is_answered_whatever_code_of_the_net_panics;
 mod a_request_lands_across_the_tree_first;
 mod a_request_that_writes_a_token_asks_each_key_once;
 mod a_viewer_s_driving_requests_are_applied_in_its_order;
+mod an_amount_is_written_over_the_wire;
 mod an_error_after_a_request_s_own_change_takes_its_number;
 mod an_error_that_quotes_a_refusal_names_its_nets;
 mod an_inject_into_a_held_net_tells_its_other_faults_first;

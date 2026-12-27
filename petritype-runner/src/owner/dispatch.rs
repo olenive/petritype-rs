@@ -40,6 +40,8 @@ pub(super) enum Method {
     Stop,
     Reset,
     Inject,
+    RemoveAmount,
+    SetAmount,
     SwitchOn,
     SwitchOff,
     SetParam,
@@ -71,6 +73,8 @@ impl Method {
             "stop" => Method::Stop,
             "reset" => Method::Reset,
             "inject" => Method::Inject,
+            "remove_amount" => Method::RemoveAmount,
+            "set_amount" => Method::SetAmount,
             "switch_on" => Method::SwitchOn,
             "switch_off" => Method::SwitchOff,
             "set_param" => Method::SetParam,
@@ -102,6 +106,8 @@ impl Method {
             Method::Stop => "stop",
             Method::Reset => "reset",
             Method::Inject => "inject",
+            Method::RemoveAmount => "remove_amount",
+            Method::SetAmount => "set_amount",
             Method::SwitchOn => "switch_on",
             Method::SwitchOff => "switch_off",
             Method::SetParam => "set_param",
@@ -140,6 +146,8 @@ impl Method {
             | Method::Stop
             | Method::Reset
             | Method::Inject
+            | Method::RemoveAmount
+            | Method::SetAmount
             | Method::SwitchOn
             | Method::SwitchOff
             | Method::SetParam
@@ -164,6 +172,8 @@ impl Method {
     pub(super) fn act(self) -> &'static str {
         match self {
             Method::Inject => "an inject",
+            Method::RemoveAmount => "a remove_amount",
+            Method::SetAmount => "a set_amount",
             Method::Launch => "a launch",
             Method::Cancel => "a cancel",
             Method::SwitchOn => "a switch_on",
@@ -199,6 +209,8 @@ impl Method {
             | Method::GetPlaceTokens
             | Method::GetToken
             | Method::Inject
+            | Method::RemoveAmount
+            | Method::SetAmount
             | Method::Launch
             | Method::Cancel
             | Method::GetLog
@@ -222,6 +234,8 @@ impl Method {
             | Method::Stop
             | Method::Reset
             | Method::Inject
+            | Method::RemoveAmount
+            | Method::SetAmount
             | Method::SwitchOn
             | Method::SwitchOff
             | Method::SetParam
@@ -263,6 +277,8 @@ impl Method {
             | Method::Stop
             | Method::Reset
             | Method::Inject
+            | Method::RemoveAmount
+            | Method::SetAmount
             | Method::SwitchOn
             | Method::SwitchOff
             | Method::SetParam
@@ -653,6 +669,7 @@ impl Owner {
                 );
             }
             Method::Inject => self.inject(id, args, out)?,
+            Method::RemoveAmount | Method::SetAmount => self.write_amount(id, args, method, out)?,
             Method::Press => self.press(id, args, out)?,
             Method::Advance => self.advance(id, args, out)?,
             Method::SetClockRate => self.set_clock_rate(id, args, out)?,
@@ -753,7 +770,7 @@ mod tests {
     use super::*;
 
     /// Every method of protocol version 4.
-    const NAMES: [&str; 24] = [
+    const NAMES: [&str; 26] = [
         "describe",
         "load",
         "get_state",
@@ -767,6 +784,8 @@ mod tests {
         "stop",
         "reset",
         "inject",
+        "remove_amount",
+        "set_amount",
         "switch_on",
         "switch_off",
         "set_param",
@@ -851,6 +870,8 @@ mod tests {
                 "stop",
                 "reset",
                 "inject",
+                "remove_amount",
+                "set_amount",
                 "switch_on",
                 "switch_off",
                 "set_param",
@@ -873,7 +894,7 @@ mod tests {
         );
     }
 
-    /// `Shelf` keyed by its tokens' size, `In -Move-> Out`, inline, and
+    /// `Shelf` keyed by its tokens' size, `Ink` a number, `In -Move-> Out`, inline, and
     /// `Forms -Sign-> Signed`, inline once launched: a run fires `Move`,
     /// reserves `Sign` and idles.
     fn desk(_: &crate::Params) -> Result<petritype::Net, crate::LoadError> {
@@ -887,6 +908,9 @@ mod tests {
         b.serializable(input);
         b.port(input);
         b.param("offset", 0_u32);
+        let ink = b.quantitative_place::<f64>("Ink");
+        b.seed_amount(ink, 1.0);
+        b.port(ink);
         b.seed(shelf, [1]);
         b.seed(input, [2]);
         b.seed(forms, [4]);
@@ -921,7 +945,11 @@ mod tests {
             "get_place_tokens" => vec![json!({"place": "Shelf"})],
             "get_token" => vec![json!({"id": "0"})],
             "launch" | "cancel" => vec![json!({"transition": "Sign"})],
-            "inject" => vec![json!({"place": "In", "token": 5})],
+            "inject" => vec![
+                json!({"place": "In", "token": 5}),
+                json!({"place": "Ink", "amount": 0.5}),
+            ],
+            "remove_amount" | "set_amount" => vec![json!({"place": "Ink", "amount": 0.25})],
             "switch_on" | "switch_off" => vec![json!({"transition": "Move"})],
             "set_param" => vec![json!({"param": "offset", "value": 1})],
             "distinct" => vec![json!({"key": "size"})],

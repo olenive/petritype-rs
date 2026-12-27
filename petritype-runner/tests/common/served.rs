@@ -32,12 +32,21 @@ impl Served {
     /// The lines `method` is answered with, those of the turns a run then
     /// takes among them.
     pub fn ask(&mut self, method: &str, params: Value) -> Vec<Value> {
-        let mut lines = Vec::new();
-        let mut next = Some(Input::Request(Request {
+        self.answer(Request {
             id: "1".into(),
             method: method.into(),
             params,
-        }));
+        })
+    }
+
+    /// The lines the request `line`, as its text, is answered with.
+    pub fn line(&mut self, line: &str) -> Vec<Value> {
+        self.answer(Request::parse(line).expect("a request"))
+    }
+
+    fn answer(&mut self, request: Request) -> Vec<Value> {
+        let mut lines = Vec::new();
+        let mut next = Some(Input::Request(request));
         while let Some(input) = next.take() {
             for outgoing in self.owner.handle(input) {
                 if let Outgoing::Line(line) = outgoing {

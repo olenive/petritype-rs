@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Pressed;
 use petritype::{
-    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
+    AmountAct, Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
 };
 use serde_json::{Value, json};
 
@@ -19,6 +19,7 @@ use crate::translate::{self, Names};
 use super::address::{Found, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
 use super::clock::clock_arg;
+use super::dispatch::Method;
 use super::events::enablings;
 use super::firing::{Done, LAUNCH, panicked};
 use super::lifted::Lifted;
@@ -31,6 +32,9 @@ use super::{
     path_text, push, respond, seats_of,
 };
 
+/// How a refusal names an `inject`.
+const ACT: &str = "an inject";
+
 impl Owner {
     /// `inject {place, port?, token, path?, nested_id?}`: the token decoded
     /// into the named net's place and appended (PROTOCOL.md §6.4, §12.3), or
@@ -42,6 +46,9 @@ impl Owner {
     /// inside an encapsulated net, so such an inject answers
     /// `encapsulated_net`. A refused inject tells every reason, the first
     /// leading ([`Owner::put_json`]).
+    ///
+    /// With no `token`, into a net that has a quantitative place, it is of an amount
+    /// ([`Owner::write_amount`]).
     pub(super) fn inject(
         &mut self,
         id: &str,
@@ -50,6 +57,9 @@ impl Owner {
     ) -> Result<(), RpcError> {
         let place = string_arg(args, "place")?.to_owned();
         let port = port_arg(args)?.map(str::to_owned);
+        if args.get("token").is_none() && self.addresses_an_amount(args) {
+            return self.write_amount(id, args, Method::Inject, out);
+        }
         let token = args
             .get("token")
             .cloned()
@@ -58,14 +68,14 @@ impl Owner {
             applied: true,
             ..RpcError::new(ErrorCode::Internal, "the token was added without an event")
         };
-        let (target, held) = self.target_and_hold(args, super::dispatch::Method::Inject)?;
+        let (target, held) = self.target_and_hold(args, Method::Inject)?;
         let held = held.is_some();
         match target {
             Target::Outer => {
                 let put = catch_unwind(AssertUnwindSafe(|| {
                     self.put_json((None, false), (&place, port.as_deref()), token)
                 }));
-                self.injected(put, None, out)??;
+                self.injected(put, (None, ACT), out)??;
                 let flushed = self.tell_now(None, None, out);
                 let added = added_to(None, &flushed.events).ok_or_else(no_event)?;
                 self.respond_with_run(
@@ -78,7 +88,7 @@ impl Owner {
                 let put = catch_unwind(AssertUnwindSafe(|| {
                     self.put_json((Some(&found), held), (&place, port.as_deref()), token)
                 }));
-                self.injected(put, Some(found.nested_id), out)??;
+                self.injected(put, (Some(found.nested_id), ACT), out)??;
                 let flushed = self.tell_now(None, None, out);
                 let added =
                     added_to(Some(found.nested_id), &flushed.events).ok_or_else(no_event)?;
@@ -100,6 +110,154 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether the net `args` address has a quantitative place, its own or a port of
+    /// one of its subnets, so that an `inject` with no token may be of an amount.
+    fn addresses_an_amount(&mut self, args: &Args) -> bool {
+        let Ok((target, _)) = self.target_and_hold(args, Method::Inject) else {
+            return false;
+        };
+        let levels = match &target {
+            Target::Outer => &[][..],
+            Target::Inner(found) => &found.levels,
+        };
+        let net = super::address::descend(&self.loaded_ref().net, levels);
+        net.is_some_and(|net| {
+            net.places()
+                .any(|(place, _)| net.any_level(place).is_some())
+        })
+    }
+
+    /// Writes the number of a quantitative place from outside every net (PROTOCOL.md
+    /// §6.4), at the places where `inject` puts a token and no other: an `inject
+    /// {place, port?, amount}` adds the amount, a `remove_amount` takes it away and a
+    /// `set_amount` makes what is present that number. Done whole or refused whole,
+    /// every reason told; a place of tokens and no `amount` are `invalid_params`.
+    pub(super) fn write_amount(
+        &mut self,
+        id: &str,
+        args: &Args,
+        method: Method,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        let place = string_arg(args, "place")?.to_owned();
+        let port = port_arg(args)?.map(str::to_owned);
+        let (act, status) = match method {
+            Method::RemoveAmount => (AmountAct::Remove, "removed"),
+            Method::SetAmount => (AmountAct::Set, "set"),
+            _ => (AmountAct::Add, "injected"),
+        };
+        let (target, held) = self.target_and_hold(args, method)?;
+        let found = match target {
+            Target::Outer => None,
+            Target::Inner(found) => Some(found),
+        };
+        let within = found.as_ref().map(|found| found.nested_id);
+        let write = (method.act(), act, args.get("amount"));
+        let written = catch_unwind(AssertUnwindSafe(|| {
+            let into = (found.as_ref(), held.is_some());
+            self.put_amount(into, (&place, port.as_deref()), write)
+        }));
+        self.injected(written, (within, method.act()), out)??;
+        self.tell_now(None, None, out);
+        let mut answer = json!({"status": status});
+        self.address_answer(&mut answer, found.as_ref());
+        self.respond_with_run(out, id, answer);
+        Ok(())
+    }
+
+    /// Adds to `answer`, of a write into the net `found` names, the loaded net for
+    /// none, that net's stamp, and its address where it is a net inside (PROTOCOL.md
+    /// §12.3).
+    fn address_answer(&self, answer: &mut Value, found: Option<&Found>) {
+        let Some(found) = found else {
+            answer["marking_stamp"] = json!(self.marking_stamp);
+            return;
+        };
+        let record = self.loaded_ref().inner.get(&found.nested_id);
+        answer["marking_stamp"] = json!(record.map_or(0, |inner| inner.marking_stamp));
+        answer["path"] = json!(found.path);
+        answer["nested_id"] = json!(found.nested_id.to_string());
+    }
+
+    /// The write `act`, which `named` names, of what is `given` for an amount at
+    /// `place` of the net `found` names, or at the port `port` of its subnet place
+    /// `place`, as [`put_json`](Owner::put_json) puts a token there.
+    fn put_amount(
+        &mut self,
+        (found, held): (Option<&Found>, bool),
+        (place, port): (&str, Option<&str>),
+        (named, act, given): (&'static str, AmountAct, Option<&Value>),
+    ) -> Result<(), RpcError> {
+        let levels = found.map_or(&[][..], |found| &found.levels);
+        let lost = || lost(found);
+        let loaded = self.loaded_ref();
+        let way = loaded.way(levels).ok_or_else(lost)?;
+        let net = way[way.len() - 1];
+        let at = resolve_place(net, place, port)?;
+        let said = match port {
+            None => format!("place {place:?}"),
+            Some(port) => format!("port {port:?} of subnet place {place:?}"),
+        };
+        if net.any_level(at).is_none() {
+            let needs = match act {
+                AmountAct::Add => ", and an inject there needs a \"token\"",
+                _ => "",
+            };
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "{named} at {said} is refused: {said} holds tokens and is no quantitative \
+                     place{needs}"
+                ),
+            ));
+        }
+        let given = given.ok_or_else(|| {
+            let needs = format!("{named} at {said} needs an \"amount\"");
+            RpcError::new(ErrorCode::InvalidParams, needs)
+        })?;
+        if held {
+            let around = encapsulated_around(&way);
+            let refused = net.reasons_against_amount(at, act, given, &around);
+            return Err(self.refused_and_held(named, (found, held), (Vec::new(), &refused)));
+        }
+        let net = &mut self.loaded_mut().net;
+        let write = descend_mut(net, levels, |net| net.write_amount_given(at, act, given));
+        write.ok_or_else(lost)?.map_err(|refused| {
+            let reasons = refused.reasons();
+            write_refused(self.loaded_ref().core_reasons(named, levels, reasons))
+        })
+    }
+
+    /// The refusal of `act`, a write into the net `found` names, for `reasons`, for
+    /// what the library `refused` it for, and for what holds that net, which comes
+    /// before what holds the subnet of a port of its own and before a read of an
+    /// amount, the last the library tells of.
+    fn refused_and_held(
+        &self,
+        act: &str,
+        (found, held): (Option<&Found>, bool),
+        (mut reasons, refused): (Vec<Reason>, &[NetError]),
+    ) -> RpcError {
+        let levels = found.map_or(&[][..], |found| &found.levels);
+        let loaded = self.loaded_ref();
+        let at = refused
+            .iter()
+            .position(|reason| {
+                matches!(
+                    reason,
+                    NetError::SubnetHeld { .. } | NetError::AmountBeingRead { .. }
+                )
+            })
+            .unwrap_or(refused.len());
+        let (before, after) = refused.split_at(at);
+        reasons.extend(loaded.core_reasons(act, levels, before));
+        if let Some(found) = found.filter(|_| held) {
+            reasons.extend(loaded.holding_reasons(act, found));
+        }
+        reasons.extend(loaded.core_reasons(act, levels, after));
+        write_refused(reasons)
+    }
+
     /// Appends one token, as JSON, to `place` of the net `found` names, the
     /// loaded net for none, or to the port `port` of its subnet place `place`
     /// (PROTOCOL.md §6.4, §12.7), so that the net tells of it, a port's under
@@ -113,19 +271,22 @@ impl Owner {
         (place, port): (&str, Option<&str>),
         token: Value,
     ) -> Result<(), RpcError> {
-        const ACT: &str = "an inject";
         let levels = found.map_or(&[][..], |found| &found.levels);
-        let lost = || {
-            let path = found.map_or_else(String::new, |found| path_text(&found.path));
-            RpcError::new(
-                ErrorCode::UnknownNet,
-                format!("no live inner net at {path}"),
-            )
-        };
+        let lost = || lost(found);
         let loaded = self.loaded_ref();
         let way = loaded.way(levels).ok_or_else(lost)?;
         let net = way[way.len() - 1];
         let id = resolve_place(net, place, port)?;
+        // Told alone, whatever else is given (§3).
+        if net.any_level(id).is_some() {
+            let refused = NetError::QuantitativePlace {
+                place: id,
+                name: port.unwrap_or(place).to_owned(),
+                subnet: port.map(|_| place.to_owned()),
+                act: "an inject at",
+            };
+            return Err(RpcError::core(CoreError::Net(&refused)));
+        }
         let mut reasons = Vec::new();
         let tokens = match decoded(net, (place, port), token) {
             Ok(tokens) => Some(tokens),
@@ -157,19 +318,7 @@ impl Owner {
             }
             tokens => {
                 let refused = net.reasons_against_extend(id, tokens, &encapsulated_around(&way));
-                // What holds the net comes before what holds the subnet of a
-                // port of its own, the last the library tells of.
-                let at = refused
-                    .iter()
-                    .position(|reason| matches!(reason, NetError::SubnetHeld { .. }))
-                    .unwrap_or(refused.len());
-                let (before, after) = refused.split_at(at);
-                reasons.extend(loaded.core_reasons(ACT, levels, before));
-                if let Some(found) = found.filter(|_| held) {
-                    reasons.extend(loaded.holding_reasons(ACT, found));
-                }
-                reasons.extend(loaded.core_reasons(ACT, levels, after));
-                Err(write_refused(reasons))
+                Err(self.refused_and_held(ACT, (found, held), (reasons, &refused)))
             }
         }
     }
@@ -185,7 +334,7 @@ impl Owner {
     fn injected<R>(
         &mut self,
         put: std::thread::Result<R>,
-        within: Option<NetId>,
+        (within, act): (Option<NetId>, &str),
         out: &mut Vec<Outgoing>,
     ) -> Result<R, RpcError> {
         put.map_err(|payload| {
@@ -195,8 +344,8 @@ impl Owner {
             if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
                 return self.loaded_ref().key_failed(refused);
             }
-            let added = added_to(within, &flushed.events).is_some();
-            broke(self.loaded_ref(), "an inject", (payload.as_ref(), added))
+            let stands = wrote_in(within, &flushed.events);
+            broke(self.loaded_ref(), act, (payload.as_ref(), stands))
         })
     }
 
@@ -717,6 +866,27 @@ impl Owner {
         self.loaded = Some(loaded);
         self.read_in_flight();
     }
+}
+
+/// The refusal of a request into the net `found` names, which is there no more.
+fn lost(found: Option<&Found>) -> RpcError {
+    let path = found.map_or_else(String::new, |found| path_text(&found.path));
+    let message = format!("no live inner net at {path}");
+    RpcError::new(ErrorCode::UnknownNet, message)
+}
+
+/// Whether `events` tell a write from outside a firing in the net `within`, as
+/// [`added_to`] has it: of a token, or of an amount.
+fn wrote_in(within: Option<NetId>, events: &[Event]) -> bool {
+    events.iter().any(|event| {
+        let lifted = Lifted::of(event);
+        let net = lifted.as_ref().map(Lifted::nested_id);
+        let wrote = matches!(
+            lifted.map_or(event, |lifted| lifted.event),
+            Event::Added { .. } | Event::AmountAdded { .. } | Event::AmountRemoved { .. }
+        );
+        wrote && net == within
+    })
 }
 
 /// The token `events` tell was added to the net `within`, a net inside the

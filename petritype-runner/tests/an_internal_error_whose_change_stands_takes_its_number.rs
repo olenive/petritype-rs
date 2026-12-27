@@ -178,6 +178,21 @@ fn an_internal_error_whose_change_stands_takes_its_number() {
             json!({"place": "In", "token": 5, "path": hall}),
             "nested",
         ),
+        (
+            "inject",
+            json!({"place": "Ink", "amount": 0.5}),
+            "amount_added",
+        ),
+        (
+            "remove_amount",
+            json!({"place": "Hall", "port": "Ink", "amount": 0.5}),
+            "amount_removed",
+        ),
+        (
+            "remove_amount",
+            json!({"place": "Ink", "amount": 0.5, "path": hall}),
+            "nested",
+        ),
         ("switch_off", json!({"transition": "Move"}), "switched"),
         (
             "set_param",

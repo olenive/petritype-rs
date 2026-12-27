@@ -661,6 +661,8 @@ pub use amount_arcs::{
 pub use amount_given::{
     AmountFault, AmountsRefused, GivenAmount, MostDeclared, MostToDeclare, PutByFunctionArc,
 };
+#[doc(hidden)]
+pub use amount_writes::AmountAct;
 pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,

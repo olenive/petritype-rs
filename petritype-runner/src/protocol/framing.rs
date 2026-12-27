@@ -217,6 +217,13 @@ pub enum ErrorCode {
     /// `inject` of a token, a press's command, or a request for tokens that names it
     /// (§13.3). Told alone.
     QuantitativePlace,
+    /// An amount added or removed is no more than its place's tolerance, and so
+    /// nothing there (§6.4).
+    WithinTolerance,
+    /// A write would leave a quantitative place less than a firing reads there, or
+    /// set its number while one reads it (§6.4); or a `fire` or press of a transition
+    /// whose take waits for such a read to end (§5.2).
+    AmountBeingRead,
     /// This runtime cannot do this.
     Unsupported,
     /// `press` named a control the net does not declare.
@@ -328,6 +335,8 @@ impl ErrorCode {
             ErrorCode::NotSerializable => "not_serializable",
             ErrorCode::InvalidToken => "invalid_token",
             ErrorCode::QuantitativePlace => "quantitative_place",
+            ErrorCode::WithinTolerance => "within_tolerance",
+            ErrorCode::AmountBeingRead => "amount_being_read",
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::UnknownControl => "unknown_control",
             ErrorCode::EncapsulatedNet => "encapsulated_net",
@@ -524,6 +533,8 @@ mod tests {
             ErrorCode::NotSerializable,
             ErrorCode::InvalidToken,
             ErrorCode::QuantitativePlace,
+            ErrorCode::WithinTolerance,
+            ErrorCode::AmountBeingRead,
             ErrorCode::Unsupported,
             ErrorCode::UnknownControl,
             ErrorCode::EncapsulatedNet,

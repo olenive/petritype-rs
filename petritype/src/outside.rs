@@ -129,6 +129,12 @@ struct Carrier<'a> {
     token: Option<(TokenId, &'a str)>,
 }
 
+/// The names of those of the nets `around` one that are encapsulated.
+pub(crate) fn encapsulated_names(around: &[&Net]) -> Vec<String> {
+    let encapsulated = around.iter().filter(|net| net.is_encapsulated());
+    encapsulated.map(|net| net.display_name()).collect()
+}
+
 impl Net {
     /// The tokens `given` by `write`, one from outside a firing, each with
     /// its key values worked out for it to land with, or, refused, its first
@@ -208,13 +214,7 @@ impl Net {
             found: crate::command::ERASED,
             leaving: Leaving::None,
         };
-        let around = || {
-            around
-                .iter()
-                .filter(|net| net.is_encapsulated())
-                .map(|net| net.display_name())
-                .collect()
-        };
+        let around = || encapsulated_names(around);
         let given = tokens.map_or_else(Vec::new, crate::place::store_all);
         self.judge_write(write, &each_any(&given), Writer::Outside(&around))
             .1

@@ -26,11 +26,16 @@ use crate::quantity::{
 };
 use crate::quantity_place::{AnyAmount, QuantityKind, quantity_in};
 
-/// What a write of an amount does.
+/// What a write of an amount does. Hidden: for the runner, which writes one as JSON
+/// (`Net::write_amount_given`).
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AmountAct {
+pub enum AmountAct {
+    /// Adds it to what is present.
     Add,
+    /// Removes it from what is present.
     Remove,
+    /// Makes what is present that number.
     Set,
 }
 
@@ -264,6 +269,22 @@ impl Net {
         act: AmountAct,
         amount: Result<Q, Unfit>,
     ) -> Result<(Q, Q), NetError> {
+        let beside = self.reasons_beside(place, act, &|| self.shields_around());
+        self.judge_beside(place, act, amount, beside)
+            .map_err(|reasons| {
+                NetError::first_of(reasons).expect_err("a refused write has a reason")
+            })
+    }
+
+    /// [`judge_amount`](Net::judge_amount), `beside` what refuses the write whatever it
+    /// gives.
+    fn judge_beside<Q: Quantity>(
+        &self,
+        place: PlaceId,
+        act: AmountAct,
+        amount: Result<Q, Unfit>,
+        beside: Beside,
+    ) -> Result<(Q, Q), Vec<NetError>> {
         let amount = amount.and_then(|amount| {
             let settled = match act {
                 AmountAct::Set => settled_number(amount, "the amount"),
@@ -276,9 +297,8 @@ impl Net {
         });
         let amount = match amount {
             Ok(amount) => amount,
-            Err(unfit) => return Err(self.refuse_unfit(place, act, unfit)),
+            Err(unfit) => return Err(self.unfit_beside(place, unfit, beside)),
         };
-        let beside = self.reasons_beside(place, act);
         let (holder, at) = self.holder_of(place);
         let kept = holder.places[at.0 as usize]
             .quantity
@@ -308,7 +328,63 @@ impl Net {
         reasons.extend(limits);
         reasons.extend(beside.holders);
         reasons.extend(being_read);
-        Err(NetError::first_of(reasons).expect_err("a refused write has a reason"))
+        Err(reasons)
+    }
+
+    /// The write `act` at `place`, a place of this net or a port of one of its
+    /// subnets, of what is `given` as JSON: a whole number serves for the real nearest
+    /// to it, and what is no number the place takes is a reason beside the others.
+    /// Hidden: for the runner crate.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NoSuchPlace`] and [`NetError::NotQuantitative`], told alone; or
+    /// what [`add_amount`](Net::add_amount), [`remove_amount`](Net::remove_amount) or
+    /// [`set_amount`](Net::set_amount) is refused for.
+    #[cfg(feature = "serde")]
+    #[doc(hidden)]
+    pub fn write_amount_given(
+        &mut self,
+        place: PlaceId,
+        act: AmountAct,
+        given: &serde_json::Value,
+    ) -> Result<(), NetError> {
+        let kind = self.check_quantitative(place, act.command_at())?;
+        match AnyAmount::of_kind(kind, given.into(), "the amount") {
+            Ok(amount) => self.write_any_amount(place, act, amount),
+            Err(why) => Err(self.refuse_unfit(place, act, Unfit { amount: None, why })),
+        }
+    }
+
+    /// Every reason [`write_amount_given`](Net::write_amount_given) is refused for, in
+    /// order, `around` the nets around this one, the outermost last; none for one that
+    /// would be done. Nothing is changed. Hidden: for the runner crate, as
+    /// [`reasons_against_extend`](Net::reasons_against_extend) is.
+    #[cfg(feature = "serde")]
+    #[doc(hidden)]
+    pub fn reasons_against_amount(
+        &self,
+        place: PlaceId,
+        act: AmountAct,
+        given: &serde_json::Value,
+        around: &[&Net],
+    ) -> Vec<NetError> {
+        let kind = match self.check_quantitative(place, act.command_at()) {
+            Ok(kind) => kind,
+            Err(refused) => return vec![refused],
+        };
+        let around = || crate::outside::encapsulated_names(around);
+        let beside = self.reasons_beside(place, act, &around);
+        let judged = match AnyAmount::of_kind(kind, given.into(), "the amount") {
+            Ok(AnyAmount::Whole(amount)) => {
+                self.judge_beside(place, act, Ok(amount), beside).map(drop)
+            }
+            Ok(AnyAmount::Real(amount)) => {
+                self.judge_beside(place, act, Ok(amount), beside).map(drop)
+            }
+            Err(why) => Err(self.unfit_beside(place, Unfit { amount: None, why }, beside)),
+        };
+        judged.err().unwrap_or_default()
     }
 
     /// The refusal of `unfit`, given to `place`, alone.
@@ -324,20 +400,33 @@ impl Net {
 
     /// The refusal of `unfit`, given to `place`, which is compared with
     /// nothing there, with every other reason.
+    #[cfg(feature = "serde")]
     pub(crate) fn refuse_unfit(&self, place: PlaceId, act: AmountAct, unfit: Unfit) -> NetError {
-        let mut reasons = vec![self.unfit_amount(place, unfit)];
-        let beside = self.reasons_beside(place, act);
-        reasons.extend(beside.definition);
-        reasons.extend(beside.holders);
-        NetError::first_of(reasons).expect_err("a refused write has a reason")
+        let beside = self.reasons_beside(place, act, &|| self.shields_around());
+        NetError::first_of(self.unfit_beside(place, unfit, beside))
+            .expect_err("a refused write has a reason")
     }
 
-    /// What refuses the write `act` at `place` whatever it gives.
-    fn reasons_beside(&self, place: PlaceId, act: AmountAct) -> Beside {
+    /// The reasons of a write of what is `unfit`, `beside` those of the write itself.
+    fn unfit_beside(&self, place: PlaceId, unfit: Unfit, beside: Beside) -> Vec<NetError> {
+        let mut reasons = vec![self.unfit_amount(place, unfit)];
+        reasons.extend(beside.definition);
+        reasons.extend(beside.holders);
+        reasons
+    }
+
+    /// What refuses the write `act` at `place` whatever it gives, `around` the
+    /// encapsulated nets around this one, by name.
+    fn reasons_beside(
+        &self,
+        place: PlaceId,
+        act: AmountAct,
+        around: &dyn Fn() -> Vec<String>,
+    ) -> Beside {
         let meta = &self.places[place.0 as usize].meta;
         let mut definition = Vec::new();
         definition.extend(self.not_a_port(meta, act.act()));
-        definition.extend(self.shut_around(meta, act.act(), &|| self.shields_around()));
+        definition.extend(self.shut_around(meta, act.act(), around));
         let holders = meta
             .window
             .map(|window| self.holding_subnet(window.subnet))

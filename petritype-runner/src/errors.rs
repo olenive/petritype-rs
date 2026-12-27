@@ -118,6 +118,8 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // `value` is wrong. JSON spells no such number, so only a
             // program's own call meets it.
             NetError::LaunchValueNotFinite { .. } => ErrorCode::InvalidParams,
+            // A value with no transition function to hand it to (§6.3).
+            NetError::LaunchValueForNoFunction { .. } => ErrorCode::InvalidParams,
             // An `advance` or a `set_clock_rate` of the real clock, or an
             // `advance` that something due comes before.
             NetError::ClockNotSimulated => ErrorCode::ClockNotSimulated,
@@ -126,6 +128,16 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // (PROTOCOL.md §3): an `inject`, a control's, a `load`'s.
             NetError::PlaceFull { .. } => ErrorCode::PlaceFull,
             NetError::BelowMinimum { .. } => ErrorCode::BelowMinimum,
+            // The same of an amount, and what else a write of one is refused for
+            // (§6.4); a `fire` or a press whose take waits for a read to end too.
+            NetError::AmountPastCapacity { .. } => ErrorCode::PlaceFull,
+            NetError::AmountBelowMinimum { .. } => ErrorCode::BelowMinimum,
+            NetError::WithinTolerance { .. } => ErrorCode::WithinTolerance,
+            NetError::AmountBeingRead { .. } => ErrorCode::AmountBeingRead,
+            // No number the place takes, and a write of one where tokens are.
+            NetError::UnfitAmount { .. } | NetError::NotQuantitative { .. } => {
+                ErrorCode::InvalidParams
+            }
             // A net that arrives where an arc that takes from the place
             // reaches one of its places with a capacity and declares no
             // most: the token brought is refused, as one that does not

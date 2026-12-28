@@ -1995,7 +1995,11 @@ impl NestedHarness {
                         json!({"path": [{"place": "NoSuchPlace"}]}),
                         "unknown_net",
                     ),
-                    5 => ("get_state", json!({"nested_id": "999999"}), "unknown_net"),
+                    5 => (
+                        "get_state",
+                        json!({"nested_id": "18446744073709551615"}),
+                        "unknown_net",
+                    ),
                     6 => (
                         "inject",
                         json!({"place": "Chamber", "port": "NoSuchPort", "token": 1}),

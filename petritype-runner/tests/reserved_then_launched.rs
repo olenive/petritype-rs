@@ -1100,7 +1100,7 @@ fn a_launch_inside_is_refused_as_an_inject_there_is() {
     let cabin = h.state()["marking"]["places"]["Depot"]["tokens"][0]["nets"][0].clone();
     let nested_id = cabin["nested_id"].as_str().unwrap().to_owned();
     for params in [
-        json!({"transition": "Sit", "nested_id": "999"}),
+        json!({"transition": "Sit", "nested_id": "18446744073709551615"}),
         json!({"transition": "Sit", "path": [{"place": "Nowhere", "token": "1", "net": ""}]}),
     ] {
         assert_eq!(
@@ -1905,7 +1905,10 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
     let fired = h.result("fire", json!({}));
     assert_eq!(fired["reserved"][0]["transition"], "Sit", "{fired}");
     assert_eq!(
-        h.error("cancel", json!({"transition": "Sit", "nested_id": "999"}))["code"],
+        h.error(
+            "cancel",
+            json!({"transition": "Sit", "nested_id": "18446744073709551615"})
+        )["code"],
         "unknown_net"
     );
     let lines = h.send(

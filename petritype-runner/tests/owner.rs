@@ -3105,7 +3105,7 @@ fn an_address_that_names_no_live_net_says_which_step_failed() {
     }
     let id = held(&h.result("get_state", json!({})), "Lot")["nested_id"].clone();
     assert_eq!(
-        h.error("get_state", json!({"nested_id": "999999"})),
+        h.error("get_state", json!({"nested_id": "18446744073709551615"})),
         "unknown_net"
     );
     // The id is read as a number, and only as it is spelled: another
@@ -3138,13 +3138,13 @@ fn an_address_that_names_no_live_net_says_which_step_failed() {
         "one address or the other"
     );
     assert_eq!(
-        h.error("get_log", json!({"nested_id": "999999"})),
+        h.error("get_log", json!({"nested_id": "18446744073709551615"})),
         "unknown_net"
     );
     assert_eq!(
         h.error(
             "inject",
-            json!({"place": "In", "token": 1, "nested_id": "999999"})
+            json!({"place": "In", "token": 1, "nested_id": "18446744073709551615"})
         ),
         "unknown_net"
     );
@@ -4065,7 +4065,7 @@ fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once()
         "a path through the taken token names no net"
     );
     assert_eq!(
-        h.error("get_state", json!({"nested_id": "99999"})),
+        h.error("get_state", json!({"nested_id": "18446744073709551615"})),
         "unknown_net",
         "answered at once while a firing is in flight"
     );
@@ -4610,7 +4610,10 @@ fn under_a_filter_reads_list_and_count_the_matching_tokens() {
         "unknown_place"
     );
     assert_eq!(
-        h.error("set_filter", json!({"filter": birds(), "nested_id": "77"})),
+        h.error(
+            "set_filter",
+            json!({"filter": birds(), "nested_id": "18446744073709551615"})
+        ),
         "unknown_net"
     );
 }

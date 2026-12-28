@@ -219,10 +219,20 @@ The arc that takes the token is drawn as any arc.
 
     | Stepping rule | Who fires when |
     | --- | --- |
-    | inner first, the default | The net around fires only once its nets have nothing to launch and what a run launched in them has ended its first try. |
+    | inner first, the default | The net around fires only once its nets have nothing to launch. |
     | take turns | The net around and each of its nets fire in turn. |
-    | outer first | Its nets fire only when the net around has nothing to fire and nothing in flight. |
+    | outer first | Its nets fire only when the net around and its take-turns nets have nothing to launch. |
     | passive | Only the program fires its nets. |
+
+    A stepping rule orders launches: it makes no net wait for a function
+    that is running. In a round of a concurrent run (`firing.md` 4) a
+    net gives the turn to its inner-first nets, then to itself and its
+    take-turns nets, one after another from the one after the last that
+    launched, then to its outer-first nets, and a later of the three
+    launches only where the earlier launched nothing in that round. A
+    turn is a maximal step. A net whose work waits for a thread, or that
+    is held (rules 5, 20, 21), has nothing to launch. Inner-first nets,
+    and outer-first nets, take no turns among themselves.
 
     A fire with no transition named tries the inner-first nets, then the
     net itself and its take-turns nets in turn, and then the outer-first

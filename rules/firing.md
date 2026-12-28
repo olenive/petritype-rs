@@ -36,6 +36,25 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 4. A net is at rest when nothing more will happen in it without an input
    from outside.
 
+   A run fires one firing at a time or, where it is asked to,
+   concurrently, by rounds. A round begins as rule 2 says, then launches
+   new firings, lands again and launches the tries due again. It
+   launches in the run's net and in every net inside it where the run
+   fires (`nets-inside-nets.md` 22), each net a maximal step by its own
+   choices (rule 1), in the turns of the stepping rules
+   (`nets-inside-nets.md` 23), net after net until nothing more
+   launches, a timed transition once a round. Between a round's first
+   launch of a new firing and its last, nothing lands and nothing fails:
+   an inline firing's result, or its failure, is found once every net
+   has launched. Firings land net by net, a net before the nets inside
+   it, and each net's in the order launched. The thread limit and the
+   limit on launches count over the whole tree and are asked before each
+   launch, in the order the nets are visited. Firings in different nets,
+   and several in one net inside, may be in flight together: the run
+   waits for a function only when nothing in its tree can launch or
+   land, and it is at rest only when nothing is in flight in its tree,
+   advancing a clock that stands still (`time.md`) only then.
+
    A run with no instant to run until (`time.md`), and not meant to go
    on until stopped, ends at a limit it was given or once nothing it can
    launch or land remains. Once its limit on launches is spent it takes

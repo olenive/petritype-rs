@@ -1,14 +1,12 @@
 //! The net around an inner-first place fires once the nets there have
-//! nothing to launch and what the run launched in them has landed
-//! (`rules/nets-inside-nets.md` 23), in either mode: a firing in flight
-//! there that the program launched, before the run or as it goes, holds the
-//! net around back no more than it does in an unnamed fire. A concurrent
-//! run waited for it. As in the Python library's run of the same nets.
+//! nothing to launch (`rules/nets-inside-nets.md` 23), in either mode: a
+//! firing in flight there that the program launched, before the run or as
+//! it goes, holds the net around back no more than it does in an unnamed
+//! fire. A firing a concurrent run launched there holds it back no more
+//! either (`a_concurrent_run_goes_through_nets_inside_by_rounds.rs`).
 //!
 //! In each net `Work`, in the box, waits at a gate that only `Release`
 //! opens, so a run that holds `Release` back until `Work` lands never ends.
-//! That what the run launched in a net there does hold the net around back
-//! is `deep_concurrent`'s own test.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

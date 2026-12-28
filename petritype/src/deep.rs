@@ -358,11 +358,6 @@ impl Net {
             .collect()
     }
 
-    /// Whether a transition of this net is in flight, whoever launched it.
-    pub(crate) fn has_in_flight(&self) -> bool {
-        self.transitions.iter().any(|slot| slot.in_flight())
-    }
-
     /// Whether a transition of this net, or of a net inside it at any
     /// depth, is in flight, whoever launched it, or, with `reserved`, has a
     /// firing reserved or between tries: what makes a token that carries

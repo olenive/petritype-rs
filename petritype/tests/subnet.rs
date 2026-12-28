@@ -1683,14 +1683,15 @@ fn the_concurrent_driver_runs_a_world_with_a_subnet() {
         assert_eq!(net.count(w.gone.id()), 5, "endless {endless}");
         assert_eq!(net.count(w.lobby.id()), 0, "endless {endless}");
         assert_eq!(net.count(w.hall.id()), 0, "endless {endless}");
-        // Every inner firing was made while nothing reaching the level was
-        // airborne: between an outer launch and its landing, no subnet event.
+        // Every inner firing was launched while nothing reaching the level was
+        // airborne: between an outer launch and its landing, no launch
+        // inside. One in flight there by then may land.
         let mut airborne = 0;
         for event in net.drain_events() {
             match event {
                 Event::Launched { .. } => airborne += 1,
                 Event::Landed { .. } | Event::Failed { .. } => airborne -= 1,
-                Event::Subnet { .. } => {
+                Event::Subnet { event, .. } if matches!(*event, Event::Launched { .. }) => {
                     // Only `Enter` reaches the lobby; `Leave` reaches the
                     // hall, so either holds the level still while it is
                     // airborne.

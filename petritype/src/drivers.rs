@@ -185,22 +185,24 @@
 //! [`Stepping`](crate::Stepping) rules order it, and each net's own turn in it
 //! is a launch sweep of its own transitions, every launch its own choice, every
 //! transition function within the call's one thread limit, and none landing
-//! before the land phase. The rules keep their meaning; what is new is that
-//! the nets a rule lets go go together:
+//! before the land phase. In a round a net gives the turn to launch to three
+//! groups, in this order, and a later group launches only where the earlier
+//! ones have launched nothing in that round:
 //!
-//! - the nets of the **inner-first** places launch first, all of them, and
-//!   the rest of the round waits until every one has nothing to launch and
-//!   what the run launched in them has landed. A firing there that the
-//!   program launched, before the run or as it goes, holds nothing back,
-//!   nor does a later try, as in an unnamed fire;
-//! - the **ring** comes next: the net's own sweep and a round of every net
-//!   of the take-turns places, each in every pass, from where the ring's
-//!   cursor says, so that none waits for another to come to rest;
-//! - the nets of the **outer-first** places launch, all of them, once every
-//!   net of the ring has nothing to launch, what the run launched in them
-//!   has landed, and nothing of the net's own is in flight;
-//! - the nets of **passive** places, and the nets a transition function
-//!   holds, are never stepped by the driver.
+//! 1. the nets of the **inner-first** places, all of them;
+//! 2. the **ring**: the net's own sweep and a round of every net of the
+//!    take-turns places, each in every pass, from where the ring's cursor
+//!    says;
+//! 3. the nets of the **outer-first** places, all of them.
+//!
+//! The nets of **passive** places, and the nets a transition function holds,
+//! are never stepped by the driver. A rule orders launches and makes no net
+//! wait for a function that is running: after a slow one was launched in an
+//! inner-first net, the net around launches in the next round, which begins
+//! at once. An inline firing lands at the end of its round, so what it makes
+//! possible inside still goes before the net around. A net whose work cannot
+//! launch now, for want of a thread or because the net is held, has nothing
+//! to launch, and a reservation is no launch.
 //!
 //! A firing in flight inside lands in the net that launched it, found by
 //! the way down to it, each net on the way by its id, so two nets of one
@@ -380,7 +382,6 @@
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1986,6 +1987,7 @@ fn launch_phase(
         return launched;
     }
     let mut timed = Vec::new();
+    let mut gone = HashMap::new();
     loop {
         let mut pass = Pass {
             crew: &mut *crew,
@@ -1993,6 +1995,7 @@ fn launch_phase(
             tally: &mut *tally,
             ending: &mut *ending,
             timed: &mut timed,
+            gone: &mut gone,
             above: net.held_from_around(),
             passed_over: Vec::new(),
             let_go: Vec::new(),
@@ -2342,6 +2345,9 @@ struct Pass<'p> {
     /// The timed transitions launched or reserved in the launch phase so
     /// far, by net, in this pass and those before it.
     timed: &'p mut Vec<(NetId, TransitionId)>,
+    /// The first group of each net, by id, that launched in the launch phase
+    /// so far, in this pass and those before it: none after it launches.
+    gone: &'p mut HashMap<NetId, Group>,
     /// The nets the nets around the one whose round it is hold still, at
     /// any depth inside it: a net may hold a net deeper than its own
     /// tokens' through a window.
@@ -2352,62 +2358,74 @@ struct Pass<'p> {
     let_go: Vec<NetId>,
 }
 
+/// The groups a net gives the turn to launch to in a round, in their order
+/// (`nets-inside-nets.md` 23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    /// The nets in its inner-first places.
+    InnerFirst,
+    /// The net itself and the nets in its take-turns places.
+    Ring,
+}
+
 impl Pass<'_> {
     /// One net's round in this pass, `way` the way down to it: the three
-    /// bands of the [`Stepping`](crate::Stepping) rules, where each net
-    /// a band lets go launches what its own rules let go, all of them
-    /// together, and a band goes only once every net of the bands before it
-    /// is done, having launched nothing and having no firing the run
-    /// launched still on its first try ([`Crew::inside`]). Returns how many
-    /// firings it launched, the nets inside it included.
+    /// groups of the [`Stepping`](crate::Stepping) rules, where each net a
+    /// group lets go launches what its own rules let go, all of them
+    /// together, and a group goes only where those before it have launched
+    /// nothing in this round, in this pass or one before it. A firing in
+    /// flight holds no group back, whoever launched it, nor does a
+    /// reservation, which is no launch. Returns how many firings it launched
+    /// or reserved, the nets inside it included.
     ///
     /// 1. Every net in an inner-first place.
     /// 2. The ring, from where its cursor says: this net's own step and
     ///    every net in a take-turns place, each in turn and every one in
     ///    every pass, so that none waits on another. The cursor moves to
     ///    each member that launched anything, this net included.
-    /// 3. Every net in an outer-first place, once this net has nothing of
-    ///    its own in flight either.
+    /// 3. Every net in an outer-first place.
     ///
     /// The nets this net holds still ([`NetHeld`](crate::NetHeld)) take no
-    /// round, in whichever band.
+    /// round, in whichever group.
     fn round(&mut self, net: &mut Net, way: &mut Way) -> u64 {
-        let mut launched = 0;
+        let mut began = 0;
         let round = net.round();
-        let mut done = true;
+        let before = self.tally.launched;
         for member in &round.inner_first {
             if !self.ending.is_clear() {
-                return launched;
+                return began;
             }
-            done &= self.member(net, member, way, &mut launched);
+            began += self.member(net, member, way);
         }
-        if !done {
-            return launched;
+        self.note(net, Group::InnerFirst, before);
+        if self.gone.get(&net.id) == Some(&Group::InnerFirst) {
+            return began;
         }
+        let before = self.tally.launched;
         for turn in &round.ring {
             if !self.ending.is_clear() {
-                return launched;
+                return began;
             }
             match turn {
                 Turn::Own => {
                     let own = self.own(net, way);
-                    launched += own;
+                    began += own;
                     if own > 0 {
                         net.took_own_turn();
                     }
-                    done &= own == 0 && !net.has_in_flight();
                 }
                 Turn::Member(member) => {
-                    let before = launched;
-                    done &= self.member(net, member, way, &mut launched);
-                    if launched > before {
+                    let inside = self.member(net, member, way);
+                    began += inside;
+                    if inside > 0 {
                         net.ring_cursor = Some(RingCursor::of(member));
                     }
                 }
             }
         }
-        if !done {
-            return launched;
+        self.note(net, Group::Ring, before);
+        if self.gone.contains_key(&net.id) {
+            return began;
         }
         // Asked afresh: this net's own step may have taken a token that
         // carries one, or put one in.
@@ -2415,46 +2433,44 @@ impl Pass<'_> {
             if !self.ending.is_clear() {
                 break;
             }
-            self.member(net, member, way, &mut launched);
+            began += self.member(net, member, way);
         }
-        launched
+        began
     }
 
-    /// A member's round, inside it, its launches added to `launched`,
-    /// unless it is a subnet held still by a firing of `net` in flight, it
-    /// is held still for a firable transition that waits ([`NetHeld`]), or
-    /// its token is no longer where it was. True when it is done: it
-    /// launched nothing in this pass, and what the run launched inside it
-    /// has landed (`nets-inside-nets.md` 23).
-    fn member(
-        &mut self,
-        net: &mut Net,
-        member: &Member,
-        way: &mut Way,
-        launched: &mut u64,
-    ) -> bool {
+    /// Notes that `group` of `net` launched in this round where the run has
+    /// launched more than `before`: the first group that did is kept.
+    fn note(&mut self, net: &Net, group: Group, before: u64) {
+        if self.tally.launched > before {
+            let first = self.gone.entry(net.id).or_insert(group);
+            *first = group.min(*first);
+        }
+    }
+
+    /// A member's round, inside it, and how many firings it launched or
+    /// reserved: none where it is a subnet held still by a firing of `net`
+    /// in flight, it is held still for a firable transition that waits
+    /// ([`NetHeld`]), or its token is no longer where it was.
+    fn member(&mut self, net: &mut Net, member: &Member, way: &mut Way) -> u64 {
         if net.holds_member(member.id) || self.above.contains(&member.id) {
             // What is in flight in there lands; nothing new launches until
             // the transition that waits for it has been offered.
             self.passed_over.push(member.id);
-        } else if !net.held(member) && !net.idle_member(*member) {
-            let above = self.above.len();
-            self.above.extend(net.holds.iter().map(|&(_, held)| held));
-            let inside = net.within_member(member, |inner, level| {
-                way.push(level);
-                let inside = self.round(inner, way);
-                way.pop();
-                inside
-            });
-            self.above.truncate(above);
-            if let Some(inside) = inside {
-                *launched += inside;
-                if inside > 0 {
-                    return false;
-                }
-            }
+            return 0;
         }
-        self.crew.inside(member.id) == 0
+        if net.held(member) || net.idle_member(*member) {
+            return 0;
+        }
+        let above = self.above.len();
+        self.above.extend(net.holds.iter().map(|&(_, held)| held));
+        let inside = net.within_member(member, |inner, level| {
+            way.push(level);
+            let inside = self.round(inner, way);
+            way.pop();
+            inside
+        });
+        self.above.truncate(above);
+        inside.unwrap_or(0)
     }
 
     /// A net's own turn: one maximal step of its transitions
@@ -2581,8 +2597,7 @@ impl Seats for CrewSeats<'_> {
         self.tally.launched += 1;
         self.launched += 1;
         self.note_timed(net, &firing);
-        self.crew
-            .launched(net, self.way.clone(), firing, Launched::ByTheRun);
+        self.crew.launched(net, self.way.clone(), firing);
     }
 
     /// Counted as a firing the run began, and so as a change in the round,
@@ -2597,8 +2612,7 @@ impl Seats for CrewSeats<'_> {
     /// counted once, at its first launch.
     fn tried(&mut self, net: &Net, firing: Firing) {
         self.launched += 1;
-        self.crew
-            .launched(net, self.way.clone(), firing, Launched::Earlier);
+        self.crew.launched(net, self.way.clone(), firing);
     }
 
     fn wake(&self) -> Option<&crate::firing::Wake> {
@@ -2742,26 +2756,12 @@ struct Airborne {
     mark: Weak<FlightMark>,
     /// Where it stands in the order of the run's launches.
     launched: u64,
-    /// Whose launch began it.
-    by: Launched,
     /// Its transition's name: what its failure says should its net be gone
     /// when it runs out of time.
     name: String,
     /// Whether its transition function has come home, or it ended, its
     /// result waiting to be landed or accounted for.
     home: bool,
-}
-
-/// Whether a try airborne is the first of a firing the run launched, for
-/// which the net around an inner-first place waits
-/// (`nets-inside-nets.md` 23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Launched {
-    /// It is: the run chose the firing and launched it.
-    ByTheRun,
-    /// The run took the firing over, or it is a later try, which holds
-    /// nothing back, as its firing did not between tries (`firing.md` 26).
-    Earlier,
 }
 
 /// The idle workers of a crew, each by the sender of a channel of its own
@@ -2822,10 +2822,6 @@ struct Crew {
     /// Firings in flight the run lands, by the id of the net each is in
     /// and its id there.
     airborne: HashMap<(NetId, FiringId), Airborne>,
-    /// For each net inside the one the driver runs, by id, how many of the
-    /// firings airborne that the run launched, on their first try, are in it
-    /// or in a net inside it: what the net around it waits for in a pass.
-    inside: HashMap<NetId, usize>,
     /// What starts a worker's thread: [`hire`], but for a test.
     hire: Hire,
     /// What the net run calls when a transition function returns
@@ -2879,7 +2875,6 @@ impl Crew {
             again: Vec::new(),
             launches: 0,
             airborne: HashMap::new(),
-            inside: HashMap::new(),
             hire,
             wake: net.wake_in_force(),
             went_on_at: None,
@@ -2917,7 +2912,7 @@ impl Crew {
                 let Some(firing) = net.firing_in_flight(flight.id) else {
                     continue;
                 };
-                self.launched(net, way.clone(), firing, Launched::Earlier);
+                self.launched(net, way.clone(), firing);
             }
         }
         net.each_net_within(&mut |step, inner| {
@@ -2995,12 +2990,7 @@ impl Crew {
     /// Its share of the thread limit is counted in until the run takes it
     /// back to land or end it, and the run is told when its function comes
     /// home.
-    fn launched(&mut self, net: &Net, way: Way, firing: Firing, by: Launched) {
-        if by == Launched::ByTheRun {
-            for level in &way {
-                *self.inside.entry(level.id).or_default() += 1;
-            }
-        }
+    fn launched(&mut self, net: &Net, way: Way, firing: Firing) {
         let slot = &net.transitions[firing.transition.0 as usize];
         let flight = slot
             .flight(firing.id)
@@ -3014,7 +3004,6 @@ impl Crew {
                 watch: Arc::clone(&flight.watch),
                 mark: Weak::clone(&flight.mark),
                 launched: self.launches,
-                by,
                 name: slot.name.clone(),
                 home: false,
                 firing,
@@ -3171,12 +3160,6 @@ impl Crew {
             path: each.way.iter().map(|level| level.step.clone()).collect(),
             names: None,
         })
-    }
-
-    /// How many of the firings airborne that the run launched, on their
-    /// first try, are in the net `id`, or in a net inside it.
-    fn inside(&self, id: NetId) -> usize {
-        self.inside.get(&id).copied().unwrap_or(0)
     }
 
     /// Whether a firing airborne whose transition function has not come
@@ -3342,22 +3325,6 @@ impl Crew {
             .min()
     }
 
-    /// The firing keyed `key` taken back, if it was airborne, to land or
-    /// end it: one fewer airborne, and fewer inside each net on its way.
-    fn taken(&mut self, key: (NetId, FiringId)) -> Option<Airborne> {
-        let each = self.airborne.remove(&key)?;
-        let counted = (each.by == Launched::ByTheRun).then_some(&each.way);
-        for level in counted.into_iter().flatten() {
-            if let Entry::Occupied(mut count) = self.inside.entry(level.id) {
-                *count.get_mut() -= 1;
-                if *count.get() == 0 {
-                    count.remove();
-                }
-            }
-        }
-        Some(each)
-    }
-
     /// Lands every firing come home, net by net, a net before the nets
     /// inside it, each net's by firing id, as [`Net::land_down`] lands them,
     /// each in the net it is in, and accounts for how it ended. Returns how
@@ -3369,7 +3336,7 @@ impl Crew {
         while let Some(key) = self.home.pop() {
             // Taken back before it lands, so that a panic as it lands leaves
             // nothing airborne for good.
-            if let Some(each) = self.taken(key) {
+            if let Some(each) = self.airborne.remove(&key) {
                 land(net, &each.way, each.firing.id, each.watch.let_go());
                 account(&each, None, tally, ending);
             }
@@ -3480,7 +3447,7 @@ impl Crew {
         ending: &mut Ending,
     ) {
         self.home.retain(|&home| home != (id, firing));
-        if let Some(each) = self.taken((id, firing)) {
+        if let Some(each) = self.airborne.remove(&(id, firing)) {
             land(net, &each.way, firing, false);
             account(&each, None, tally, ending);
         }
@@ -3539,7 +3506,7 @@ impl Crew {
             .collect();
         for &key in &over {
             self.home.retain(|&home| home != key);
-            self.taken(key);
+            self.airborne.remove(&key);
         }
         over.len() as u64
     }
@@ -3562,7 +3529,7 @@ impl Crew {
         ended.sort_unstable_by_key(|&(launched, _)| launched);
         for (_, key) in ended {
             self.home.retain(|&home| home != key);
-            if let Some(each) = self.taken(key) {
+            if let Some(each) = self.airborne.remove(&key) {
                 land(net, &each.way, each.firing.id, each.watch.let_go());
                 account(&each, None, tally, ending);
                 accounted += 1;
@@ -3645,7 +3612,7 @@ impl Crew {
             let ended = ended_in(net, &each.way, key.1);
             // Its try ran out of time, and the firing is between tries.
             if each.firing.outcome().is_none() && each.tried() {
-                self.taken(key);
+                self.airborne.remove(&key);
                 failed += 1;
                 continue;
             }
@@ -3654,7 +3621,10 @@ impl Crew {
             if matches!(ended, Some(None)) && each.firing.outcome().is_none() {
                 continue;
             }
-            let each = self.taken(key).expect("a firing due is airborne");
+            let each = self
+                .airborne
+                .remove(&key)
+                .expect("a firing due is airborne");
             // A net no longer in the tree took its firing with it.
             let gone = || {
                 FiringFailed::ran_out(
@@ -4415,7 +4385,7 @@ mod tests {
         let seat = crew.seat(net, transition).unwrap().expect("a thread");
         let launched = net.launch_on(transition, seat, 0.0).unwrap();
         let firing = net.start(launched);
-        crew.launched(net, Way::new(), firing, Launched::ByTheRun);
+        crew.launched(net, Way::new(), firing);
     }
 
     /// A worker the system refuses a run while a function of the run is in
@@ -4433,7 +4403,7 @@ mod tests {
         let seat = crew.seat(&net, first).unwrap().expect("a thread");
         let launched = net.launch_on(first, seat, 0.0).unwrap();
         let firing = net.start(launched);
-        crew.launched(&net, Way::new(), firing.clone(), Launched::ByTheRun);
+        crew.launched(&net, Way::new(), firing.clone());
         crew.hire = Box::new(no_worker);
         assert!(crew.seat(&net, second).unwrap().is_none(), "a wait");
 
@@ -5104,7 +5074,7 @@ mod tests {
             let seat = crew.seat(&net, fetch).unwrap().expect("a task");
             let launched = net.launch_on(fetch, seat, 0.0).unwrap();
             let firing = net.start(launched);
-            crew.launched(&net, Way::new(), firing.clone(), Launched::ByTheRun);
+            crew.launched(&net, Way::new(), firing.clone());
             let mut task = tasks.lock().unwrap().pop().expect("spawned");
             let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending(), "the function waits");

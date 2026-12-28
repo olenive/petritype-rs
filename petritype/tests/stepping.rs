@@ -25,17 +25,25 @@ use support::gate::Gate;
 /// A bare inner net with `jobs` things to do: `Todo -Work-> Done`. More
 /// jobs arrive at `Todo`, its port.
 fn worker(jobs: u32) -> Net {
+    worker_that(jobs, false)
+}
+
+/// A [`worker`] whose `Work` is inline or not.
+fn worker_that(jobs: u32, inline: bool) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
     let done = b.place::<u32>("Done");
     b.port(todo);
     b.seed(todo, 0..jobs);
-    b.transition(
+    let mut work = b.transition(
         "Work",
         (TakeArc::new(todo).named("todo"),),
         (done.named("done").passing_on("todo"),),
         |n: Lent<u32>| (n.pass_on(),),
     );
+    if inline {
+        work.inline();
+    }
     b.build().expect("a worker")
 }
 
@@ -105,22 +113,36 @@ struct Office {
 }
 
 fn office(stepping: Option<Stepping>, inbox: u32, jobs: u32) -> Office {
-    gated_office(stepping, inbox, jobs, None)
+    office_that(stepping, inbox, worker(jobs), None, false)
 }
 
-/// An [`office`] whose `Forward` waits at `gate`, when there is one, before
-/// it hands its job on.
-fn gated_office(stepping: Option<Stepping>, inbox: u32, jobs: u32, gate: Option<Gate>) -> Office {
+/// An [`office`] whose functions are inline, each landed by the end of the
+/// round that launched it.
+fn inline_office(stepping: Stepping, inbox: u32, jobs: u32) -> Office {
+    office_that(Some(stepping), inbox, worker_that(jobs, true), None, true)
+}
+
+/// An [`office`] whose `Forward` waits at `gate` before it hands its job on.
+fn gated_office(stepping: Stepping, inbox: u32, jobs: u32, gate: Gate) -> Office {
+    office_that(Some(stepping), inbox, worker(jobs), Some(gate), false)
+}
+
+fn office_that(
+    stepping: Option<Stepping>,
+    inbox: u32,
+    worker: Net,
+    gate: Option<Gate>,
+    inline: bool,
+) -> Office {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     let tray = b.place::<u32>("Inbox");
     let outbox = b.place::<u32>("Outbox");
-    let worker = worker(jobs);
     let id = worker.id();
     b.port(desk);
     b.seed(desk, [worker]);
     b.seed(tray, 0..inbox);
-    b.transition(
+    let mut forward = b.transition(
         "Forward",
         (TakeArc::new(tray).named("tray"),),
         (outbox.named("outbox").passing_on("tray"),),
@@ -131,6 +153,9 @@ fn gated_office(stepping: Option<Stepping>, inbox: u32, jobs: u32, gate: Option<
             (n.pass_on(),)
         },
     );
+    if inline {
+        forward.inline();
+    }
     if let Some(stepping) = stepping {
         b.stepping(desk, stepping);
     }
@@ -608,7 +633,7 @@ fn outer_first_waits_for_a_firing_in_flight_and_the_other_rules_do_not() {
     ] {
         let gate = Gate::new();
         let held = gate.clone();
-        let mut o = gated_office(Some(stepping), 1, 1, Some(held));
+        let mut o = gated_office(stepping, 1, 1, held);
         let forward = o.net.transition_named("Forward").expect("Forward");
         let firing = o
             .net
@@ -662,14 +687,15 @@ fn concurrent_story(net: &mut Net) -> (String, drivers::RunSummary) {
 #[test]
 fn the_concurrent_driver_follows_each_rule() {
     // Take turns lets the worker and the outer net go together, so only
-    // the other rules fix an order; for it, what landed is what counts.
+    // the other rules fix an order; for it, what landed is what counts. A
+    // function on a thread holds no net back, so they are inline.
     for (stepping, expected, left) in [
         (Stepping::InnerFirst, Some("WWFFF"), 0),
         (Stepping::TakeTurns, None, 0),
         (Stepping::OuterFirst, Some("FFFWW"), 0),
         (Stepping::Passive, Some("FFF"), 2),
     ] {
-        let mut o = office(Some(stepping), 3, 2);
+        let mut o = inline_office(stepping, 3, 2);
         o.net.record_events(true);
         let (story, summary) = concurrent_story(&mut o.net);
         match expected {
@@ -695,7 +721,7 @@ fn the_fuse_blames_what_the_rule_would_try_next() {
         (Stepping::Passive, "Forward"),
     ] {
         for mode in [Mode::Sequential, Mode::Concurrent] {
-            let mut o = office(Some(stepping), 3, 3);
+            let mut o = inline_office(stepping, 3, 3);
             let limits = Limits {
                 error_after_n_firings: Some(1),
                 ..Limits::default()

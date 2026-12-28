@@ -323,6 +323,11 @@ struct Carousel {
 }
 
 fn carousel(stepping: Stepping, workers: &[u32]) -> Carousel {
+    carousel_that(stepping, workers, false)
+}
+
+/// A [`carousel`] whose `Spin` is inline or not.
+fn carousel_that(stepping: Stepping, workers: &[u32], inline: bool) -> Carousel {
     let mut b = NetBuilder::new();
     let wheel = b.place::<u32>("Wheel");
     let desk = b.place_nested::<Net>("Desk");
@@ -334,14 +339,16 @@ fn carousel(stepping: Stepping, workers: &[u32]) -> Carousel {
     b.seed(shelf, [worker(5)]);
     // Some tests take a token off the wheel or the desk from outside.
     b.exposed();
-    let spin = b
-        .transition(
-            "Spin",
-            (TakeArc::new(wheel).named("wheel"),),
-            (wheel.named("wheel"),),
-            |n: Lent<u32>| (*n + 1,),
-        )
-        .id();
+    let mut spin = b.transition(
+        "Spin",
+        (TakeArc::new(wheel).named("wheel"),),
+        (wheel.named("wheel"),),
+        |n: Lent<u32>| (*n + 1,),
+    );
+    if inline {
+        spin.inline();
+    }
+    let spin = spin.id();
     Carousel {
         net: b.build().expect("a carousel"),
         desk,
@@ -643,8 +650,14 @@ fn the_sequential_drivers_follow_the_rule() {
 
 #[test]
 fn the_concurrent_drivers_follow_the_rule() {
-    for (stepping, left) in [(Stepping::OuterFirst, 3), (Stepping::TakeTurns, 0)] {
-        let mut c = carousel(stepping, &[3]);
+    // An outer-first worker has its turn while a `Spin` on a thread is in
+    // flight, so that one is inline.
+    for (stepping, inline, left) in [
+        (Stepping::OuterFirst, true, 3),
+        (Stepping::TakeTurns, true, 0),
+        (Stepping::TakeTurns, false, 0),
+    ] {
+        let mut c = carousel_that(stepping, &[3], inline);
         let limits = Limits {
             stop_after_n_firings: Some(40),
             ..Limits::default()
@@ -655,7 +668,7 @@ fn the_concurrent_drivers_follow_the_rule() {
         assert_eq!(
             desk_todo(&c),
             [left],
-            "{stepping:?}: outer functions airborne or not, the worker has its turns"
+            "{stepping:?}, inline {inline}: the worker has its turns, or none"
         );
     }
 

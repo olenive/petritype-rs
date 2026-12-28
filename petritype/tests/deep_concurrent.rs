@@ -124,12 +124,17 @@ fn run(net: &mut Net, mode: Mode) -> RunSummary {
 /// An inner net with `jobs` things to do, `Todo -Work-> Done`, `function`
 /// called with each job. Its `Todo` is a port.
 fn worker(jobs: u32, function: impl Fn(u32) + Send + Sync + 'static) -> Net {
+    worker_that(jobs, false, function)
+}
+
+/// A [`worker`] whose `Work` is inline or not.
+fn worker_that(jobs: u32, inline: bool, function: impl Fn(u32) + Send + Sync + 'static) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
     let done = b.place::<u32>("Done");
     b.port(todo);
     b.seed(todo, 0..jobs);
-    b.transition(
+    let mut work = b.transition(
         "Work",
         (TakeArc::new(todo).named("todo"),),
         (done.named("done").passing_on("todo"),),
@@ -138,6 +143,9 @@ fn worker(jobs: u32, function: impl Fn(u32) + Send + Sync + 'static) -> Net {
             (n.pass_on(),)
         },
     );
+    if inline {
+        work.inline();
+    }
     b.build().expect("a worker")
 }
 
@@ -147,17 +155,21 @@ fn overlapping(jobs: u32, overlap: &Arc<Overlap>, together: usize) -> Net {
     worker(jobs, move |_| overlap.call(together))
 }
 
-/// An inner net that never comes to rest: `Spin` puts back what it takes.
-fn spinner() -> Net {
+/// An inner net that never comes to rest: `Spin` puts back what it takes,
+/// inline or not.
+fn spinner(inline: bool) -> Net {
     let mut b = NetBuilder::new();
     let wheel = b.place::<u32>("Wheel");
     b.seed(wheel, [0]);
-    b.transition(
+    let mut spin = b.transition(
         "Spin",
         (TakeArc::new(wheel).named("wheel"),),
         (wheel.named("wheel"),),
         |n: Lent<u32>| (*n + 1,),
     );
+    if inline {
+        spin.inline();
+    }
     b.build().expect("a spinner")
 }
 
@@ -1761,20 +1773,32 @@ fn the_limits_and_the_failures_stop_a_run_while_a_reset_arc_holds_its_place() {
 // ----- the stepping rules ---------------------------------------------------------
 
 /// An outer net with `inbox` jobs of its own (`Inbox -Forward-> Outbox`)
-/// and a `Desk` under `stepping` with `workers` workers of `jobs` each.
-fn office(stepping: Stepping, inbox: u32, workers: usize, jobs: u32) -> (Net, PlaceId) {
+/// and a `Desk` under `stepping` with `workers` workers of `jobs` each,
+/// every function inline or none.
+fn office(
+    stepping: Stepping,
+    inbox: u32,
+    (workers, jobs): (usize, u32),
+    inline: bool,
+) -> (Net, PlaceId) {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     let tray = b.place::<u32>("Inbox");
     let outbox = b.place::<u32>("Outbox");
-    b.seed(desk, (0..workers).map(|_| worker(jobs, |_| {})));
+    b.seed(
+        desk,
+        (0..workers).map(|_| worker_that(jobs, inline, |_| {})),
+    );
     b.seed(tray, 0..inbox);
-    b.transition(
+    let mut forward = b.transition(
         "Forward",
         (TakeArc::new(tray).named("tray"),),
         (outbox.named("outbox").passing_on("tray"),),
         |n: Lent<u32>| (n.pass_on(),),
     );
+    if inline {
+        forward.inline();
+    }
     b.stepping(desk, stepping);
     (b.build().expect("an office"), desk.id())
 }
@@ -1794,10 +1818,19 @@ fn story(events: &[Event]) -> String {
         .collect()
 }
 
+/// The modes, each with whether the functions are inline: a run of one
+/// firing at a time waits for a function on a thread, and a concurrent one
+/// lets the other nets launch beside it.
+const ONE_NET_AT_A_TIME: [(Mode, bool); 3] = [
+    (Mode::Sequential, false),
+    (Mode::Sequential, true),
+    (Mode::Concurrent, true),
+];
+
 #[test]
 fn inner_first_lands_everything_inside_before_the_net_around_it_launches() {
-    for mode in [Mode::Sequential, threads(1), threads(4), Mode::Concurrent] {
-        let (mut net, desk) = office(Stepping::InnerFirst, 3, 3, 2);
+    for (mode, inline) in ONE_NET_AT_A_TIME {
+        let (mut net, desk) = office(Stepping::InnerFirst, 3, (3, 2), inline);
         net.record_events(true);
         let summary = run(&mut net, mode);
         assert_eq!(summary.counts.landed, 9, "{mode:?}");
@@ -1819,8 +1852,8 @@ fn inner_first_lands_everything_inside_before_the_net_around_it_launches() {
 
 #[test]
 fn outer_first_waits_for_the_net_around_it_to_rest() {
-    for mode in [Mode::Sequential, threads(1), threads(4), Mode::Concurrent] {
-        let (mut net, _) = office(Stepping::OuterFirst, 3, 3, 2);
+    for (mode, inline) in ONE_NET_AT_A_TIME {
+        let (mut net, _) = office(Stepping::OuterFirst, 3, (3, 2), inline);
         net.record_events(true);
         let summary = run(&mut net, mode);
         assert_eq!(summary.counts.landed, 9, "{mode:?}");
@@ -1837,12 +1870,12 @@ fn outer_first_waits_for_the_net_around_it_to_rest() {
 
 #[test]
 fn an_inner_first_net_that_never_rests_stops_the_net_around_it_in_both_modes() {
-    for mode in [Mode::Sequential, threads(2)] {
+    for (mode, inline) in ONE_NET_AT_A_TIME {
         let mut b = NetBuilder::new();
         let desk = b.place_nested::<Net>("Desk");
         let inbox = b.place::<u32>("Inbox");
         let outbox = b.place::<u32>("Outbox");
-        b.seed(desk, [spinner()]);
+        b.seed(desk, [spinner(inline)]);
         b.seed(inbox, [1]);
         b.transition(
             "Forward",
@@ -1904,7 +1937,7 @@ fn take_turns_starves_no_one_in_either_direction() {
         let desk = b.place_nested::<Net>("Desk");
         let inbox = b.place::<u32>("Inbox");
         let outbox = b.place::<u32>("Outbox");
-        b.seed(desk, [spinner(), spinner()]);
+        b.seed(desk, [spinner(false), spinner(false)]);
         b.seed(inbox, 0..5);
         b.transition(
             "Forward",
@@ -1972,7 +2005,7 @@ fn take_turns_at_two_levels_starves_no_one() {
 #[test]
 fn passive_nets_are_never_stepped() {
     for mode in [Mode::Sequential, threads(2), Mode::Concurrent] {
-        let (mut net, desk) = office(Stepping::Passive, 3, 2, 2);
+        let (mut net, desk) = office(Stepping::Passive, 3, (2, 2), false);
         let summary = run(&mut net, mode);
         assert!(summary.quiesced);
         assert_eq!(summary.counts.landed, 3, "{mode:?}");

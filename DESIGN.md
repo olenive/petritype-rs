@@ -1322,13 +1322,10 @@ while the outer net's ran in parallel. Each pass of the concurrent driver
 goes over the whole tree, every net launching its own sweep within the
 tree's one thread limit, a firing landed in its net by its way down.
 
-- **The rules keep their meaning** (§6.6); what changes is that the nets a
-  band lets go go together. Band 1 waits until every inner-first member
-  has nothing to launch and what the run launched there has landed, a
-  firing the program launched holding nothing back; in band 2 the net's
-  own sweep and every take-turns member's round go in every pass, none
-  waiting for another; band 3 goes once the same holds of the ring and
-  nothing of the net's own is in flight.
+- **The rules order launches** (§6.6), and make no net wait for a function
+  that is running (`rules/nets-inside-nets.md` 23): the nets of a band go
+  together, and a later band launches only where the earlier ones have
+  launched nothing in that round.
 - **Busy tokens.** A token one of whose nets has a firing in flight, at
   any depth, is busy until every one has landed: an arc that takes or reads
   passes it over, and a reset arc waits until none is busy. This keeps a
@@ -1343,9 +1340,7 @@ tree's one thread limit, a firing landed in its net by its way down.
   driver fires it between their steps. The hold lapses once the
   transition has been offered, chosen or not, so a selector that never
   chooses it slows those nets and never stops them for good.
-- **Considered and not done.** Letting the net around inner-first nets
-  launch once their launches were handed over: it would fire with the
-  inside not at rest. Letting a reset arc take the tokens that are not busy:
+- **Considered and not done.** Letting a reset arc take the tokens that are not busy:
   it took part of its place, which is not what it draws. Holding, of a
   transition with two such places, only the one whose tokens are busy: the
   other's nets could keep it waiting in turn. Keeping a hold past an offer

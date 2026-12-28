@@ -6,7 +6,7 @@
 //! token from `In`. No test waits by time: a function on a thread waits at a
 //! gate, and a function or an observer waits until it is told of a return.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -459,4 +459,243 @@ fn a_round_launches_nothing_new_once_a_try_due_left_a_function_abandoned() {
     assert_eq!(told.of("tried again", &["Again"]), ["Again"]);
     assert_eq!(told.of("try failed", &["Late"]), ["Late"]);
     assert_eq!(told.of("launched", &["New"]), [""; 0]);
+}
+
+// ----- which net launches when ------------------------------------------------
+
+/// What the functions of a net's transition do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    /// On a thread, they wait until the gate is open.
+    Waits,
+    /// They run as they launch, and the `n`th opens the gate.
+    Opens(usize),
+    /// They run as they launch.
+    Nothing,
+}
+
+/// A transition of `b`, or of a net of its own.
+#[derive(Clone, Copy)]
+struct Part(&'static str, u32, Does);
+
+impl Part {
+    fn of(self, b: &mut NetBuilder, gate: &Gate) {
+        let Part(name, tokens, what) = self;
+        let (gate, fired) = (gate.clone(), AtomicUsize::new(0));
+        let mut transition = does(b, name, tokens, move || {
+            let nth = fired.fetch_add(1, Ordering::SeqCst) + 1;
+            match what {
+                Does::Waits => gate.pass(),
+                Does::Opens(n) if n == nth => gate.open(),
+                Does::Opens(_) | Does::Nothing => {}
+            }
+        });
+        transition.real_time_limit(HOUR);
+        if what != Does::Waits {
+            transition.inline();
+        }
+    }
+}
+
+/// A net with the transitions `own`, and each of `inside` in a place of its
+/// own, under its rule.
+fn around(own: &[Part], inside: Vec<(Stepping, Net)>, gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    for part in own {
+        part.of(&mut b, gate);
+    }
+    for (at, (stepping, inner)) in inside.into_iter().enumerate() {
+        holds(&mut b, &format!("Nets {at}"), stepping, inner);
+    }
+    b.build().unwrap()
+}
+
+/// `inside` of [`around`], each a net of one transition.
+fn alone(each: &[(Stepping, Part)], gate: &Gate) -> Vec<(Stepping, Net)> {
+    each.iter()
+        .map(|&(stepping, part)| (stepping, around(&[part], Vec::new(), gate)))
+        .collect()
+}
+
+/// What a run of `net` tells, but for the landings of `slow`, whose
+/// functions return when they do.
+fn story(mut net: Net, mode: Mode, slow: &str) -> Vec<String> {
+    let told = Told::by(&mut net);
+    patiently("the run", &mut net, move |net| {
+        drivers::run(net, mode, Limits::default())
+    })
+    .unwrap();
+    let mut story = told.list().clone();
+    story.retain(|each| *each != format!("landed {slow}"));
+    story
+}
+
+/// A slow function in an inner-first net is launched first, and the net
+/// around launches beside it in the next round, which begins at once. Only
+/// the net around opens the gate, so a run in which it waited for the
+/// function would never end.
+#[test]
+fn the_net_around_launches_beside_a_slow_function_of_an_inner_first_net() {
+    let gate = Gate::new();
+    let own = Part("Own", 2, Does::Opens(2));
+    let slow = Part("Slow", 2, Does::Waits);
+    let inside = alone(&[(Stepping::InnerFirst, slow)], &gate);
+    let net = around(&[own], inside, &gate);
+    let story = story(net, Mode::Concurrent, "Slow");
+    let first = [
+        "launched Slow",
+        "launched Own",
+        "landed Own",
+        "launched Own",
+    ];
+    assert_eq!(story[..4], first);
+    // The second token of `Slow` launches once the first has landed.
+    assert_eq!(story.len(), 6, "{story:?}");
+}
+
+/// So with the inner-first net two levels down: in each round the nets
+/// inside give way one level, `Mid` in the second and `Own` in the third.
+#[test]
+fn each_net_around_launches_in_the_round_after_the_nets_inside_it_did() {
+    let gate = Gate::new();
+    let slow = alone(
+        &[(Stepping::InnerFirst, Part("Slow", 1, Does::Waits))],
+        &gate,
+    );
+    let mid = around(&[Part("Mid", 1, Does::Nothing)], slow, &gate);
+    let own = [Part("Own", 1, Does::Opens(1))];
+    let net = around(&own, vec![(Stepping::InnerFirst, mid)], &gate);
+    assert_eq!(
+        story(net, Mode::Concurrent, "Slow"),
+        [
+            "launched Slow",
+            "launched Mid",
+            "landed Mid",
+            "launched Own",
+            "landed Own"
+        ]
+    );
+}
+
+/// The three groups of one net, each in the round after the one before it
+/// launched, beside a slow function of the first.
+#[test]
+fn a_later_group_launches_in_the_round_after_an_earlier_one_did() {
+    let gate = Gate::new();
+    let inside = alone(
+        &[
+            (Stepping::OuterFirst, Part("Outer first", 1, Does::Opens(1))),
+            (Stepping::TakeTurns, Part("Turns", 1, Does::Nothing)),
+            (Stepping::InnerFirst, Part("Slow", 1, Does::Waits)),
+        ],
+        &gate,
+    );
+    let own = [Part("Own", 1, Does::Nothing)];
+    assert_eq!(
+        story(around(&own, inside, &gate), Mode::Concurrent, "Slow"),
+        [
+            "launched Slow",
+            "launched Own",
+            "launched Turns",
+            "landed Own",
+            "landed Turns",
+            "launched Outer first",
+            "landed Outer first"
+        ]
+    );
+}
+
+/// Nor does an outer-first net wait for a slow function of the net around
+/// or of a take-turns net.
+#[test]
+fn an_outer_first_net_launches_beside_a_slow_function_of_the_ring() {
+    let slow = Part("Slow", 1, Does::Waits);
+    let last = (Stepping::OuterFirst, Part("Last", 1, Does::Opens(1)));
+    for of_its_own in [false, true] {
+        let gate = Gate::new();
+        let (own, inside) = if of_its_own {
+            (vec![slow], alone(&[last], &gate))
+        } else {
+            let turns = (Stepping::TakeTurns, slow);
+            (Vec::new(), alone(&[last, turns], &gate))
+        };
+        assert_eq!(
+            story(around(&own, inside, &gate), Mode::Concurrent, "Slow"),
+            ["launched Slow", "launched Last", "landed Last"],
+            "of the net around {of_its_own}"
+        );
+    }
+}
+
+/// With inline functions alone a concurrent run fires as a run of one firing
+/// at a time: what a landing in an earlier group makes possible there goes
+/// before a later group, since it lands in the round that launched it.
+#[test]
+fn with_inline_functions_alone_the_groups_go_as_in_a_sequential_run() {
+    let made = |name: &'static str, tells: &'static str| {
+        let mut b = NetBuilder::new();
+        let [raw, made] = ["Raw", "Made"].map(|name| b.place::<u32>(name));
+        b.seed(raw, [1]);
+        let take = TakeArc::new(raw).named("x");
+        b.transition(name, (take,), (made.named("made"),), |x: Lent<u32>| (*x,))
+            .inline();
+        let take = TakeArc::new(made).named("x");
+        b.transition(tells, (take,), (), |_: Lent<u32>| {}).inline();
+        b
+    };
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut b = made("Own makes", "Own uses");
+        let inner = |makes, uses| made(makes, uses).build().unwrap();
+        let last = inner("Last makes", "Last uses");
+        holds(&mut b, "Lasts", Stepping::OuterFirst, last);
+        let first = inner("First makes", "First uses");
+        holds(&mut b, "Firsts", Stepping::InnerFirst, first);
+        let told = story(b.build().unwrap(), mode, "");
+        let fired = ["First makes", "First uses", "Own makes", "Own uses"];
+        let fired = fired.iter().chain(&["Last makes", "Last uses"]);
+        let expected: Vec<String> = fired
+            .flat_map(|name| [format!("launched {name}"), format!("landed {name}")])
+            .collect();
+        assert_eq!(told, expected, "{mode:?}");
+    }
+}
+
+/// `Due`, in an inner-first net, comes due as `First` launches in the net
+/// around. The round goes over the nets again and launches it, and then not
+/// `Second`, which `First` made possible: that waits for the next round, as
+/// an earlier group has launched in this one.
+#[test]
+fn an_earlier_group_that_launches_late_in_a_round_holds_the_later_ones_back() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::real().source(hand.clone()));
+    let [before, from] = ["Ones", "Twos"].map(|name| b.place::<u32>(name));
+    b.seed(before, [1]);
+    b.seed(from, [1]);
+    let take = TakeArc::new(before).named("x");
+    b.transition("First", (take,), (), move |_: Lent<u32>| hand.move_on(HOUR))
+        .inline()
+        .real_time_limit(2 * HOUR);
+    let take = TakeArc::new(from).named("x");
+    b.transition("Second", (take,), (), |_: Lent<u32>| {})
+        .inhibitor(InhibitorArc::new(before).named("ones"))
+        .inline();
+    let mut inner = NetBuilder::new();
+    does(&mut inner, "Due", 1, || {})
+        .inline()
+        .timing(Timing::after(HOUR));
+    holds(&mut b, "Nets", Stepping::InnerFirst, inner.build().unwrap());
+    assert_eq!(
+        story(b.build().unwrap(), Mode::Concurrent, ""),
+        [
+            "launched First",
+            "launched Due",
+            "landed First",
+            "landed Due",
+            "launched Second",
+            "landed Second"
+        ]
+    );
 }

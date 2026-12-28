@@ -456,13 +456,12 @@ pub(crate) enum DeepStep {
 /// sets it and a duplicate copies it. [`Net::is_quiescent_deep`] depends only on
 /// which places are passive. The sequential driver
 /// ([`drivers`](crate::drivers)) and the protocol runner step in the same
-/// order. The concurrent driver keeps each rule's meaning and lets the nets
-/// a band lets go launch together, at any depth: every inner-first net, until
-/// each has nothing to launch and what the run launched in them has landed;
-/// then the net's own sweep and every take-turns net, each in every pass;
-/// then, once the same holds of those and nothing of the net's own is in
-/// flight, every outer-first net. With the `serde` feature it is written as the
-/// protocol names it: `"inner_first"`, `"take_turns"`, `"outer_first"` or
+/// order. In a round of the concurrent driver the nets of a band launch
+/// together, at any depth, a net's own turn being a whole maximal step, and
+/// a later band launches only where the earlier ones have launched nothing
+/// in that round ([`drivers`](crate::drivers#nets-inside-the-net)). In none
+/// does a rule make a net wait for a function that is running.
+/// With the `serde` feature the rule is written as the protocol names it: `"inner_first"`, `"take_turns"`, `"outer_first"` or
 /// `"passive"`.
 ///
 /// ```
@@ -503,9 +502,8 @@ pub(crate) enum DeepStep {
 )]
 #[non_exhaustive]
 pub enum Stepping {
-    /// The nets in this place fire until they have nothing to launch, and
-    /// what a run launched in them has landed, before the net around them
-    /// fires: every deep step goes to them first. The default. A net here
+    /// The nets in this place fire until they have nothing to launch before
+    /// the net around them fires: every deep step goes to them first. The default. A net here
     /// that always has something to launch keeps the net around it from
     /// firing at all; a place for such a net takes turns, or is passive and
     /// stepped by the program.

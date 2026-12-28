@@ -122,8 +122,12 @@ arc is neither named nor counted.
     - equality on a key with a fraction;
     - an order on a key that is true or false;
     - a fixed value or a parameter's value of another kind than the key,
-      though a whole number serves for a key with a fraction;
+      though a whole number serves for a key with a fraction unless it
+      is too large for a number with a fraction;
     - a parameter the net lacks.
+
+    A set or a load that would give a parameter such a value is refused
+    in the same words.
 
 ## Output arcs
 

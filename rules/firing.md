@@ -382,8 +382,9 @@ its name, a net parameter in angle brackets: `waits <pause>`; and a row
 
 29. A transition may declare that it fires in batches: `batch`, a least
     `batch_at_least`, 1 unless declared, and a most `batch_at_most`, any
-    unless declared. Each bound is a whole number of 1 or more and never
-    a net parameter. Either bound alone declares batch firing.
+    unless declared. Each bound is a whole number from 1 to 2^63 - 1,
+    the most times a firing may be (`quantitative-places.md` 45), and
+    never a net parameter. Either bound alone declares batch firing.
 
     A batch firing does its transition several times as one firing: it
     takes and puts what that many single firings would, with one id, one
@@ -437,8 +438,8 @@ its name, a net parameter in angle brackets: `waits <pause>`; and a row
     The function gives a list along every output arc.
 34. Refused when the net is built, on a batch transition:
 
-    - a bound that is not a whole number of 1 or more, and a least above
-      the most;
+    - a bound that is not a whole number from 1 to 2^63 - 1, and a least
+      above the most;
     - an arc that takes all;
     - a reach entry;
     - a binding function;

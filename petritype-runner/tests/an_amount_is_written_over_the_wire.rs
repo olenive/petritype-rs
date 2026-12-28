@@ -13,6 +13,7 @@ use petritype::{
 };
 use serde_json::{Value, json};
 
+use crate::gate::Gate;
 use crate::served::{Served, error, moves, result, told, waits};
 
 /// Commands that name a place by its id alone, as a program may that does not know
@@ -739,6 +740,127 @@ fn a_launch_hands_no_value_where_there_is_no_function_to_hand_it_to() {
             1,
             "the reservation stands"
         );
+    }
+}
+
+/// `Leak`, which has no transition function, and `Sip`, which has one, in a
+/// net a firing outside holds: as the subnet `Cellar`, whose port `Peek`
+/// reads, or on the token of `Van`, which `Watch` reads or `Unload` passes on.
+/// Each waits for its launch but `Unload`, whose function waits at `gate`.
+fn held_cellar(carried: bool, gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    let keg = b.quantitative_place::<i64>("Keg");
+    b.seed_amount(keg, 9);
+    b.port(keg);
+    b.transition_no_function("Leak")
+        .amount_arc(keg.take(1).named("beer"))
+        .waits_for_launch();
+    waits(&mut b, "Sip")
+        .auto_concurrency(1)
+        .amount_arc(keg.take(1).named("beer"));
+    b.exposed();
+    let inside = b.build().unwrap();
+    let mut b = NetBuilder::new();
+    if carried {
+        let van = b.place_nested::<Net>("Van");
+        b.seed(van, [inside]);
+        let read = petritype::ReadArc::new(van).named("van");
+        b.transition("Watch", (read,), (), |_: &Net| ())
+            .waits_for_launch();
+        let gate = gate.clone();
+        let take = TakeArc::new(van).named("van");
+        let yard = b.place_nested::<Net>("Yard");
+        let kept = yard.named("yard").passing_on("van");
+        b.transition("Unload", (take,), (kept,), move |van: Lent<Net>| {
+            gate.pass();
+            (van.pass_on(),)
+        });
+    } else {
+        let cellar = b.subnet_place("Cellar", inside);
+        let keg: QuantityRef<i64> = b.quantitative_port_of(cellar, "Keg");
+        waits(&mut b, "Peek").amount_arc(keg.read(2).named("gauge"));
+    }
+    b.exposed();
+    b.build().unwrap()
+}
+
+/// Of a `launch` into a net a firing holds, `invalid_params` alone leads
+/// (PROTOCOL.md §12.3): a value for a transition with no transition function is
+/// one (§6.3), by its transition's name and by its id, `false` and the empty
+/// text too, and says what it says of a net nothing holds. Any other launch
+/// there is `held_by_firing`, and the reservations stand.
+#[test]
+fn a_value_for_no_function_leads_the_hold_of_a_net_a_firing_holds() {
+    for (carried, holds) in [(false, "Peek"), (true, "Watch"), (true, "Unload")] {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut net = Served::new(move || held_cellar(carried, &held));
+        let path = match carried {
+            true => json!([{"place": "Van", "token": "0", "net": ""}]),
+            false => json!([{"place": "Cellar"}]),
+        };
+        let nested_id = net.state_of(json!({ "path": path }))["nested_id"].clone();
+        assert!(nested_id.is_string());
+        // Switched off, what may hold it leaves the turns to the net inside.
+        let holders = if carried {
+            &["Watch", "Unload"][..]
+        } else {
+            &["Peek"]
+        };
+        for holder in holders {
+            result(&net.ask("switch_off", json!({ "transition": holder })));
+        }
+        for _ in ["Leak", "Sip"] {
+            result(&net.ask("fire", json!({})));
+        }
+        let there = |mut params: Value| {
+            params["nested_id"] = nested_id.clone();
+            params
+        };
+        let inside = net.state_of(there(json!({})));
+        let id = |name: &str| inside["transitions"][name]["reserved"][0]["firing"].clone();
+        let (leak, sip) = (id("Leak"), id("Sip"));
+        assert!(leak.is_u64() && sip.is_u64(), "{inside:#}");
+        let refused = |net: &mut Served, params: Value| {
+            error(&net.ask("launch", there(params.clone()))).clone()
+        };
+        let named = json!({"transition": "Leak", "value": 3});
+        let numbered = json!({"firing": leak, "value": 3});
+        let free = [&named, &numbered].map(|params| refused(&mut net, params.clone()));
+        net.ask("switch_on", json!({"transition": holds}));
+        result(&net.fire(holds));
+        if holds == "Unload" {
+            gate.arrivals(1);
+        }
+        for (params, free) in [&named, &numbered].into_iter().zip(&free) {
+            let told = refused(&mut net, params.clone());
+            assert_eq!(told["code"], "invalid_params", "{holds}: {told}");
+            assert_eq!(&told, free, "{holds}");
+        }
+        for value in [json!(false), json!(""), json!(0)] {
+            let told = refused(&mut net, json!({"transition": "Leak", "value": value}));
+            assert_eq!(told["code"], "invalid_params", "{holds}: {told}");
+        }
+        for params in [
+            json!({"transition": "Leak"}),
+            json!({"transition": "Leak", "value": null}),
+            json!({"firing": leak}),
+            json!({"transition": "Sip", "value": 3}),
+            json!({"firing": sip, "value": 3}),
+            json!({"transition": "Nowhere", "value": 3}),
+            json!({"firing": 99, "value": 3}),
+        ] {
+            let told = refused(&mut net, params.clone());
+            assert_eq!(told["code"], "held_by_firing", "{holds}, {params}: {told}");
+        }
+        let cancel = there(json!({"transition": "Leak", "value": 3}));
+        assert_eq!(error(&net.ask("cancel", cancel))["code"], "held_by_firing");
+        let after = net.state_of(there(json!({})));
+        for name in ["Leak", "Sip"] {
+            let reserved = &after["transitions"][name]["reserved"];
+            assert_eq!(reserved, &inside["transitions"][name]["reserved"]);
+        }
+        gate.open();
     }
 }
 

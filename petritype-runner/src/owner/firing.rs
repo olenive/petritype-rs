@@ -205,7 +205,8 @@ impl Owner {
         let wait = flag(args, "wait")?;
         let value = translate::launch_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
-        let (reservation, found, act) = self.reservation_named(args, Method::Launch, out)?;
+        let (reservation, found, act) =
+            self.reservation_named(args, (Method::Launch, &value), out)?;
         let Some(found) = found else {
             let called = self.call(out, |net| net.launch_with(reservation, value, LAUNCH));
             let fired = self.launched(&act, called)?;
@@ -236,7 +237,9 @@ impl Owner {
         args: &Args,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
-        let (reservation, found, act) = self.reservation_named(args, Method::Cancel, out)?;
+        let no_value = petritype::control::Value::None;
+        let (reservation, found, act) =
+            self.reservation_named(args, (Method::Cancel, &no_value), out)?;
         let Some(found) = found else {
             let called = self.call_with(out, true, |net| net.cancel(reservation));
             let cancelled = self.launched(&act, called)?;
@@ -268,14 +271,15 @@ impl Owner {
     /// net, and the act a refusal names. Exactly one of `transition` and
     /// `firing`, or `invalid_params`; an address that names no live net is
     /// refused as an `inject`'s is, and `held_by_firing` while a firing
-    /// holds that net; a transition that net does not have is
+    /// holds that net, unless `given`, a launch's value, has no transition
+    /// function to go to there; a transition that net does not have is
     /// `unknown_transition`, once the call has done what every one does
     /// first ([`names_no_transition`](Owner::names_no_transition)). A firing
     /// named is looked for by the library.
     fn reservation_named(
         &mut self,
         args: &Args,
-        method: Method,
+        (method, given): (Method, &petritype::control::Value),
         out: &mut Vec<Outgoing>,
     ) -> Result<(Reservation, Option<Found>, String), RpcError> {
         let verb = if method == Method::Cancel {
@@ -294,20 +298,28 @@ impl Owner {
                 ),
             ));
         }
-        let found = match self.target(args, method)? {
+        let (target, held) = self.target_and_hold(args, method)?;
+        let found = match target {
             Target::Outer => None,
             Target::Inner(found) => Some(found),
         };
         let loaded = self.loaded_ref();
-        let net = match &found {
-            None => &loaded.net,
-            Some(found) => descend(&loaded.net, &found.levels).ok_or_else(|| {
-                RpcError::new(
-                    ErrorCode::UnknownNet,
-                    format!("no live inner net at {}", path_text(&found.path)),
-                )
-            })?,
-        };
+        let levels = found.as_ref().map_or(&[][..], |found| &found.levels);
+        let net = descend(&loaded.net, levels);
+        if let Some(held) = held {
+            // Of a `launch`, `invalid_params` alone leads (PROTOCOL.md §12.3).
+            let handed = net.and_then(|net| handed_to_no_function(net, (named, number), given));
+            return Err(handed.map_or(held, |(act, error)| {
+                self.refusal(&act, levels, (&error, Done::default())).answer
+            }));
+        }
+        let net = net.ok_or_else(|| {
+            let path = found.as_ref().map_or(&[][..], |found| &found.path);
+            RpcError::new(
+                ErrorCode::UnknownNet,
+                format!("no live inner net at {}", path_text(path)),
+            )
+        })?;
         let (reservation, act) = match (named, number) {
             (Some(name), _) => {
                 let act = format!("{verb} {name:?}");
@@ -1897,6 +1909,39 @@ fn try_waits_for_a_thread(
         && !held
         && Room::of(outer).waits(false, info.per_thread, true, 1)
         && outer.in_flight_summary().in_flight > 0
+}
+
+/// The act and the refusal of a launch in `net`, which a firing holds, of the
+/// transition or the reserved firing `named`, where it hands the value
+/// `given` to a transition with no transition function, as the library
+/// refuses it in a net it may reach. `None` for a launch that names neither
+/// or hands nothing: the hold alone refuses that.
+fn handed_to_no_function(
+    net: &Net,
+    named: (Option<&str>, Option<u64>),
+    given: &petritype::control::Value,
+) -> Option<(String, NetError)> {
+    if given.is_none() {
+        return None;
+    }
+    let (transition, firing, what) = match named {
+        (Some(name), _) => (net.transition_named(name)?, None, format!("{name:?}")),
+        (None, number) => {
+            let firing = FiringId::new(number?);
+            let reserved = net.firings_reserved();
+            let found = reserved.iter().find(|each| each.firing == firing)?;
+            (found.transition, Some(firing), format!("firing {firing}"))
+        }
+    };
+    let (_, info) = net.transitions().find(|(id, _)| *id == transition)?;
+    (info.runs == petritype::Runs::None).then(|| {
+        let error = NetError::LaunchValueForNoFunction {
+            transition,
+            name: info.name.to_owned(),
+            firing,
+        };
+        (format!("launching {what}"), error)
+    })
 }
 
 /// Whether `firing`, just launched in a net inside `outer`, last found at

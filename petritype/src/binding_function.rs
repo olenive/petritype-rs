@@ -925,7 +925,9 @@ impl BindingFunction {
     /// quantitative places ([`take_named`](crate::QuantityRef::take_named)): it
     /// gives the largest that fits at every arc that names it, no more than any of
     /// their mosts, and says that nothing can move where that is below one of their
-    /// leasts. A net in which nothing bounds the amount, or whose transition names
+    /// leasts. It gives 0 where the most there is to move is too small to change the
+    /// number of one of the places, unless the transition takes a fixed amount
+    /// there too. A net in which nothing bounds the amount, or whose transition names
     /// another beside it, is refused when it is built.
     ///
     /// ```

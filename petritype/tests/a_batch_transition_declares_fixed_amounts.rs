@@ -291,3 +291,20 @@ fn a_read_arc_of_tokens_beside_an_arc_that_takes_an_amount_is_accepted() {
         .batch();
     assert!(b.build().is_ok());
 }
+
+/// A refusal writes numbers of the place's kind, and an infinity is none.
+#[test]
+fn a_real_amount_past_the_range_at_the_least_of_the_batch_is_told_as_its_end() {
+    let mut b = NetBuilder::new();
+    let vat = b.quantitative_place::<f64>("Vat");
+    b.capacity(vat, 5e300);
+    b.transition("Bottle", (), (), || ())
+        .amount_arc(vat.take(1e300).named("syrup"))
+        .batch_at_least(1_000_000_000);
+    assert_eq!(
+        said(b.build().err()),
+        "input arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is 1e+300 each \
+         time, 1.7976931348623157e+308 at its least of 1000000000 times, more than the capacity \
+         5e+300 less the minimum 0.0: no firing could take it"
+    );
+}

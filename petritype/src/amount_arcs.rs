@@ -847,6 +847,8 @@ struct AmountAt<Q> {
     one_take: Option<Q>,
     /// What one time then puts there.
     one_put: Option<Q>,
+    /// How many times that is, 1 for any other firing.
+    times: u64,
     /// What each firing holds there until it ends; `None` where it only
     /// surveys the place or is inhibited by it.
     hold: Option<QuantityHold<Q>>,
@@ -1126,16 +1128,23 @@ enum Short<Q: Quantity> {
 impl<Q: AmountSealed> AmountAt<Q> {
     /// This as a batch firing of `times` times moves it: what is taken and what
     /// is put multiplied once, and what is read as it is. Past the range it is
-    /// the end of it.
+    /// the end of it, and is judged as what it comes to
+    /// ([`every_time`](Self::every_time)).
     fn of_times(mut self, times: u64) -> Self {
         let whole = |arc: Option<(Q, usize)>| {
             arc.map(|(amount, arc)| (Q::within(amount.multiplied(times)), arc))
         };
         let one = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
-        (self.one_take, self.one_put) = (one(self.take), one(self.put));
+        (self.one_take, self.one_put, self.times) = (one(self.take), one(self.put), times);
         (self.take, self.put) = (whole(self.take), whole(self.put));
         self.settle(&[]);
         self
+    }
+
+    /// What `moved` comes to, which every time takes or puts here where one time
+    /// does `one`: it may pass the range, whose end `moved` then is.
+    fn every_time(&self, moved: Q, one: Option<Q>) -> Q::Reckoned {
+        one.map_or(moved.reckoned(), |one| one.multiplied(self.times))
     }
 
     /// What one time of a batch firing does here, beside the firings `ahead`,
@@ -1242,7 +1251,8 @@ impl<Q: AmountSealed> AmountAt<Q> {
         let (Some(take), read) = self.own() else {
             return Vec::new();
         };
-        let mut reasons = standing.judge_take(take, read, self.one_take);
+        let whole = self.every_time(take, self.one_take);
+        let mut reasons = standing.judge_take(whole, read, self.one_take);
         if waits && self.named_take.is_none() && waits_for_a_read(&reasons) {
             reasons.clear();
         }
@@ -1283,7 +1293,8 @@ impl<Q: AmountSealed> AmountAt<Q> {
         }
         let standing = self.standing(places, ahead);
         let one_time = self.one_put.map(|put| beyond(put, self.one_take));
-        let held_back = standing.judge_put(put, take, one_time)?;
+        let whole = self.every_time(put, self.one_put);
+        let held_back = standing.judge_put(whole, take, one_time)?;
         Some(Short::Put(arc, held_back, standing, take))
     }
 
@@ -3438,6 +3449,7 @@ fn places_of(
             named_put,
             one_take: None,
             one_put: None,
+            times: 1,
             hold: holds.then(|| QuantityHold::of_firing(amount(take), amount(put), amount(read))),
         })
     }

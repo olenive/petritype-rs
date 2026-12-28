@@ -750,6 +750,96 @@ fn an_amount_too_small_each_time_is_held_back_however_many_times() {
     }
 }
 
+/// What is asked and what there is, as what holds back a batch tells it, whose
+/// least comes to more than the range; `None` where no limit is told.
+fn past_the_range(net: &mut Net, transition: TransitionId) -> Option<[AnyAmount; 2]> {
+    assert_eq!(degree(net, transition), (false, 0));
+    let refused = net.fire(transition).unwrap_err().to_string();
+    let held = held_back(net, transition)?;
+    for words in [held.to_string(), refused] {
+        let mut words = words.split(|c: char| !c.is_alphanumeric());
+        assert!(!words.any(|word| ["inf", "NaN", "nan"].contains(&word)));
+    }
+    match held {
+        NotEnabledReason::AmountKeepsMinimum { asked, had, .. }
+        | NotEnabledReason::NoRoomForAmount { asked, had, .. } => Some([asked, had]),
+        other => panic!("another reason: {other:?}"),
+    }
+}
+
+/// Of a batch transition that does `$least` times or more what `$take` and `$put`
+/// say at `Syrup`, which holds `$present` and keeps `$minimum`; it takes `Water`
+/// where it takes nothing there.
+macro_rules! least_past {
+    ($present:expr, $minimum:expr, $take:expr, $put:expr, $least:expr) => {{
+        let mut b = NetBuilder::new();
+        let vat = syrup!(b, $present);
+        b.minimum(vat, $minimum);
+        let water = b.quantitative_place::<i64>("Water");
+        b.seed_amount(water, TOP);
+        let mut bottle = bottle(&mut b);
+        bottle.batch_at_least($least).batch_at_most(1_000_000_000);
+        match $take {
+            Some(take) => bottle.amount_arc(vat.take(take).named("syrup")),
+            None => bottle.amount_arc(water.take(1).named("water")),
+        };
+        if let Some(put) = $put {
+            bottle.amount_arc(vat.put(put).named("crate"));
+        }
+        let bottle = bottle.id();
+        past_the_range(&mut built(b), bottle)
+    }};
+}
+
+#[test]
+fn a_real_amount_past_the_range_at_the_least_of_a_batch_is_told_as_its_end() {
+    const END: f64 = f64::MAX;
+    const LEAST: u32 = 1_000_000_000;
+    let (none, one, much) = (None::<f64>, Some(1.0), Some(1e300));
+    let told = [
+        least_past!(1e9, 0.0, much, none, LEAST),
+        least_past!(END, 0.0, much, none, LEAST),
+        least_past!(1e9, 0.0, none, much, LEAST),
+        least_past!(0.0, 0.0, none, much, LEAST),
+        least_past!(1e9, 0.0, one, much, LEAST),
+        least_past!(1e9, 0.0, one, much, 179_769_314),
+    ];
+    let had = [1e9, END, END, END, END, END];
+    let expected = had.map(|had| Some([END, had].map(AnyAmount::Real)));
+    assert_eq!(told, expected);
+}
+
+/// In the last, what is added beyond the take, 1 << 62, has room, and the whole
+/// put, 1 << 63, is no whole number of 64 bits.
+#[test]
+fn a_whole_amount_past_the_range_at_the_least_of_a_batch_is_told_as_its_end() {
+    let (none, one, much) = (None::<i64>, Some(1), Some(1 << 62));
+    let told = [
+        least_past!(5, 0, much, none, 4),
+        least_past!(TOP, 0, much, none, 4),
+        least_past!(5, 0, none, much, 4),
+        least_past!(0, 0, none, much, 4),
+        least_past!(5, 0, one, much, 4),
+        least_past!(0, i64::MIN, one, much, 4),
+        least_past!(0, i64::MIN, Some(1 << 61), much, 2),
+    ];
+    let had = [5, TOP, TOP - 5, TOP, TOP - 5, TOP, TOP];
+    let expected = had.map(|had| Some([TOP, had].map(AnyAmount::Whole)));
+    assert_eq!(told, expected);
+}
+
+#[test]
+fn a_batch_whose_whole_put_would_pass_the_range_does_the_times_that_do_not() {
+    let mut b = NetBuilder::new();
+    let vat = syrup!(b, 1e9);
+    let bottle = bottle(&mut b)
+        .amount_arc(vat.take(1.0).named("syrup"))
+        .amount_arc(vat.put(1e300).named("crate"))
+        .batch_at_most(1_000_000_000)
+        .id();
+    assert_eq!(fire(&mut built(b), bottle), Some(179_769_313));
+}
+
 #[test]
 fn a_batch_does_no_time_more_than_there_is() {
     assert_eq!(alone!(1e9, 1.0), (1_000_000_000, 0.0));

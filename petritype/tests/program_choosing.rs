@@ -38,6 +38,7 @@ mod a_waiting_transition_names_what_is_in_its_way;
 mod a_write_asks_each_key_once;
 mod a_write_notices_nothing;
 mod after_a_failure_only_the_call_that_failed_is_asked_again;
+mod as_much_as_fits_gives_0_where_what_is_left_is_too_small;
 mod concurrent_choice;
 mod filters_as_functions;
 mod filters_on_arcs;

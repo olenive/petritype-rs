@@ -1356,6 +1356,7 @@ mod tests {
                     firing: FiringId::new(3),
                     reserved: true,
                     between_tries: false,
+                    names_each: false,
                     also: Box::default(),
                 }),
                 "the subnet of place \"Level\" is held still while firing 3 of transition \"Enter\", \

@@ -4021,20 +4021,27 @@ pub enum NetError {
     SubnetHeld {
         /// The subnet place, by its name.
         place: String,
-        /// The transition of the net around whose firing holds it.
+        /// The transition of the net around whose firing holds it: of several,
+        /// that of the first to begin.
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
         /// That firing, by its id in the net around.
         firing: FiringId,
-        /// Whether that firing, the first of the transition's by id, is
-        /// reserved, waiting for its launch. One in flight is named first,
-        /// and then both flags are false.
+        /// Whether that firing is reserved, waiting for its launch. False,
+        /// as `between_tries` is, for one in flight.
         reserved: bool,
         /// Whether it is between tries, and `reserved` then false.
         between_tries: bool,
-        /// The other reasons the write is refused for, in their order: see
+        /// Whether the message names every firing of `also`, as a refused
+        /// scope's does, and not the first three. Hidden: only the message
+        /// reads it.
+        #[doc(hidden)]
+        names_each: bool,
+        /// The other reasons a write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        /// Of a refused scope, a `SubnetHeld` for each other firing that
+        /// holds the subnet, in the order they began.
         also: Box<Vec<NetError>>,
     },
     /// The net is held still, and launches nothing: see
@@ -8663,14 +8670,23 @@ pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<Refusa
         return Some((refusal_alone(error), refusal_nets(error)));
     }
     let reasons: Vec<&NetError> = std::iter::once(error).chain(also).collect();
-    let kinds = told_apart(reasons.iter().map(|each| each.reason_kind()).collect());
-    Some(joined(&kinds, |at| {
+    let said = |at: usize| {
         let pieces = match at {
             0 => refusal_alone(error),
             at => reason_pieces(reasons[at]),
         };
         (pieces, refusal_nets(reasons[at]))
-    }))
+    };
+    if let NetError::SubnetHeld {
+        names_each: true, ..
+    } = error
+    {
+        // Each a kind of its own, so that every one is said.
+        let each: Vec<usize> = (0..reasons.len()).collect();
+        return Some(joined(&each, said));
+    }
+    let kinds = told_apart(reasons.iter().map(|each| each.reason_kind()).collect());
+    Some(joined(&kinds, said))
 }
 
 /// Adds to `found` every reason `error` tells for a refused save, a subnet's
@@ -9439,6 +9455,16 @@ impl NetError {
             ),
         }
         Err(first)
+    }
+
+    /// The first of `held`, a [`NetError::SubnetHeld`] for each firing that
+    /// holds one subnet, at least one, telling every other in its message.
+    pub(crate) fn naming_each(held: Vec<NetError>) -> NetError {
+        let mut first = NetError::first_of(held).expect_err("a firing holds the subnet");
+        if let NetError::SubnetHeld { names_each, .. } = &mut first {
+            *names_each = true;
+        }
+        first
     }
 
     /// Each reason a refused write tells, this error first.

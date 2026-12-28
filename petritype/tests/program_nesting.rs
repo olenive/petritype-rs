@@ -6,6 +6,7 @@ mod a_net_a_firing_holds_is_in_its_tree;
 mod a_net_a_firing_holds_says_which_one_holds_it;
 mod a_reach_states_what_its_transition_function_removes;
 mod a_reserved_carrier_is_moved_not_consumed;
+mod a_scope_refused_in_a_held_subnet_names_every_firing_that_holds_it;
 mod a_subnet_held_at_its_ports;
 mod a_token_s_nets_each_have_a_name;
 mod an_amount_stands_at_a_port;

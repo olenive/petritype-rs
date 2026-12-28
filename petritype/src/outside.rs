@@ -18,6 +18,7 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::SystemTime;
 use crate::encapsulated::{Hold, Shield};
 use crate::error::{
     Carried, CarrierNames, EncapsulatedRefusal, KeyFault, KeyRefused, NetError, Panicked, PathStep,
@@ -119,6 +120,8 @@ pub(crate) struct Found<'a> {
     pub(crate) name: &'a str,
     pub(crate) firing: FiringId,
     pub(crate) state: UnderWay,
+    /// When it began, on the net's clock.
+    pub(crate) reserved_at: SystemTime,
 }
 
 /// What carries a net a write would bring in or send away.
@@ -456,6 +459,7 @@ impl Net {
                 name,
                 firing,
                 state,
+                ..
             } = found;
             let mut path = way.steps();
             let named = |net: &Net| (net.id, net.display_name());
@@ -519,6 +523,7 @@ impl Net {
                     name: &slot.name,
                     firing: flight.id,
                     state: flight.under_way(),
+                    reserved_at: flight.reserved_at,
                 })
             })
             .collect();

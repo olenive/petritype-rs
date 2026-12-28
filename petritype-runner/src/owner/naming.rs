@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use petritype::{
     DueFirst, Event, Holder, Net, NetError, NetId, NetMention, NotEnabledReason, NotReserved,
-    PathStep, SelectionFailed, told_together,
+    PathStep, PlaceId, SelectionFailed, told_together,
 };
 
 use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
@@ -128,27 +128,36 @@ impl Loaded {
     }
 
     /// The refusal of `act`, a request that would change the net `found`
-    /// names, when a firing holds that net, as
-    /// [`Net::net_held_by`](petritype::Net::net_held_by) says (PROTOCOL.md
-    /// §12.3): `held_by_firing`, naming each firing that holds it, in that
-    /// order, by its id and its transition, and saying the change can be
-    /// made once each has landed, or, for an abandoned function, returned.
+    /// names, while firings hold that net (PROTOCOL.md §12.3):
+    /// `held_by_firing`, naming each by its id and its transition, first
+    /// those that hold it by a token that carries it, as
+    /// [`Net::net_held_by`](petritype::Net::net_held_by) lists them, then
+    /// those that hold still, at a port, a subnet that it is or is inside
+    /// ([`held_at_ports`](Loaded::held_at_ports)); and saying the change can
+    /// be made once each has ended, or, for an abandoned function, returned.
     /// `None` when nothing holds it. The library has no call that reaches
     /// such a net, so the words are the runner's.
     pub(super) fn held_refusal(&self, act: &str, found: &Found) -> Option<RpcError> {
         let holders = self.net.net_held_by(found.nested_id);
-        if holders.is_empty() {
+        let at_ports = self.held_at_ports(found, None);
+        if holders.is_empty() && at_ports.is_empty() {
             return None;
         }
         Some(RpcError::new(
             ErrorCode::HeldByFiring,
-            self.held_words(act, found, &holders),
+            self.held_words(act, found, (&holders, &at_ports)),
         ))
     }
 
-    /// The words of [`held_refusal`](Loaded::held_refusal) for `holders`, at
-    /// least one of those that hold the net.
-    pub(super) fn held_words(&self, act: &str, found: &Found, holders: &[Holder]) -> String {
+    /// The words of [`held_refusal`](Loaded::held_refusal) for `holders`,
+    /// firings that hold the net by its token, and `at_ports`, those that
+    /// hold it at a port, at least one in all.
+    pub(super) fn held_words(
+        &self,
+        act: &str,
+        found: &Found,
+        (holders, at_ports): (&[Holder], &[HeldAtPort]),
+    ) -> String {
         let net = self.wire_inner(found);
         let named: Vec<(String, bool)> = holders
             .iter()
@@ -156,39 +165,52 @@ impl Loaded {
             .collect();
         let flying = named.iter().filter(|(_, flying)| *flying).count();
         let returning = named.len() - flying;
-        let when = match (flying, returning) {
-            (1, 0) => "that firing has landed",
-            (_, 0) => "those firings have landed",
-            (0, 1) => "that function has returned",
-            (0, _) => "those functions have returned",
-            _ => "each firing in flight has landed and each abandoned function has returned",
+        let when = match (at_ports.len(), flying, returning) {
+            (0, 1, 0) => "that firing has landed",
+            (0, _, 0) => "those firings have landed",
+            (0, 0, 1) => "that function has returned",
+            (0, 0, _) => "those functions have returned",
+            (0, _, _) => {
+                "each firing in flight has landed and each abandoned function has returned"
+            }
+            (1, 0, 0) => "that firing has ended",
+            (_, 0, 0) => "those firings have ended",
+            (_, _, 0) => "each firing that holds it has ended",
+            _ => "each firing that holds it has ended and each abandoned function has returned",
         };
         let verb = if named.len() == 1 { "holds" } else { "hold" };
-        let holders: Vec<String> = named.into_iter().map(|(words, _)| words).collect();
-        format!(
-            "{act} into {net} is refused: {} {verb} it; the change can be made once {when}",
-            listed(&holders)
-        )
+        let names: Vec<String> = named.into_iter().map(|(words, _)| words).collect();
+        let by_token = (!names.is_empty()).then(|| format!("{} {verb} it", listed(&names)));
+        let reasons = by_token
+            .into_iter()
+            .chain(at_ports.iter().map(HeldAtPort::words));
+        // Each a kind of its own, so that every one is said.
+        let told = told_together(reasons.enumerate().collect());
+        format!("{act} into {net} is refused: {told}; the change can be made once {when}")
     }
 
-    /// The refusal of `act`, a request that would change the net `found`
-    /// names, when that net is a subnet a firing of the net around it holds
-    /// at its ports, or a net inside such a subnet (PROTOCOL.md §12.3):
-    /// `held_by_firing`, naming the subnet place, the transition whose
-    /// firing holds it, reserved, in flight or between tries. `None` when no subnet on the
-    /// way is so held.
-    pub(super) fn port_held_refusal(&self, act: &str, found: &Found) -> Option<RpcError> {
-        let net = self.wire_inner(found);
-        found.levels.iter().enumerate().find_map(|(at, level)| {
+    /// Each firing that holds still, at a port, a subnet that the net
+    /// `found` names is or is inside, or the subnet of `subnet`, a place of
+    /// that net, in the order holders are listed
+    /// ([`Net::holding_subnets`](petritype::Net::holding_subnets)).
+    pub(super) fn held_at_ports(&self, found: &Found, subnet: Option<PlaceId>) -> Vec<HeldAtPort> {
+        let levels = &found.levels;
+        let around = levels.iter().enumerate().filter_map(|(at, level)| {
             let Level::Subnet { place } = *level else {
                 return None;
             };
-            let around = descend(&self.net, &found.levels[..at])?;
-            let inside = at + 1 < found.levels.len();
-            around
-                .subnet_held_by(place)
-                .map(|by| port_held(act, &net, &around.held_at_port(place, by), inside))
-        })
+            let net = descend(&self.net, &levels[..at])?;
+            Some(((net, place), at + 1 < levels.len()))
+        });
+        let own = subnet.and_then(|place| Some(((descend(&self.net, levels)?, place), false)));
+        let (at, inside): (Vec<_>, Vec<_>) = around.chain(own).unzip();
+        Net::holding_subnets(&at)
+            .into_iter()
+            .map(|(which, held)| HeldAtPort {
+                held,
+                inside: inside[which],
+            })
+            .collect()
     }
 
     /// The refusal of `act`, a write into the net `levels` leads to that
@@ -438,6 +460,21 @@ fn listed(items: &[String]) -> String {
     }
 }
 
+/// A firing that holds a subnet still at a port: `held` the core's refusal, a
+/// [`NetError::SubnetHeld`], and whether the net asked about is `inside` that
+/// subnet and not the subnet itself.
+pub(super) struct HeldAtPort {
+    pub(super) held: NetError,
+    pub(super) inside: bool,
+}
+
+impl HeldAtPort {
+    /// The reason it gives, naming the subnet place and the firing.
+    pub(super) fn words(&self) -> String {
+        super::refused::held_subnet(&self.held, self.inside)
+    }
+}
+
 /// `held_by_firing` for `act` into `net`, a subnet that a firing of the net
 /// around holds still, or a net `inside` it, `held` the core's refusal, a
 /// [`NetError::SubnetHeld`], which says of which place it is, whose firing
@@ -569,6 +606,79 @@ mod tests {
             ask(&mut owner, "5", "inject", inject)["result"]["status"],
             "injected"
         );
+    }
+
+    /// `Tower` holds a net with the subnet `Bay`, whose port `In` its `Peek`
+    /// reads, waiting for its launch; `Watch` reads the net the token
+    /// carries, its transition function telling `started` it has started,
+    /// then waiting until `go` hears.
+    fn harbour(
+        started: &mpsc::Sender<()>,
+        go: &Arc<Mutex<mpsc::Receiver<()>>>,
+    ) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("In");
+        b.port(inbox);
+        b.seed(inbox, [1]);
+        let bay = b.build()?;
+        let mut b = NetBuilder::new();
+        let bay = b.subnet_place("Bay", bay);
+        let inbox = b.port_of::<u32>(bay, "In");
+        b.transition("Peek", (ReadArc::new(inbox).named("n"),), (), |_: &u32| ())
+            .waits_for_launch();
+        let harbour = b.build()?;
+        let mut b = NetBuilder::new();
+        let tower = b.place_nested::<Net>("Tower");
+        b.seed(tower, [harbour]);
+        let (go, started) = (Arc::clone(go), started.clone());
+        b.transition(
+            "Watch",
+            (ReadArc::new(tower).named("net"),),
+            (),
+            move |_: &Net| {
+                let _ = started.send(());
+                let _ = go.lock().unwrap().recv_timeout(PATIENCE);
+            },
+        );
+        Ok(b.build()?)
+    }
+
+    /// A subnet held at its port, in a net that an abandoned function keeps:
+    /// a launch there names the function first, then the firing at the port,
+    /// and says that the one must return and the other end.
+    #[test]
+    fn a_subnet_held_at_a_port_in_a_net_an_abandoned_function_keeps_names_both() {
+        let (go, heard) = mpsc::channel::<()>();
+        let heard = Arc::new(Mutex::new(heard));
+        let (started, starts) = mpsc::channel::<()>();
+        let entry = NetEntry::new("harbour", move |_: &Params| harbour(&started, &heard));
+        let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
+        let load = json!({"net": "harbour", "threads": 2});
+        ask(&mut owner, "1", "load", load);
+        // The deep step reserves `Peek`, in the net inside.
+        ask(&mut owner, "2", "fire", json!({}));
+        let harbour = nested_id(&ask(&mut owner, "3", "get_state", json!({})), "Tower");
+        let state = ask(&mut owner, "4", "get_state", json!({"nested_id": harbour}));
+        let bay = &state["result"]["marking"]["places"]["Bay"]["subnet"]["nested_id"];
+        let bay = bay.as_str().expect("a nested id").to_owned();
+        ask(&mut owner, "5", "fire", json!({"transition": "Watch"}));
+        starts.recv_timeout(PATIENCE).expect("the function starts");
+        let loaded = owner.loaded.as_mut().expect("loaded");
+        loaded.net.cancel_in_flight();
+        assert_eq!(loaded.net.abandoned().len(), 1, "its function runs on");
+
+        let launch = json!({"transition": "Any", "nested_id": bay});
+        assert_eq!(
+            ask(&mut owner, "6", "launch", launch)["error"],
+            json!({"code": "held_by_firing", "message": format!(
+                "a launch into the net with nested_id {bay} is refused: the abandoned function \
+                 of firing 1 of \"Watch\" holds it; also, the subnet of place \"Bay\" is held \
+                 still while firing 1 of transition \"Peek\", which has an arc on one of its \
+                 ports, is reserved; the change can be made once each firing that holds it has \
+                 ended and each abandoned function has returned"
+            )})
+        );
+        go.send(()).unwrap();
     }
 
     /// `Tower` holds a keeper's net, whose `Rooms` holds a net whose `Watch`

@@ -7,7 +7,7 @@
 //! which no scope of the library's lends. The runner reads such a net, and
 //! so tells its other reasons too.
 
-use petritype::{Holder, Net, NetError, NetId, NetMention, ReasonKind, told_together};
+use petritype::{Holder, Net, NetError, NetId, NetMention, PlaceId, ReasonKind, told_together};
 
 use crate::errors::{Named, WireNet, write_code};
 use crate::protocol::{ErrorCode, OtherReason, RefusedWrite};
@@ -160,37 +160,31 @@ impl Loaded {
 
     /// Why `act`, a write into the net `found` names, is refused for the
     /// firings that hold that net, each a reason, in the order holders are
-    /// listed ([`Net::net_held_by`]); then for those that hold a subnet
-    /// still which it is or is inside, the nearest first.
-    pub(super) fn holding_reasons(&self, act: &str, found: &Found) -> Vec<Reason> {
+    /// listed ([`Net::net_held_by`]); then for those that hold still a subnet
+    /// which it is or is inside, or that of `subnet`, a place of its own, in
+    /// the same order ([`held_at_ports`](Loaded::held_at_ports)).
+    pub(super) fn holding_reasons(
+        &self,
+        act: &str,
+        found: &Found,
+        subnet: Option<PlaceId>,
+    ) -> Vec<Reason> {
         let held = self.net.net_held_by(found.nested_id);
         let holders = held.iter().map(|holder| Reason {
             kind: Kind::Holder,
             code: ErrorCode::HeldByFiring,
-            alone: self.held_words(act, found, std::slice::from_ref(holder)),
+            alone: self.held_words(act, found, (std::slice::from_ref(holder), &[])),
             follows: self.holds_words(holder, found.nested_id),
         });
         let net = self.wire_inner(found);
-        let at_ports = (0..found.levels.len()).rev().filter_map(|at| {
-            let Level::Subnet { place } = found.levels[at] else {
-                return None;
-            };
-            let around = descend(&self.net, &found.levels[..at])?;
-            let inside = at + 1 < found.levels.len();
-            Some(
-                around
-                    .holding_subnet(place)
-                    .into_iter()
-                    .map(|held| Reason {
-                        kind: Kind::Core(held.reason_kind()),
-                        code: ErrorCode::HeldByFiring,
-                        alone: super::naming::port_held(act, &net, &held, inside).message,
-                        follows: held_subnet(&held, inside),
-                    })
-                    .collect::<Vec<_>>(),
-            )
+        let at_ports = self.held_at_ports(found, subnet);
+        let at_ports = at_ports.iter().map(|at| Reason {
+            kind: Kind::Core(at.held.reason_kind()),
+            code: ErrorCode::HeldByFiring,
+            alone: super::naming::port_held(act, &net, &at.held, at.inside).message,
+            follows: at.words(),
         });
-        holders.chain(at_ports.flatten()).collect()
+        holders.chain(at_ports).collect()
     }
 
     /// How the firing `holder` holds the net `held`, in the library's words.

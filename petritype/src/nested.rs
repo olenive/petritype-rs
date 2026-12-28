@@ -1307,7 +1307,8 @@ impl Net {
     /// does not have; [`NetError::NotSubnet`] for one that holds no subnet;
     /// and [`NetError::SubnetHeld`] while a transition of this net with an
     /// arc on one of the subnet's ports, other than an inhibitor arc, is in
-    /// flight or reserved, naming the first ([`subnet_held_by`](Net::subnet_held_by)):
+    /// flight, reserved or between tries, naming each such firing, the first
+    /// to begin first, those after it in the error's `also`:
     /// the subnet is held still until that firing ends, as it is in an
     /// unnamed [`fire`](Net::fire), so that one firing happens at a time
     /// across the levels.
@@ -1338,8 +1339,8 @@ impl Net {
                 name: slot.meta.name.clone(),
             });
         }
-        if let Some(transition) = self.subnet_held_by(place) {
-            return Err(self.held_at_port(place, transition));
+        if self.subnet_held_by(place).is_some() {
+            return Err(NetError::naming_each(self.holding_subnet(place)));
         }
         let lent = self.observation.lend(|| PathStep::Subnet { place });
         let open = self.in_one_call();
@@ -2191,20 +2192,6 @@ impl Net {
     }
 
     /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by
-    /// `transition` of this net, as [`subnet_scope`](Net::subnet_scope) is
-    /// refused.
-    ///
-    /// Hidden: for the runner crate, which refuses a request made of the
-    /// subnet or of a net inside it.
-    #[doc(hidden)]
-    pub fn held_at_port(&self, place: PlaceId, transition: TransitionId) -> NetError {
-        let first = self.transitions[transition.0 as usize]
-            .first_under_way()
-            .expect("a transition that holds a subnet has a firing under way");
-        self.subnet_held(place, transition, (first.id, first.under_way()))
-    }
-
-    /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by
     /// `firing` of `transition`, which is `under_way` so.
     fn subnet_held(
         &self,
@@ -2219,29 +2206,45 @@ impl Net {
             firing,
             reserved: under_way == UnderWay::Reserved,
             between_tries: under_way == UnderWay::BetweenTries,
+            names_each: false,
             also: Box::default(),
         }
     }
 
-    /// The refusal of a write at a port of the subnet of `place` for each
-    /// firing of this net that holds that subnet still
-    /// ([`subnet_held_by`](Net::subnet_held_by) names the transition of
-    /// one): those in flight first, then those that wait, each in the order
-    /// the transitions are declared and by id.
+    /// A [`NetError::SubnetHeld`] for each firing of this net that holds the
+    /// subnet of `place` still ([`subnet_held_by`](Net::subnet_held_by) names
+    /// the transition of one), in the order of
+    /// [`holding_subnets`](Net::holding_subnets).
+    pub(crate) fn holding_subnet(&self, place: PlaceId) -> Vec<NetError> {
+        let held = Net::holding_subnets(&[(self, place)]);
+        held.into_iter().map(|(_, held)| held).collect()
+    }
+
+    /// A [`NetError::SubnetHeld`] for each firing that holds one of the
+    /// subnets `at` still, each a net and its subnet place, the net nearest
+    /// the outermost first, with which of `at` it holds. In the order holders
+    /// are listed ([`net_held_by`](Net::net_held_by)): the first to begin
+    /// first; at one instant, by the order of `at`; then by firing id.
     ///
-    /// Hidden: for the runner crate, which tells each such firing.
+    /// Hidden: for the runner crate, which refuses a request made of a
+    /// subnet or of a net inside it.
     #[doc(hidden)]
-    pub fn holding_subnet(&self, place: PlaceId) -> Vec<NetError> {
-        let Some(subnet) = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.subnet.as_deref())
-        else {
-            return Vec::new();
-        };
-        self.under_way_of(|transition| subnet.through.contains(&transition))
+    pub fn holding_subnets(at: &[(&Net, PlaceId)]) -> Vec<(usize, NetError)> {
+        let mut found = Vec::new();
+        for (which, &(net, place)) in at.iter().enumerate() {
+            let slot = net.places.get(place.0 as usize);
+            let Some(subnet) = slot.and_then(|slot| slot.subnet.as_deref()) else {
+                continue;
+            };
+            for each in net.under_way_of(|transition| subnet.through.contains(&transition)) {
+                let held = net.subnet_held(place, each.transition, (each.firing, each.state));
+                found.push(((each.reserved_at, which, each.firing.0), held));
+            }
+        }
+        found.sort_by_key(|(order, _)| *order);
+        found
             .into_iter()
-            .map(|each| self.subnet_held(place, each.transition, (each.firing, each.state)))
+            .map(|((_, which, _), held)| (which, held))
             .collect()
     }
 

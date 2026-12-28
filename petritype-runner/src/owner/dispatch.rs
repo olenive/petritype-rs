@@ -740,9 +740,7 @@ impl Owner {
         let target = loaded.resolve(args)?;
         if let Target::Inner(found) = &target {
             if !method.reaches_held()
-                && let Some(refused) = loaded
-                    .held_refusal(method.act(), found)
-                    .or_else(|| loaded.port_held_refusal(method.act(), found))
+                && let Some(refused) = loaded.held_refusal(method.act(), found)
             {
                 return Ok((target, Some(refused)));
             }

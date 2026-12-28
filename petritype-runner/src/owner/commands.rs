@@ -7,7 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Pressed;
 use petritype::{
-    AmountAct, Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
+    AmountAct, Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PlaceId,
+    PressError,
 };
 use serde_json::{Value, json};
 
@@ -218,7 +219,12 @@ impl Owner {
         if held {
             let around = encapsulated_around(&way);
             let refused = net.reasons_against_amount(at, act, given, &around);
-            return Err(self.refused_and_held(named, (found, held), (Vec::new(), &refused)));
+            let subnet = port.and_then(|_| net.place_named(place));
+            return Err(self.refused_and_held(
+                named,
+                (found, held, subnet),
+                (Vec::new(), &refused),
+            ));
         }
         let net = &mut self.loaded_mut().net;
         let write = descend_mut(net, levels, |net| net.write_amount_given(at, act, given));
@@ -229,13 +235,14 @@ impl Owner {
     }
 
     /// The refusal of `act`, a write into the net `found` names, for `reasons`, for
-    /// what the library `refused` it for, and for what holds that net, which comes
-    /// before what holds the subnet of a port of its own and before a read of an
-    /// amount, the last the library tells of.
+    /// what the library `refused` it for, and, where it is `held`, for each firing
+    /// that holds that net, or `subnet`, the subnet place whose port is written at,
+    /// in the one order of holders. Those come before a read of an amount, the last
+    /// the library tells of.
     fn refused_and_held(
         &self,
         act: &str,
-        (found, held): (Option<&Found>, bool),
+        (found, held, subnet): (Option<&Found>, bool, Option<PlaceId>),
         (mut reasons, refused): (Vec<Reason>, &[NetError]),
     ) -> RpcError {
         let levels = found.map_or(&[][..], |found| &found.levels);
@@ -251,9 +258,14 @@ impl Owner {
             .unwrap_or(refused.len());
         let (before, after) = refused.split_at(at);
         reasons.extend(loaded.core_reasons(act, levels, before));
-        if let Some(found) = found.filter(|_| held) {
-            reasons.extend(loaded.holding_reasons(act, found));
+        let found = found.filter(|_| held);
+        if let Some(found) = found {
+            reasons.extend(loaded.holding_reasons(act, found, subnet));
         }
+        // Those that hold the port's subnet are told among the holders.
+        let after = after
+            .iter()
+            .filter(|reason| found.is_none() || !matches!(reason, NetError::SubnetHeld { .. }));
         reasons.extend(loaded.core_reasons(act, levels, after));
         write_refused(reasons)
     }
@@ -318,7 +330,8 @@ impl Owner {
             }
             tokens => {
                 let refused = net.reasons_against_extend(id, tokens, &encapsulated_around(&way));
-                Err(self.refused_and_held(ACT, (found, held), (reasons, &refused)))
+                let subnet = port.and_then(|_| net.place_named(place));
+                Err(self.refused_and_held(ACT, (found, held, subnet), (reasons, &refused)))
             }
         }
     }

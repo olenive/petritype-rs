@@ -692,8 +692,8 @@ impl Filter {
 
     /// What is refused in this filter whatever place it is asked of: a
     /// filter over all anywhere but alone on its arc (`alone` says whether
-    /// it may stand here, at the top), `one_of` with no values and `all_of`
-    /// with none.
+    /// it may stand here, at the top), a key that is the empty string, `one_of`
+    /// with no values and `all_of` with none.
     pub(crate) fn refusal(&self, alone: bool) -> Result<(), FilterRefusal> {
         if alone && matches!(self, Filter::OverAll(_)) {
             return Ok(());
@@ -707,6 +707,16 @@ impl Filter {
                 Filter::OverAll(over_all) => Err(FilterRefusal::OverAllMisplaced {
                     name: over_all.name.clone(),
                 }),
+                Filter::Compare { key, .. }
+                | Filter::OneOf { key, .. }
+                | Filter::Absent { key }
+                | Filter::Present { key }
+                    if key.is_empty() =>
+                {
+                    Err(FilterRefusal::EmptyKey {
+                        function: filter.name().to_owned(),
+                    })
+                }
                 Filter::OneOf { key, values } if values.is_empty() => {
                     Err(FilterRefusal::EmptyOneOf { key: key.clone() })
                 }

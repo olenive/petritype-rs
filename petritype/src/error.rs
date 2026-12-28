@@ -2760,6 +2760,14 @@ pub enum FilterRefusal {
         /// The parameter's kind, its type's.
         parameter_kind: KeyKind,
     },
+    /// A standard filter names its key by the empty string, which no key has:
+    /// a name has at least one character. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error("the key of filter {function:?} is a name, a string of one character or more")]
+    EmptyKey {
+        /// The filter's function.
+        function: String,
+    },
     /// `one_of` with no values, which would accept nothing.
     #[error("one_of on key {key:?} has no values")]
     EmptyOneOf {

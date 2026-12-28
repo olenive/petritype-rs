@@ -362,6 +362,28 @@ fn a_query_is_checked_only_where_a_covered_place_declares_the_key() {
     );
 }
 
+/// Each standard filter that names a key, its key the empty string, which no
+/// key may be named by (PROTOCOL.md §2), with its function's name.
+fn empty_keys() -> Vec<(Filter, &'static str)> {
+    vec![
+        (Filter::equal("", 1), "equal"),
+        (Filter::not_equal("", 1), "not_equal"),
+        (Filter::less_than("", 1), "less_than"),
+        (Filter::at_most("", 1), "at_most"),
+        (Filter::greater_than("", 1), "greater_than"),
+        (Filter::at_least("", Parameter::named("limit")), "at_least"),
+        (Filter::one_of("", [1]), "one_of"),
+        (Filter::absent(""), "absent"),
+        (Filter::present(""), "present"),
+    ]
+}
+
+fn empty_key(function: &str) -> FilterRefusal {
+    FilterRefusal::EmptyKey {
+        function: function.into(),
+    }
+}
+
 #[test]
 fn queries_that_are_refused() {
     let net = six();
@@ -393,6 +415,19 @@ fn queries_that_are_refused() {
         refusal(Filter::all_of([])),
         FilterRefusal::EmptyAllOf
     ));
+    for (filter, function) in empty_keys() {
+        let told = refusal(filter.clone());
+        assert_eq!(told, empty_key(function));
+        assert_eq!(
+            told.to_string(),
+            format!("the key of filter {function:?} is a name, a string of one character or more")
+        );
+        assert_eq!(
+            refusal(Filter::all_of([Filter::present("zone"), filter])),
+            empty_key(function),
+            "inside all_of"
+        );
+    }
     let dock = place(&net, "Dock");
     let (p1, _) = net.tokens(dock.id()).next().unwrap();
     assert!(
@@ -519,6 +554,9 @@ fn what_a_standard_filter_is_refused_for_at_build() {
         refused(Filter::equal("courier", Parameter::named("opaque"))),
         FilterRefusal::ParameterOfAnotherType { .. }
     ));
+    for (filter, function) in empty_keys() {
+        assert_eq!(refused(filter), empty_key(function));
+    }
     assert!(matches!(
         refused(Filter::one_of("zone", Vec::<i64>::new())),
         FilterRefusal::EmptyOneOf { .. }
@@ -1184,6 +1222,49 @@ fn a_request_s_filter_that_is_refused_is_invalid_params() {
         json!({"filter": {"function": "present", "key": "courier"}, "places": ["Dock"]}),
     );
     assert!(set.get("marking_stamp").is_some());
+}
+
+/// So is one that names its key by the empty string (PROTOCOL.md §2), with
+/// what is wrong, also inside `all_of`, whichever places it covers, one the net
+/// does not have among them, as for any filter of the wrong shape.
+#[test]
+fn a_request_s_filter_with_an_empty_key_is_invalid_params() {
+    let mut wire = Wire::loaded();
+    for (function, filter) in [
+        (
+            "at_most",
+            json!({"function": "at_most", "key": "", "value": 1}),
+        ),
+        (
+            "equal",
+            json!({"function": "equal", "key": "", "parameter": "limit"}),
+        ),
+        (
+            "one_of",
+            json!({"function": "one_of", "key": "", "values": [1]}),
+        ),
+        ("absent", json!({"function": "absent", "key": ""})),
+        ("present", json!({"function": "present", "key": ""})),
+        (
+            "present",
+            json!({"function": "all_of", "filters": [{"function": "present", "key": ""}]}),
+        ),
+    ] {
+        for method in ["query", "set_filter"] {
+            for places in [json!(null), json!([]), json!(["Dock"]), json!(["Nowhere"])] {
+                let asked = json!({"filter": filter, "places": places});
+                let lines = wire.send(method, asked);
+                let words = format!(
+                    "the key of filter {function:?} is a name, a string of one character or more"
+                );
+                assert_eq!(
+                    lines.last().expect("an answer")["error"],
+                    json!({"code": "invalid_params", "message": words}),
+                    "{method} {filter}, {places}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -74,7 +74,7 @@ impl Filter {
     /// Reads a filter (PROTOCOL.md §13.2): an object whose `function` is a
     /// string, with the members its function has and no other, a member
     /// given as `null` being absent (§2). A
-    /// comparison has a string `key` and exactly one of `value`, a string,
+    /// comparison has a string `key` of one character or more and exactly one of `value`, a string,
     /// a whole number, true or false, or a finite number with a fraction,
     /// and `parameter`, a string; `one_of` a `key` and a non-empty list
     /// `values` of such values; `all_of` a non-empty list `filters` of
@@ -109,6 +109,10 @@ impl Filter {
             return Err(format!("filter {function:?} has no {unknown:?}"));
         }
         let key = || match object.get("key") {
+            Some(Value::String(key)) if key.is_empty() => Err(petritype::FilterRefusal::EmptyKey {
+                function: function.clone(),
+            }
+            .to_string()),
             Some(Value::String(key)) => Ok(key.clone()),
             _ => Err(format!("filter {function:?} needs a string \"key\"")),
         };
@@ -326,6 +330,7 @@ mod tests {
             json!({"function": "all_of", "filters": []}),
             json!({"function": "all_of", "filters": [{"key": "zone"}]}),
             json!({"function": "absent"}),
+            json!({"function": "absent", "key": ""}),
             json!({"function": "present", "key": "courier", "value": 1}),
             json!({"function": "equal_to_input", "key": "name", "input": "Orders",
                    "input_key": "courier"}),

@@ -154,7 +154,9 @@ line among the place's limits where it is other than its default.
 21. Refused when the net is built, telling every reason: an arc that
     breaks rule 20, an amount at a place of tokens, one the absolute
     tolerance covers (rule 9), one above the capacity less the minimum,
-    compared exactly, and a same key on such an arc; also a read, or a
+    compared exactly, one past the range of its place's kind of number
+    (rule 1), at any place, since no firing could move it, and a same
+    key on such an arc; also a read, or a
     survey's `at least`, above the capacity, and arcs of one transition
     that take, read and survey more there in all than the capacity; and
     an arc that breaks rule 36.

@@ -1,11 +1,13 @@
 # Rules
 
 How Petritype nets behave, in short numbered rules, each file with its
-own numbers. The text is the same in the Python and the Rust library,
-and both behave as it says; where a rule says what is drawn, both
-libraries' DOT drawings write it. It holds only what both libraries have
-built, except in the two files on one language alone. The code and its
-tests are the source of truth.
+own numbers. The text is the same in the Python, the Rust and the
+TypeScript library. The Python and the Rust library behave as it says,
+and where a rule says what is drawn, their DOT drawings write it; the
+TypeScript library is catching up, and its `CATCHING_UP.md` says where.
+The text holds only what the Python and the Rust library have built,
+except in the files on one language alone. The code and its tests are
+the source of truth.
 
 - `nets-and-tokens.md`: nets, places, tokens, keys, and the functions a
   net is given.
@@ -30,3 +32,36 @@ tests are the source of truth.
   handed and answers; how an async one runs; what an abandoned one
   reads; and, in Rust, what a call on a net a scope lends reaches. Each
   is true of its own library alone.
+
+## What may differ between the libraries
+
+### The same by default
+
+The Python, Rust and TypeScript libraries are one model. For the same
+net and the same requests they do the same in everything a program or
+a reader can see:
+
+- what fits, what fires and what is refused;
+- the codes, names and figures they report, and the order of events;
+- the sentences of their messages, word for word;
+- what a drawing shows. How a drawing looks may differ.
+
+### Only two kinds of difference are allowed
+
+1. A difference the language forces.
+   - Where a language sets a different limit, the behaviour is the
+     same: the same refusal, the same code and the same sentence, and
+     each library names its own limit.
+   - Where a language cannot do a thing at all, the library does the
+     nearest thing it can, and its own rules file says what that is
+     and why.
+   - In a sentence, a library may use its own name for one of its
+     calls or types.
+2. A difference the rules or the protocol expressly leave to each
+   library.
+
+### Anything else is a fault
+
+A difference of neither kind is a fault in one library or a gap in the
+rules. It is mended, or it is decided and written down as one of the
+two kinds. It is not left standing.

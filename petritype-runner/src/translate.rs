@@ -332,7 +332,6 @@ impl Names {
             nested_id,
             asked: None,
             had: None,
-            rounding: false,
             also: Vec::new(),
         })
     }

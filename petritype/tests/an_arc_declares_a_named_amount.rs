@@ -171,9 +171,9 @@ fn a_most_the_place_could_never_hold_is_refused_of_an_arc_that_puts() {
 #[test]
 fn the_most_is_more_than_the_tolerance() {
     assert_eq!(
-        refusal!(f64, [.at_most(0.1)], [], {}, tolerance: 0.1),
+        refusal!(f64, [.at_most(0.1)], [], {}, absolute_tolerance: 0.1),
         vat(
-            "the at_most 0.1 is no more than the tolerance 0.1 of quantitative place \"Vat\", and \
+            "the at_most 0.1 is no more than the absolute tolerance 0.1 of quantitative place \"Vat\", and \
              so is nothing there"
         )
     );

@@ -108,7 +108,7 @@ moves!(i64, |_b, _vat, _tank, near| {
 moves!(f64, |b, vat, tank, near| {
     for (place, near) in [vat, tank].into_iter().zip(near) {
         if let Some(near) = near {
-            b.tolerance(place, near);
+            b.absolute_tolerance(place, near);
         }
     }
 });

@@ -8,7 +8,7 @@
 //! tells every reason that holds: what is given is no number the place takes;
 //! the net's definition does not let the write in; the place as it stands,
 //! its capacity or its minimum; and what a firing holds, the subnet of a
-//! port, then the amount it reads. An amount within the place's tolerance is
+//! port, then the amount it reads. An amount that is nothing at the place is
 //! told in place of what the place's limits and reads would say, and what is
 //! no such number is compared with nothing. The arithmetic
 //! ([`quantity`](crate::quantity)) judges the amount.
@@ -22,7 +22,7 @@ use crate::ids::{PlaceId, QuantityRef};
 use crate::net::Net;
 use crate::quantity::{
     Quantity, QuantityLimits, QuantityRefusal, QuantityRefusalReason, QuantityStanding,
-    rounding_words, settled_number, written_amount,
+    nothing_words, settled_number, too_small_words, written_amount,
 };
 use crate::quantity_place::{AnyAmount, QuantityKind, quantity_in};
 
@@ -89,9 +89,10 @@ impl Net {
     /// [`AmountAdded`](Event::AmountAdded).
     ///
     /// It is done whole or refused whole. A sum that rounding alone would
-    /// carry past the capacity ends at it, and one that ends within the
-    /// place's [tolerance](crate::NetBuilder::tolerance) of a limit is at
-    /// that limit. A place in a net inside this one is written there, in
+    /// carry past the capacity ends at it, and at a place of `f64` one that
+    /// ends the same amount as a limit is at that limit, where the amount is
+    /// larger than the difference the place's
+    /// [tolerances](crate::NetBuilder::absolute_tolerance) allow. A place in a net inside this one is written there, in
     /// [`subnet_scope`](Net::subnet_scope) or
     /// [`nested_scope`](Net::nested_scope), and an encapsulated net only at
     /// its ports.
@@ -128,8 +129,9 @@ impl Net {
     /// others its [`also`](NetError#the-reasons-of-a-refused-write):
     /// [`NetError::UnfitAmount`] for a number that is not finite or not
     /// above 0; [`NetError::WithinTolerance`] for one no more than the
-    /// place's tolerance, which is nothing there, in place of what the
-    /// place's own limits and reads would say;
+    /// place's absolute tolerance, or too small to change its number, which is
+    /// nothing there, in place of what the place's own limits and reads would
+    /// say;
     /// [`NetError::EncapsulatedNet`] when the rule of
     /// [encapsulated nets](Net::is_encapsulated) refuses the write; and a
     /// refusal of more than the room, what firings took and the room they
@@ -174,8 +176,8 @@ impl Net {
     /// what is out and coming, would pass the capacity, where it is less than
     /// is present and less than the minimum, and with
     /// [`NetError::AmountBeingRead`] while any firing reads the place. A
-    /// number of 0 or below, and one within the tolerance of what is present,
-    /// is set like any other.
+    /// number of 0 or below, and one that is the same amount as what is
+    /// present, is set like any other.
     pub fn set_amount<Q: Quantity>(
         &mut self,
         place: QuantityRef<Q>,
@@ -450,29 +452,32 @@ impl Net {
         refusal: QuantityRefusal<Q>,
     ) -> NetError {
         let name = self.place_name(place);
-        let QuantityRefusal {
-            reason,
-            asked,
-            had,
-            rounding,
-        } = refusal;
+        let QuantityRefusal { reason, asked, had } = refusal;
         let sets = act == AmountAct::Set;
         let present = Q::within(standing.amount);
-        let close = if rounding {
-            format!(". {}", rounding_words(asked, had))
-        } else {
-            String::new()
-        };
         let (asked, had_words) = (asked.text(), had.text());
         let may_be_removed = format!(", so {had_words} may be removed and not {asked}");
         match reason {
-            QuantityRefusalReason::WithinTolerance => NetError::WithinTolerance {
-                place,
-                name,
-                amount: amount.any(),
-                tolerance: had.any(),
-                also: Box::default(),
-            },
+            QuantityRefusalReason::WithinTolerance => {
+                let tolerance = standing.limits.absolute_tolerance().unwrap_or(Q::ZERO);
+                let why = if amount <= tolerance {
+                    nothing_words(&name, amount.any(), tolerance.any(), "the amount")
+                } else {
+                    let (amount, place) = (
+                        format!("the amount {asked}"),
+                        format!("quantitative place {name:?}"),
+                    );
+                    too_small_words(&amount, had, &place)
+                };
+                NetError::WithinTolerance {
+                    place,
+                    name,
+                    amount: amount.any(),
+                    absolute_tolerance: tolerance.any(),
+                    why: why.into(),
+                    also: Box::default(),
+                }
+            }
             QuantityRefusalReason::PlaceFull => {
                 let stays = standing.out + standing.coming;
                 let under_way = under_way_words(standing);
@@ -498,8 +503,7 @@ impl Net {
                     held: Q::within(held).any(),
                     present: present.any(),
                     adding: amount.any(),
-                    rounding,
-                    why: (words + &close).into(),
+                    why: words.into(),
                     also: Box::default(),
                 }
             }
@@ -521,9 +525,8 @@ impl Net {
                     minimum: minimum.any(),
                     present: present.any(),
                     left: left.any(),
-                    rounding,
                     why: format!(
-                        "keeps {} and holds {}{rest}{close}",
+                        "keeps {} and holds {}{rest}",
                         minimum.text(),
                         present.text()
                     )
@@ -547,8 +550,7 @@ impl Net {
                     present: present.any(),
                     reading: reading.any(),
                     read_by: Box::new(read_by.unwrap_or_default()),
-                    rounding,
-                    why: (rest + &close).into(),
+                    why: rest.into(),
                     also: Box::default(),
                 }
             }
@@ -848,7 +850,7 @@ mod tests {
         let mut b = NetBuilder::new();
         let syrup = b.quantitative_place("Syrup");
         b.seed_amount(syrup, 2.0);
-        b.tolerance(syrup, 0.1);
+        b.absolute_tolerance(syrup, 0.1);
         b.port(syrup);
         let mut net = b.build().expect("a jar");
         hold(&mut net, syrup, [read(2.0)]);
@@ -868,7 +870,7 @@ mod tests {
         let keg = b.quantitative_place("Keg");
         b.seed_amount(keg, 1.5);
         b.minimum(keg, 0.5);
-        b.tolerance(keg, 0.01);
+        b.absolute_tolerance(keg, 0.01);
         b.port(keg);
         let taps = b.place::<u32>("Taps");
         b.seed(taps, [1]);

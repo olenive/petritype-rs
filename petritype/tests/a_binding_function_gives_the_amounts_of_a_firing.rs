@@ -474,17 +474,13 @@ fn an_answer_above_at_most_holds_the_transition_back_and_the_state_says_which_li
         name,
         asked,
         had,
-        rounding,
         ..
     }) = status.held_back
     else {
         panic!("{:?}", status.held_back)
     };
     assert_eq!((&*arc, place, &*name), ("vat", drawn.vat.id(), "Vat"));
-    assert_eq!(
-        (asked, had, rounding),
-        (AnyAmount::Whole(6), AnyAmount::Whole(5), false)
-    );
+    assert_eq!((asked, had), (AnyAmount::Whole(6), AnyAmount::Whole(5)));
     let words = "input arc \"vat\" takes at most 5: the firing would take 6";
     assert!(drawn.refused().ends_with(words), "{}", drawn.refused());
 
@@ -819,24 +815,11 @@ fn of_a_named_put_beside_a_named_take_the_put_less_the_take_is_compared_with_the
         .id();
     let mut net = b.build().unwrap();
     net.check_kept_answers(false);
-    let held = net.transition_status(swirl).unwrap().held_back;
-    let Some(NotEnabledReason::NoRoomForAmount {
-        asked: put,
-        had,
-        rounding,
-        ..
-    }) = held
-    else {
-        panic!("{held:?}")
-    };
+    assert_eq!((0.1 + 0.2) - 0.1, 0.200_000_000_000_000_04);
     assert_eq!(
-        (put, had, rounding),
-        (
-            AnyAmount::Real(0.200_000_000_000_000_04),
-            AnyAmount::Real(0.2),
-            true
-        ),
-        "a step missed by adding"
+        enabling(&net, swirl),
+        (true, 1),
+        "a step more, by adding, is the same amount"
     );
     let handed = asked(&seen);
     assert_eq!(
@@ -931,7 +914,7 @@ fn a_survey_and_an_inhibitor_beside_a_named_take() {
 // ----- what would move nothing ----------------------------------------------------
 
 /// A net of reals whose places `Vat`, holding `vat`, and `Tank`, holding `tank`
-/// of a capacity of 1.0 where it is given, have a tolerance of 0.1.
+/// of a capacity of 1.0 where it is given, have an absolute tolerance of 0.1.
 fn near(
     vat: f64,
     tank: Option<f64>,
@@ -941,9 +924,9 @@ fn near(
     let mut b = NetBuilder::new();
     let from = b.quantitative_place::<f64>("Vat");
     b.seed_amount(from, vat);
-    b.tolerance(from, 0.1);
+    b.absolute_tolerance(from, 0.1);
     let into = b.quantitative_place::<f64>("Tank");
-    b.tolerance(into, 0.1);
+    b.absolute_tolerance(into, 0.1);
     if let Some(holds) = tank {
         b.seed_amount(into, holds);
         b.capacity(into, 1.0);
@@ -1579,7 +1562,7 @@ fn a_run_moves_what_the_function_gives_within_the_room_on_threads_too() {
     }
 }
 
-// ----- with a tolerance -----------------------------------------------------------
+// ----- the difference allowed -------------------------------------------------------
 
 #[test]
 fn an_amount_is_judged_with_its_place_s_tolerance_and_one_that_covers_it_exactly() {
@@ -1592,11 +1575,11 @@ fn an_amount_is_judged_with_its_place_s_tolerance_and_one_that_covers_it_exactly
         let mut b = NetBuilder::new();
         let from = b.quantitative_place::<f64>("Vat");
         b.seed_amount(from, vat);
-        b.tolerance(from, 0.1);
+        b.absolute_tolerance(from, 0.1);
         let into = b.quantitative_place::<f64>("Tank");
         b.seed_amount(into, tank);
         b.capacity(into, 1.0);
-        b.tolerance(into, 0.1);
+        b.absolute_tolerance(into, 0.1);
         let slips = b.place::<u32>("Slips");
         b.seed(slips, [1]);
         let draw = b
@@ -1614,26 +1597,22 @@ fn an_amount_is_judged_with_its_place_s_tolerance_and_one_that_covers_it_exactly
     let words = "place \"Tank\" has a capacity of 1.0 and holds 1.0, so it has room for 0.0 and not \
                  for the 0.05 of output arc \"tank\"";
     assert_eq!(small(5.0, 1.0, 0.05), words);
-    // Never said to be for rounding, at a place with a tolerance.
     let told = small(0.05, 0.0, 0.05_f64.next_up());
     assert!(told.ends_with("of input arc \"vat\""), "{told}");
 }
 
 #[test]
-fn what_rounding_alone_holds_back_says_so() {
-    let drawn = Drawing {
-        take: |arc| arc.at_most(0.3),
-        ..holding(5.0)
-    }
-    .drawn(gives!(f64, Some(0.1 + 0.2)));
-    let held = drawn.held_back().expect("the most holds it back");
-    let words = "input arc \"vat\" takes at most 0.3: the firing would take 0.30000000000000004. ";
-    assert!(held.starts_with(words), "{held}");
-    let held = drawn.net.transition_status(drawn.draw).unwrap().held_back;
-    assert!(matches!(
-        held,
-        Some(NotEnabledReason::AmountAtMost { rounding: true, .. })
-    ));
+fn a_step_above_a_most_is_that_amount_and_more_holds_the_transition_back() {
+    let of = |x: f64| {
+        let drawn = Drawing {
+            take: |arc| arc.at_most(0.3),
+            ..holding(5.0)
+        };
+        drawn.drawn(gives!(f64, Some(x))).held_back()
+    };
+    assert_eq!(of(0.1 + 0.2), None);
+    let words = "input arc \"vat\" takes at most 0.3: the firing would take 0.301";
+    assert_eq!(of(0.301).as_deref(), Some(words));
 }
 
 // ----- the opt-in check -----------------------------------------------------------

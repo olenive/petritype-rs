@@ -322,9 +322,10 @@
 //!   takes, reads or surveys is handed an [`AmountArc`]. [`Net::level`] reads it, and
 //!   [`Net::add_amount`], [`Net::remove_amount`] and [`Net::set_amount`]
 //!   change it, told as [`Event::AmountAdded`] and [`Event::AmountRemoved`].
-//!   One of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
-//!   apart two amounts there may be and still be the same amount. A net that
-//!   holds one is saved, loaded and served by the runner as any other is.
+//!   One of `f64` has two tolerances, an
+//!   [absolute](NetBuilder::absolute_tolerance) and a
+//!   [relative](NetBuilder::relative_tolerance) one, which say how far apart two
+//!   amounts there may be and still be the same amount. A net that holds one is saved, loaded and served by the runner as any other is.
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the
 //!   counters, for a renderer on another thread or a test comparing two

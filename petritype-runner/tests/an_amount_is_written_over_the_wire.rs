@@ -43,7 +43,7 @@ fn works() -> Net {
     b.seed_amount(tank, 1.5);
     b.capacity(tank, 4.0);
     b.minimum(tank, 1.0);
-    b.tolerance(tank, 0.01);
+    b.absolute_tolerance(tank, 0.01);
     let till = b.quantitative_place::<i64>("Till");
     b.seed_amount(till, 20);
     let orders = b.place::<i64>("Orders");
@@ -225,12 +225,23 @@ fn a_write_past_a_limit_is_refused() {
             "place \"Tank\" keeps 1.0",
         ),
         ("set_amount", 5.0, "place_full", "5.0 is above it"),
-        ("inject", 0.005, "within_tolerance", "the tolerance 0.01"),
+        (
+            "inject",
+            1e-16,
+            "within_tolerance",
+            "the absolute tolerance 0.01",
+        ),
+        (
+            "inject",
+            0.005,
+            "within_tolerance",
+            "the absolute tolerance 0.01",
+        ),
         (
             "remove_amount",
             0.005,
             "within_tolerance",
-            "the tolerance 0.01",
+            "the absolute tolerance 0.01",
         ),
     ] {
         refused(

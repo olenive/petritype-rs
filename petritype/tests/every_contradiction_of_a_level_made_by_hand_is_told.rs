@@ -64,7 +64,8 @@ fn a_shelf_is_told_all_that_is_wrong_with_it_at_once() {
 #[test]
 fn every_figure_refused_for_itself_is_told_in_their_order() {
     let made = Level::of(f64::NAN)
-        .tolerance(-0.5)
+        .relative_tolerance(f64::NAN)
+        .absolute_tolerance(-0.5)
         .reading(f64::INFINITY)
         .room(-0.5)
         .available(-2.0)
@@ -81,19 +82,23 @@ fn every_figure_refused_for_itself_is_told_in_their_order() {
         "what is available is -2.0",
         "the room is -0.5",
         "what is being read is inf",
-        "the tolerance is -0.5",
+        "the absolute tolerance is -0.5",
+        "the relative tolerance is nan",
     ];
     holds!(made, &words);
 }
 
 #[test]
 fn what_the_figures_contradict_is_told_in_its_order() {
-    let full = Level::of(6.0).minimum(4.0).capacity(5.0).tolerance(1.0);
+    let full = Level::of(6.0)
+        .minimum(4.0)
+        .capacity(5.0)
+        .absolute_tolerance(1.0);
     holds!(
         full.available(4.0).room(9.0),
         &[
             "6.0 present is over",
-            "the tolerance 1.0 is not less",
+            "the absolute tolerance 1.0 and the relative tolerance 1e-09 allow",
             "has 2.0 available",
             "a room of 0.0",
         ],
@@ -127,12 +132,12 @@ fn a_figure_refused_for_itself_judges_no_other() {
     );
     let unbounded = Level::of(1.0).minimum(f64::INFINITY).capacity(5.0);
     holds!(
-        unbounded.tolerance(4.0).available(9.0),
+        unbounded.absolute_tolerance(4.0).available(9.0),
         &["the minimum is inf"],
     );
     // One that is not finite is a capacity all the same.
     let endless = Level::of(1.0).coming(1.0).capacity(nan).room(1.0);
-    holds!(endless.tolerance(4.0), &["the capacity is nan"]);
+    holds!(endless.absolute_tolerance(4.0), &["the capacity is nan"]);
     holds!(
         Level::of(1).reading(-1).available(9),
         &["what is being read is -1"],
@@ -145,10 +150,23 @@ fn a_figure_refused_for_itself_judges_no_other() {
 fn a_reason_that_follows_from_one_told_is_left_out() {
     holds!(Level::of(6).out(1).capacity(5), &["6 present is over"]);
     let crossed = Level::of(1.0).minimum(7.0).capacity(5.0);
-    holds!(crossed.tolerance(0.5), &["capacity 5.0 and minimum 7.0"]);
-    // That it is 0 follows from no limit.
     holds!(
-        crossed.tolerance(0.0),
-        &["capacity 5.0 and minimum 7.0", "the tolerance is 0.0"],
+        crossed.absolute_tolerance(0.5),
+        &["capacity 5.0 and minimum 7.0"]
+    );
+    // That it is no share follows from no limit, and it is told alone.
+    holds!(
+        crossed.absolute_tolerance(9.0).relative_tolerance(1.0),
+        &[
+            "capacity 5.0 and minimum 7.0",
+            "the relative tolerance is 1.0"
+        ],
+    );
+    holds!(
+        Level::of(1.0)
+            .capacity(5.0)
+            .absolute_tolerance(9.0)
+            .relative_tolerance(1.0),
+        &["the relative tolerance is 1.0"],
     );
 }

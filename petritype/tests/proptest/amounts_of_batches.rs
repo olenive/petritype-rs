@@ -337,8 +337,8 @@ fn at_rest(
     b.seed_amount(tank, 0.3);
     b.capacity(tank, 5.1);
     if let Some(tolerance) = tolerance {
-        b.tolerance(vat, tolerance);
-        b.tolerance(tank, tolerance);
+        b.absolute_tolerance(vat, tolerance);
+        b.absolute_tolerance(tank, tolerance);
     }
     let pour = b
         .transition_no_function("Pour")
@@ -347,11 +347,13 @@ fn at_rest(
         .batch_at_least(least)
         .id();
     let mut net = b.build().expect("its least could fit");
-    let near = tolerance.unwrap_or(0.0);
+    // One part in a thousand million of the largest number that is compared, and
+    // one time's amount is more than that and the tolerance.
+    let near = |largest: f64| tolerance.unwrap_or(0.0) + 1e-9 * largest;
     let (available, room) = (4.2 - 0.1, 5.1 - 0.3);
     let fits = |times: &u32| {
-        let times = f64::from(*times);
-        times * take - available <= near && times * put - room <= near
+        let (takes, puts) = (f64::from(*times) * take, f64::from(*times) * put);
+        takes - available <= near(takes.max(4.2)) && puts - room <= near(puts.max(5.1))
     };
     let times = (0..200).filter(fits).max().expect("0 fits");
     if times < least {
@@ -366,7 +368,7 @@ fn at_rest(
     prop_assert!(is_it, "{} times, and it told {:?}", times, told);
     let (vat, tank) = (net.level(vat).amount, net.level(tank).amount);
     prop_assert!(0.1 <= vat && tank <= 5.1);
-    let times = f64::from(times);
+    let (times, near) = (f64::from(times), near(6.0));
     prop_assert!((vat - (4.2 - times * take)).abs() <= near + 1e-12);
     prop_assert!((tank - (0.3 + times * put)).abs() <= near + 1e-12);
     Ok(())

@@ -70,8 +70,8 @@ fn an_amount_is_no_more_than_lies_between_the_limits() {
     let below = format!("{between}: it would fit only while the place stands below its minimum");
     assert_eq!(at_vat!(i64, put 6), Some(below));
     for refused in [
-        at_vat!(f64, take 5.000000000000001, tolerance: 0.1),
-        at_vat!(f64, put 5.000000000000001, tolerance: 0.1),
+        at_vat!(f64, take 5.000000000000001, absolute_tolerance: 0.1),
+        at_vat!(f64, put 5.000000000000001, absolute_tolerance: 0.1),
     ] {
         let refused = refused.expect("compared exactly, whatever the tolerance");
         assert!(refused.contains("more than the capacity 6.0 less the minimum 1.0"));
@@ -101,13 +101,13 @@ fn an_amount_is_no_more_than_lies_between_the_limits() {
 #[test]
 fn an_amount_is_more_than_the_tolerance_of_the_place() {
     let nothing = said(
-        "the amount 0.25 is no more than the tolerance 0.25 of quantitative place \"Vat\", and so \
+        "the amount 0.25 is no more than the absolute tolerance 0.25 of quantitative place \"Vat\", and so \
          is nothing there",
     );
-    assert_eq!(at_vat!(f64, take 0.25, tolerance: 0.25), nothing);
-    assert_eq!(at_vat!(f64, put 0.25, tolerance: 0.25), nothing);
+    assert_eq!(at_vat!(f64, take 0.25, absolute_tolerance: 0.25), nothing);
+    assert_eq!(at_vat!(f64, put 0.25, absolute_tolerance: 0.25), nothing);
     assert_eq!(
-        at_vat!(f64, take 0.25000000000000006, tolerance: 0.25),
+        at_vat!(f64, take 0.25000000000000006, absolute_tolerance: 0.25),
         None
     );
 }

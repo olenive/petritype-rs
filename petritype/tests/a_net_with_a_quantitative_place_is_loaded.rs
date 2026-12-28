@@ -19,7 +19,7 @@ fn cellar(_: &Params) -> Result<Net, petritype::BuildError> {
     let keg = b.quantitative_place::<f64>("Keg");
     b.seed_amount(keg, 1.5);
     b.capacity(keg, 2.0);
-    b.tolerance(keg, 1e-9);
+    b.absolute_tolerance(keg, 1e-9);
     b.port(keg);
     let orders = b.place::<String>("Orders");
     b.serializable(orders);

@@ -25,24 +25,15 @@ fn told(net: &mut Net, transition: TransitionId) -> (Option<NotEnabledReason>, S
     (status.held_back, reason.to_string())
 }
 
-/// Which limit, the arc, the amount asked, the figure had, and whether
-/// rounding alone is between them.
-fn figures(reason: &NotEnabledReason) -> (&str, &str, AnyAmount, AnyAmount, bool) {
+/// Which limit, the arc, the amount asked and the figure had.
+fn figures(reason: &NotEnabledReason) -> (&str, &str, AnyAmount, AnyAmount) {
     match reason {
         NotEnabledReason::AmountKeepsMinimum {
-            arc,
-            asked,
-            had,
-            rounding,
-            ..
-        } => ("minimum", arc, *asked, *had, *rounding),
+            arc, asked, had, ..
+        } => ("minimum", arc, *asked, *had),
         NotEnabledReason::NoRoomForAmount {
-            arc,
-            asked,
-            had,
-            rounding,
-            ..
-        } => ("room", arc, *asked, *had, *rounding),
+            arc, asked, had, ..
+        } => ("room", arc, *asked, *had),
         other => panic!("another reason: {other:?}"),
     }
 }
@@ -89,7 +80,7 @@ fn a_minimum_is_told_with_what_is_available() {
     let reason = reason.unwrap();
     assert_eq!(
         figures(&reason),
-        ("minimum", "syrup", real(0.75), real(0.5), false)
+        ("minimum", "syrup", real(0.75), real(0.5))
     );
     assert!(matches!(
         &reason,
@@ -103,7 +94,7 @@ fn a_minimum_is_told_with_what_is_available() {
     let (reason, words) = told(&mut net, drain);
     assert_eq!(
         figures(&reason.unwrap()),
-        ("minimum", "syrup", whole(2), whole(0), false)
+        ("minimum", "syrup", whole(2), whole(0))
     );
     assert!(words.starts_with("place \"Low\" keeps 4 and holds 1, so 0 may be"));
 }
@@ -128,7 +119,7 @@ fn room_is_told_with_what_the_firing_and_others_hold_there() {
     let (reason, words) = told(&mut net, pour);
     assert_eq!(
         figures(&reason.unwrap()),
-        ("room", "mix", whole(3), whole(2), false)
+        ("room", "mix", whole(3), whole(2))
     );
     assert_eq!(
         words,
@@ -139,20 +130,21 @@ fn room_is_told_with_what_the_firing_and_others_hold_there() {
     let (reason, words) = told(&mut net, pour);
     assert_eq!(
         figures(&reason.unwrap()),
-        ("room", "mix", whole(3), whole(2), false)
+        ("room", "mix", whole(2), whole(1)),
+        "what is put less what is taken, and the room before that"
     );
     assert_eq!(
         words,
-        "place \"Tank\" has a capacity of 5 and holds 3 once the firing has taken 1, so it has room \
-         for 2 and not for the 3 of output arc \"mix\""
+        "place \"Tank\" has a capacity of 5 and holds 4, so it has room for 1 and not for the 2 that \
+         output arc \"mix\" puts beyond the 1 the firing takes there"
     );
     let (mut net, pour) = tank(3, 9, Some(1), 5);
     net.fire(pour).unwrap();
     assert_eq!(
         told(&mut net, pour).1,
-        "place \"Tank\" has a capacity of 9 and holds 1 once the firing has taken 1, with 1 out and \
-         4 coming by firings reserved, in flight or between tries, so it has room for 3 and not for \
-         the 5 of output arc \"mix\""
+        "place \"Tank\" has a capacity of 9 and holds 2, with 1 out and 4 coming by firings reserved, \
+         in flight or between tries, so it has room for 2 and not for the 4 that output arc \"mix\" \
+         puts beyond the 1 the firing takes there"
     );
 }
 
@@ -169,7 +161,7 @@ fn the_end_of_the_range_holds_a_put_back_as_a_capacity_does() {
     let (reason, words) = told(&mut net, pour);
     assert_eq!(
         figures(&reason.unwrap()),
-        ("room", "mix", whole(2), whole(1), false)
+        ("room", "mix", whole(2), whole(1))
     );
     assert_eq!(
         words,
@@ -180,7 +172,7 @@ fn the_end_of_the_range_holds_a_put_back_as_a_capacity_does() {
 }
 
 #[test]
-fn rounding_alone_is_told_and_a_tolerance_named() {
+fn what_only_rounding_stands_between_holds_nothing_back() {
     let mut b = NetBuilder::new();
     let vat = b.quantitative_place::<f64>("Vat");
     b.seed_amount(vat, 0.3);
@@ -190,24 +182,11 @@ fn rounding_alone_is_told_and_a_tolerance_named() {
         .amount_arc(vat.take(0.2).named("syrup"))
         .id();
     let mut net = b.build().unwrap();
-    let (reason, words) = told(&mut net, pour);
-    assert_eq!(
-        figures(&reason.unwrap()),
-        (
-            "minimum",
-            "syrup",
-            real(0.2),
-            real(0.19999999999999998),
-            true
-        )
-    );
-    assert!(
-        words.ends_with(
-            ". 0.2 and 0.19999999999999998 are as close as rounding leaves them, and this place \
-             compares them exactly: a tolerance declared on it would take them as the same amount"
-        ),
-        "{words}"
-    );
+    assert_eq!(net.level(vat).available, 0.199_999_999_999_999_98);
+    assert_eq!(net.why_held_back(pour), None);
+    let firing = net.fire(pour).unwrap();
+    net.wait(&[firing.unwrap()]).unwrap();
+    assert_eq!(net.level(vat).amount, 0.1);
 }
 
 #[test]
@@ -380,7 +359,7 @@ fn of_two_puts_that_lack_room_the_first_declared_is_told_though_the_other_s_plac
     let (reason, words) = told(&mut net, pour);
     assert_eq!(
         figures(&reason.unwrap()),
-        ("room", "cup", whole(1), whole(0), false)
+        ("room", "cup", whole(1), whole(0))
     );
     assert_eq!(
         words,

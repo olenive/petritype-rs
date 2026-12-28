@@ -255,7 +255,8 @@ fn an_event_as_json_has_each_amount() {
     };
     let level = json!({
         "amount": 6, "out": 0, "coming": 0, "minimum": 0, "capacity": null,
-        "available": 6, "room": null, "reading": null, "tolerance": null
+        "available": 6, "room": null, "reading": null, "absolute_tolerance": null,
+        "relative_tolerance": null
     });
     assert_eq!(
         find(&landed),

@@ -146,14 +146,18 @@ fn a_take_fits_up_to_what_is_available_and_lands_at_the_minimum() {
         one_arc!(f64, take 0.19999999999999998, 0.3, minimum: 0.1),
         Some(0.1)
     );
-    assert_eq!(one_arc!(f64, take 0.2, 0.3, minimum: 0.1), None);
+    assert_eq!(one_arc!(f64, take 0.2, 0.3, minimum: 0.1), Some(0.1));
+    assert_eq!(one_arc!(f64, take 0.200_001, 0.3, minimum: 0.1), None);
     assert_eq!(
-        one_arc!(f64, take 0.2, 0.3, minimum: 0.1, tolerance: 1e-6),
+        one_arc!(f64, take 0.200_001, 0.3, minimum: 0.1, relative_tolerance: 1e-5),
         Some(0.1)
     );
-    assert_eq!(one_arc!(f64, take 1.25, 1.0, tolerance: 0.25), Some(0.0));
     assert_eq!(
-        one_arc!(f64, take 1.2500000000000002, 1.0, tolerance: 0.25),
+        one_arc!(f64, take 1.25, 1.0, absolute_tolerance: 0.25),
+        Some(0.0)
+    );
+    assert_eq!(
+        one_arc!(f64, take 1.250_001, 1.0, absolute_tolerance: 0.25),
         None
     );
 }
@@ -168,21 +172,20 @@ fn a_put_fits_up_to_the_room_and_lands_at_the_capacity() {
         one_arc!(f64, put 0.6000000000000001, 0.3, capacity: 0.9),
         Some(0.9)
     );
+    assert_eq!(one_arc!(f64, put 0.600_001, 0.3, capacity: 0.9), None);
+    assert_eq!(one_arc!(f64, put 0.1, 0.9, capacity: 1.0), Some(1.0));
+    // One no larger than the difference allowed is compared exactly.
+    assert_eq!(one_arc!(f64, put 0.000_001, 1000.0, capacity: 1000.0), None);
     assert_eq!(
-        one_arc!(f64, put 0.6000000000000002, 0.3, capacity: 0.9),
-        None
+        one_arc!(f64, take 0.000_001, 1000.0, capacity: 1000.0),
+        Some(1000.0 - 0.000_001)
     );
-    assert_eq!(one_arc!(f64, put 0.1, 0.9, capacity: 1.0), None);
     assert_eq!(
-        one_arc!(f64, put 0.1, 0.9, capacity: 1.0, tolerance: 1e-6),
-        Some(1.0)
-    );
-    assert_eq!(
-        one_arc!(f64, put 1.25, 1.0, capacity: 2.0, tolerance: 0.25),
+        one_arc!(f64, put 1.25, 1.0, capacity: 2.0, absolute_tolerance: 0.25),
         Some(2.0)
     );
     assert_eq!(
-        one_arc!(f64, put 1.2500000000000002, 1.0, capacity: 2.0, tolerance: 0.25),
+        one_arc!(f64, put 1.250_001, 1.0, capacity: 2.0, absolute_tolerance: 0.25),
         None
     );
 }
@@ -532,14 +535,14 @@ fn ten_takes_of_a_tenth_at_once_land_one_after_another() {
     for _ in 0..10 {
         launch(&mut net, sip);
     }
-    assert_eq!(net.level(vat).amount, 1.3877787807814457e-16);
+    assert_eq!(net.level(vat).amount, 0.0);
 }
 
 #[test]
 fn the_order_firings_land_in_may_change_a_real_by_a_step() {
-    for (order, amount, room, fits) in [
-        ([0, 1, 2], 0.6, 0.4, true),
-        ([2, 1, 0], 0.6000000000000001, 0.3999999999999999, false),
+    for (order, amount, room) in [
+        ([0, 1, 2], 0.6, 0.4),
+        ([2, 1, 0], 0.6000000000000001, 0.3999999999999999),
     ] {
         let mut b = NetBuilder::new();
         let vessel = b.quantitative_place::<f64>("Vessel");
@@ -563,7 +566,7 @@ fn the_order_firings_land_in_may_change_a_real_by_a_step() {
         }
         let level = net.level(vessel);
         assert_eq!((level.amount, level.room), (amount, Some(room)));
-        assert_eq!(enabled(&net, top_up), fits);
+        assert!(enabled(&net, top_up), "0.4 is that room but for rounding");
     }
 }
 

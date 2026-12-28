@@ -41,7 +41,7 @@ fn a_least_and_a_most_within_the_limits_are_declared() {
         at_vat!(i64, (), at_most_any()),
         at_vat!(f64, (), at_least(0.5).at_most_any()),
         at_vat!(f64, (), at_most(1e300)),
-        at_vat!(f64, (tolerance: 0.1), at_least(0.05).at_most(0.11)),
+        at_vat!(f64, (absolute_tolerance: 0.1), at_least(0.05).at_most(0.11)),
         at_vat!(i64, (minimum: -5, capacity: 2), at_most(7)),
     ];
     assert_eq!(built, [const { None }; 10]);
@@ -100,8 +100,8 @@ fn what_no_firing_could_put_is_refused() {
             ),
         ),
         (
-            at_vat!(f64, (tolerance: 0.1), at_most(0.1)),
-            "the at_most 0.1 is no more than the tolerance 0.1 of quantitative place \"Vat\", and \
+            at_vat!(f64, (absolute_tolerance: 0.1), at_most(0.1)),
+            "the at_most 0.1 is no more than the absolute tolerance 0.1 of quantitative place \"Vat\", and \
              so is nothing there"
                 .to_owned(),
         ),

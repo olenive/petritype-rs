@@ -13,20 +13,22 @@ use crate::translate::Names;
 
 /// What the place at `place` declares, where it is a quantitative one of `net`
 /// or a port of one of its subnets (§5.1): the kind of its number, its capacity,
-/// its minimum where that is not 0, and its tolerance.
+/// its minimum where that is not 0, and a real one's two tolerances.
 pub(crate) fn declared(net: &Net, place: PlaceId) -> Option<PlaceQuantity> {
     Some(match net.any_level(place)? {
         AnyLevel::Whole(level) => PlaceQuantity {
             kind: QuantityKind::Whole,
             capacity: level.capacity.map(Amount::Whole),
             minimum: (level.minimum != 0).then_some(Amount::Whole(level.minimum)),
-            tolerance: None,
+            absolute_tolerance: None,
+            relative_tolerance: None,
         },
         AnyLevel::Real(level) => PlaceQuantity {
             kind: QuantityKind::Real,
             capacity: level.capacity.map(Amount::Real),
             minimum: (level.minimum != 0.0).then_some(Amount::Real(level.minimum)),
-            tolerance: level.tolerance.map(Amount::Real),
+            absolute_tolerance: level.absolute_tolerance.map(Amount::Real),
+            relative_tolerance: level.relative_tolerance.map(Amount::Real),
         },
     })
 }
@@ -173,7 +175,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         place,
         asked,
         had,
-        rounding,
         ..
     }
     | Why::NoRoomForAmount {
@@ -181,7 +182,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         place,
         asked,
         had,
-        rounding,
         ..
     }
     | Why::AmountAtMost {
@@ -189,7 +189,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         place,
         asked,
         had,
-        rounding,
         ..
     }
     | Why::AmountRead {
@@ -197,7 +196,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         place,
         asked,
         had,
-        rounding,
         ..
     }
     | Why::AmountOwnRead {
@@ -205,7 +203,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         place,
         asked,
         had,
-        rounding,
         ..
     }) = reason
     else {
@@ -220,7 +217,6 @@ pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<prot
         nested_id: None,
         asked: Some(*asked),
         had: Some(*had),
-        rounding: *rounding,
         also: also
             .iter()
             .filter_map(|why| held_back(names, why))
@@ -277,7 +273,12 @@ mod tests {
         let plain = place(|b| {
             b.quantitative_place::<f64>("Water");
         });
-        assert_eq!(plain, json!({"name": "Water", "quantity": "real"}));
+        assert_eq!(
+            plain,
+            json!({"name": "Water", "quantity": "real", "absolute_tolerance": 0.0,
+                   "relative_tolerance": 1e-9}),
+            "both of every real place, declared or not"
+        );
         let whole = place(|b| {
             b.quantitative_place::<i64>("Water");
         });
@@ -286,12 +287,13 @@ mod tests {
             let water = b.quantitative_place::<f64>("Water");
             b.capacity(water, 2.0);
             b.minimum(water, 0.5);
-            b.tolerance(water, 0.01);
+            b.absolute_tolerance(water, 0.01);
+            b.relative_tolerance(water, 1e-6);
         });
         assert_eq!(
             limited,
             json!({"name": "Water", "quantity": "real", "capacity": 2.0, "minimum": 0.5,
-                   "tolerance": 0.01})
+                   "absolute_tolerance": 0.01, "relative_tolerance": 1e-6})
         );
         let below = place(|b| {
             let tanks = b.group("Tanks");
@@ -324,7 +326,8 @@ mod tests {
         assert_eq!(
             told,
             json!({"name": "Water", "quantity": "real", "port": true, "capacity": -0.5,
-                   "minimum": -1.5, "group": "Seas"})
+                   "minimum": -1.5, "absolute_tolerance": 0.0, "relative_tolerance": 1e-9,
+                   "group": "Seas"})
         );
         let back: protocol::Place = serde_json::from_value(told.clone()).unwrap();
         assert_eq!(serde_json::to_value(&back).unwrap(), told);
@@ -353,7 +356,8 @@ mod tests {
         let told = sent(&tavern());
         assert_eq!(
             named(&told, "places", "Cellar")["ports"],
-            json!([{"name": "Keg", "quantity": "real", "capacity": 2.0}])
+            json!([{"name": "Keg", "quantity": "real", "capacity": 2.0,
+                    "absolute_tolerance": 0.0, "relative_tolerance": 1e-9}])
         );
         assert_eq!(told["places"].as_array().unwrap().len(), 2);
     }
@@ -628,7 +632,10 @@ mod tests {
             "1e-7",
             "-0",
         ] {
-            let place = format!(r#"{{"name": "Sea", "quantity": "real", "minimum": {text}}}"#);
+            let place = format!(
+                r#"{{"name": "Sea", "quantity": "real", "minimum": {text}, "absolute_tolerance": 0,
+                    "relative_tolerance": 1e-9}}"#
+            );
             let place = petritype::json_from_text(&place).unwrap();
             let place: protocol::Place = serde_json::from_value(place).unwrap();
             let Some(protocol::Amount::Real(read)) = place.quantity.unwrap().minimum else {
@@ -684,18 +691,39 @@ mod tests {
             ),
             (
                 "Till",
-                json!({"tolerance": 1}),
-                "only a real place may declare one",
+                json!({"absolute_tolerance": 1}),
+                "an absolute tolerance is declared, and whole numbers are compared exactly: only a \
+                 real place may declare one",
+            ),
+            (
+                "Till",
+                json!({"relative_tolerance": 0.5}),
+                "a relative tolerance is declared, and whole numbers",
             ),
             (
                 "Water",
-                json!({"tolerance": 0}),
-                "the tolerance is 0.0: it is above 0",
+                json!({"absolute_tolerance": -1}),
+                "the absolute tolerance is -1.0: it is 0 or more",
             ),
             (
                 "Water",
-                json!({"tolerance": 5.0}),
-                "within it of both limits",
+                json!({"relative_tolerance": 0}),
+                "the relative tolerance is 0.0: it is no less than 1e-09",
+            ),
+            (
+                "Water",
+                json!({"absolute_tolerance": 5.0}),
+                "one number could be the same amount as both",
+            ),
+            (
+                "Water",
+                json!({"relative_tolerance": null}),
+                "a real place carries its `relative_tolerance`",
+            ),
+            (
+                "Water",
+                json!({"absolute_tolerance": null, "relative_tolerance": null}),
+                "a real place carries its `absolute_tolerance` and its `relative_tolerance`",
             ),
             (
                 "Water",

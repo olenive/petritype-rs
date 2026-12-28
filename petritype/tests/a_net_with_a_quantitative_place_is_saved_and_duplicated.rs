@@ -17,7 +17,7 @@ fn templates() -> Templates {
         b.seed_amount(keg, 1.5);
         b.capacity(keg, 2.0);
         b.minimum(keg, 0.5);
-        b.tolerance(keg, 1e-9);
+        b.absolute_tolerance(keg, 1e-9);
         b.port(keg);
         let orders = b.place::<String>("Orders");
         b.serializable(orders);
@@ -215,7 +215,7 @@ fn a_number_within_the_tolerance_of_a_limit_is_duplicated_as_it_is() {
         let vat = b.quantitative_place::<f64>("Vat");
         b.seed_amount(vat, 0.95);
         b.capacity(vat, 1.0);
-        b.tolerance(vat, 0.1);
+        b.absolute_tolerance(vat, 0.1);
         b.build()
     });
     let net = templates.build("a vat", &Params::new()).expect("a vat");

@@ -217,8 +217,8 @@ pub enum ErrorCode {
     /// `inject` of a token, a press's command, or a request for tokens that names it
     /// (§13.3). Told alone.
     QuantitativePlace,
-    /// An amount added or removed is no more than its place's tolerance, and so
-    /// nothing there (§6.4).
+    /// An amount added or removed is no more than its place's absolute tolerance,
+    /// or too small to change its number, and so nothing there (§6.4).
     WithinTolerance,
     /// A write would leave a quantitative place less than a firing reads there, or
     /// set its number while one reads it (§6.4); or a `fire` or press of a transition

@@ -125,7 +125,8 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// [`build`](crate::NetBuilder::build) refuses a limit that is not finite,
     /// a least below 0 or above the most, a parameter the net lacks or that is of
     /// another type, a most that is not above 0, that is
-    /// no more than the place's [tolerance](crate::NetBuilder::tolerance) or
+    /// no more than the place's
+    /// [absolute tolerance](crate::NetBuilder::absolute_tolerance) or
     /// more than its capacity less its minimum, any into a place with a
     /// capacity, and a [placement function](crate::PlacementFunction) on the
     /// transition, which answers tokens alone. A parameter set so that it would

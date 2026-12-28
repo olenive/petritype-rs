@@ -126,10 +126,13 @@ macro_rules! alone {
 
 #[test]
 fn an_amount_alone_is_moved_the_most_times_that_fit() {
-    assert_eq!(alone!(0.7, 0.1), (6, 0.7 - 6.0 * 0.1));
-    assert_eq!(alone!(0.7, 0.1, tolerance: 0.000_001), (7, 0.0));
+    assert_eq!(alone!(0.7, 0.1), (7, 0.0));
+    assert_eq!(alone!(0.69, 0.1), (6, 0.69 - 6.0 * 0.1));
     assert_eq!(alone!(700, 100), (7, 0));
-    assert_eq!(alone!(0.3, 0.1), (2, 0.3 - 0.2));
+    assert_eq!(alone!(0.3, 0.1), (3, 0.0));
+    // One time is larger than the difference allowed, and that counts once.
+    assert_eq!(alone!(1.25, 0.5, absolute_tolerance: 0.25), (3, 0.0));
+    assert_eq!(alone!(1.0, 0.5, absolute_tolerance: 0.499), (2, 0.0));
     assert_eq!(alone!(10, 2, minimum: 1), (4, 2));
     assert_eq!(alone!(-20, 3, minimum: -30), (3, -29));
     assert_eq!(alone!(TOP, 1), (TOP.unsigned_abs(), 0));
@@ -593,9 +596,9 @@ fn a_failure_gives_every_amount_back_and_every_try_moves_the_same() {
         panic!("other events: {told:?}");
     };
     let moved: Vec<AnyAmount> = amounts.iter().map(|each| each.amount).collect();
-    let whole = [6.0 * 0.1, 6.0 * 0.2];
+    let whole = [7.0 * 0.1, 7.0 * 0.2];
     assert_eq!(moved, whole.map(AnyAmount::Real));
-    assert_eq!(*tried.lock().unwrap(), [(Some(whole[0]), Some(6)); 2]);
+    assert_eq!(*tried.lock().unwrap(), [(Some(whole[0]), Some(7)); 2]);
     assert_eq!(figures!(net, vat), (0.7, 0.0, 0.0));
     assert_eq!(figures!(net, crates), (0.0, 0.0, 0.0));
 }
@@ -631,21 +634,26 @@ fn what_rounding_would_carry_past_the_capacity_lands_at_it() {
     assert_eq!(figures!(net, crates), (0.9, 0.0, 0.0));
 }
 
-/// `Bottle` takes an order, and 0.1 of the full `Syrup`, which holds `full`, and
-/// puts it back.
+/// Two steps of an `f64` below its capacity, where each time adds less than one:
+/// 1 to 4 times and 6 fit, and not 5, and what fits is found by halving.
+const AT_THE_EDGE: [f64; 3] = [0.9, 0.900_000_000_000_000_2, 0.100_000_000_000_000_06];
+
+/// `Bottle` takes an order, and 0.1 of `Syrup`, which holds `number` of its
+/// `capacity`, and puts `back` there.
 fn stirring(
     waiting: u32,
-    full: f64,
+    [number, capacity, back]: [f64; 3],
     declare: impl FnOnce(&mut TransitionBuilder<'_>),
 ) -> (Net, QuantityRef<f64>, PlaceRef<u32>, TransitionId) {
     let mut b = NetBuilder::new();
+    b.exposed();
     let orders = orders(&mut b, waiting);
-    let vat = syrup!(b, full);
-    b.capacity(vat, full);
+    let vat = syrup!(b, number);
+    b.capacity(vat, capacity);
     let order = TakeArc::new(orders).list_of(1).named("order");
     let mut stir = b.transition("Bottle", (order,), (), |_: Vec<Lent<u32>>| ());
     stir.amount_arc(vat.take(0.1).named("syrup"))
-        .amount_arc(vat.put(0.1).named("back"))
+        .amount_arc(vat.put(back).named("back"))
         .batch()
         .inline();
     declare(&mut stir);
@@ -653,14 +661,22 @@ fn stirring(
     (built(b), vat, orders, stir)
 }
 
-/// Rounding lets 1, 3 and 5 times fit there and not 2 or 4, and what fits is
-/// found by halving.
 #[test]
-fn at_a_full_place_given_back_what_is_taken_a_firing_always_fits() {
-    for (waiting, times) in [(1, 1), (2, 1), (3, 1), (4, 1), (5, 3)] {
-        let (mut net, vat, orders, stir) = stirring(waiting, 2.1, |_| ());
+fn at_a_full_place_given_back_what_is_taken_every_order_is_done() {
+    for waiting in 1..=5 {
+        let (mut net, vat, orders, stir) = stirring(waiting, [2.1, 2.1, 0.1], |_| ());
+        assert_eq!(fire(&mut net, stir), Some(u64::from(waiting)));
+        assert_eq!(figures!(net, vat).0, 2.1);
+        assert_eq!(net.count(orders.id()), 0);
+    }
+}
+
+#[test]
+fn where_rounding_lets_one_number_of_times_miss_a_firing_always_fits() {
+    for (waiting, times) in [(3, 3), (4, 4), (5, 4), (8, 6)] {
+        let (mut net, vat, orders, stir) = stirring(waiting, AT_THE_EDGE, |_| ());
         assert_eq!(fire(&mut net, stir), Some(times), "{waiting} orders");
-        assert!(figures!(net, vat).0 <= 2.1);
+        assert!(figures!(net, vat).0 <= AT_THE_EDGE[1]);
         assert_eq!(net.count(orders.id()) as u64, u64::from(waiting) - times);
     }
 }
@@ -668,17 +684,75 @@ fn at_a_full_place_given_back_what_is_taken_a_firing_always_fits() {
 #[test]
 fn where_rounding_lets_the_least_miss_and_more_times_fit_more_are_done() {
     let mut b = NetBuilder::new();
-    let vat = syrup!(b, 2.1);
-    b.capacity(vat, 2.1);
+    let [number, capacity, back] = AT_THE_EDGE;
+    let vat = syrup!(b, number);
+    b.capacity(vat, capacity);
     let stir = bottle(&mut b)
         .amount_arc(vat.take(0.1).named("syrup"))
-        .amount_arc(vat.put(0.1).named("back"))
-        .batch_at_least(2)
+        .amount_arc(vat.put(back).named("back"))
+        .batch_at_least(5)
+        .batch_at_most(8)
         .id();
     let mut net = built(b);
     assert_eq!(held_back(&net, stir), None);
-    assert_eq!(fire(&mut net, stir), Some(21));
-    assert_eq!(figures!(net, vat), (2.1, 0.0, 0.0));
+    assert_eq!(fire(&mut net, stir), Some(6));
+}
+
+/// 0.5 is within what is allowed of 0.3, which one time's 0.25 more is too
+/// small to be helped by.
+#[test]
+fn one_held_back_at_its_least_tells_what_every_time_adds() {
+    let mut b = NetBuilder::new();
+    let vat = syrup!(b, 9.7);
+    b.capacity(vat, 10.0);
+    b.absolute_tolerance(vat, 0.25);
+    let stir = bottle(&mut b)
+        .amount_arc(vat.take(1.0).named("syrup"))
+        .amount_arc(vat.put(1.25).named("back"))
+        .batch_at_least(2)
+        .batch_at_most(2)
+        .id();
+    let held = held_back(&built(b), stir);
+    let Some(NotEnabledReason::NoRoomForAmount { asked, had, .. }) = held else {
+        panic!("{held:?}")
+    };
+    let figures = [AnyAmount::Real(0.5), AnyAmount::Real(10.0 - 9.7)];
+    assert_eq!([asked, had], figures);
+}
+
+/// It is what one time moves that is too small, however many there are, and it
+/// alone is no binding.
+#[test]
+fn an_amount_too_small_each_time_is_held_back_however_many_times() {
+    for beside in [false, true] {
+        let mut b = NetBuilder::new();
+        let vat = syrup!(b, 1000.0);
+        let crates = b.quantitative_place::<i64>("Crates");
+        let mut bottle = bottle(&mut b);
+        bottle
+            .amount_arc(vat.take(0.000_000_000_000_05).named("syrup"))
+            .batch_at_least(1000);
+        if beside {
+            bottle.amount_arc(crates.put(1).named("crate"));
+        }
+        let bottle = bottle.id();
+        let net = built(b);
+        assert_eq!(degree(&net, bottle), (false, 0));
+        let held = held_back(&net, bottle);
+        assert_eq!(held.is_some(), beside);
+        if let Some(held) = held {
+            assert_eq!(
+                held.to_string(),
+                "the 5e-14 of input arc \"syrup\" is too small to change the number 1000.0 of \
+                 place \"Syrup\", and so is nothing there"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_batch_does_no_time_more_than_there_is() {
+    assert_eq!(alone!(1e9, 1.0), (1_000_000_000, 0.0));
 }
 
 #[test]
@@ -733,43 +807,30 @@ fn its_enabling_degree_counts_batch_firings() {
 
 #[test]
 fn tokens_that_rounding_leaves_out_of_one_batch_are_there_for_the_next() {
-    for (waiting, times) in [(6, vec![2, 2, 2]), (5, vec![2, 2])] {
-        let (mut net, _, _, stir) = stirring(waiting, 4.7, |stir| {
-            stir.batch_at_least(2)
-                .waits_for_launch()
-                .auto_concurrency(20);
-        });
-        let found = degree(&net, stir);
-        let mut told = Vec::new();
-        while degree(&net, stir).1 > 0 && told.len() < 9 {
-            told.push(fire(&mut net, stir).unwrap());
-        }
-        assert_eq!(told, times);
-        assert_eq!(found, (true, u32::try_from(times.len()).unwrap()));
-    }
-}
-
-/// Once does not fit a `Syrup` of 0.4, by rounding, and 2 to 4 times do.
-#[test]
-fn where_rounding_lets_no_number_of_times_fit_that_the_tokens_allow_nothing_is_fired() {
-    let (net, _, orders, stir) = stirring(1, 0.4, |_| ());
+    let (mut net, vat, orders, stir) = stirring(5, AT_THE_EDGE, |stir| {
+        stir.waits_for_launch().auto_concurrency(20);
+    });
+    assert_eq!(degree(&net, stir), (true, 1), "4 times use up the room");
+    assert_eq!(fire(&mut net, stir), Some(4));
     assert_eq!(degree(&net, stir), (false, 0));
+    net.launch(stir, Value::None).unwrap();
     assert_eq!(net.count(orders.id()), 1);
-    let (mut net, vat, _, stir) = stirring(3, 0.4, |_| ());
-    assert_eq!(fire(&mut net, stir), Some(3));
-    assert_eq!(figures!(net, vat).0, 0.4);
+    net.set_amount(vat, 0.5).unwrap();
+    assert_eq!(fire(&mut net, stir), Some(1));
+    assert_eq!(net.count(orders.id()), 0);
 }
 
-/// More times would fit and the least does not, and there are orders for no
-/// more than the least: no one limit holds it back, and none is told, as in the
+/// 6 times would fit and the least does not, and there are orders for no more
+/// than the least: no one limit holds it back, and none is told, as in the
 /// Python library.
 #[test]
 fn where_more_times_would_fit_than_there_are_tokens_no_limit_is_told() {
-    let (net, _, _, stir) = stirring(2, 2.1, |stir| {
-        stir.batch_at_least(2);
+    let (net, _, orders, stir) = stirring(5, AT_THE_EDGE, |stir| {
+        stir.batch_at_least(5).batch_at_most(8);
     });
     assert_eq!(degree(&net, stir), (false, 0));
     assert_eq!(held_back(&net, stir), None);
+    assert_eq!(net.count(orders.id()), 5);
 }
 
 /// A place of tokens at its minimum is no reason while an inhibitor arc of an

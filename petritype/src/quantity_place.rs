@@ -106,7 +106,7 @@ pub(crate) enum HeldFrom {
 /// What a quantitative place declares and keeps.
 #[derive(Debug, Clone)]
 pub struct QuantityPlace<Q: QuantitySealed> {
-    /// Its minimum, its capacity and its tolerance, as they are declared
+    /// Its minimum, its capacity and its tolerances, as they are declared
     /// until the net is built, which refuses those that contradict
     /// themselves.
     limits: QuantityLimits<Q>,
@@ -175,14 +175,15 @@ impl<'de> serde::Deserialize<'de> for AnyAmount {
     }
 }
 
-/// Why no quantitative place of `kind` declares this `minimum`, `capacity` and
-/// `tolerance`, the first reason in words, or `None`: each a number of that
-/// kind. Hidden: for the runner's reader, which judges a place as the builder
-/// does.
+/// Why no quantitative place of `kind` declares this `minimum`, `capacity`,
+/// `absolute` and `relative` tolerance, the first reason in words, or `None`:
+/// each a number of that kind. Hidden: for the runner's reader, which judges a
+/// place as the builder does.
 #[doc(hidden)]
 pub fn limits_contradiction(
     kind: QuantityKind,
-    (minimum, capacity, tolerance): (Option<AnyAmount>, Option<AnyAmount>, Option<AnyAmount>),
+    (minimum, capacity): (Option<AnyAmount>, Option<AnyAmount>),
+    (absolute, relative): (Option<AnyAmount>, Option<AnyAmount>),
 ) -> Option<String> {
     // With no initial number to judge: its capacity is within its limits.
     fn first<Q: Quantity>(limits: QuantityLimits<Q>, within: Q) -> Option<String> {
@@ -198,21 +199,29 @@ pub fn limits_contradiction(
         _ => None,
     };
     match kind {
-        QuantityKind::Whole if tolerance.is_some() => Some(
-            "a tolerance is declared, and whole numbers are compared exactly: only a real place \
-             may declare one"
-                .to_owned(),
-        ),
         QuantityKind::Whole => {
             let (minimum, capacity) = (whole(minimum).unwrap_or_default(), whole(capacity));
             let limits = QuantityLimits::declared(minimum, capacity);
-            first(limits, capacity.unwrap_or_default())
+            first(limits, capacity.unwrap_or_default()).or_else(|| {
+                let called = match (absolute, relative) {
+                    (Some(_), _) => "an absolute tolerance",
+                    (None, Some(_)) => "a relative tolerance",
+                    (None, None) => return None,
+                };
+                Some(format!(
+                    "{called} is declared, and whole numbers are compared exactly: only a real \
+                     place may declare one"
+                ))
+            })
         }
         QuantityKind::Real => {
             let (minimum, capacity) = (real(minimum).unwrap_or_default(), real(capacity));
             let mut limits = QuantityLimits::declared(minimum, capacity);
-            if let Some(tolerance) = real(tolerance) {
-                limits.declare_tolerance(tolerance);
+            if let Some(tolerance) = real(absolute) {
+                limits.declare_absolute_tolerance(tolerance);
+            }
+            if let Some(tolerance) = real(relative) {
+                limits.declare_relative_tolerance(tolerance);
             }
             first(limits, capacity.unwrap_or_default())
         }
@@ -402,19 +411,16 @@ impl<Q: Quantity> QuantityPlace<Q> {
         QuantityStanding::of_totals(self.limits, self.number, totals)
     }
 
-    /// The most the firing `by`, which kept no room here, may put as it lands:
-    /// what it took goes as it does, but for what it took before a set, and
-    /// what every other firing holds counts, added up in their order.
-    pub(crate) fn room_as_it_lands(&self, by: (HeldFrom, u64)) -> Q {
+    /// What stands here without the firing `by`, and what that took, 0 for what
+    /// it took before a set, which is no longer in the number: what its put is
+    /// judged by as it lands, where it kept no room for it. What every other
+    /// firing holds counts, added up in their order.
+    pub(crate) fn as_it_lands(&self, by: (HeldFrom, u64)) -> (QuantityStanding<Q>, Q) {
         let own = self.holds.get(&by).expect(ITS_OWN_HOLD);
         let others = self.holds.iter().filter(|(other, _)| **other != by);
         let totals = QuantityTotals::of(others.map(|(_, hold)| hold));
-        let number = if own.before_set {
-            self.number
-        } else {
-            Q::within(Q::step(self.number.reckoned() - own.take.reckoned()))
-        };
-        QuantityStanding::of_totals(self.limits, number, &totals).room()
+        let took = if own.before_set { Q::ZERO } else { own.take };
+        (self.standing_with(&totals), took)
     }
 
     /// Whether a firing of the net around holds something here, a port.
@@ -446,6 +452,11 @@ impl<Q: Quantity> QuantityPlace<Q> {
             .filter_map(|(by, hold)| Some((by, hold.read?)));
         let most = reads.reduce(|most, next| if next.1 > most.1 { next } else { most });
         most.map(|(by, _)| *by)
+    }
+
+    /// The number the place keeps, what firings took still in it.
+    pub(crate) fn number(&self) -> Q {
+        self.number
     }
 
     pub(crate) fn limits(&self) -> &QuantityLimits<Q> {
@@ -485,7 +496,6 @@ impl<Q: Quantity> QuantityPlace<Q> {
             held: Q::ZERO.any(),
             present: self.level().amount.any(),
             adding: number.any(),
-            rounding: false,
             why: format!(
                 "has a capacity of {}, and {} is above it",
                 capacity.text(),
@@ -662,9 +672,16 @@ pub(crate) fn declare_minimum(slot: &mut PlaceSlot, minimum: impl LimitNumber) {
     }
 }
 
-/// Declares `tolerance` as the tolerance of the real place in `slot`.
-pub(crate) fn declare_tolerance(slot: &mut PlaceSlot, tolerance: f64) {
-    quantity_in(slot).limits.declare_tolerance(tolerance);
+/// Declares `tolerance` as the absolute tolerance of the real place in `slot`.
+pub(crate) fn declare_absolute_tolerance(slot: &mut PlaceSlot, tolerance: f64) {
+    let place = quantity_in(slot);
+    place.limits.declare_absolute_tolerance(tolerance);
+}
+
+/// Declares `tolerance` as the relative tolerance of the real place in `slot`.
+pub(crate) fn declare_relative_tolerance(slot: &mut PlaceSlot, tolerance: f64) {
+    let place = quantity_in(slot);
+    place.limits.declare_relative_tolerance(tolerance);
 }
 
 /// The place in `slot`, one of `Q`, of which a [`QuantityRef<Q>`] was given

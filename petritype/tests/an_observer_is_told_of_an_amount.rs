@@ -103,7 +103,7 @@ fn the_number_told_of_a_set_is_the_one_the_place_keeps() {
     let mut b = NetBuilder::new();
     let vat = b.quantitative_place("Vat");
     b.capacity(vat, 2.0);
-    b.tolerance(vat, 0.1);
+    b.absolute_tolerance(vat, 0.1);
     b.port(vat);
     let mut net = b.build().expect("a net");
     net.record_events(true);
@@ -231,7 +231,8 @@ fn it_is_written_as_the_number_and_the_figures_of_the_level() {
             "event": "amount_added", "place": keg.id().index(), "amount": 0.25,
             "level": {
                 "amount": 1.75, "out": 0.0, "coming": 0.0, "minimum": 0.0, "capacity": 2.0,
-                "available": 1.75, "room": 0.25, "reading": null, "tolerance": null,
+                "available": 1.75, "room": 0.25, "reading": null, "absolute_tolerance": 0.0,
+                "relative_tolerance": 1e-9,
             },
         })
     );

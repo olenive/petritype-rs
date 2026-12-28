@@ -347,19 +347,54 @@ fn a_shortage_and_a_lack_of_room_are_told_with_their_numbers() {
 
 /// Also at a place with no minimum of its own.
 #[test]
-fn a_lack_that_rounding_alone_makes_says_so() {
+fn a_real_that_is_too_little_is_told_and_one_short_by_rounding_is_enough() {
     let told = held_back(
         |b| {
             let water = b.quantitative_place::<f64>("Water");
             b.seed_amount(water, 0.1 + 0.7);
-            moves(b, "Pump").amount_arc(water.take(0.8).named("water"));
+            moves(b, "Pump").amount_arc(water.take(0.801).named("water"));
         },
         &[],
     );
     assert_eq!(
         told,
-        json!({"limit": "minimum", "arc": "water", "place": "Water", "asked": 0.8,
-               "had": 0.799_999_999_999_999_9, "rounding": true})
+        json!({"limit": "minimum", "arc": "water", "place": "Water", "asked": 0.801,
+               "had": 0.799_999_999_999_999_9})
+    );
+    let mut b = NetBuilder::new();
+    let water = b.quantitative_place::<f64>("Water");
+    b.seed_amount(water, 0.1 + 0.7);
+    let pump = moves(&mut b, "Pump")
+        .amount_arc(water.take(0.8).named("water"))
+        .id();
+    let net = b.build().unwrap();
+    assert!(net.transition_status(pump).unwrap().enabled);
+}
+
+/// `had` is the place's number, which the amount is too small to change.
+#[test]
+fn a_put_beside_a_take_is_told_by_what_it_adds_and_so_is_one_too_small() {
+    let of = |puts: f64| {
+        held_back(
+            move |b| {
+                let vat = b.quantitative_place::<f64>("Vat");
+                b.seed_amount(vat, 1000.0);
+                b.capacity(vat, 1000.0);
+                moves(b, "Pump")
+                    .amount_arc(vat.take(1.0).named("out"))
+                    .amount_arc(vat.put(puts).named("back"));
+            },
+            &[],
+        )
+    };
+    assert_eq!(
+        of(1.25),
+        json!({"limit": "room", "arc": "back", "place": "Vat", "asked": 0.25, "had": 0.0})
+    );
+    let puts = 1.000_000_000_000_05;
+    assert_eq!(
+        of(puts),
+        json!({"limit": "room", "arc": "back", "place": "Vat", "asked": puts - 1.0, "had": 1000.0})
     );
 }
 

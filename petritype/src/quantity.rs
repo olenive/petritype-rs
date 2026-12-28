@@ -17,9 +17,9 @@
 //!   operation. No multiply and add is fused, and no sum compensates for
 //!   rounding.
 //!
-//! Two numbers of a place are compared with the tolerance it declares in one
-//! place ([`QuantityLimits::no_more`]), and only what ends at the place's
-//! number is brought to a limit within it.
+//! Two numbers of a place are compared with its two tolerances in one place
+//! ([`QuantityLimits::no_more`]), and only what ends at the place's number is
+//! brought to a limit it is the same amount as ([`QuantityLimits::at_rest`]).
 //!
 //! `tests/quantity_vectors.json`, written by the Python library, holds
 //! questions with its answers, and the tests below replay every one.
@@ -31,7 +31,7 @@
 )]
 
 use std::fmt;
-use std::ops::{Add, Sub};
+use std::ops::{Add, Neg, Sub};
 
 use crate::binding_function::Level;
 use crate::quantity_place::{
@@ -63,17 +63,24 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
         + Sync
         + 'static
         + Add<Output = Self::Reckoned>
-        + Sub<Output = Self::Reckoned>;
+        + Sub<Output = Self::Reckoned>
+        + Neg<Output = Self::Reckoned>;
 
     /// Which of the two types it is.
     const KIND: QuantityKind;
     /// 0.
     const ZERO: Self;
+    /// 1.
+    const ONE: Self;
     /// The upper end of the range.
     const HIGHEST: Self;
     /// Whether sums are reckoned exactly: of whole numbers, and not of
     /// reals, which round.
     const ADDS_EXACTLY: bool;
+    /// The tolerances of a place that declares neither, the relative one also
+    /// the least that one may declare; `None` for whole numbers, which have
+    /// none.
+    const TOLERANCES: Option<Tolerances<Self>>;
 
     /// This number as a place keeps it, minus zero as zero; `None` for a
     /// real that is not finite.
@@ -102,10 +109,14 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// `limit`; 0 where `left` is below 0.
     fn goes_into(self, left: Self::Reckoned, limit: u64) -> u64;
 
-    /// Whether two figures are as close as rounding leaves two sums of the
-    /// same amounts: reals no more than a part of 1e-09 of the larger apart,
-    /// the test of Python's `math.isclose`. Whole numbers are not rounded.
-    fn close(first: Self::Reckoned, second: Self::Reckoned) -> bool;
+    /// The absolute tolerance plus the relative one times `largest`, 0 or
+    /// more: one multiplication, then one addition. `largest` and the sum are
+    /// each the end of the range where they pass it. 0 of whole numbers.
+    fn difference(tolerances: Tolerances<Self>, largest: Self::Reckoned) -> Self::Reckoned;
+
+    /// The next number below this one, which is above 0: for a whole number,
+    /// which nothing rounds, itself.
+    fn a_step_less(self) -> Self;
 
     /// This number in writing: a whole number's digits, and a real as
     /// Python's `repr` writes it, the fewest digits that read back as the
@@ -196,8 +207,10 @@ impl QuantitySealed for i64 {
 
     const KIND: QuantityKind = QuantityKind::Whole;
     const ZERO: Self = 0;
+    const ONE: Self = 1;
     const HIGHEST: Self = i64::MAX;
     const ADDS_EXACTLY: bool = true;
+    const TOLERANCES: Option<Tolerances<Self>> = None;
 
     fn settled(self) -> Option<Self> {
         Some(self)
@@ -229,8 +242,12 @@ impl QuantitySealed for i64 {
         u64::try_from(times).map_or(limit, |times| times.min(limit))
     }
 
-    fn close(_: i128, _: i128) -> bool {
-        false
+    fn difference(_: Tolerances<Self>, _: i128) -> i128 {
+        0
+    }
+
+    fn a_step_less(self) -> Self {
+        self
     }
 
     fn text(self) -> String {
@@ -265,8 +282,13 @@ impl QuantitySealed for f64 {
 
     const KIND: QuantityKind = QuantityKind::Real;
     const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
     const HIGHEST: Self = f64::MAX;
     const ADDS_EXACTLY: bool = false;
+    const TOLERANCES: Option<Tolerances<Self>> = Some(Tolerances {
+        absolute: 0.0,
+        relative: 1e-9,
+    });
 
     fn settled(self) -> Option<Self> {
         // Minus zero plus zero is zero, and every other number is itself.
@@ -299,9 +321,13 @@ impl QuantitySealed for f64 {
         ((left / self) as u64).min(limit)
     }
 
-    fn close(first: f64, second: f64) -> bool {
-        let finite = first.is_finite() && second.is_finite();
-        first == second || finite && (first - second).abs() <= 1e-9 * first.abs().max(second.abs())
+    fn difference(tolerances: Tolerances<Self>, largest: f64) -> f64 {
+        let share = tolerances.relative * largest.min(f64::MAX);
+        (tolerances.absolute + share).min(f64::MAX)
+    }
+
+    fn a_step_less(self) -> Self {
+        self.next_down()
     }
 
     fn text(self) -> String {
@@ -389,6 +415,16 @@ pub(crate) fn real_from_whole(whole: i128) -> Option<f64> {
     (real as i128 == whole).then_some(real)
 }
 
+/// The two tolerances of a place, by which two amounts there may differ and
+/// still be the same amount ([`QuantityLimits::allowed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances<Q> {
+    /// An amount in the place's own unit, 0 or more.
+    pub(crate) absolute: Q,
+    /// A share of the largest number that a comparison uses.
+    pub(crate) relative: Q,
+}
+
 /// The larger of two figures.
 pub(crate) fn larger<T: PartialOrd>(first: T, second: T) -> T {
     if second > first { second } else { first }
@@ -433,12 +469,19 @@ pub(crate) enum QuantityContradiction<Q> {
     MinimumAboveCapacity { minimum: Q, capacity: Q },
     /// A place's initial number is above its capacity.
     NumberAboveCapacity { number: Q, capacity: Q },
-    /// A place's tolerance is 0 or below.
-    ToleranceNotAboveZero { tolerance: Q },
-    /// A place's tolerance is not less than half of its capacity less its
-    /// minimum.
-    ToleranceTooLarge {
-        tolerance: Q,
+    /// A place's absolute tolerance is below 0.
+    AbsoluteToleranceBelowZero { absolute: Q },
+    /// A place's relative tolerance is less than the default.
+    RelativeToleranceTooSmall { relative: Q, least: Q },
+    /// A place's relative tolerance is 1 or more.
+    RelativeToleranceNoShare { relative: Q },
+    /// What a place's tolerances allow at its two limits is not less than half
+    /// of its capacity less its minimum.
+    TolerancesTooLarge {
+        absolute: Q,
+        relative: Q,
+        /// The difference allowed at the two limits.
+        allowed: Q,
         capacity: Q,
         minimum: Q,
     },
@@ -474,18 +517,37 @@ impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
                 number.text(),
                 capacity.text()
             ),
-            Self::ToleranceNotAboveZero { tolerance } => {
-                write!(f, "the tolerance is {}: it is above 0", tolerance.text())
-            }
-            Self::ToleranceTooLarge {
-                tolerance,
+            Self::AbsoluteToleranceBelowZero { absolute } => write!(
+                f,
+                "the absolute tolerance is {}: it is 0 or more",
+                absolute.text()
+            ),
+            Self::RelativeToleranceTooSmall { relative, least } => write!(
+                f,
+                "the relative tolerance is {}: it is no less than {}",
+                relative.text(),
+                least.text()
+            ),
+            Self::RelativeToleranceNoShare { relative } => write!(
+                f,
+                "the relative tolerance is {}: it is a share, less than 1",
+                relative.text()
+            ),
+            Self::TolerancesTooLarge {
+                absolute,
+                relative,
+                allowed,
                 capacity,
                 minimum,
             } => write!(
                 f,
-                "the tolerance {} is not less than half the difference between the capacity {} \
-                 and the minimum {}, so that one number could be within it of both limits",
-                tolerance.text(),
+                "the absolute tolerance {} and the relative tolerance {} allow a difference of {} \
+                 at the capacity {} and the minimum {}, which is not less than half of what lies \
+                 between them, so that one number could be the same amount as both: count from \
+                 another origin",
+                absolute.text(),
+                relative.text(),
+                allowed.text(),
                 capacity.text(),
                 minimum.text()
             ),
@@ -528,28 +590,54 @@ pub(crate) fn settled_number<Q: Quantity>(
         .ok_or(QuantityContradiction::NotFinite { what, value })
 }
 
-/// Why `tolerance` is none that a place with these limits may declare,
-/// `None` where it is one: a finite number above 0, and, where a capacity is
-/// declared, less than half of the capacity less the minimum, so that no
-/// number is within it of both limits. Twice the tolerance, one addition, is
-/// compared with their difference, one subtraction, and either may be an
-/// infinity.
-pub(crate) fn tolerance_contradiction<Q: Quantity>(
-    tolerance: Q,
+/// Why `absolute` is no absolute tolerance that a place may declare, `None`
+/// where it is one: a finite number, 0 or more.
+pub(crate) fn absolute_contradiction<Q: Quantity>(absolute: Q) -> Option<QuantityContradiction<Q>> {
+    let below = || {
+        let below = absolute < Q::ZERO;
+        below.then_some(QuantityContradiction::AbsoluteToleranceBelowZero { absolute })
+    };
+    let finite = settled_number(absolute, "the absolute tolerance");
+    finite.err().or_else(below)
+}
+
+/// Why `relative` is no relative tolerance that a place may declare, `None`
+/// where it is one: a share, no less than the default and less than 1.
+pub(crate) fn relative_contradiction<Q: Quantity>(relative: Q) -> Option<QuantityContradiction<Q>> {
+    let unfit = || {
+        let least = Q::TOLERANCES?.relative;
+        if relative < least {
+            Some(QuantityContradiction::RelativeToleranceTooSmall { relative, least })
+        } else {
+            let no_share = relative >= Q::ONE;
+            no_share.then_some(QuantityContradiction::RelativeToleranceNoShare { relative })
+        }
+    };
+    let finite = settled_number(relative, "the relative tolerance");
+    finite.err().or_else(unfit)
+}
+
+/// Why a place of these limits, the capacity no less than the minimum, may
+/// not have `tolerances`, each one a place may declare; `None` where it may.
+/// Where the capacity is above the minimum, what is allowed at those two is
+/// less than half of the one less the other, so that no number is the same
+/// amount as both: twice the difference allowed, one addition, is compared
+/// with theirs, one subtraction, and either may be an infinity.
+pub(crate) fn tolerances_contradiction<Q: Quantity>(
     minimum: Q,
-    capacity: Option<Q>,
+    capacity: Q,
+    tolerances: Tolerances<Q>,
 ) -> Option<QuantityContradiction<Q>> {
-    if let Err(not_finite) = settled_number(tolerance, "the tolerance") {
-        return Some(not_finite);
+    if capacity <= minimum {
+        return None;
     }
-    if tolerance <= Q::ZERO {
-        return Some(QuantityContradiction::ToleranceNotAboveZero { tolerance });
-    }
-    let capacity = capacity?;
-    let twice = tolerance.reckoned() + tolerance.reckoned();
-    (twice >= capacity.reckoned() - minimum.reckoned()).then_some(
-        QuantityContradiction::ToleranceTooLarge {
-            tolerance,
+    let (minimum_is, capacity_is) = (minimum.reckoned(), capacity.reckoned());
+    let allowed = Q::difference(tolerances, largest([minimum_is, capacity_is]));
+    (allowed + allowed >= capacity_is - minimum_is).then_some(
+        QuantityContradiction::TolerancesTooLarge {
+            absolute: tolerances.absolute,
+            relative: tolerances.relative,
+            allowed: Q::within(allowed),
             capacity,
             minimum,
         },
@@ -558,54 +646,98 @@ pub(crate) fn tolerance_contradiction<Q: Quantity>(
 
 // ----- comparing ------------------------------------------------------------------
 
-/// The one place where two numbers of a quantitative place are compared
-/// with the tolerance it declares: whoever judges an amount there asks
-/// these. No number given is a NaN, which is refused wherever one enters.
+/// The size of `figure`, its sign left out.
+fn size<R: Copy + PartialOrd + Neg<Output = R>>(figure: R) -> R {
+    larger(figure, -figure)
+}
+
+/// The largest of `numbers`, one at least, each without its sign.
+fn largest<R: Copy + PartialOrd + Neg<Output = R>, const N: usize>(numbers: [R; N]) -> R {
+    let sizes = numbers.into_iter().map(size);
+    sizes.reduce(larger).expect("a comparison uses a number")
+}
+
+/// The one place where two numbers of a quantitative place are compared:
+/// whoever judges an amount there asks these, with the numbers that the
+/// comparison uses, which say how far apart two amounts may be and still be the
+/// same amount ([`allowed`](Self::allowed)). No number given is a NaN, which is
+/// refused wherever one enters.
+///
+/// How far apart they are is their difference, one subtraction, compared with
+/// what is allowed, and neither number is moved by it: where the numbers are
+/// huge, moving one may leave it as it was or move it a whole step. A
+/// difference past the range is an infinity, more than any that is allowed.
+///
+/// What is allowed helps only an amount larger than it, the one asked, or one
+/// time's of a batch transition: any other is compared exactly, so that no
+/// small amount is moved out of a place, or into one, again and again while its
+/// number stands still. A number that is set is no amount moved, and has none.
 impl<Q: Quantity> QuantityLimits<Q> {
-    /// Whether `first` is no more than `second`, more by no more than the
-    /// tolerance included; exactly where the place declares none, as a place
-    /// of whole numbers never does.
-    ///
-    /// The difference, one subtraction, is compared with the tolerance, and
-    /// neither number is moved by it: where the numbers are huge, moving one
-    /// may leave it as it was or move it a whole step. A difference past the
-    /// range is an infinity, more than any tolerance.
-    pub(crate) fn no_more(&self, first: Q::Reckoned, second: Q::Reckoned) -> bool {
-        match self.tolerance {
-            None => first <= second,
-            Some(tolerance) => first - second <= tolerance.reckoned(),
+    /// How far apart two amounts there may be and still be the same amount, in
+    /// a comparison that uses `numbers`: the absolute tolerance plus the
+    /// relative one times the largest of them, each without its sign; 0 at a
+    /// place of whole numbers.
+    fn allowed<const N: usize>(&self, numbers: [Q::Reckoned; N]) -> Q::Reckoned {
+        match self.tolerances {
+            None => Q::ZERO.reckoned(),
+            Some(tolerances) => Q::difference(tolerances, largest(numbers)),
         }
     }
 
-    /// Whether `first` is less than `second`, by more than the tolerance.
-    fn less(&self, first: Q::Reckoned, second: Q::Reckoned) -> bool {
-        !self.no_more(second, first)
+    /// Whether `first` is no more than `second`, more by no more than
+    /// `numbers` allow included, where that helps `amount`, `None` for no
+    /// amount moved.
+    fn no_more<const N: usize>(
+        &self,
+        first: Q::Reckoned,
+        second: Q::Reckoned,
+        numbers: [Q::Reckoned; N],
+        amount: Option<Q>,
+    ) -> bool {
+        first <= second || {
+            let allowed = self.allowed(numbers);
+            let helps = |amount: Q| amount.reckoned() > allowed;
+            first - second <= allowed && amount.is_none_or(helps)
+        }
     }
 
-    /// Whether the two are the same amount: neither is less.
-    fn same(&self, first: Q::Reckoned, second: Q::Reckoned) -> bool {
-        self.no_more(first, second) && self.no_more(second, first)
+    /// Whether `first` is less than `second`, by more than `numbers` allow
+    /// where that helps `amount`, as [`no_more`](Self::no_more) has it.
+    fn less<const N: usize>(
+        &self,
+        first: Q::Reckoned,
+        second: Q::Reckoned,
+        numbers: [Q::Reckoned; N],
+        amount: Option<Q>,
+    ) -> bool {
+        !self.no_more(second, first, numbers, amount)
     }
 
-    /// Whether `amount`, 0 or more, is the same amount as 0: no more than the
-    /// tolerance, and 0 alone where none is declared. Such an amount always
-    /// fits, and what it moves may be undone by a landing at a limit, so it
-    /// is not moved alone.
+    /// Whether `amount`, 0 or more, is nothing there: 0, or no more than the
+    /// absolute tolerance, in which the relative one has no part. Such an
+    /// amount is not moved alone.
     fn is_nothing(&self, amount: Q) -> bool {
-        self.no_more(amount.reckoned(), Q::ZERO.reckoned())
-    }
-
-    /// Whether `asked`, which did not fit against `had`, missed it by no more
-    /// than rounding leaves ([`QuantitySealed::close`]). Never where a
-    /// tolerance is declared, which says what is close there. It explains a
-    /// comparison and changes none.
-    fn fails_by_rounding(&self, asked: Q::Reckoned, had: Q::Reckoned) -> bool {
-        self.tolerance.is_none() && Q::close(asked, had)
+        amount <= self.absolute_tolerance().unwrap_or(Q::ZERO)
     }
 }
 
+/// Whether `change`, what is added to the `number` a place keeps, or, below 0,
+/// taken from it, would leave that number as it stands, one addition, though
+/// it is not 0: it is less than about half a step of a float there. Such an
+/// amount does not fit, and is nothing there while that is so. Never true of
+/// whole numbers.
+pub(crate) fn too_small<Q: Quantity>(number: Q, change: Q::Reckoned) -> bool {
+    change != Q::ZERO.reckoned() && number.reckoned() + change == number.reckoned()
+}
+
+/// What `put` adds beyond its firing's `own_take` there, one subtraction: below
+/// 0 where it puts back less.
+pub(crate) fn beyond<Q: Quantity>(put: Q, own_take: Option<Q>) -> Q {
+    Q::within(put.reckoned() - or_zero(own_take))
+}
+
 /// Why `amount`, called `what`, is refused at the place named `place`, of this
-/// `tolerance`, where it is nothing there.
+/// absolute `tolerance`, where it is nothing there.
 pub(crate) fn nothing_words(
     place: &str,
     amount: AnyAmount,
@@ -613,19 +745,17 @@ pub(crate) fn nothing_words(
     what: &str,
 ) -> String {
     format!(
-        "{what} {amount} is no more than the tolerance {tolerance} of quantitative place \
+        "{what} {amount} is no more than the absolute tolerance {tolerance} of quantitative place \
          {place:?}, and so is nothing there"
     )
 }
 
-/// What a message adds to a reason whose two figures only rounding stands
-/// between: that they are that close, and what a designer may do.
-pub(crate) fn rounding_words<Q: Quantity>(asked: Q, had: Q) -> String {
+/// Why `amount`, in words, does not fit at `place`, in words, which keeps
+/// `number`, where it is [`too_small`].
+pub(crate) fn too_small_words<Q: Quantity>(amount: &str, number: Q, place: &str) -> String {
     format!(
-        "{} and {} are as close as rounding leaves them, and this place compares them exactly: a \
-         tolerance declared on it would take them as the same amount",
-        asked.text(),
-        had.text()
+        "{amount} is too small to change the number {} of {place}, and so is nothing there",
+        number.text()
     )
 }
 
@@ -639,28 +769,38 @@ pub(crate) fn rounding_words<Q: Quantity>(asked: Q, had: Q) -> String {
 pub(crate) struct QuantityLimits<Q> {
     pub(crate) minimum: Q,
     pub(crate) capacity: Option<Q>,
-    /// How far apart two amounts there may be and still be the same amount
-    /// ([`tolerance_contradiction`]), `None` where the place declares none.
-    /// Only a real place declares one
-    /// ([`declare_tolerance`](Self::declare_tolerance)).
-    tolerance: Option<Q>,
+    /// Its two tolerances, which a real place always has and one of whole
+    /// numbers never.
+    tolerances: Option<Tolerances<Q>>,
 }
 
 impl QuantityLimits<f64> {
-    pub(crate) fn declare_tolerance(&mut self, tolerance: f64) {
-        self.tolerance = Some(tolerance);
+    pub(crate) fn declare_absolute_tolerance(&mut self, absolute: f64) {
+        self.tolerances = self.tolerances.map(|it| Tolerances { absolute, ..it });
+    }
+
+    pub(crate) fn declare_relative_tolerance(&mut self, relative: f64) {
+        self.tolerances = self.tolerances.map(|it| Tolerances { relative, ..it });
     }
 }
 
 impl<Q: Quantity> QuantityLimits<Q> {
-    /// Limits as they are being declared, with no tolerance and not judged
-    /// yet ([`contradictions`](Self::contradictions)).
+    /// Limits as they are being declared, a real place's tolerances the
+    /// defaults, and not judged yet ([`contradictions`](Self::contradictions)).
     pub(crate) fn declared(minimum: Q, capacity: Option<Q>) -> Self {
         Self {
             minimum,
             capacity,
-            tolerance: None,
+            tolerances: Q::TOLERANCES,
         }
+    }
+
+    pub(crate) fn absolute_tolerance(&self) -> Option<Q> {
+        self.tolerances.map(|tolerances| tolerances.absolute)
+    }
+
+    pub(crate) fn relative_tolerance(&self) -> Option<Q> {
+        self.tolerances.map(|tolerances| tolerances.relative)
     }
 
     pub(crate) fn declare_minimum(&mut self, minimum: Q) {
@@ -674,56 +814,57 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// These limits as a place keeps them, or the first contradiction among
     /// them.
     pub(crate) fn settled(&self) -> Result<Self, QuantityContradiction<Q>> {
-        let (minimum, capacity) = self.settled_bounds()?;
-        let tolerance = self.tolerance;
-        match tolerance.and_then(|tolerance| tolerance_contradiction(tolerance, minimum, capacity))
-        {
+        match self.of_the_limits().into_iter().next() {
             Some(found) => Err(found),
-            None => Ok(Self {
-                minimum,
-                capacity,
-                tolerance,
-            }),
+            None => {
+                let kept = |number: Q| number.settled().unwrap_or(number);
+                Ok(Self {
+                    minimum: kept(self.minimum),
+                    capacity: self.capacity.map(kept),
+                    tolerances: self.tolerances.map(|tolerances| Tolerances {
+                        absolute: kept(tolerances.absolute),
+                        relative: kept(tolerances.relative),
+                    }),
+                })
+            }
         }
     }
 
-    /// The minimum and the capacity as a place keeps them, or the first
-    /// contradiction between them.
-    fn settled_bounds(&self) -> Result<(Q, Option<Q>), QuantityContradiction<Q>> {
-        let minimum = settled_number(self.minimum, "the minimum")?;
-        let capacity = self
-            .capacity
-            .map(|capacity| settled_number(capacity, "the capacity"))
-            .transpose()?;
-        match capacity {
-            Some(capacity) if minimum > capacity => {
-                Err(QuantityContradiction::MinimumAboveCapacity { minimum, capacity })
-            }
-            _ => Ok((minimum, capacity)),
+    /// Every contradiction among the limits and the tolerances, in order: the
+    /// minimum and the capacity that are not finite, or else the one above the
+    /// other; each tolerance that no place may declare; and, where there is
+    /// none of these, two that allow too much between the limits.
+    fn of_the_limits(&self) -> Vec<QuantityContradiction<Q>> {
+        let (minimum, capacity) = (self.minimum, self.capacity);
+        let mut found = Vec::new();
+        found.extend(settled_number(minimum, "the minimum").err());
+        found.extend(capacity.and_then(|capacity| settled_number(capacity, "the capacity").err()));
+        if let Some(capacity) = capacity
+            && found.is_empty()
+            && minimum > capacity
+        {
+            found.push(QuantityContradiction::MinimumAboveCapacity { minimum, capacity });
         }
+        if let Some(tolerances) = self.tolerances {
+            found.extend(absolute_contradiction(tolerances.absolute));
+            found.extend(relative_contradiction(tolerances.relative));
+            if let Some(capacity) = capacity
+                && found.is_empty()
+            {
+                found.extend(tolerances_contradiction(minimum, capacity, tolerances));
+            }
+        }
+        found
     }
 
     /// Everything that contradicts itself in what a place declares, none for
-    /// one that may be built: its minimum and its capacity, or else the one
-    /// above the other; its tolerance; and then `number`, its initial number.
-    /// A figure that is not finite is compared with no other, and the
-    /// tolerance only with limits that agree with each other.
+    /// one that may be built: its limits and its tolerances
+    /// ([`of_the_limits`](Self::of_the_limits)), and then `number`, its initial
+    /// number, compared with a capacity that is finite. They are compared
+    /// exactly, whatever the tolerances.
     pub(crate) fn contradictions(&self, number: Q) -> Vec<QuantityContradiction<Q>> {
-        let capacity = self
-            .capacity
-            .map(|capacity| settled_number(capacity, "the capacity"));
-        let finite = capacity.and_then(Result::ok);
-        let mut found = Vec::new();
-        found.extend(settled_number(self.minimum, "the minimum").err());
-        found.extend(capacity.and_then(Result::err));
-        if found.is_empty() {
-            found.extend(self.settled_bounds().err());
-        }
-        if let Some(tolerance) = self.tolerance {
-            let limits_agree = found.is_empty();
-            let capacity = self.capacity.filter(|_| limits_agree);
-            found.extend(tolerance_contradiction(tolerance, self.minimum, capacity));
-        }
+        let finite = self.capacity.and_then(Q::settled);
+        let mut found = self.of_the_limits();
         found.extend(Self::declared(self.minimum, finite).initial(number).err());
         found
     }
@@ -746,56 +887,103 @@ impl<Q: Quantity> QuantityLimits<Q> {
         self.capacity.unwrap_or(Q::HIGHEST)
     }
 
-    /// `number`, a sum that ends at the place's number, within the place's
-    /// limits: what rounding alone would carry past a limit is at the limit.
-    /// It is lifted to the minimum only where an amount was `taken_from` the
-    /// place, since a place may stand below its minimum. At a place with a
-    /// tolerance what then ends within it of the minimum or the capacity, on
-    /// either side, is at that limit, and no number is within it of both
-    /// ([`tolerance_contradiction`]); what ends elsewhere is not rounded.
-    fn at_rest(&self, number: Q::Reckoned, taken_from: bool) -> Q {
+    /// `number`, a sum of the numbers `summed` that ends at the place's number,
+    /// within the place's limits: one that has passed a limit is at the limit.
+    /// The first of `summed` is the number the place kept, or the one a set
+    /// gives. It is lifted to the minimum only where an amount was `taken_from`
+    /// the place, since a place may stand below its minimum.
+    ///
+    /// At a real place what then ends the same amount as the minimum, or as the
+    /// capacity, on either side, is at that limit: what is allowed goes by the
+    /// numbers summed and that limit. But it is so only where each of `moves`,
+    /// what is added there, below 0 for what is taken, none for a set, moved the
+    /// number towards that limit and is more than what is allowed, so that no
+    /// amount is lost at a limit again and again; and what is the same amount as
+    /// both limits only where it has passed one, and then at that one. What ends
+    /// elsewhere is not rounded.
+    fn at_rest<const N: usize>(
+        &self,
+        number: Q::Reckoned,
+        summed: [Q::Reckoned; N],
+        moves: &[Q::Reckoned],
+        taken_from: bool,
+    ) -> Q {
+        let minimum = self.minimum;
         let capped = smaller(Q::within(number), self.top());
         let kept = if taken_from {
-            larger(capped, self.minimum)
+            larger(capped, minimum)
         } else {
             capped
         };
-        if self.tolerance.is_none() {
+        let at_a_limit = kept == minimum || self.capacity == Some(kept);
+        let Some(tolerances) = self.tolerances.filter(|_| !at_a_limit) else {
             return kept;
+        };
+        let summed_most = largest(summed);
+        let allowed_at =
+            |limit: Q| Q::difference(tolerances, larger(summed_most, size(limit.reckoned())));
+        let near = |limit: &Q| size(kept.reckoned() - limit.reckoned()) <= allowed_at(*limit);
+        let near_minimum = Some(minimum).filter(near);
+        let near_capacity = self.capacity.filter(near);
+        let limit = match (near_minimum, near_capacity) {
+            (None, None) => return kept,
+            (Some(limit), None) | (None, Some(limit)) => limit,
+            // The same amount as both: it has passed neither, or, below the
+            // minimum still, that one.
+            (Some(_), Some(_)) if kept > minimum => return kept,
+            (Some(minimum), Some(_)) => minimum,
+        };
+        let (allowed, first, at) = (allowed_at(limit), summed[0], limit.reckoned());
+        let towards = |&by: &Q::Reckoned| {
+            if first < at {
+                by > allowed
+            } else {
+                first > at && -by > allowed
+            }
+        };
+        if moves.iter().all(towards) {
+            limit
+        } else {
+            kept
         }
-        [Some(self.minimum), self.capacity]
-            .into_iter()
-            .flatten()
-            .find(|limit| self.same(kept.reckoned(), limit.reckoned()))
-            .unwrap_or(kept)
     }
 
     /// The number once the firing of `hold` lands and gives `put` there:
     /// less its take and then plus the put. What it took before a set is no
-    /// longer in the number, so it only adds its put. One that moves nothing
-    /// in the number, that only reads there for one, leaves it as it is.
+    /// longer in the number, so it only adds its put. One that puts back what
+    /// it took, or more by too little to change the number ([`too_small`]), or
+    /// that moves nothing, one that only reads there for one, does not touch
+    /// it.
     pub(crate) fn landed(&self, number: Q, hold: &QuantityHold<Q>, put: Option<Q>) -> Q {
         let take = if hold.before_set { Q::ZERO } else { hold.take };
-        if take == Q::ZERO && put.is_none_or(|put| put == Q::ZERO) {
+        let put = put.unwrap_or(Q::ZERO);
+        let more = beyond(put, Some(take));
+        if take == put || more > Q::ZERO && too_small(number, more.reckoned()) {
             return number;
         }
+        let summed = [number, take, put].map(Q::reckoned);
         let left = Q::step(number.reckoned() - take.reckoned());
-        self.at_rest(left + or_zero(put), take > Q::ZERO)
+        self.at_rest(
+            left + put.reckoned(),
+            summed,
+            &[more.reckoned()],
+            take > Q::ZERO,
+        )
     }
 
     /// The number once the firing of `hold` fails: untouched, but for what
     /// it took before a set, which comes back, added.
     pub(crate) fn failed(&self, number: Q, hold: &QuantityHold<Q>) -> Q {
-        if hold.before_set {
-            self.at_rest(number.reckoned() + hold.take.reckoned(), false)
-        } else {
-            number
+        if !hold.before_set || hold.take == Q::ZERO {
+            return number;
         }
+        let (number, take) = (number.reckoned(), hold.take.reckoned());
+        self.at_rest(number + take, [number, take], &[take], false)
     }
 
     /// The number a save writes: the number, with the total of what was
     /// taken before a set added, and so the exact number where there was no
-    /// set.
+    /// set. Each amount it adds is what one firing had taken.
     pub(crate) fn saved<'a>(
         &self,
         number: Q,
@@ -804,49 +992,42 @@ impl<Q: Quantity> QuantityLimits<Q> {
     where
         Q: 'a,
     {
-        let mut taken = holds
-            .into_iter()
-            .filter(|hold| hold.before_set)
-            .map(|hold| hold.take)
-            .peekable();
-        if taken.peek().is_none() {
+        let taken = holds.into_iter().filter(|hold| hold.before_set);
+        let taken = taken.map(|hold| hold.take).filter(|take| *take != Q::ZERO);
+        let taken: Vec<Q> = taken.collect();
+        if taken.is_empty() {
             return number;
         }
-        self.at_rest(number.reckoned() + total(taken), false)
+        let total = total(taken.iter().copied());
+        let moves: Vec<Q::Reckoned> = taken.into_iter().map(Q::reckoned).collect();
+        let number = number.reckoned();
+        self.at_rest(number + total, [number, total], &moves, false)
     }
 
-    /// The refusal of an `amount` added or removed that is nothing here,
-    /// whatever stands at the place. It has no other reason, since such an
-    /// amount fits every limit. Its sentence is [`nothing_words`].
-    fn within_tolerance(&self, amount: Q) -> Option<QuantityRefusal<Q>> {
-        let tolerance = self.tolerance?;
-        self.is_nothing(amount).then_some(QuantityRefusal {
+    /// The refusal of an `amount` added or removed, `change` of the `number`
+    /// the place keeps, that is nothing there, `None` where it is something: no
+    /// more than the absolute tolerance, whatever stands there, with that
+    /// tolerance ([`nothing_words`]); or [`too_small`], with that number
+    /// ([`too_small_words`]). It has no other reason.
+    fn nothing_there(
+        &self,
+        number: Q,
+        amount: Q,
+        change: Q::Reckoned,
+    ) -> Option<QuantityRefusal<Q>> {
+        let covers = |tolerance: &Q| *tolerance > Q::ZERO && self.is_nothing(amount);
+        let had = self.absolute_tolerance().filter(covers);
+        let had = had.or_else(|| too_small(number, change).then_some(number));
+        had.map(|had| QuantityRefusal {
             reason: QuantityRefusalReason::WithinTolerance,
             asked: amount,
-            had: tolerance,
-            rounding: false,
-        })
-    }
-
-    /// The refusal for `reason` of what asked for `asked`, where that is more
-    /// than `had`.
-    fn past(
-        &self,
-        reason: QuantityRefusalReason,
-        asked: Q::Reckoned,
-        had: Q,
-    ) -> Option<QuantityRefusal<Q>> {
-        (!self.no_more(asked, had.reckoned())).then(|| QuantityRefusal {
-            reason,
-            asked: Q::within(asked),
             had,
-            rounding: self.fails_by_rounding(asked, had.reckoned()),
         })
     }
 
     /// The number after `amount` is added from outside: `WithinTolerance`
-    /// where it is no more than the tolerance, and `PlaceFull` where it is
-    /// more than the room.
+    /// where it is [nothing there](Self::nothing_there), and `PlaceFull` where
+    /// it is more than the room, judged as a put is.
     pub(crate) fn added<'a>(
         &self,
         number: Q,
@@ -856,19 +1037,27 @@ impl<Q: Quantity> QuantityLimits<Q> {
     where
         Q: 'a,
     {
-        let room = QuantityStanding::new(*self, number, holds).room();
-        let full = || self.past(QuantityRefusalReason::PlaceFull, amount.reckoned(), room);
-        if let Some(refused) = self.within_tolerance(amount).or_else(full) {
+        let change = amount.reckoned();
+        if let Some(refused) = self.nothing_there(number, amount, change) {
             return Err(vec![refused]);
         }
-        Ok(self.at_rest(number.reckoned() + amount.reckoned(), false))
+        let standing = QuantityStanding::new(*self, number, holds);
+        if let Some(QuantityHeldBack { asked, had, .. }) = standing.judge_put(amount, None, None) {
+            return Err(vec![QuantityRefusal {
+                reason: QuantityRefusalReason::PlaceFull,
+                asked,
+                had,
+            }]);
+        }
+        let number = number.reckoned();
+        Ok(self.at_rest(number + change, [number, change], &[change], false))
     }
 
     /// The number after `amount` is removed from outside: `WithinTolerance`
-    /// where it is no more than the tolerance, `BelowMinimum` where it is
-    /// more than what is present above the minimum, and `AmountBeingRead`
+    /// where it is [nothing there](Self::nothing_there), `BelowMinimum` where it
+    /// is more than what is present above the minimum, and `AmountBeingRead`
     /// where it is more than what is present above the most that is being
-    /// read.
+    /// read, judged as a take is.
     pub(crate) fn removed<'a>(
         &self,
         number: Q,
@@ -878,33 +1067,36 @@ impl<Q: Quantity> QuantityLimits<Q> {
     where
         Q: 'a,
     {
-        if let Some(refused) = self.within_tolerance(amount) {
+        let change = -amount.reckoned();
+        if let Some(refused) = self.nothing_there(number, amount, change) {
             return Err(vec![refused]);
         }
         let standing = QuantityStanding::new(*self, number, holds);
-        let refused: Vec<_> = [
-            (QuantityRefusalReason::BelowMinimum, Some(self.minimum)),
-            (QuantityRefusalReason::AmountBeingRead, standing.reading),
-        ]
-        .into_iter()
-        .filter_map(|(reason, floor)| self.past(reason, amount.reckoned(), standing.above(floor?)))
-        .collect();
-        if !refused.is_empty() {
-            return Err(refused);
+        let held_back = standing.judge_take(amount, None, None);
+        if !held_back.is_empty() {
+            let refused = held_back.into_iter().map(|held| QuantityRefusal {
+                reason: match held.by {
+                    QuantityBound::Read => QuantityRefusalReason::AmountBeingRead,
+                    _ => QuantityRefusalReason::BelowMinimum,
+                },
+                asked: held.asked,
+                had: held.had,
+            });
+            return Err(refused.collect());
         }
-        Ok(self.at_rest(number.reckoned() - amount.reckoned(), true))
+        let (number, amount) = (number.reckoned(), amount.reckoned());
+        Ok(self.at_rest(number - amount, [number, amount], &[change], true))
     }
 
     /// The number after what is present is set to `value` from outside, that
-    /// or the limit it is within the tolerance of, what firings had taken
-    /// staying out beside it
-    /// ([`QuantityHold::as_a_set_leaves`]). `PlaceFull` where `value`, plus
-    /// what is out, plus what is coming, added in that order, passes the
-    /// capacity: that sum was asked. `BelowMinimum` where `value` is less
-    /// than is present, compared exactly, and less than the minimum.
-    /// `AmountBeingRead` while any firing reads the place. A `value` within the tolerance of what is
-    /// present is set like any other: it says what is there, and is no amount
-    /// moved.
+    /// or the limit it is the same amount as, what firings had taken staying
+    /// out beside it ([`QuantityHold::as_a_set_leaves`]). `PlaceFull` where
+    /// `value`, plus what is out, plus what is coming, added in that order,
+    /// passes the capacity: that sum was asked. `BelowMinimum` where `value` is
+    /// less than is present, compared exactly, and less than the minimum.
+    /// `AmountBeingRead` while any firing reads the place. A `value` that is the
+    /// same amount as what is present is set like any other: it says what is
+    /// there, and is no amount moved.
     pub(crate) fn set_to<'a>(
         &self,
         number: Q,
@@ -915,18 +1107,25 @@ impl<Q: Quantity> QuantityLimits<Q> {
         Q: 'a,
     {
         let standing = QuantityStanding::new(*self, number, holds);
-        let in_all = value.reckoned() + standing.out + standing.coming;
-        let mut refused = Vec::new();
-        refused.extend(self.past(QuantityRefusalReason::PlaceFull, in_all, self.top()));
+        let (out, coming) = (standing.out, standing.coming);
         let (asked, minimum) = (value.reckoned(), self.minimum.reckoned());
-        // Exactly: with the tolerance, a place below its minimum could be set
-        // down a tolerance at a time.
-        if asked < standing.amount && self.less(asked, minimum) {
+        let in_all = asked + out + coming;
+        let mut refused = Vec::new();
+        let numbers = [asked, out, coming, or_zero(self.capacity)];
+        if !self.no_more(in_all, self.top().reckoned(), numbers, None) {
+            refused.push(QuantityRefusal {
+                reason: QuantityRefusalReason::PlaceFull,
+                asked: Q::within(in_all),
+                had: self.top(),
+            });
+        }
+        // Exactly: with a difference allowed, a place below its minimum could
+        // be set down a little at a time.
+        if asked < standing.amount && self.less(asked, minimum, [asked, minimum], None) {
             refused.push(QuantityRefusal {
                 reason: QuantityRefusalReason::BelowMinimum,
                 asked: value,
                 had: self.minimum,
-                rounding: self.fails_by_rounding(asked, minimum),
             });
         }
         if let Some(reading) = standing.reading {
@@ -934,25 +1133,12 @@ impl<Q: Quantity> QuantityLimits<Q> {
                 reason: QuantityRefusalReason::AmountBeingRead,
                 asked: value,
                 had: reading,
-                rounding: false,
             });
         }
         if refused.is_empty() {
-            Ok(self.at_rest(value.reckoned(), false))
+            Ok(self.at_rest(asked, [asked], &[], false))
         } else {
             Err(refused)
-        }
-    }
-}
-
-impl<Q: Quantity> QuantityLimits<Q> {
-    /// These, as `amount`, one that a function gave, is compared: with no
-    /// tolerance where that takes the amount as nothing, so that one so small is
-    /// not moved out of an empty place, or into a full one, a little at a time.
-    fn to_judge(self, amount: Q) -> Self {
-        QuantityLimits {
-            tolerance: self.tolerance.filter(|_| !self.is_nothing(amount)),
-            ..self
         }
     }
 }
@@ -1074,6 +1260,8 @@ impl<Q: Quantity> QuantityTotals<Q> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityStanding<Q: Quantity> {
     pub(crate) limits: QuantityLimits<Q>,
+    /// The number the place keeps, what firings took still in it.
+    pub(crate) number: Q,
     /// What is present.
     pub(crate) amount: Q::Reckoned,
     /// What firings took.
@@ -1112,6 +1300,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
     ) -> Self {
         Self {
             limits,
+            number,
             amount: Q::step(number.reckoned() - totals.taken),
             out: totals.out,
             coming: totals.coming,
@@ -1165,9 +1354,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// place whose firings fitted has figures that check accepts.
     pub(crate) fn level(&self) -> Level<Q> {
         let QuantityLimits {
-            minimum,
-            capacity,
-            tolerance,
+            minimum, capacity, ..
         } = self.limits;
         Level {
             amount: Q::within(self.amount),
@@ -1178,7 +1365,8 @@ impl<Q: Quantity> QuantityStanding<Q> {
             available: self.available(),
             room: capacity.map(|_| self.room()),
             reading: self.reading,
-            tolerance,
+            absolute_tolerance: self.limits.absolute_tolerance(),
+            relative_tolerance: self.limits.relative_tolerance(),
         }
     }
 }
@@ -1194,7 +1382,8 @@ pub(crate) enum QuantityBound {
     OwnRead,
     /// A take, against what is present above the most other firings read.
     Read,
-    /// A put less a named take of its firing there, against the room.
+    /// A put less its firing's own take there, against the room before that
+    /// take.
     Room,
     /// A read, against what is present.
     Present,
@@ -1204,7 +1393,9 @@ pub(crate) enum QuantityBound {
     Inhibitor,
 }
 
-/// One reason an amount does not fit.
+/// One reason an amount does not fit. A take or a put that is [`too_small`] to
+/// change the number its place keeps has that number for `had`, and no other
+/// reason.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityHeldBack<Q> {
     pub(crate) by: QuantityBound,
@@ -1212,112 +1403,158 @@ pub(crate) struct QuantityHeldBack<Q> {
     pub(crate) asked: Q,
     /// The figure it was compared with.
     pub(crate) had: Q,
-    /// Whether only rounding stands between the two, at a place that declares
-    /// no tolerance. Never at an inhibitor, which two equal figures hold back
-    /// too.
-    pub(crate) rounding: bool,
 }
 
 /// Judges an amount against what stands at its place. Every amount is judged
-/// against every limit and never adjusted, and is compared with the figure
-/// handed, so an answer of exactly that figure fits, and at a place with a
-/// tolerance one within it of that figure. Each function answers why the
-/// amount does not fit, nothing where it fits.
+/// against every limit and never adjusted. It is compared with the figure
+/// handed, so an answer of exactly that figure fits, and at a real place one
+/// that is the same amount as that figure and larger than the difference
+/// allowed ([`QuantityLimits::no_more`]). What is allowed goes by the amount
+/// asked, what is present, what firings took, and the limit compared with; for
+/// a put by what is coming too. Each function answers why the amount does not
+/// fit, nothing where it fits.
 impl<Q: Quantity> QuantityStanding<Q> {
-    /// What holds back `asked`, which `by` lets be no more than `had`.
-    fn held_back(&self, by: QuantityBound, asked: Q, had: Q) -> Option<QuantityHeldBack<Q>> {
-        self.held_back_as(&self.limits, by, asked, had)
-    }
-
-    /// [`held_back`](Self::held_back), the two compared as at a place of the
-    /// limits `compares`.
-    fn held_back_as(
-        &self,
-        compares: &QuantityLimits<Q>,
-        by: QuantityBound,
-        asked: Q,
-        had: Q,
-    ) -> Option<QuantityHeldBack<Q>> {
-        let (first, second) = (asked.reckoned(), had.reckoned());
-        (!compares.no_more(first, second)).then(|| QuantityHeldBack {
-            by,
-            asked,
-            had,
-            rounding: self.limits.fails_by_rounding(first, second),
-        })
-    }
-
     /// Judges a take of `asked`, fixed or named, by what stands before any
     /// arc of its own firing, which reads `own_read` there. It fits where it
     /// is no more than what is available, that read counted. Where it does
     /// not, each of the minimum, its own read and the others' reads that it
     /// would break is told, in that order, with what is present above that
-    /// one: the smallest of them is what is available.
-    pub(crate) fn judge_take(&self, asked: Q, own_read: Option<Q>) -> Vec<QuantityHeldBack<Q>> {
-        self.judge_take_as(&self.limits, asked, own_read)
-    }
-
-    /// [`judge_take`](Self::judge_take), of an amount that a function gave
-    /// ([`QuantityLimits::to_judge`]).
-    pub(crate) fn judge_given_take(
+    /// one: the smallest of them is what is available. What is allowed helps
+    /// `asked`, or, for the take of every time of a batch firing, `one_time`,
+    /// where it is larger. One [`too_small`] to change the number of the place
+    /// is told so alone, by the minimum.
+    pub(crate) fn judge_take(
         &self,
         asked: Q,
         own_read: Option<Q>,
+        one_time: Option<Q>,
     ) -> Vec<QuantityHeldBack<Q>> {
-        self.judge_take_as(&self.limits.to_judge(asked), asked, own_read)
-    }
-
-    fn judge_take_as(
-        &self,
-        compares: &QuantityLimits<Q>,
-        asked: Q,
-        own_read: Option<Q>,
-    ) -> Vec<QuantityHeldBack<Q>> {
+        let moved = one_time.unwrap_or(asked);
+        if too_small(self.number, -moved.reckoned()) {
+            return vec![QuantityHeldBack {
+                by: QuantityBound::Minimum,
+                asked: moved,
+                had: self.number,
+            }];
+        }
+        let short = |(by, floor): (QuantityBound, Option<Q>)| {
+            let (floor, first) = (floor?, asked.reckoned());
+            let had = self.above(floor);
+            let numbers = [first, self.amount, self.out, floor.reckoned()];
+            let fits = self
+                .limits
+                .no_more(first, had.reckoned(), numbers, Some(moved));
+            (!fits).then_some(QuantityHeldBack { by, asked, had })
+        };
         [
             (QuantityBound::Minimum, Some(self.limits.minimum)),
             (QuantityBound::OwnRead, own_read),
             (QuantityBound::Read, self.reading),
         ]
         .into_iter()
-        .filter_map(|(by, floor)| self.held_back_as(compares, by, asked, self.above(floor?)))
+        .filter_map(short)
         .collect()
     }
 
     /// Judges a put of `asked`, fixed, named or the most left to the
-    /// transition function, by what stands once its firing's own fixed take
-    /// there has left and before the put itself is counted
-    /// ([`as_own_arcs_leave`](Self::as_own_arcs_leave) with the take alone).
-    /// It fits where, less `named_take`, a named take of the firing there,
-    /// it is no more than the room.
-    pub(crate) fn judge_put(&self, asked: Q, named_take: Option<Q>) -> Option<QuantityHeldBack<Q>> {
-        self.judge_put_as(&self.limits, asked, named_take)
+    /// transition function, by what stands before any arc of its own firing,
+    /// which takes `own_take` there. It fits where what it adds [`beyond`] that
+    /// take is 0 or less, or where it is
+    /// [within what the take leaves](Self::is_within_what_the_take_leaves); else
+    /// what it adds is not [`too_small`] to change the number of the place, which
+    /// is told alone, and no more than the room. What is allowed helps it, or,
+    /// for the put of every time of a batch firing, `one_time`, what one time
+    /// adds beyond its take, where that is larger; and it is what one time adds
+    /// that may be too small.
+    pub(crate) fn judge_put(
+        &self,
+        asked: Q,
+        own_take: Option<Q>,
+        one_time: Option<Q>,
+    ) -> Option<QuantityHeldBack<Q>> {
+        let more = beyond(asked, own_take);
+        let moved = one_time.unwrap_or(more);
+        if moved <= Q::ZERO {
+            return None;
+        }
+        let held_back = if too_small(self.number, moved.reckoned()) {
+            QuantityHeldBack {
+                by: QuantityBound::Room,
+                asked: moved,
+                had: self.number,
+            }
+        } else {
+            self.past_the_room(asked, own_take, moved)?
+        };
+        (!self.is_within_what_the_take_leaves(asked, own_take)).then_some(held_back)
     }
 
-    /// [`judge_put`](Self::judge_put), of an amount that a function gave
-    /// ([`QuantityLimits::to_judge`]).
+    /// Judges what a transition function gave along an arc whose most is any,
+    /// `asked`, as [`judge_put`](Self::judge_put) does, but that one too small to
+    /// change the number is taken, as 0 is: `self` is what stands there without
+    /// its firing, which took `own_take`.
     pub(crate) fn judge_given_put(
         &self,
         asked: Q,
-        named_take: Option<Q>,
+        own_take: Option<Q>,
     ) -> Option<QuantityHeldBack<Q>> {
-        self.judge_put_as(&self.limits.to_judge(asked), asked, named_take)
+        let held_back = self.past_the_room(asked, own_take, beyond(asked, own_take))?;
+        (!self.is_within_what_the_take_leaves(asked, own_take)).then_some(held_back)
     }
 
-    fn judge_put_as(
+    /// What a put of `asked` adds beyond its firing's `own_take`, where that is
+    /// more than the room before that take; what is allowed helps `moved`.
+    fn past_the_room(
         &self,
-        compares: &QuantityLimits<Q>,
         asked: Q,
-        named_take: Option<Q>,
+        own_take: Option<Q>,
+        moved: Q,
     ) -> Option<QuantityHeldBack<Q>> {
-        let asked = Q::within(asked.reckoned() - or_zero(named_take));
-        self.held_back_as(compares, QuantityBound::Room, asked, self.room())
+        let (more, had) = (beyond(asked, own_take), self.room());
+        // The end of the range is no limit declared, and is not counted.
+        let numbers = [
+            asked.reckoned(),
+            or_zero(own_take),
+            self.amount,
+            self.out,
+            self.coming,
+            or_zero(self.limits.capacity),
+        ];
+        let fits = self
+            .limits
+            .no_more(more.reckoned(), had.reckoned(), numbers, Some(moved));
+        (!fits).then_some(QuantityHeldBack {
+            by: QuantityBound::Room,
+            asked: more,
+            had,
+        })
+    }
+
+    /// Whether `put` is no more than the room once its firing's `own_take`
+    /// there has gone, the room a binding function is told, compared exactly: a
+    /// function that puts no more than it is told is so never held back. What it
+    /// adds beyond the take may then be too small to change the number, which
+    /// stays as it stood ([`QuantityLimits::landed`]). False where nothing is
+    /// taken there.
+    fn is_within_what_the_take_leaves(&self, put: Q, own_take: Option<Q>) -> bool {
+        let took = own_take.filter(|take| *take != Q::ZERO);
+        took.is_some_and(|take| put <= self.as_own_arcs_leave(Some(take), None, None).room())
     }
 
     /// Judges a read of `asked`: it fits where it is no more than what is
     /// present, whatever the minimum. What its firing takes there as well is
     /// judged with it by [`judge_take`](Self::judge_take).
     pub(crate) fn judge_read(&self, asked: Q) -> Option<QuantityHeldBack<Q>> {
-        self.held_back(QuantityBound::Present, asked, Q::within(self.amount))
+        let had = Q::within(self.amount);
+        let numbers = [asked.reckoned(), self.amount, self.out];
+        let fits = self
+            .limits
+            .no_more(asked.reckoned(), had.reckoned(), numbers, Some(asked));
+        (!fits).then_some(QuantityHeldBack {
+            by: QuantityBound::Present,
+            asked,
+            had,
+        })
     }
 
     /// What a survey arc hands: what is present less its firing's own
@@ -1328,27 +1565,43 @@ impl<Q: Quantity> QuantityStanding<Q> {
 
     /// Judges a survey arc: it enables only while what it hands
     /// ([`surveyed`](Self::surveyed)) is at least its `at_least`. One with
-    /// none never holds its transition back, a number below 0 included.
+    /// none never holds its transition back, a number below 0 included. What is
+    /// allowed goes by its firing's own take and read there too, and helps an
+    /// `at_least` larger than it.
     pub(crate) fn judge_survey(
         &self,
         at_least: Option<Q>,
         take: Option<Q>,
         read: Option<Q>,
     ) -> Option<QuantityHeldBack<Q>> {
-        self.held_back(QuantityBound::AtLeast, at_least?, self.surveyed(take, read))
+        let (asked, had) = (at_least?, self.surveyed(take, read));
+        let first = asked.reckoned();
+        let numbers = [first, self.amount, self.out, or_zero(take), or_zero(read)];
+        let fits = self
+            .limits
+            .no_more(first, had.reckoned(), numbers, Some(asked));
+        (!fits).then_some(QuantityHeldBack {
+            by: QuantityBound::AtLeast,
+            asked,
+            had,
+        })
     }
 
     /// Judges an inhibitor arc by what stands before the firing: it enables
-    /// only while less than `asked` is present, by more than the tolerance.
-    /// What is out is not counted; what is read or would be taken is.
+    /// only while less than `asked` is present, by more than is allowed there
+    /// where `asked` is larger than that. What is out is not counted; what is
+    /// read or would be taken is.
     pub(crate) fn judge_inhibitor(&self, asked: Q) -> Option<QuantityHeldBack<Q>> {
         let had = Q::within(self.amount);
-        let enables = self.limits.less(had.reckoned(), asked.reckoned());
+        let first = asked.reckoned();
+        let numbers = [first, self.amount, self.out];
+        let enables = self
+            .limits
+            .less(had.reckoned(), first, numbers, Some(asked));
         (!enables).then_some(QuantityHeldBack {
             by: QuantityBound::Inhibitor,
             asked,
             had,
-            rounding: false,
         })
     }
 }
@@ -1368,7 +1621,7 @@ pub(crate) fn waits_for_a_read<Q>(held_back: &[QuantityHeldBack<Q>]) -> bool {
 /// `amount`, declared by an arc that takes from the place named `place`, of
 /// these `limits`, or that `puts` into it, as the place keeps it; or why no
 /// such arc may declare it, in words. It is a finite number above 0, more than
-/// the place's tolerance ([`fixed_amount_contradiction`]), and no more than
+/// the place's absolute tolerance ([`fixed_amount_contradiction`]), and no more than
 /// the capacity less the minimum, one subtraction, compared exactly as every
 /// figure declared is. On a batch transition this last is asked of its `least`
 /// times the amount, 1 on any other.
@@ -1450,7 +1703,7 @@ pub(crate) enum ChosenBy {
 /// of these `limits`, declares for an amount chosen `by` one of a transition's
 /// functions, as the place keeps them; or every reason it may not, in words.
 /// The least is 0 or more; the most is above 0, more than the place's
-/// tolerance and no more than the capacity less the minimum, since the place
+/// absolute tolerance and no more than the capacity less the minimum, since the place
 /// could never give or take more, and neither is a least of its own that has no
 /// most beside it; and the least is no more than the most, asked only where each
 /// alone is sound. A most of `None` is any of an amount left to the transition
@@ -1509,7 +1762,7 @@ pub(crate) fn declared_limits<Q: Quantity>(
                 return Err(format!("{the_most} is {most}: an arc's most is above 0"));
             }
             let nothing = limits
-                .tolerance
+                .absolute_tolerance()
                 .filter(|_| limits.is_nothing(most))
                 .map(|within| nothing_words(place, most.any(), within.any(), &the_most));
             let more = || {
@@ -1557,40 +1810,39 @@ pub(crate) struct PassedLimit<Q> {
     /// The least, or else the most.
     pub(crate) least: bool,
     pub(crate) limit: Q,
-    /// Whether only rounding stands between the two, as for
-    /// [`QuantityHeldBack::rounding`].
-    pub(crate) rounding: bool,
 }
 
-/// Which of the arc's limits `amount` passes, 0 or more, that a transition
-/// function gave at a place of these `limits`: less than `at_least`, or more
-/// than `at_most`, `None` for any. They are compared with the place's
-/// tolerance, but exactly where that takes the amount as nothing, as an amount
-/// that small is compared wherever it moves beside others.
+/// Which of the arc's limits `amount` passes, 0 or more, that one of a
+/// transition's functions gave at a place of these `limits`: less than
+/// `at_least`, or more than `at_most`, `None` for any. What is allowed goes by
+/// the amount and that limit alone, and helps an amount larger than it.
 pub(crate) fn passed_limit<Q: Quantity>(
     limits: &QuantityLimits<Q>,
     amount: Q,
     at_least: Q,
     at_most: Option<Q>,
 ) -> Option<PassedLimit<Q>> {
-    let compares = limits.to_judge(amount);
-    let passed = |least, limit: Q| PassedLimit {
-        least,
-        limit,
-        rounding: limits.fails_by_rounding(amount.reckoned(), limit.reckoned()),
+    let no_more = |first: Q, second: Q| {
+        let (first, second) = (first.reckoned(), second.reckoned());
+        limits.no_more(first, second, [first, second], Some(amount))
     };
-    if compares.less(amount.reckoned(), at_least.reckoned()) {
-        return Some(passed(true, at_least));
+    if !no_more(at_least, amount) {
+        return Some(PassedLimit {
+            least: true,
+            limit: at_least,
+        });
     }
-    at_most
-        .filter(|most| !compares.no_more(amount.reckoned(), most.reckoned()))
-        .map(|most| passed(false, most))
+    let most = at_most.filter(|most| !no_more(amount, *most));
+    most.map(|limit| PassedLimit {
+        least: false,
+        limit,
+    })
 }
 
 /// `amount`, a fixed one that an arc on the place named `place`, of these
 /// `limits`, declares, whatever the arc does with it, as the place keeps it;
 /// or why it may not: it is a finite number above 0, for which `above_0` is
-/// the reason, and more than the place's tolerance.
+/// the reason, and more than the place's absolute tolerance.
 fn declared_above_0<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
@@ -1654,7 +1906,7 @@ pub(crate) fn declared_inhibitor<Q: Quantity>(
 /// `at_least`, the least a survey arc on a place of these `limits` declares,
 /// as the place keeps it, or why it may not: a finite number, 0 or below
 /// included, no more than the capacity. It is a threshold and no amount
-/// moved, so a tolerance may cover it.
+/// moved, so it may be no more than the absolute tolerance.
 pub(crate) fn declared_least<Q: Quantity>(
     limits: &QuantityLimits<Q>,
     at_least: Q,
@@ -1699,15 +1951,15 @@ pub(crate) fn leaves_too_little<Q: Quantity>(
 }
 
 /// Why no arc on the place named `place`, of these `limits`, may declare the
-/// fixed `amount`, a number above 0, in words; `None` where one may. At a
-/// place with a tolerance it is more than that, one time's amount on a batch
-/// transition too, since a smaller one is nothing there.
+/// fixed `amount`, a number above 0, in words; `None` where one may. It is
+/// more than the absolute tolerance of a real place, one time's amount on a
+/// batch transition too, since a smaller one is nothing there.
 pub(crate) fn fixed_amount_contradiction<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
     amount: Q,
 ) -> Option<String> {
-    let tolerance = limits.tolerance?;
+    let tolerance = limits.absolute_tolerance()?;
     let nothing = limits.is_nothing(amount);
     nothing.then(|| nothing_words(place, amount.any(), tolerance.any(), "the amount"))
 }
@@ -1721,10 +1973,11 @@ pub(crate) enum AmountMoved {
 }
 
 /// Whether a firing that takes and puts the amounts `moved` moves none: each
-/// is nothing at its own place, 0 where that declares no tolerance. Where one
-/// is more, the others move with it as given. What a firing reads it does not
-/// move. Whoever asks looks at the firing's tokens, and at what is left to
-/// its transition function.
+/// is nothing at its own place, 0 or no more than the absolute tolerance there.
+/// Where one is more, the others move with it as given. What a firing reads it
+/// does not move. Whoever asks looks at the firing's tokens, at what is left to
+/// its transition function, and at what is [`too_small`] to change its place's
+/// number, which moves nothing either.
 pub(crate) fn moves_nothing(moved: impl IntoIterator<Item = AmountMoved>) -> bool {
     moved.into_iter().all(|moved| match moved {
         AmountMoved::Whole(limits, amount) => limits.is_nothing(amount),
@@ -1750,8 +2003,10 @@ pub struct BatchAmountsAt<Q: Quantity> {
 
 impl<Q: Quantity> BatchAmountsAt<Q> {
     /// Whether a firing of `times` times fits here. Its whole take is judged
-    /// as one take, and its whole put as one put beside what that take
-    /// leaves.
+    /// as one take, and its whole put as one put beside that take, and what is
+    /// allowed helps neither unless one time's amount, or what one time adds
+    /// beyond its take, is larger than it. Its read is made once, and its survey
+    /// is handed what every time leaves.
     pub(crate) fn fits(&self, times: u64) -> bool {
         let whole = |amount: Option<Q>| match amount {
             Some(one) => one.times(times).map(Some),
@@ -1761,38 +2016,58 @@ impl<Q: Quantity> BatchAmountsAt<Q> {
             return false; // past the range, which bounds every place
         };
         let standing = &self.standing;
-        let left = standing.as_own_arcs_leave(take, None, None);
-        take.is_none_or(|take| standing.judge_take(take, self.read).is_empty())
+        let take_fits = |take| {
+            let short = standing.judge_take(take, self.read, self.take);
+            short.is_empty()
+        };
+        let put_fits = |put| {
+            let one_time = self.put.map(|one| beyond(one, self.take));
+            standing.judge_put(put, take, one_time).is_none()
+        };
+        take.is_none_or(take_fits)
             && self
                 .read
                 .is_none_or(|read| standing.judge_read(read).is_none())
             && standing
                 .judge_survey(self.at_least, take, self.read)
                 .is_none()
-            && put.is_none_or(|put| left.judge_put(put, None).is_none())
+            && put.is_none_or(put_fits)
     }
 
     /// About the most times, up to `limit`, that a firing fits here: what each
-    /// limit leaves, divided by what one time takes from it, the smallest. A
-    /// tolerance, less than any fixed amount, adds one time at the most.
+    /// limit leaves, and the difference allowed besides where it helps, divided
+    /// by what one time takes from it, the smallest.
     fn about(&self, limit: u64) -> u64 {
         let standing = &self.standing;
+        // What is `left` by the limit `by`, `each` of which one time takes, and
+        // the amount that is judged there.
+        let times = |left: Q::Reckoned, each: Q, by: Q::Reckoned, amount: Q| {
+            let numbers = [left, standing.amount, standing.out, standing.coming, by];
+            let allowed = standing.limits.allowed(numbers);
+            let more = if amount.reckoned() > allowed {
+                allowed
+            } else {
+                Q::ZERO.reckoned()
+            };
+            each.goes_into(left + more, limit)
+        };
         let mut about = limit;
         if let Some(take) = self.take {
             let floors = [standing.reading, self.read].into_iter().flatten();
             let floor = floors.fold(standing.limits.minimum, larger);
-            about = about.min(take.goes_into(standing.above(floor).reckoned(), limit));
+            let left = standing.above(floor).reckoned();
+            about = about.min(times(left, take, floor.reckoned(), take));
             if let Some(at_least) = self.at_least {
                 let surveyed = standing.surveyed(None, self.read);
                 let left = surveyed.reckoned() - at_least.reckoned();
-                about = about.min(take.goes_into(left, limit));
+                about = about.min(times(left, take, at_least.reckoned(), at_least));
             }
         }
         if let Some(put) = self.put {
-            let more = put.reckoned() - or_zero(self.take);
-            if more > Q::ZERO.reckoned() {
-                let each = Q::within(more);
-                about = about.min(each.goes_into(standing.room().reckoned(), limit));
+            let more = beyond(put, self.take);
+            if more > Q::ZERO {
+                let capacity = or_zero(standing.limits.capacity);
+                about = about.min(times(standing.room().reckoned(), more, capacity, more));
             }
         }
         about
@@ -1852,13 +2127,14 @@ impl AnyBatchAmounts {
 /// is rounded. There the most is what a division gives, put right by the
 /// numbers beside it ([`most_by_division`]).
 ///
-/// At a real place that is both, rounding may make one number of times miss
-/// and a larger one fit: a full place that is given back as much as is taken.
-/// There the range from 0 to `limit` is halved until one number is left: the
-/// middle, the higher of two, is kept where it fits, and it and all above it
-/// are dropped where it does not. The Python library so comes to the same
-/// number. The answer always fits, and may be less than the most, but is at
-/// least `least`, the fewest times of the batch, where that fits.
+/// At a real place that is both, one number of times may miss and a larger one
+/// fit: for a figure within rounding of where the difference allowed ends, and
+/// where what one time adds is no larger than that difference. There the range
+/// from 0 to `limit` is halved until one number is left: the middle, the higher
+/// of two, is kept where it fits, and it and all above it are dropped where it
+/// does not. The Python library so comes to the same number. The answer always
+/// fits, and may be less than the most, but is at least `least`, the fewest
+/// times of the batch, where that fits.
 pub(crate) fn most_times(places: &[AnyBatchAmounts], limit: u64, least: u64) -> u64 {
     most_times_judged(places, limit, least, &AnyBatchAmounts::fits)
 }
@@ -1949,12 +2225,15 @@ fn most_by_division(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NamedAmountAt<Q: Quantity> {
     /// What stands there as the transition's own fixed amounts leave it
-    /// ([`QuantityStanding::as_own_arcs_leave`]).
+    /// ([`QuantityStanding::as_own_arcs_leave`]), but for `fixed_take`, which is
+    /// still in it.
     pub(crate) standing: QuantityStanding<Q>,
     /// Whether an arc that takes names it there.
     pub(crate) takes: bool,
     /// Whether an arc that puts names it there.
     pub(crate) puts: bool,
+    /// The fixed amount the transition takes there beside a put that names it.
+    pub(crate) fixed_take: Option<Q>,
 }
 
 impl<Q: Quantity> NamedAmountAt<Q> {
@@ -1965,8 +2244,31 @@ impl<Q: Quantity> NamedAmountAt<Q> {
         if self.takes {
             Some(self.standing.available())
         } else {
-            self.puts.then(|| self.standing.room())
+            self.puts.then(|| self.most_put())
         }
+    }
+
+    /// The most that may be put here: the room and the fixed take, one
+    /// addition, or the number a step below that where, less the take, it is
+    /// more than the room; or the take alone where that is still held back, what
+    /// it adds too small to change the number.
+    fn most_put(&self) -> Q {
+        let room = self.standing.room();
+        let Some(take) = self.fixed_take else {
+            return room;
+        };
+        let mut most = Q::within(room.reckoned() + take.reckoned());
+        if most.reckoned() - take.reckoned() > room.reckoned() {
+            most = most.a_step_less();
+        }
+        if self.holds_back(most) { take } else { most }
+    }
+
+    /// Whether a put of `amount` beside the fixed take does not fit here; false
+    /// where there is no such take.
+    fn holds_back(&self, amount: Q) -> bool {
+        let judged = |_| self.standing.judge_put(amount, self.fixed_take, None);
+        self.fixed_take.and_then(judged).is_some()
     }
 }
 
@@ -2002,11 +2304,17 @@ pub(crate) fn check_as_much_as_fits<Q: Quantity>(
 }
 
 /// The standard binding function that gives a named amount: the largest that
-/// fits at every arc naming it, up to its `most`, or `None`, that nothing
-/// can move, where that is below its `least`, which is judged with the
-/// tolerance of the place whose figure bounds the amount, the first where two
-/// bound it alike. A fixed put beside a named take may still not fit, and is
-/// judged as every amount is.
+/// fits at every arc naming it, a put beside a take by what it adds beyond that
+/// take, up to its `most`, or `None`, that nothing can move, where that is below
+/// its `least`.
+///
+/// Where the smallest bound is still held back beside a fixed take, what it adds
+/// there too small to change the number, it is that take, the largest of
+/// several, asked again until every put beside one fits. A fixed put beside a
+/// named take may still not fit, and is judged as every amount is. The least is
+/// judged at the place whose figure bounds the amount, the first where two bound
+/// it alike, as a take or a put of the least is judged there, and the answer is
+/// that figure itself.
 pub(crate) fn as_much_as_fits<Q: Quantity>(
     places: &[NamedAmountAt<Q>],
     least: Q,
@@ -2014,17 +2322,32 @@ pub(crate) fn as_much_as_fits<Q: Quantity>(
 ) -> Result<Option<Q>, QuantityContradiction<Q>> {
     check_as_much_as_fits(places, least, most)?;
     let of_places = places.iter();
-    let of_places = of_places.filter_map(|at| Some((at.bound()?, Some(&at.standing.limits))));
+    let of_places = of_places.filter_map(|at| Some((at.bound()?, Some(at))));
     let bounds = of_places.chain(most.map(|most| (most, None)));
     // The first of several that bound it alike.
     let first = bounds.reduce(|first, next| if next.0 < first.0 { next } else { first });
-    Ok(first.and_then(|(fits, limits)| {
-        let less = match limits {
-            Some(limits) => limits.less(fits.reckoned(), least.reckoned()),
-            None => fits < least,
-        };
-        (!less).then_some(fits)
-    }))
+    let Some((mut fits, mut by)) = first else {
+        return Ok(None);
+    };
+    // Each take is less than what it holds back, so this ends.
+    while let Some((take, at)) = places
+        .iter()
+        .filter(|at| at.holds_back(fits))
+        .filter_map(|at| Some((at.fixed_take?, at)))
+        .reduce(|first, next| if next.0 > first.0 { next } else { first })
+    {
+        (fits, by) = (take, Some(at));
+    }
+    let too_little = least > fits
+        && by.is_some_and(|at| {
+            if at.takes {
+                !at.standing.judge_take(least, None, None).is_empty()
+            } else {
+                let judged = at.standing.judge_put(least, at.fixed_take, None);
+                judged.is_some()
+            }
+        });
+    Ok((!too_little).then_some(fits))
 }
 
 // ----- writes from outside --------------------------------------------------------
@@ -2032,8 +2355,8 @@ pub(crate) fn as_much_as_fits<Q: Quantity>(
 /// Why a write from outside is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuantityRefusalReason {
-    /// An amount added or removed is no more than the tolerance, and so is
-    /// nothing there. Told alone.
+    /// An amount added or removed is no more than the absolute tolerance, or
+    /// too small to change the number, and so is nothing there. Told alone.
     WithinTolerance,
     /// It would pass the capacity, or the range where none is declared.
     PlaceFull,
@@ -2052,10 +2375,6 @@ pub(crate) struct QuantityRefusal<Q> {
     pub(crate) asked: Q,
     /// The figure it was compared with.
     pub(crate) had: Q,
-    /// Whether only rounding stands between the two, as in
-    /// [`QuantityHeldBack`]. Never where a set is refused because the place is
-    /// read, which compares nothing.
-    pub(crate) rounding: bool,
 }
 
 /// `amount` as one to add or remove from outside: a number above 0.
@@ -2302,7 +2621,8 @@ mod tests {
                 available: 3,
                 room: Some(7),
                 reading: Some(4),
-                tolerance: None,
+                absolute_tolerance: None,
+                relative_tolerance: None,
             }
         );
         assert_eq!(
@@ -2316,7 +2636,8 @@ mod tests {
                 available: 1.5,
                 room: None,
                 reading: None,
-                tolerance: None,
+                absolute_tolerance: Some(0.0),
+                relative_tolerance: Some(1e-9),
             },
             "without a capacity nothing is coming and no room is told"
         );
@@ -2382,7 +2703,8 @@ mod tests {
                 available: 3,
                 room: Some(5),
                 reading: Some(1),
-                tolerance: None,
+                absolute_tolerance: None,
+                relative_tolerance: None,
             }
         );
         let beside = standing(place, 6, &[read(4)]).as_own_arcs_leave(None, None, Some(3));
@@ -2447,12 +2769,7 @@ mod tests {
     // ----- judging -----
 
     fn back<Q>(by: QuantityBound, asked: Q, had: Q) -> QuantityHeldBack<Q> {
-        QuantityHeldBack {
-            by,
-            asked,
-            had,
-            rounding: false,
-        }
+        QuantityHeldBack { by, asked, had }
     }
 
     /// `Wine`, whole, of minimum 1, and what `Taste` holds there.
@@ -2463,22 +2780,22 @@ mod tests {
 
     #[test]
     fn a_take_of_exactly_what_is_available_fits_and_one_more_is_held_back_by_the_minimum() {
-        assert_eq!(wine(10, 0).judge_take(9, None), []);
+        assert_eq!(wine(10, 0).judge_take(9, None, None), []);
         assert_eq!(
-            wine(10, 0).judge_take(10, None),
+            wine(10, 0).judge_take(10, None, None),
             [back(QuantityBound::Minimum, 10, 9)]
         );
         assert_eq!(
-            wine(0, 0).judge_take(1, None),
+            wine(0, 0).judge_take(1, None, None),
             [back(QuantityBound::Minimum, 1, 0)]
         );
-        assert_eq!(wine(0, 0).judge_take(0, None), []);
+        assert_eq!(wine(0, 0).judge_take(0, None, None), []);
     }
 
     #[test]
     fn a_take_and_a_read_of_one_firing_add_up() {
-        assert_eq!(wine(7, 0).judge_take(2, Some(5)), []);
-        let short = wine(6, 0).judge_take(2, Some(5));
+        assert_eq!(wine(7, 0).judge_take(2, Some(5), None), []);
+        let short = wine(6, 0).judge_take(2, Some(5), None);
         assert_eq!(short, [back(QuantityBound::OwnRead, 2, 1)]);
         assert!(
             !waits_for_a_read(&short),
@@ -2488,17 +2805,17 @@ mod tests {
 
     #[test]
     fn a_take_that_fits_but_for_what_others_read_is_told_apart() {
-        let pour = wine(10, 1).judge_take(3, None);
+        let pour = wine(10, 1).judge_take(3, None, None);
         assert_eq!(pour, []);
         assert!(!waits_for_a_read(&pour));
-        let waiting = wine(10, 2).judge_take(3, None);
+        let waiting = wine(10, 2).judge_take(3, None, None);
         assert_eq!(waiting, [back(QuantityBound::Read, 3, 1)]);
         assert!(waits_for_a_read(&waiting));
     }
 
     #[test]
     fn a_take_that_breaks_several_is_told_each_the_minimum_first() {
-        let every = wine(10, 2).judge_take(6, Some(2));
+        let every = wine(10, 2).judge_take(6, Some(2), None);
         assert_eq!(
             every,
             [
@@ -2514,9 +2831,9 @@ mod tests {
     #[test]
     fn a_balance_may_be_taken_below_0_to_its_minimum() {
         let balance = standing(limits(-500, None), 100, &[]);
-        assert_eq!(balance.judge_take(600, None), []);
+        assert_eq!(balance.judge_take(600, None, None), []);
         assert_eq!(
-            balance.judge_take(601, None),
+            balance.judge_take(601, None, None),
             [back(QuantityBound::Minimum, 601, 600)]
         );
         assert_eq!(balance.surveyed(Some(600), None), -500);
@@ -2530,9 +2847,9 @@ mod tests {
     #[test]
     fn a_put_of_exactly_the_room_fits_and_one_more_is_held_back_by_it() {
         let crates = standing(limits(0, Some(9)), 4, &[put(1)]);
-        assert_eq!(crates.judge_put(4, None), None);
+        assert_eq!(crates.judge_put(4, None, None), None);
         assert_eq!(
-            crates.judge_put(5, None),
+            crates.judge_put(5, None, None),
             Some(back(QuantityBound::Room, 5, 4))
         );
     }
@@ -2540,16 +2857,10 @@ mod tests {
     #[test]
     fn a_put_beside_a_take_of_its_firing_is_judged_less_that_take() {
         let full = standing(limits(0, Some(9)), 9, &[]);
-        let left = full.as_own_arcs_leave(Some(2), None, None);
-        assert_eq!(left.judge_put(2, None), None);
+        assert_eq!(full.judge_put(2, Some(2), None), None);
+        assert_eq!(full.judge_put(1, Some(2), None), None);
         assert_eq!(
-            left.judge_put(3, None),
-            Some(back(QuantityBound::Room, 3, 2))
-        );
-        assert_eq!(full.judge_put(2, Some(2)), None);
-        assert_eq!(full.judge_put(1, Some(2)), None);
-        assert_eq!(
-            full.judge_put(3, Some(2)),
+            full.judge_put(3, Some(2), None),
             Some(back(QuantityBound::Room, 1, 0))
         );
     }
@@ -2558,9 +2869,12 @@ mod tests {
     fn the_range_holds_a_put_where_no_capacity_is_declared() {
         let place = limits(0, None);
         let nearly = i64::MAX - 807;
-        assert_eq!(standing(place, nearly, &[]).judge_put(500, None), None);
         assert_eq!(
-            standing(place, nearly, &[put(500)]).judge_put(500, None),
+            standing(place, nearly, &[]).judge_put(500, None, None),
+            None
+        );
+        assert_eq!(
+            standing(place, nearly, &[put(500)]).judge_put(500, None, None),
             Some(back(QuantityBound::Room, 500, 307))
         );
     }
@@ -2618,6 +2932,7 @@ mod tests {
             standing,
             takes: true,
             puts: false,
+            fixed_take: None,
         }
     }
 
@@ -2626,6 +2941,7 @@ mod tests {
             standing,
             takes: false,
             puts: true,
+            fixed_take: None,
         }
     }
 
@@ -2655,7 +2971,7 @@ mod tests {
     fn as_much_as_fits_counts_the_transition_s_own_read() {
         let own = wine(10, 0).as_own_arcs_leave(None, None, Some(5));
         assert_eq!(as_much_as_fits(&[takes(own)], 0, None), Ok(Some(5)));
-        assert_eq!(wine(10, 0).judge_take(5, Some(5)), []);
+        assert_eq!(wine(10, 0).judge_take(5, Some(5), None), []);
     }
 
     #[test]
@@ -2780,7 +3096,7 @@ mod tests {
         let tenths = [take(0.1); 10];
         for already in 0..10 {
             let there = standing(place, 1.0, &tenths[..already]);
-            assert_eq!(there.judge_take(0.1, None), []);
+            assert_eq!(there.judge_take(0.1, None, None), []);
         }
         let handed = level(place, 1.0, &tenths);
         assert_eq!(handed.out, 0.999_999_999_999_999_9);
@@ -2788,34 +3104,31 @@ mod tests {
         let number = tenths
             .iter()
             .fold(1.0, |number, tenth| place.landed(number, tenth, None));
-        assert_eq!(number, 1.387_778_780_781_445_7e-16);
+        assert_eq!(number, 0.0);
     }
 
     #[test]
     fn a_put_beside_a_fixed_take_lands_at_the_capacity() {
         let mix = limits(0.0, Some(0.5));
-        let left = standing(mix, 0.3, &[]).as_own_arcs_leave(Some(0.1), None, None);
+        let there = standing(mix, 0.3, &[]);
+        let left = there.as_own_arcs_leave(Some(0.1), None, None);
         let room = 0.300_000_000_000_000_04;
         assert_eq!(left.level().amount, 0.199_999_999_999_999_98);
         assert_eq!(left.level().room, Some(room));
-        assert_eq!(as_much_as_fits(&[puts(left)], 0.0, None), Ok(Some(room)));
-        assert_eq!(left.judge_put(room, None), None);
+        assert_eq!(there.judge_put(room, Some(0.1), None), None);
         let stir = QuantityHold::of_firing(Some(0.1), Some(room), None);
         assert_eq!(mix.landed(0.3, &stir, Some(room)), 0.5);
-    }
-
-    #[test]
-    fn a_put_beside_a_named_take_that_its_function_made_by_adding_misses_by_a_step() {
-        let mix = standing(limits(0.0, Some(0.5)), 0.3, &[]);
-        assert_eq!((mix.available(), mix.room()), (0.3, 0.2));
-        assert_eq!(mix.judge_take(0.1, None), []);
+        let beside = NamedAmountAt {
+            fixed_take: Some(0.1),
+            ..puts(there)
+        };
+        let fits = as_much_as_fits(&[beside], 0.0, None);
         assert_eq!(
-            mix.judge_put(0.1 + 0.2, Some(0.1)),
-            Some(QuantityHeldBack {
-                rounding: true,
-                ..back(QuantityBound::Room, 0.200_000_000_000_000_04, 0.2)
-            })
+            fits,
+            Ok(Some(0.3)),
+            "the room before the take, and the take"
         );
+        assert_eq!(mix.landed(0.3, &stir, Some(0.3)), 0.5);
     }
 
     #[test]
@@ -2828,21 +3141,26 @@ mod tests {
                 vessel.landed(number, &put(amount), Some(amount))
             });
             let there = standing(vessel, number, &[]);
-            (number, there.room(), there.judge_put(0.4, None).is_none())
+            (
+                number,
+                there.room(),
+                there.judge_put(0.4, None, None).is_none(),
+            )
         };
         assert_eq!(landed_in([0.3, 0.2, 0.1]), (0.6, 0.4, true));
         assert_eq!(
             landed_in([0.1, 0.2, 0.3]),
-            (0.600_000_000_000_000_1, 0.399_999_999_999_999_9, false)
+            (0.600_000_000_000_000_1, 0.399_999_999_999_999_9, true),
+            "0.4 is that room but for rounding"
         );
     }
 
     #[test]
-    fn a_landing_may_end_a_step_short_of_the_limit_it_was_handed() {
+    fn a_landing_a_step_short_of_the_limit_it_was_handed_lands_at_it() {
         let place = limits(0.0, Some(0.9));
         assert_eq!(standing(place, 0.2, &[]).room(), 0.7);
-        let number = place.landed(0.2, &put(0.7), Some(0.7));
-        assert_eq!(number, 0.899_999_999_999_999_9);
+        assert_eq!(0.2 + 0.7, 0.899_999_999_999_999_9);
+        assert_eq!(place.landed(0.2, &put(0.7), Some(0.7)), 0.9);
     }
 
     #[test]
@@ -2871,9 +3189,10 @@ mod tests {
         );
         assert_eq!(limits(0, None).landed(i64::MAX, &put(5), Some(5)), i64::MAX);
         // Past the range between the take and the put.
-        let both = QuantityHold::of_firing(Some(LARGEST), Some(LARGEST), None);
+        let both = QuantityHold::of_firing(Some(LARGEST), Some(LARGEST / 2.0), None);
         let lowest = limits(-LARGEST, None);
-        assert_eq!(lowest.landed(-LARGEST, &both, Some(LARGEST)), 0.0);
+        let landed = lowest.landed(-LARGEST, &both, Some(LARGEST / 2.0));
+        assert_eq!(landed, -LARGEST / 2.0);
     }
 
     // ----- writes from outside, and a save -----
@@ -2882,12 +3201,7 @@ mod tests {
         reasons: [(QuantityRefusalReason, Q, Q); N],
     ) -> Result<Q, Vec<QuantityRefusal<Q>>> {
         Err(reasons
-            .map(|(reason, asked, had)| QuantityRefusal {
-                reason,
-                asked,
-                had,
-                rounding: false,
-            })
+            .map(|(reason, asked, had)| QuantityRefusal { reason, asked, had })
             .to_vec())
     }
 
@@ -2936,15 +3250,17 @@ mod tests {
 
     #[test]
     fn a_set_adds_what_is_out_and_then_what_is_coming_to_the_number_set() {
-        assert_eq!(0.1 + (0.2 + 0.3), 0.6);
+        let place = limits(0, Some(6));
         assert_eq!(
-            limits(0.0, Some(0.6)).set_to(0.2, &[take(0.2), put(0.3)], 0.1),
-            Err(vec![QuantityRefusal {
-                reason: PlaceFull,
-                asked: 0.600_000_000_000_000_1,
-                had: 0.6,
-                rounding: true,
-            }])
+            place.set_to(2, &[take(2), put(3)], 2),
+            refused([(PlaceFull, 7, 6)])
+        );
+        let there = [take(0.2), put(0.3)];
+        assert_eq!(0.1 + 0.2 + 0.3, 0.600_000_000_000_000_1);
+        assert_eq!(limits(0.0, Some(0.6)).set_to(0.2, &there, 0.1), Ok(0.1));
+        assert_eq!(
+            limits(0.0, Some(0.6)).set_to(0.2, &there, 0.2),
+            refused([(PlaceFull, 0.2 + 0.2 + 0.3, 0.6)])
         );
     }
 
@@ -2977,7 +3293,7 @@ mod tests {
         let out = [take(0.1 + 0.2)];
         let present = level(place, 0.2, &out).amount;
         assert_eq!(present, -0.100_000_000_000_000_03);
-        assert_eq!(place.set_to(0.2, &out, present), Ok(present));
+        assert_eq!(place.set_to(0.2, &out, present), Ok(-0.1));
         assert_eq!(place.landed(0.2, &out[0], None), -0.1);
     }
 
@@ -3055,79 +3371,123 @@ mod tests {
         );
     }
 
-    // ----- a tolerance: two numbers -----
+    // ----- the difference allowed -----
 
-    /// Limits with a tolerance, as a real place declares them.
-    fn tolerant(minimum: f64, capacity: Option<f64>, tolerance: f64) -> QuantityLimits<f64> {
+    /// Limits with an absolute tolerance, as a real place declares them.
+    fn tolerant(minimum: f64, capacity: Option<f64>, absolute: f64) -> QuantityLimits<f64> {
+        with(minimum, capacity, absolute, 1e-9)
+    }
+
+    /// Limits with both tolerances.
+    fn with(
+        minimum: f64,
+        capacity: Option<f64>,
+        absolute: f64,
+        relative: f64,
+    ) -> QuantityLimits<f64> {
         let mut declared = QuantityLimits::declared(minimum, capacity);
-        declared.declare_tolerance(tolerance);
+        declared.declare_absolute_tolerance(absolute);
+        declared.declare_relative_tolerance(relative);
         declared.settled().expect("limits a place may have")
     }
 
-    /// A place from 0.0 without a capacity, with `tolerance`, or none.
-    fn of_tolerance(tolerance: Option<f64>) -> QuantityLimits<f64> {
-        tolerance.map_or(limits(0.0, None), |tolerance| {
-            tolerant(0.0, None, tolerance)
-        })
+    #[test]
+    fn a_real_place_always_has_both_tolerances_and_a_whole_one_neither() {
+        let vat = limits(0.0, None);
+        assert_eq!(vat.absolute_tolerance(), Some(0.0));
+        assert_eq!(vat.relative_tolerance(), Some(1e-9));
+        let till = limits(0, None);
+        assert_eq!(till.absolute_tolerance(), None);
+        assert_eq!(till.relative_tolerance(), None);
+        assert_eq!(till.allowed([10_i128.pow(18), 3]), 0);
     }
 
     #[test]
-    fn two_numbers_are_the_same_amount_or_one_is_less() {
-        use std::cmp::Ordering::{self, Equal, Greater, Less};
-        let huge = 1e16;
-        for (first, second, tolerance, outcome) in [
-            // The tolerance apart, and a step of a number to each side.
-            (1.0, 1.5, Some(0.5), Equal),
-            (1.5, 1.0, Some(0.5), Equal),
-            (1.0, 1.5_f64.next_up(), Some(0.5), Less),
-            (1.0, 1.5_f64.next_down(), Some(0.5), Equal),
-            (1.0, 1.5, Some(0.5_f64.next_down()), Less),
-            (1.0, 1.5, Some(0.5_f64.next_up()), Equal),
-            (1.5_f64.next_up(), 1.0, Some(0.5), Greater),
-            // Below 0, and across it.
-            (-1.5, -1.0, Some(0.5), Equal),
-            (-1.5, -1.0, Some(0.25), Less),
-            (-0.25, 0.25, Some(0.5), Equal),
-            (-0.25, 0.5, Some(0.5), Less),
-            // Tiny.
-            (0.0, 5e-324, Some(5e-324), Equal),
-            (0.0, 1e-323, Some(5e-324), Less),
-            (1e-300, 2e-300, Some(1e-300), Equal),
-            // Huge: the tolerance is less than the numbers' own step.
-            (huge, huge, Some(1e-6), Equal),
-            (huge, huge + 2.0, Some(1e-6), Less),
-            (huge + 2.0, huge, Some(1.5), Greater),
-            (huge, huge + 2.0, Some(2.0), Equal),
-            // Their difference passes the range.
-            (-LARGEST, LARGEST, Some(LARGEST), Less),
-            (LARGEST, -LARGEST, Some(LARGEST), Greater),
-            (f64::INFINITY, LARGEST, Some(LARGEST), Greater),
-            // None: exact.
-            (0.1 + 0.2, 0.3, None, Greater),
-            (0.3, 0.3, None, Equal),
-        ] {
-            let place = of_tolerance(tolerance);
-            let found = |first, second| -> Ordering {
-                match (place.less(first, second), place.same(first, second)) {
-                    (true, false) => Less,
-                    (false, true) => Equal,
-                    (false, false) => Greater,
-                    (true, true) => panic!("less and the same: {first} {second}"),
-                }
-            };
-            let said = format!("{first} and {second}, {tolerance:?}");
-            assert_eq!(found(first, second), outcome, "{said}");
-            assert_eq!(found(second, first), outcome.reverse(), "{said}");
-            assert_eq!(place.no_more(first, second), outcome != Greater, "{said}");
-            assert_eq!(place.no_more(second, first), outcome != Less, "{said}");
-        }
+    fn it_is_the_absolute_plus_the_relative_times_the_largest_without_its_sign() {
+        let plain = limits(0.0, None);
+        assert_eq!(plain.allowed([0.4, 0.1]), 0.4 * 1e-9);
+        assert_eq!(plain.allowed([0.0, 0.0]), 0.0);
+        assert_eq!(plain.allowed([-3.0, 2.0]), 3.0 * 1e-9);
+        assert_eq!(with(0.0, None, 0.25, 0.5).allowed([1.0, -3.0]), 1.75);
+        // What firings took may add up past the range, and is then its end.
+        let half = with(0.0, None, 0.0, 0.5);
+        assert_eq!(half.allowed([f64::INFINITY]), LARGEST * 0.5);
+        // Past the range it is the end of it, so an infinity is never the same
+        // amount as a number.
+        let wide = with(0.0, None, 1.7e308, 0.5);
+        assert_eq!(wide.allowed([f64::INFINITY, 1.0]), LARGEST);
+        assert!(!wide.no_more(f64::INFINITY, LARGEST, [f64::INFINITY], None));
+    }
+
+    /// Each asks 500 more than there is, which one part in a thousand million
+    /// of the number named allows, and of the others would not.
+    #[test]
+    fn the_numbers_a_comparison_uses_are_what_it_allows_by() {
+        let far = 1e12;
+        let at = |minimum, capacity, number, holds: &[_]| {
+            standing(limits(minimum, capacity), number, holds)
+        };
+        let below = at(-far, None, -far + 4500.0, &[]);
+        assert_eq!(below.judge_take(5000.0, None, None), [], "the minimum");
+        let out = at(0.0, None, far + 4500.0, &[take(far)]);
+        assert_eq!(out.judge_take(5000.0, None, None), [], "what is out");
+        let nearly = at(0.0, Some(far), far - 4500.0, &[]);
+        assert_eq!(nearly.judge_put(5000.0, None, None), None, "the capacity");
+        let coming = at(0.0, Some(far), 0.0, &[put(far - 4500.0)]);
+        assert_eq!(coming.judge_put(5000.0, None, None), None, "coming");
+        let asked = at(-far, Some(0.0), -4500.0, &[]);
+        let short = asked.judge_put(far + 5000.0, Some(far), None);
+        assert_eq!(short, None, "the amount asked and the take");
+        let present = at(0.0, None, far, &[]);
+        assert_eq!(present.judge_read(far + 500.0), None);
+        let short = present.judge_survey(Some(5000.0), Some(far - 4500.0), None);
+        assert_eq!(short, None, "the firing's own take");
+        let short = present.judge_survey(Some(5000.0), None, Some(far - 4500.0));
+        assert_eq!(short, None, "the firing's own read");
     }
 
     #[test]
-    fn a_tolerance_is_compared_with_the_difference_and_added_to_neither_number() {
+    fn a_number_the_comparison_does_not_use_allows_nothing() {
+        let far = 1e12;
+        let at = |minimum, capacity, number, holds: &[_]| {
+            standing(limits(minimum, capacity), number, holds)
+        };
+        let short = |there: QuantityStanding<f64>| there.judge_take(5000.0, None, None).len();
+        assert_eq!(short(at(5.0, Some(far), 4505.0, &[])), 1, "the capacity");
+        assert_eq!(short(at(5.0, None, 4505.0, &[put(far)])), 1, "coming");
+        let room = at(-far, Some(4.0), -4496.0, &[]).judge_put(5000.0, None, None);
+        assert!(room.is_some(), "the minimum");
+        let wide = at(-far, Some(far), 5.0, &[]);
+        assert!(wide.judge_read(5.001).is_some());
+        assert!(wide.judge_survey(Some(5.001), None, None).is_some());
+        // What an account far below 0 allows says nothing of another's read.
+        let account = at(-far, None, 10.0, &[read(5.0)]);
+        let told = account.judge_take(5.001, None, None);
+        assert_eq!(told, [back(QuantityBound::Read, 5.001, 5.0)]);
+    }
+
+    /// 1500 more than fits is within one part in a thousand million of 2e12,
+    /// and not of the capacity.
+    #[test]
+    fn what_is_coming_counts_where_it_is_the_largest() {
+        let place = limits(-1e12, Some(1e12));
+        let filling = standing(place, -1e12, &[put(2e12 - 4000.0)]);
+        assert_eq!(filling.judge_put(5500.0, None, None), None);
+        assert!(filling.judge_put(6500.0, None, None).is_some());
+        let set = |value| place.set_to(0.0, &[put(2e12)], value);
+        assert_eq!(set(-1e12 + 1500.0), Ok(-1e12 + 1500.0));
+        assert!(set(-1e12 + 2500.0).is_err());
+    }
+
+    #[test]
+    fn a_difference_is_compared_and_added_to_neither_number() {
         assert_eq!(1e16 + 1.5, 1e16 + 2.0, "added, 1.5 is rounded up");
-        let there = standing(tolerant(0.0, None, 1.5), 1e16, &[]);
-        assert_eq!(there.judge_take(1e16 + 2.0, None).len(), 1);
+        let place = with(0.0, None, 1.5, 1e-9);
+        assert!(!place.no_more(1e16 + 2.0, 1e16, [0.0], None));
+        assert!(
+            place.no_more(1e16 + 2.0, 1e16, [1e9], None),
+            "2.5 is allowed"
+        );
     }
 
     #[test]
@@ -3136,167 +3496,214 @@ mod tests {
         assert_eq!((most + 1) as f64, most as f64);
         let balance = limits(0, Some(most));
         let there = standing(balance, most, &[]);
-        assert_eq!(there.judge_take(most, None), []);
-        assert_eq!(there.judge_take(most + 1, None).len(), 1);
+        assert_eq!(there.judge_take(most, None, None), []);
+        assert_eq!(there.judge_take(most + 1, None, None).len(), 1);
         assert!(balance.set_to(0, &[], most + 1).is_err());
     }
 
-    // ----- a tolerance: judging -----
-
+    /// No number is the same amount as both limits: twice what is allowed at
+    /// them is less than what lies between.
     #[test]
-    fn a_take_within_the_tolerance_of_what_is_available_fits() {
-        let short = 0.099_999_999_999_999_92;
-        let at = |number, tolerance| standing(tolerant(0.0, None, tolerance), number, &[]);
-        assert_eq!(at(short, 1e-6).judge_take(0.1, None), []);
-        assert_eq!(at(0.25, 0.25).judge_take(0.5, None), []);
-        let past = 0.5_f64.next_up();
+    fn tolerances_are_refused_alone_or_beside_the_limits() {
+        let words = |minimum, capacity, absolute, relative| {
+            let mut declared = QuantityLimits::declared(minimum, capacity);
+            declared.declare_absolute_tolerance(absolute);
+            declared.declare_relative_tolerance(relative);
+            let told = declared.contradictions(minimum);
+            told.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let of = |absolute, relative| words(0.0, None, absolute, relative);
+        assert!(of(0.0, 1e-9).is_empty() && of(1e300, 1.0_f64.next_down()).is_empty());
+        let relative = "the relative tolerance is";
         assert_eq!(
-            at(0.25, 0.25).judge_take(past, None),
-            [back(QuantityBound::Minimum, past, 0.25)]
-        );
-        let below_0 = standing(tolerant(-2.5, None, 0.25), -2.0, &[]);
-        assert_eq!(below_0.judge_take(0.75, None), []);
-    }
-
-    #[test]
-    fn a_take_is_judged_with_the_tolerance_against_its_own_read_and_others_too() {
-        let there = standing(tolerant(0.5, None, 0.25), 2.0, &[read(1.0)]);
-        assert_eq!(there.judge_take(1.25, Some(1.0)), []);
-        assert_eq!(
-            there.judge_take(1.5, Some(1.0)),
+            of(-0.5, 1e-10),
             [
-                back(QuantityBound::OwnRead, 1.5, 1.0),
-                back(QuantityBound::Read, 1.5, 1.0)
+                "the absolute tolerance is -0.5: it is 0 or more".to_owned(),
+                format!("{relative} 1e-10: it is no less than 1e-09")
             ]
         );
-        assert!(waits_for_a_read(&there.judge_take(1.5, None)));
+        let no_share = format!("{relative} 1.0: it is a share, less than 1");
+        assert_eq!(of(0.0, 1.0), [no_share]);
+        assert_eq!(
+            of(f64::INFINITY, f64::NAN),
+            [
+                "the absolute tolerance is inf: a real number is finite".to_owned(),
+                format!("{relative} nan: a real number is finite")
+            ]
+        );
+        assert_eq!(
+            words(1e9, Some(1e9 + 2.0), 0.0, 1e-9),
+            [
+                "the absolute tolerance 0.0 and the relative tolerance 1e-09 allow a difference \
+                 of 1.0000000020000002 at the capacity 1000000002.0 and the minimum 1000000000.0, which \
+                 is not less than half of what lies between them, so that one number could be the \
+                 same amount as both: count from another origin"
+            ]
+        );
+        assert!(words(1e9, Some(1e9 + 3.0), 0.0, 1e-9).is_empty());
+        assert!(words(5.0, Some(5.0), 0.25, 1e-9).is_empty(), "equal limits");
+        assert_eq!(words(0.0, Some(1.0), 0.5, 1e-9).len(), 1);
+        assert_eq!(words(3.0, Some(1.0), 0.5, 1e-9).len(), 2, "not compared");
+    }
+
+    // ----- an amount that it helps -----
+
+    /// One microlitre of a cubic metre in litres, and all that 1000.0 allows.
+    const SMALL: f64 = 0.000_001;
+
+    #[test]
+    fn what_is_allowed_helps_only_an_amount_larger_than_it() {
+        for (present, asked, fits) in [
+            // 0.25 is allowed, and a part in a thousand million of 1.0.
+            (1.0, 1.25, true),
+            (1.0, 1.2501, false),
+            (0.1, 0.25, false),
+            (0.1, 0.35, true),
+            (0.2, 0.25, false),
+            (0.25, 0.25, true),
+        ] {
+            let there = standing(tolerant(0.0, None, 0.25), present, &[]);
+            assert_eq!(there.judge_take(asked, None, None).is_empty(), fits);
+            assert_eq!(there.judge_read(asked).is_none(), fits);
+            assert_eq!(there.judge_survey(Some(asked), None, None).is_none(), fits);
+            assert_eq!(there.judge_inhibitor(asked).is_some(), fits);
+            let full = standing(tolerant(0.0, Some(9.0), 0.25), 9.0 - present, &[]);
+            assert_eq!(full.judge_put(asked, None, None).is_none(), fits);
+        }
+        let there = standing(tolerant(0.5, None, 0.25), 2.0, &[read(1.0)]);
+        assert_eq!(there.judge_take(1.25, Some(1.0), None), []);
+        assert!(waits_for_a_read(&there.judge_take(1.5, None, None)));
     }
 
     #[test]
-    fn a_put_within_the_tolerance_of_the_room_fits() {
-        let mix = standing(tolerant(0.0, Some(0.5), 1e-9), 0.3, &[]);
-        assert_eq!(mix.judge_put(0.1 + 0.2, Some(0.1)), None);
-        let half_full = standing(tolerant(0.0, Some(2.0), 0.25), 1.0, &[]);
-        assert_eq!(half_full.judge_put(1.25, None), None);
-        let past = 1.25_f64.next_up();
+    fn a_full_place_gives_out_a_small_amount_and_takes_none_in() {
+        let tank = limits(0.0, Some(1000.0));
+        let mut number = 1000.0;
+        for _ in 0..1000 {
+            let after = tank.removed(number, &[], SMALL).unwrap();
+            assert!(after < number);
+            number = after;
+        }
+        assert!((number - 999.999).abs() < 1e-9);
+        assert_eq!(tank.landed(1000.0, &take(SMALL), None), 1000.0 - SMALL);
+        let full = refused([(PlaceFull, SMALL, 0.0)]);
+        assert_eq!(tank.added(1000.0, &[], SMALL), full);
+        assert_eq!(tank.added(0.0, &[put(1000.0)], SMALL), full);
+        assert_eq!(tank.added(999.0, &[], SMALL), Ok(999.0 + SMALL));
         assert_eq!(
-            half_full.judge_put(past, None),
-            Some(back(QuantityBound::Room, past, 1.0))
+            tank.removed(1000.0, &[read(1000.0)], SMALL),
+            refused([(AmountBeingRead, SMALL, 0.0)])
         );
+        let low = limits(1000.0, None);
+        assert_eq!(
+            low.removed(1000.0, &[], SMALL),
+            refused([(BelowMinimum, SMALL, 0.0)])
+        );
+        let filled = low.landed(1000.0, &put(SMALL), Some(SMALL));
+        assert_eq!(filled, 1000.0 + SMALL);
+        assert_eq!(low.added(1000.0, &[], SMALL), Ok(filled));
     }
 
+    /// What is left is rounded to exactly as far from the limit it stood at as is
+    /// allowed.
     #[test]
-    fn eight_puts_of_a_tenth_are_enough_for_a_read_and_a_survey_of_0_8() {
-        let eight = total([0.1; 8]);
-        assert_eq!(eight, 0.799_999_999_999_999_9);
-        let at = |number, tolerance| standing(tolerant(0.0, None, tolerance), number, &[]);
-        let survey = |there: QuantityStanding<f64>, asked| there.judge_survey(asked, None, None);
-        assert_eq!(at(eight, 1e-6).judge_read(0.8), None);
-        assert_eq!(survey(at(eight, 1e-6), Some(0.8)), None);
-        assert_eq!(at(0.5, 0.25).judge_read(0.75), None);
-        assert_eq!(survey(at(0.5, 0.25), Some(0.75)), None);
-        let past = 0.75_f64.next_up();
-        assert_eq!(
-            at(0.5, 0.25).judge_read(past),
-            Some(back(QuantityBound::Present, past, 0.5))
-        );
-        assert_eq!(
-            survey(at(0.5, 0.25), Some(past)),
-            Some(back(QuantityBound::AtLeast, past, 0.5))
-        );
+    fn an_amount_just_above_what_is_allowed_moves_the_number_off_the_limit_it_stood_at() {
+        let (full, low) = (limits(0.0, Some(1000.0)), limits(1000.0, None));
+        for amount in [0.000_001_000_000_039_990_000_2, 0.000_001_000_000_054_3] {
+            assert_eq!(full.removed(1000.0, &[], amount), Ok(1000.0 - amount));
+            assert_eq!(low.added(1000.0, &[], amount), Ok(1000.0 + amount));
+            let landed = low.landed(1000.0, &put(amount), Some(amount));
+            assert_eq!(landed, 1000.0 + amount);
+        }
     }
 
+    /// 0.25 and a part in a thousand million of 0.25000000001 is more than
+    /// 0.25000000001.
     #[test]
-    fn an_inhibitor_enables_only_below_its_amount_by_more_than_the_tolerance() {
-        let eight = 0.799_999_999_999_999_9;
+    fn an_amount_just_above_the_absolute_tolerance_is_compared_exactly_too() {
+        let (vat, amount) = (tolerant(0.0, Some(10.0), 0.25), 0.250_000_000_01);
+        assert_eq!(vat.added(0.0, &[], amount), Ok(amount));
         assert_eq!(
-            standing(limits(0.0, None), eight, &[]).judge_inhibitor(0.8),
-            None
+            vat.removed(0.0, &[], amount),
+            refused([(BelowMinimum, amount, 0.0)])
         );
-        let at = |number, tolerance| standing(tolerant(0.0, None, tolerance), number, &[]);
-        assert_eq!(
-            at(eight, 1e-6).judge_inhibitor(0.8),
-            Some(back(QuantityBound::Inhibitor, 0.8, eight))
-        );
-        assert!(at(0.5, 0.25).judge_inhibitor(0.75).is_some());
-        assert_eq!(at(0.5, 0.25).judge_inhibitor(0.75_f64.next_up()), None);
     }
 
     #[test]
     fn of_a_read_and_an_inhibitor_of_one_amount_exactly_one_enables() {
-        for (present, amount, tolerance) in [
-            (0.799_999_999_999_999_9, 0.8, Some(1e-6)),
-            (1e16, 1e16 + 2.0, Some(1.5)),
-            (0.3, 0.1 + 0.2, None),
-            (0.5, 0.6, Some(0.1)),
-            (0.6, 0.5, Some(0.1)),
-            (1.1, 1.2, Some(0.1)),
-            (0.7, 0.8, Some(0.1)),
-            (LARGEST, 1.0, Some(1e300)),
+        for (present, amount, absolute) in [
+            (0.799_999_999_999_999_9, 0.8, 0.0),
+            (1e16, 1e16 + 2.0, 1.5),
+            (0.3, 0.1 + 0.2, 0.0),
+            (0.5, 0.6, 0.1),
+            (0.05, 0.1, 0.1),
+            (0.6, 0.5, 0.1),
+            (LARGEST, 1.0, 1e300),
         ] {
-            let there = standing(of_tolerance(tolerance), present, &[]);
+            let there = standing(tolerant(0.0, None, absolute), present, &[]);
             let reads = there.judge_read(amount).is_none();
             let inhibits = there.judge_inhibitor(amount).is_some();
-            assert_eq!(reads, inhibits, "{present} {amount} {tolerance:?}");
+            assert_eq!(reads, inhibits, "{present} {amount} {absolute}");
         }
+        // However much is out: what that allows is more than the amount itself.
+        let emptied = standing(limits(0.0, None), 1000.0, &[take(1000.0)]);
+        assert_eq!(emptied.judge_inhibitor(SMALL), None);
     }
 
     #[test]
-    fn a_write_is_judged_with_the_tolerance() {
-        let place = tolerant(1.0, Some(2.0), 0.25);
-        let past = 0.75_f64.next_up();
-        assert!(place.added(1.5, &[], 0.75).is_ok());
-        assert!(place.removed(1.5, &[], 0.75).is_ok());
-        assert_eq!(
-            place.added(1.5, &[], past),
-            refused([(PlaceFull, past, 0.5)])
-        );
-        assert_eq!(
-            place.removed(1.5, &[], past),
-            refused([(BelowMinimum, past, 0.5)])
-        );
-        let drain = [take(0.25)];
-        assert!(place.set_to(1.5, &drain, 2.0).is_ok(), "2.25 in all");
-        let more = 2.0_f64.next_up();
-        assert_eq!(
-            place.set_to(1.5, &drain, more),
-            refused([(PlaceFull, more + 0.25, 2.0)])
-        );
-        assert!(place.set_to(1.5, &[], 0.75).is_ok());
-        let less = 0.75_f64.next_down();
-        assert_eq!(
-            place.set_to(1.5, &[], less),
-            refused([(BelowMinimum, less, 1.0)])
-        );
-        assert_eq!(
-            place.set_to(0.625, &[], 0.5),
-            refused([(BelowMinimum, 0.5, 1.0)]),
-            "it stands lower, and 0.5 is less than before, compared exactly"
-        );
-        assert_eq!(place.set_to(0.625, &[], 0.625), Ok(0.625));
+    fn an_amount_a_function_gives_is_judged_by_its_own_size_and_that_limit() {
+        let place = with(0.0, None, 0.25, 0.125);
+        let passed = |amount, least, most| {
+            passed_limit(&place, amount, least, most).map(|passed| passed.least)
+        };
+        assert_eq!(passed(0.25, 0.26, None), Some(true));
+        assert_eq!(passed(0.28, 0.3, None), Some(true), "0.2875 is allowed");
+        assert_eq!(passed(0.3, 0.31, None), None, "0.28875 is allowed");
+        assert_eq!(passed(0.26, 0.0, Some(0.255)), Some(false));
+        assert_eq!(passed(0.5, 0.0, Some(0.255)), None);
+        let tank = limits(0.0, Some(1e12));
+        assert_eq!(passed_limit(&tank, 0.1 + 0.2, 0.0, Some(0.3)), None);
+        assert!(passed_limit(&tank, 5.001, 0.0, Some(5.0)).is_some());
+        assert!(passed_limit(&tank, 0.0, 5e-324, None).is_some());
     }
 
     #[test]
-    fn a_sum_past_the_range_is_past_the_capacity_whatever_the_tolerance() {
+    fn a_set_is_helped_whatever_its_size() {
+        let vat = tolerant(0.0, Some(10.0), 0.25);
+        assert_eq!(vat.set_to(5.0, &[], 0.125), Ok(0.0));
+        assert_eq!(vat.set_to(5.0, &[], 9.875), Ok(10.0));
+        assert_eq!(vat.set_to(5.0, &[], -0.2), Ok(0.0));
+        for value in [5.0, 5.05, 4.95] {
+            assert_eq!(vat.set_to(5.0, &[], value), Ok(value), "though as present");
+        }
+        let low = tolerant(1.0, Some(3.0), 0.25);
+        assert_eq!(low.set_to(0.875, &[], 0.8), Ok(1.0));
         assert_eq!(
-            tolerant(0.0, None, 1e300).set_to(LARGEST, &[take(LARGEST)], LARGEST),
-            refused([(PlaceFull, LARGEST, LARGEST)])
+            low.set_to(0.625, &[], 0.5),
+            refused([(BelowMinimum, 0.5, 1.0)])
         );
+        assert_eq!(low.set_to(0.625, &[], 0.625), Ok(0.625));
+        let out = [take(0.1), take(0.2)];
+        assert!(total([0.1, 0.2]) > 0.3);
+        assert_eq!(limits(0.0, Some(0.3)).set_to(0.3, &out, 0.0), Ok(0.0));
     }
 
-    // ----- a tolerance: an amount that is nothing -----
+    // ----- an amount that is nothing -----
 
     #[test]
-    fn an_amount_is_nothing_up_to_exactly_the_tolerance_and_0_alone_with_none() {
+    fn an_amount_is_nothing_up_to_exactly_the_absolute_tolerance() {
         for tolerance in [0.25, 0.1, 1e-6, 5e-324, 1e300] {
-            let place = tolerant(0.0, None, tolerance);
+            let place = with(0.0, None, tolerance, 0.5);
             for nothing in [tolerance, tolerance.next_down(), 0.0] {
                 assert!(place.is_nothing(nothing), "{nothing} at {tolerance}");
             }
             assert!(!place.is_nothing(tolerance.next_up()), "{tolerance}");
         }
-        assert!(limits(0.0, None).is_nothing(0.0) && !limits(0.0, None).is_nothing(5e-324));
+        let tank = limits(0.0, Some(1e12));
+        assert!(tank.is_nothing(0.0) && !tank.is_nothing(5e-324));
         assert!(limits(0, None).is_nothing(0) && !limits(0, None).is_nothing(1));
+        assert_eq!(tank.added(0.0, &[], 5e-324), Ok(5e-324));
+        assert_eq!(tank.removed(5e-324, &[], 5e-324), Ok(0.0));
     }
 
     #[test]
@@ -3329,70 +3736,35 @@ mod tests {
     }
 
     #[test]
-    fn one_step_more_than_the_tolerance_is_added_and_removed() {
-        let (place, more) = (tolerant(0.0, Some(4.0), 0.25), 0.25_f64.next_up());
-        assert_eq!(place.added(2.0, &[], more), Ok(2.0 + more));
-        assert_eq!(place.removed(2.0, &[], more), Ok(2.0 - more));
-        assert!(2.0 - more < 2.0 && 2.0 < 2.0 + more);
-    }
-
-    /// It would fit each time, and the place would land at 0 again.
-    #[test]
-    fn an_empty_place_gives_nothing_away_a_little_at_a_time() {
-        let empty = tolerant(0.0, None, 0.1);
-        assert_eq!(standing(empty, 0.0, &[]).judge_take(0.05, None), []);
-        assert!(empty.removed(0.0, &[], 0.05).is_err());
-        assert!(tolerant(5.0, None, 0.1).removed(2.0, &[], 0.05).is_err());
-    }
-
-    #[test]
-    fn without_a_tolerance_any_amount_above_0_moves() {
-        let real = limits(0.0, None);
-        assert_eq!(real.added(0.0, &[], 5e-324), Ok(5e-324));
-        assert_eq!(real.removed(5e-324, &[], 5e-324), Ok(0.0));
-        assert_eq!(limits(0, None).added(0, &[], 1), Ok(1));
-        assert_eq!(limits(0, None).removed(1, &[], 1), Ok(0));
-    }
-
-    /// It says what is there, and is no amount moved.
-    #[test]
-    fn a_set_to_about_what_is_present_is_done() {
-        for value in [2.0, 2.05, 1.95, 2.1] {
-            let place = tolerant(0.0, Some(4.0), 0.1);
-            assert_eq!(place.set_to(2.0, &[], value), Ok(value));
-        }
-    }
-
-    #[test]
     fn a_fixed_amount_that_is_nothing_is_refused_on_an_arc_in_whole_words() {
         let place = tolerant(0.0, None, 0.1);
         assert_eq!(
             fixed_amount_contradiction("Syrup", &place, 0.05).as_deref(),
             Some(
-                "the amount 0.05 is no more than the tolerance 0.1 of quantitative place \
-                 \"Syrup\", and so is nothing there"
+                "the amount 0.05 is no more than the absolute tolerance 0.1 of quantitative \
+                 place \"Syrup\", and so is nothing there"
             )
         );
         assert!(fixed_amount_contradiction("Syrup", &place, 0.1).is_some());
         let more = 0.1_f64.next_up();
         assert_eq!(fixed_amount_contradiction("Syrup", &place, more), None);
-        let exact = limits(0.0, None);
-        assert_eq!(fixed_amount_contradiction("Syrup", &exact, 5e-324), None);
+        let plain = limits(0.0, Some(1e12));
+        assert_eq!(fixed_amount_contradiction("Syrup", &plain, 5e-324), None);
         let bottles = limits(0, None);
         assert_eq!(fixed_amount_contradiction("Bottles", &bottles, 1), None);
     }
 
     #[test]
     fn a_firing_moves_nothing_where_each_amount_is_nothing_at_its_own_place() {
-        let at = |tolerance, amount| AmountMoved::Real(of_tolerance(tolerance), amount);
-        let coarse = |amount| at(Some(0.25), amount);
-        let fine = |amount| at(Some(0.01), amount);
-        let exact = |amount| at(None, amount);
+        let at = |tolerance, amount| AmountMoved::Real(tolerant(0.0, None, tolerance), amount);
+        let coarse = |amount| at(0.25, amount);
+        let fine = |amount| at(0.01, amount);
+        let plain = |amount| at(0.0, amount);
         let whole = |amount| AmountMoved::Whole(limits(0, None), amount);
         for nothing in [
             vec![coarse(0.25)],
             vec![coarse(0.25), fine(0.01)],
-            vec![exact(0.0), coarse(0.25), whole(0)],
+            vec![plain(0.0), coarse(0.25), whole(0)],
             vec![],
         ] {
             assert!(moves_nothing(nothing.clone()), "{nothing:?}");
@@ -3402,92 +3774,238 @@ mod tests {
             // One amount from the one place to the other.
             vec![coarse(0.05), fine(0.05)],
             vec![fine(0.05), coarse(0.05)],
-            vec![exact(5e-324), coarse(0.25)],
+            vec![plain(5e-324), coarse(0.25)],
             vec![coarse(0.25), whole(1)],
         ] {
             assert!(!moves_nothing(something.clone()), "{something:?}");
         }
     }
 
-    // ----- a tolerance: the number at rest -----
+    /// Less than half a step of 1000.0.
+    const HALF_A_STEP: f64 = 0.000_000_000_000_05;
 
     #[test]
-    fn a_landing_within_the_tolerance_of_a_limit_on_either_side_lands_at_it() {
-        let vat = tolerant(1.0, Some(3.0), 0.125);
-        let (above, below) = (1.125_f64.next_up(), 2.875_f64.next_down());
-        for (ends, kept) in [
-            (1.125, 1.0),
-            (above, above),
-            (1.0625, 1.0),
-            (1.0, 1.0),
-            (0.875, 1.0),
-            (2.0, 2.0),
-            (2.875, 3.0),
-            (below, below),
-            (3.0, 3.0),
-            (3.125, 3.0),
-        ] {
-            if ends < 3.0 {
-                assert_eq!(3.0 - (3.0 - ends), ends);
-                assert_eq!(vat.landed(3.0, &take(3.0 - ends), None), kept, "{ends}");
-            }
-            let more = ends - 0.75;
-            assert_eq!(0.75 + more, ends);
-            assert_eq!(vat.landed(0.75, &put(more), Some(more)), kept, "{ends}");
+    fn an_amount_too_small_is_told_alone_and_judged_by_the_number_the_place_keeps() {
+        // 100.0 is there with 900.0 out.
+        let (tank, out) = (limits(0.0, Some(1000.0)), [take(900.0)]);
+        let alone = refused([(WithinTolerance, HALF_A_STEP, 1000.0)]);
+        assert_eq!(tank.removed(1000.0, &out, HALF_A_STEP), alone);
+        assert_eq!(tank.added(1000.0, &out, HALF_A_STEP), alone);
+        let less = 100.0 - HALF_A_STEP;
+        assert_eq!(tank.removed(100.0, &[], HALF_A_STEP), Ok(less));
+        assert_eq!(
+            tolerant(0.0, None, 0.25).added(1e30, &[], 0.125),
+            refused([(WithinTolerance, 0.125, 0.25)]),
+            "the absolute tolerance covers it whatever stands there"
+        );
+        let there = standing(tank, 1000.0, &out);
+        let told = there.judge_take(HALF_A_STEP, None, None);
+        let small = |by| back(by, HALF_A_STEP, 1000.0);
+        assert_eq!(told, [small(QuantityBound::Minimum)]);
+        let roomy = standing(limits(0.0, Some(2000.0)), 1000.0, &out);
+        for own_take in [None, Some(0.0)] {
+            let told = roomy.judge_put(HALF_A_STEP, own_take, None);
+            assert_eq!(told, Some(small(QuantityBound::Room)));
+        }
+        assert_eq!(
+            there.judge_read(HALF_A_STEP),
+            None,
+            "a read moves nothing and is not asked"
+        );
+    }
+
+    /// The step of an `f64` below 1024.0 is half the one above it.
+    #[test]
+    fn an_amount_is_too_small_by_the_way_it_moves_the_number() {
+        let (tank, amount) = (limits(0.0, Some(2000.0)), 0.000_000_000_000_1);
+        assert!(1024.0 + amount == 1024.0 && 1024.0 - amount < 1024.0);
+        let there = standing(tank, 1024.0, &[]);
+        assert_eq!(there.judge_take(amount, None, None), []);
+        assert!(there.judge_put(amount, None, None).is_some());
+        assert_eq!(tank.removed(1024.0, &[], amount), Ok(1024.0 - amount));
+        assert!(tank.added(1024.0, &[], amount).is_err());
+        assert!(!too_small(i64::MAX, 1) && !too_small(0.0, 0.0));
+    }
+
+    // ----- a put beside a take of its firing -----
+
+    #[test]
+    fn a_put_is_judged_by_what_it_adds_beyond_its_firing_s_take() {
+        let full = standing(tolerant(0.0, Some(10.0), 0.25), 10.0, &[]);
+        assert_eq!(
+            full.judge_put(1.25, Some(1.0), None),
+            Some(back(QuantityBound::Room, 0.25, 0.0))
+        );
+        assert_eq!(full.judge_put(1.0, Some(1.0), None), None);
+        assert_eq!(full.judge_put(1.0, Some(1.25), None), None);
+        let nearly = standing(tolerant(0.0, Some(10.0), 0.25), 9.75, &[]);
+        assert_eq!(nearly.judge_put(1.5, Some(1.0), None), None);
+        let tank = standing(limits(0.0, Some(1000.0)), 1000.0, &[]);
+        assert_eq!(
+            tank.judge_put(1.000_000_5, Some(1.0), None),
+            Some(back(QuantityBound::Room, 1.000_000_5 - 1.0, 0.0))
+        );
+        assert_eq!(tank.judge_put(SMALL, Some(SMALL), None), None);
+        let mix = standing(limits(0.0, Some(0.5)), 0.3, &[]);
+        assert_eq!(mix.judge_put(0.1 + 0.2, Some(0.1), None), None);
+    }
+
+    /// 1000.0 less 0.1 leaves a room of 0.10000000000002274, which is less than
+    /// half a step of 1000.0 more than was taken.
+    #[test]
+    fn a_put_of_the_room_its_take_leaves_fits_and_a_step_more_does_not() {
+        let others = [take(60.0), put(40.0)];
+        for (number, holds) in [(1000.0, &[][..]), (960.0, &others[..])] {
+            let there = standing(limits(0.0, Some(1000.0)), number, holds);
+            assert_eq!(there.room(), 0.0);
+            let left = there.as_own_arcs_leave(Some(0.1), None, None).room();
+            assert_eq!(left, 0.100_000_000_000_022_74);
+            assert_eq!(there.judge_put(left, Some(0.1), None), None);
+            let more = left.next_up();
+            assert_eq!(
+                there.judge_put(more, Some(0.1), None),
+                Some(back(QuantityBound::Room, more - 0.1, number)),
+                "too small to change it, which is told"
+            );
+        }
+        // No difference is allowed there: 1.25 is within 0.25 of 1.0.
+        let full = standing(tolerant(0.0, Some(10.0), 0.25), 10.0, &[]);
+        assert!(full.judge_put(1.25, Some(1.0), None).is_some());
+        // The end of the range bounds a place without a capacity.
+        let open = standing(limits(0.0, None), 500.0, &[]);
+        assert_eq!(open.judge_put(1.0_f64.next_up(), Some(1.0), None), None);
+    }
+
+    /// A place that the amount is put into beside a fixed take, with `out`
+    /// taken by another firing.
+    fn beside(capacity: f64, number: f64, out: f64, take_there: f64) -> NamedAmountAt<f64> {
+        NamedAmountAt {
+            fixed_take: Some(take_there),
+            ..puts(standing(limits(0.0, Some(capacity)), number, &[take(out)]))
         }
     }
 
     #[test]
-    fn a_place_emptied_a_tenth_at_a_time_ends_empty() {
-        let emptied = |place: QuantityLimits<f64>| {
-            let mut numbers = vec![0.7];
-            for _ in 0..7 {
-                let last = numbers[numbers.len() - 1];
-                numbers.push(place.landed(last, &take(0.1), None));
-            }
-            numbers
+    fn as_much_as_fits_beside_a_fixed_take_fills_the_place_and_is_never_held_back() {
+        for (capacity, number, take_there) in [
+            (1000.0, 1000.0, 0.1),
+            (0.7, 0.7, 0.2),
+            (1000.0, 999.999_999_9, 0.1),
+        ] {
+            let place = NamedAmountAt {
+                fixed_take: Some(take_there),
+                ..puts(standing(limits(0.0, Some(capacity)), number, &[]))
+            };
+            let much = as_much_as_fits(&[place], 0.0, None).unwrap().unwrap();
+            assert!(!place.holds_back(much));
+            let stir = QuantityHold::of_firing(Some(take_there), Some(much), None);
+            let landed = limits(0.0, Some(capacity)).landed(number, &stir, Some(much));
+            assert_eq!(landed, capacity);
+        }
+        // 1.0 less 0.98 less 0.02 is a room of 1.7e-17, too small to change 1.0.
+        let sipped = beside(1.0, 1.0, 0.02, 0.1);
+        assert!(sipped.standing.room() > 0.0 && sipped.standing.room() < 1e-16);
+        assert_eq!(as_much_as_fits(&[sipped], 0.0, None), Ok(Some(0.1)));
+        let mix = NamedAmountAt {
+            fixed_take: Some(0.1),
+            ..puts(standing(limits(0.0, Some(0.5)), 0.3, &[]))
         };
-        let exactly = emptied(limits(0.0, None));
-        let syrup = emptied(tolerant(0.0, None, 1e-6));
-        assert_eq!(exactly[..7], syrup[..7], "nothing between is rounded");
-        assert_eq!((exactly[7], syrup[7]), (2.775_557_561_562_891_4e-17, 0.0));
+        assert_eq!(as_much_as_fits(&[mix], 0.1 + 0.2, None), Ok(Some(0.3)));
+        assert_eq!(as_much_as_fits(&[mix], 0.301, None), Ok(None));
     }
 
     #[test]
-    fn a_firing_may_be_handed_more_than_stood_there_by_the_tolerance() {
-        let syrup = tolerant(0.0, None, 1e-6);
-        let number = syrup.landed(syrup.landed(0.3, &take(0.1), None), &take(0.1), None);
-        assert_eq!(number, 0.099_999_999_999_999_98);
-        let out = level(syrup, number, &[take(0.1)]);
-        assert_eq!((out.amount, out.available), (number - 0.1, 0.0));
-        assert!(out.amount < 0.0);
-        assert_eq!(syrup.landed(number, &take(0.1), None), 0.0);
+    fn as_much_as_fits_beside_a_take_at_each_of_two_places_is_held_back_at_neither() {
+        let well = |number| takes(standing(limits(0.0, None), number, &[]));
+        let either_way = |places: [NamedAmountAt<f64>; 3]| {
+            let [first, second, third] = places;
+            [[first, second, third], [third, second, first]]
+                .map(|places| as_much_as_fits(&places, 0.0, None).unwrap().unwrap())
+        };
+        // Held back at the tank, and what the tank takes is then at the cup.
+        let cup = beside(0.5, 0.499_999_999_999_999_94, 0.105, 0.03);
+        let tank_takes = 0.030_000_000_000_000_016;
+        let tank = beside(
+            4.0,
+            3.999_999_999_999_999_6,
+            0.288_000_000_000_000_03,
+            tank_takes,
+        );
+        let much = 0.030_000_000_000_000_04;
+        assert!(!cup.holds_back(much) && tank.holds_back(much) && cup.holds_back(tank_takes));
+        assert_eq!(either_way([cup, tank, well(much)]), [0.03; 2]);
+        // Held back at both, and the larger take fits at both.
+        let bowl = beside(1.0, 0.999_999_999_999_999_9, 0.47, 0.05);
+        let keg_takes = 0.050_000_000_000_000_044;
+        let keg = beside(4.0, 3.999_999_999_999_999_6, 0.28, keg_takes);
+        let much = 0.050_000_000_000_000_05;
+        assert!(bowl.holds_back(much) && keg.holds_back(much));
+        assert_eq!(either_way([bowl, keg, well(much)]), [keg_takes; 2]);
+        // Another place's bound of a sliver above the take: the take is given,
+        // as the Python library gives it, though the bound itself would fit.
+        let full = beside(4.0, 4.0, 0.53, 0.19);
+        let much = 0.190_000_000_000_000_06;
+        assert!(!full.holds_back(much));
+        let fits = as_much_as_fits(&[full, well(much)], 0.0, None);
+        assert_eq!(fits, Ok(Some(0.19)));
+        // The well has the least, and the vat holds it back.
+        let vat = beside(1.0, 0.999_999_999_999_999_9, 0.07, 0.1);
+        let much = 0.100_000_000_000_000_05;
+        let of = |least| as_much_as_fits(&[vat, well(much)], least, None);
+        assert_eq!((of(0.1), of(much)), (Ok(Some(0.1)), Ok(None)));
     }
 
     #[test]
-    fn a_landing_short_of_the_capacity_lands_at_it_where_a_tolerance_is_declared() {
-        let dissolved = tolerant(0.0, Some(0.9), 1e-9);
-        assert_eq!(dissolved.landed(0.2, &put(0.7), Some(0.7)), 0.9);
+    fn as_much_as_fits_judges_its_least_by_the_place_that_bounds_it() {
+        let left = 0.3 - 0.2;
+        let vat = takes(standing(limits(0.0, None), left, &[]));
+        assert!(left < 0.1);
+        assert_eq!(as_much_as_fits(&[vat], 0.1, None), Ok(Some(left)));
+        assert_eq!(as_much_as_fits(&[vat], 0.1001, None), Ok(None));
+        // One no more than what is allowed is compared exactly.
+        let out = take(2000.0 - SMALL / 2.0);
+        let vat = takes(standing(limits(0.0, None), 2000.0, &[out]));
+        let left = vat.standing.available();
+        assert!(0.0 < left && left < SMALL);
+        assert_eq!(as_much_as_fits(&[vat], SMALL, None), Ok(None));
+        assert_eq!(as_much_as_fits(&[vat], left, None), Ok(Some(left)));
+    }
+
+    // ----- the number at rest -----
+
+    fn stirring(take: f64, put: f64) -> QuantityHold<f64> {
+        QuantityHold::of_firing(Some(take), Some(put), None)
     }
 
     #[test]
-    fn a_place_below_its_minimum_is_lifted_to_it_by_the_tolerance_alone() {
-        let low = tolerant(5.0, None, 0.125);
-        assert_eq!(low.landed(2.0, &put(1.0), Some(1.0)), 3.0);
-        assert_eq!(low.landed(2.0, &put(2.875), Some(2.875)), 5.0);
-    }
-
-    /// The number a place is built with may stand within the tolerance of a
-    /// limit.
-    #[test]
-    fn a_firing_that_moves_nothing_there_does_not_touch_the_number() {
+    fn a_number_goes_onto_a_limit_only_by_an_amount_that_moved_it_towards_it() {
         let vat = tolerant(1.0, Some(3.0), 0.125);
-        assert_eq!(vat.landed(2.9375, &read(1.0), None), 2.9375);
-        assert_eq!(vat.landed(2.9375, &put(0.5), Some(0.0)), 2.9375);
-        let set_since = take(1.0).as_a_set_leaves();
-        assert_eq!(vat.landed(2.9375, &set_since, None), 2.9375);
-        assert_eq!(vat.failed(2.9375, &take(1.0)), 2.9375);
-        assert_eq!(vat.saved(2.9375, &[take(1.0)]), 2.9375, "no set");
+        for (number, takes, puts, lands) in [
+            (2.0, 0.9, 0.0, 1.0),
+            (2.0, 0.0, 0.9, 3.0),
+            // No more than what is allowed.
+            (1.2, 0.125, 0.0, 1.2 - 0.125),
+            (2.8, 0.0, 0.125, 2.8 + 0.125),
+            (2.9375, 1.0, 1.03125, 2.96875),
+            // Away from the limit it is near.
+            (3.0, 0.126, 0.0, 3.0 - 0.126),
+            (1.0, 0.0, 0.126, 1.126),
+            // By what is put less what is taken.
+            (2.0, 0.9, 0.01, 1.0),
+            (2.5, 1.0, 1.4, 3.0),
+            (1.5, 1.4, 1.0, 1.0),
+            (1.1, 0.9, 0.8, 1.1 - 0.9 + 0.8),
+            (1.0625, 0.0625, 1.0, 2.0),
+            // From beyond a limit.
+            (0.9375, 0.0, 0.5, 1.4375),
+            (0.5, 0.0, 0.4375, 1.0),
+            // Past a limit, whatever moved it.
+            (1.0625, 0.5, 0.375, 1.0),
+            (2.9375, 0.375, 0.5, 3.0),
+        ] {
+            let landed = vat.landed(number, &stirring(takes, puts), Some(puts));
+            assert_eq!(landed, lands, "{number} less {takes} and plus {puts}");
+        }
     }
 
     #[test]
@@ -3508,29 +4026,102 @@ mod tests {
         }
         let low = tolerant(5.0, None, 0.125);
         assert_eq!(low.set_to(2.0, &[], 3.0), Ok(3.0), "below, as before");
+        assert_eq!(low.landed(2.0, &put(1.0), Some(1.0)), 3.0);
+        assert_eq!(low.landed(2.0, &put(2.9), Some(2.9)), 5.0);
     }
 
     #[test]
-    fn what_comes_back_after_a_set_lands_at_a_limit_too_and_a_save_says_so() {
+    fn a_firing_that_puts_back_what_it_took_leaves_the_number_to_the_bit() {
+        let place = limits(0.0, Some(2.0));
+        assert_ne!((0.9 - 0.2) + 0.2, 0.9);
+        assert_eq!(place.landed(0.9, &stirring(0.2, 0.2), Some(0.2)), 0.9);
+        // More by too little to change it: the sum would end a step higher.
+        let more = 0.21_f64.next_up();
+        assert_eq!(0.9 + (more - 0.21), 0.9);
+        assert_ne!((0.9 - 0.21) + more, 0.9);
+        let there = standing(place, 0.9, &[]);
+        assert_eq!(there.judge_put(more, Some(0.21), None), None);
+        assert_eq!(place.landed(0.9, &stirring(0.21, more), Some(more)), 0.9);
+        // Less by as little: less the take and then plus the put.
+        let taken = 0.06_f64.next_up();
+        let landed = place.landed(0.9, &stirring(taken, 0.06), Some(0.06));
+        assert_eq!(landed, (0.9 - taken) + 0.06);
+        assert_eq!(landed, 0.899_999_999_999_999_9);
+    }
+
+    /// The number a place is built with may stand near a limit.
+    #[test]
+    fn a_firing_that_moves_nothing_there_does_not_touch_the_number() {
         let vat = tolerant(1.0, Some(3.0), 0.125);
-        let taken = take(1.0).as_a_set_leaves();
-        for (number, kept) in [(1.9375, 3.0), (2.0625, 3.0), (1.5, 2.5)] {
-            assert_eq!(vat.failed(number, &taken), kept);
-            assert_eq!(vat.saved(number, &[taken]), kept);
+        assert_eq!(vat.landed(2.9375, &read(1.0), None), 2.9375);
+        assert_eq!(vat.landed(2.9375, &put(0.5), Some(0.0)), 2.9375);
+        let set_since = take(1.0).as_a_set_leaves();
+        assert_eq!(vat.landed(2.9375, &set_since, None), 2.9375);
+        assert_eq!(vat.failed(2.9375, &take(1.0)), 2.9375);
+        assert_eq!(vat.saved(2.9375, &[take(1.0)]), 2.9375, "no set");
+        let reads = read(1.0).as_a_set_leaves();
+        assert_eq!(vat.failed(2.9375, &reads), 2.9375);
+        assert_eq!(vat.saved(2.9375, &[reads]), 2.9375);
+    }
+
+    #[test]
+    fn what_a_firing_took_before_a_set_comes_back_as_an_amount_it_moves() {
+        let vat = tolerant(1.0, Some(3.0), 0.125);
+        let [small, large] = [0.0625, 0.5].map(|amount| take(amount).as_a_set_leaves());
+        assert_eq!(vat.failed(2.875, &small), 2.9375);
+        assert_eq!(vat.failed(2.4375, &large), 3.0);
+        let saved = vat.saved(2.75, &[small; 3]);
+        assert_eq!(saved, 2.9375, "each firing's take, not their total");
+        assert_eq!(vat.saved(2.4375, &[large]), 3.0);
+    }
+
+    /// 10 is allowed at 10000000000.0 below, more than lies between the limits.
+    #[test]
+    fn a_sum_that_is_the_same_amount_as_both_limits_lands_only_at_one_it_has_passed() {
+        let (vat, low) = (limits(0.0, Some(1.0)), -10_000_000_000.0);
+        for (amount, lands) in [
+            (10_000_000_000.75, 0.75),
+            (10_000_000_000.0, 0.0),
+            (10_000_000_009.0, 1.0),
+            (9_999_999_995.0, 0.0),
+        ] {
+            assert_eq!(vat.added(low, &[], amount), Ok(lands));
+            assert_eq!(vat.landed(low, &put(amount), Some(amount)), lands);
         }
     }
 
-    /// Not even with the largest tolerance the limits allow: the number half
-    /// way between them stays, and one a step from it lands on its side.
     #[test]
-    fn no_number_is_within_the_tolerance_of_both_limits() {
-        let half = 0.5_f64;
-        let narrow = tolerant(0.0, Some(1.0), half.next_down());
-        let rests = |number| narrow.at_rest(number, false);
-        assert_eq!(
-            [half.next_down(), half, half.next_up()].map(rests),
-            [0.0, 0.5, 1.0]
-        );
+    fn a_place_emptied_and_filled_a_tenth_at_a_time_ends_at_its_limits() {
+        let vat = limits(0.0, Some(0.7));
+        let mut number = 0.7;
+        for _ in 0..7 {
+            assert_eq!(standing(vat, number, &[]).judge_take(0.1, None, None), []);
+            number = vat.landed(number, &take(0.1), None);
+        }
+        assert_eq!(number, 0.0);
+        for _ in 0..7 {
+            number = vat.landed(number, &put(0.1), Some(0.1));
+        }
+        assert_eq!(number, 0.7);
+        // Such small amounts are told apart as large ones are.
+        let dose = limits(0.0, Some(4e-10));
+        let filled = (0..4).fold(0.0, |number, _| dose.added(number, &[], 1e-10).unwrap());
+        assert_eq!(filled, 4e-10);
+        let emptied = (0..4).fold(filled, |number, _| {
+            dose.removed(number, &[], 1e-10).unwrap()
+        });
+        assert_eq!(emptied, 0.0);
+    }
+
+    #[test]
+    fn a_firing_may_be_handed_a_step_more_than_stood_there() {
+        let syrup = limits(0.0, None);
+        let number = syrup.landed(syrup.landed(0.3, &take(0.1), None), &take(0.1), None);
+        assert_eq!(number, 0.099_999_999_999_999_98);
+        let out = level(syrup, number, &[take(0.1)]);
+        assert_eq!((out.amount, out.available), (number - 0.1, 0.0));
+        assert!(out.amount < 0.0);
+        assert_eq!(syrup.landed(number, &take(0.1), None), 0.0);
     }
 
     #[test]
@@ -3539,126 +4130,16 @@ mod tests {
         assert_eq!(account.landed(-1.9375, &take(1.0), None), -3.0);
         assert_eq!(account.landed(-1.5, &take(1.0), None), -2.5);
         assert_eq!(account.landed(-2.0, &put(0.9375), Some(0.9375)), -1.0);
-        let wide = tolerant(-1.7e308, Some(1.7e308), 1e-6);
+        let wide = limits(-1.7e308, Some(1.7e308));
         assert_eq!(wide.landed(0.0, &take(1.0), None), -1.0);
-        // The step here is 2: only the limit is within the tolerance of it.
-        let huge = tolerant(0.0, Some(1e16), 1.5);
-        assert_eq!(huge.landed(1e16, &take(2.0), None), 1e16 - 2.0);
-    }
-
-    #[test]
-    fn without_a_capacity_the_end_of_the_range_is_no_limit_to_land_at() {
-        let place = tolerant(0.0, None, 1e300);
+        // The end of the range is no limit to land at.
+        let open = with(0.0, None, 1e300, 0.5);
         let close = LARGEST.next_down();
-        assert_eq!(place.landed(close, &put(1.0), Some(1.0)), close);
-        assert_eq!(place.landed(LARGEST, &put(1e299), Some(1e299)), LARGEST);
-    }
-
-    // ----- where only rounding is in the way -----
-
-    #[test]
-    fn two_figures_are_as_close_as_rounding_leaves_them_by_a_part_of_the_larger() {
-        for (asked, had, close) in [
-            (0.1, 0.099_999_999_999_999_92, true),
-            (0.8, 0.799_999_999_999_999_9, true),
-            (0.6, 0.600_000_000_000_000_1, true),
-            (1.000_000_000_9, 1.0, true),
-            (1.000_000_001_1, 1.0, false),
-            (0.1, 0.0999, false),
-            (-1.0, -1.000_000_000_9, true),
-            // Close to 0 is close to no other number.
-            (1e-17, 0.0, false),
-            (f64::INFINITY, LARGEST, false),
-        ] {
-            let exact = limits(0.0, None);
-            assert_eq!(exact.fails_by_rounding(asked, had), close, "{asked} {had}");
-            assert!(!tolerant(0.0, None, 1e-300).fails_by_rounding(asked, had));
-        }
-        assert!(!limits(0, None).fails_by_rounding(1_000_000_000_001, 1_000_000_000_000));
-    }
-
-    #[test]
-    fn every_reason_of_an_amount_that_misses_by_rounding_says_so() {
-        fn told(reasons: Vec<QuantityHeldBack<f64>>) -> Vec<(QuantityBound, bool)> {
-            reasons
-                .iter()
-                .map(|each| (each.by, each.rounding))
-                .collect()
-        }
-        let one = |reason: Option<_>| told(reason.into_iter().collect());
-        let (tenth, eight) = (0.099_999_999_999_999_92, 0.799_999_999_999_999_9);
-        let at = |number| standing(limits(0.0, None), number, &[]);
+        assert_eq!(open.landed(close, &put(1.0), Some(1.0)), close);
+        assert_eq!(open.landed(LARGEST, &put(1e299), Some(1e299)), LARGEST);
         assert_eq!(
-            told(at(tenth).judge_take(0.1, None)),
-            [(QuantityBound::Minimum, true)]
-        );
-        assert_eq!(
-            told(at(tenth).judge_take(0.2, None)),
-            [(QuantityBound::Minimum, false)]
-        );
-        let there = standing(limits(0.25, None), 0.3, &[read(0.2)]);
-        assert_eq!(
-            told(there.judge_take(0.1, Some(0.2))),
-            [
-                (QuantityBound::Minimum, false),
-                (QuantityBound::OwnRead, true),
-                (QuantityBound::Read, true)
-            ],
-            "each for its own two figures"
-        );
-        let mix = standing(limits(0.0, Some(0.5)), 0.3, &[]);
-        assert_eq!(
-            one(mix.judge_put(0.3, None)),
-            [(QuantityBound::Room, false)]
-        );
-        assert_eq!(
-            one(at(eight).judge_read(0.8)),
-            [(QuantityBound::Present, true)]
-        );
-        assert_eq!(
-            one(at(eight).judge_survey(Some(0.8), None, None)),
-            [(QuantityBound::AtLeast, true)]
-        );
-        // Two equal figures hold an inhibitor back, so rounding explains
-        // nothing there.
-        for present in [0.8, 0.8_f64.next_up(), 0.9] {
-            assert_eq!(
-                one(at(present).judge_inhibitor(0.8)),
-                [(QuantityBound::Inhibitor, false)]
-            );
-        }
-    }
-
-    #[test]
-    fn a_refused_write_says_whether_it_misses_by_rounding() {
-        let place = limits(0.1, Some(0.6));
-        let told = |outcome: Result<f64, Vec<QuantityRefusal<f64>>>| {
-            let refused = outcome.expect_err("refused");
-            let each = refused.iter().map(|each| (each.reason, each.rounding));
-            each.collect::<Vec<_>>()
-        };
-        assert_eq!(told(place.added(0.4, &[], 0.2)), [(PlaceFull, true)]);
-        assert_eq!(told(place.added(0.4, &[], 0.3)), [(PlaceFull, false)]);
-        assert_eq!(told(place.removed(0.3, &[], 0.2)), [(BelowMinimum, true)]);
-        let holds = [take(0.2), put(0.3)];
-        assert_eq!(told(place.set_to(0.4, &holds, 0.1)), [(PlaceFull, true)]);
-        assert_eq!(told(place.set_to(0.4, &holds, 0.2)), [(PlaceFull, false)]);
-        assert_eq!(
-            told(place.set_to(0.4, &[], 0.1_f64.next_down())),
-            [(BelowMinimum, true)]
-        );
-        assert_eq!(
-            told(place.set_to(0.4, &[read(0.3)], 0.3)),
-            [(AmountBeingRead, false)]
-        );
-    }
-
-    #[test]
-    fn the_words_of_rounding_name_both_figures_and_what_to_do() {
-        assert_eq!(
-            rounding_words(0.1, 0.099_999_999_999_999_92),
-            "0.1 and 0.09999999999999992 are as close as rounding leaves them, and this place \
-             compares them exactly: a tolerance declared on it would take them as the same amount"
+            tolerant(0.0, None, 1e300).set_to(LARGEST, &[take(LARGEST)], LARGEST),
+            refused([(PlaceFull, LARGEST, LARGEST)])
         );
     }
 
@@ -3705,10 +4186,8 @@ mod tests {
     /// 0.7 for 7 bottles of 0.1, which come to 0.7000000000000001.
     #[test]
     fn syrup_a_tenth_at_a_time() {
-        let one = |place, number| most(batch(place, number, Some(0.1), None));
-        assert_eq!(one(limits(0.0, None), 0.7), 6);
-        assert_eq!(one(tolerant(0.0, None, 1e-6), 0.7), 7);
-        assert_eq!(one(limits(0.0, None), 0.3), 2);
+        let one = |number| most(batch(limits(0.0, None), number, Some(0.1), None));
+        assert_eq!([0.7, 0.3, 0.69].map(one), [7, 3, 6]);
         assert_eq!(most(batch(limits(0, None), 700, Some(100), None)), 7);
     }
 
@@ -3751,14 +4230,28 @@ mod tests {
     }
 
     #[test]
-    fn the_tolerance_counts_once_for_the_firing_and_not_for_each_time() {
-        let takes = |tolerance| {
-            let place = tolerant(0.0, None, tolerance);
-            most(batch(place, 1.0, Some(0.5), None))
+    fn what_is_allowed_counts_once_for_the_firing_and_not_for_each_time() {
+        let takes = |absolute| {
+            let place = tolerant(0.0, None, absolute);
+            most(batch(place, 1.25, Some(0.5), None))
         };
-        assert_eq!((takes(0.5), takes(0.5_f64.next_down())), (3, 2));
-        let puts = batch(tolerant(0.0, Some(2.0), 0.25), 1.0, None, Some(0.5));
-        assert_eq!(most(puts), 2);
+        assert_eq!((takes(0.25), takes(0.249_9)), (3, 2));
+        let one = batch(tolerant(0.0, None, 0.5), 1.0, Some(0.5), None);
+        assert_eq!(most(one), 2, "one time is no more than what is allowed");
+        let surveyed = BatchAmountsAt {
+            at_least: Some(0.5),
+            ..batch(tolerant(0.0, None, 0.25), 1.0, Some(0.25), None)
+        };
+        assert_eq!(most(surveyed), 3);
+        let puts = batch(tolerant(0.0, Some(2.0), 0.25), 1.2, None, Some(0.5));
+        assert_eq!(most(puts), 2, "1.0 is within 0.25 of 0.8");
+        assert_eq!(
+            most(BatchAmountsAt {
+                put: Some(0.26),
+                ..puts
+            }),
+            4
+        );
     }
 
     #[test]
@@ -3768,49 +4261,55 @@ mod tests {
         let filled = most(batch(limits(0, None), 0, None, Some(3)));
         assert_eq!(filled, TOP as u64 / 3, "the range holds a put");
         let real = limits(0.0, None);
-        assert_eq!(most(batch(real, 1e300, Some(1.0), None)), TOP as u64);
+        assert_eq!(most(batch(real, 1e300, Some(1e290), None)), 10_000_000_000);
+        assert_eq!(most(batch(real, 1e300, Some(1.0), None)), 0, "too small");
+        assert_eq!(most(batch(real, 0.0, None, Some(1e-12))), TOP as u64);
         assert_eq!(most(batch(real, 0.0, None, Some(1e300))), 179_769_313);
+        // Past the range, a put fits beside no take, however small.
+        let both = batch(real, 1e9, Some(1.0), Some(1e300));
+        assert_eq!(up_to(1_000_000_000, both), 179_769_313);
         let fine = batch(tolerant(0.0, None, 1e-6), 1e9, Some(1e-3), None);
         assert_eq!(most(fine), 1_000_000_000_000);
     }
 
-    /// A full place given back what is taken. The answer always fits; a
-    /// tolerance makes it the most.
+    /// A full place given back what is taken. The answer always fits.
     #[test]
-    fn rounding_may_make_one_number_of_times_miss_and_a_larger_one_fit() {
+    fn a_full_place_is_given_back_what_every_time_takes() {
         let vat = batch(limits(0.0, Some(2.1)), 2.1, Some(0.1), Some(0.1));
-        let fits: Vec<_> = (1..=5).map(|times| vat.fits(times)).collect();
-        assert_eq!(fits, [true, false, true, false, true]);
-        let most: Vec<_> = (1..=5).map(|limit| up_to(limit, vat)).collect();
-        assert_eq!(most, [1, 1, 1, 1, 3], "always halved the same way");
-        let near = tolerant(0.0, Some(2.1), 1e-9);
-        let vat = batch(near, 2.1, Some(0.1), Some(0.1));
-        assert_eq!(up_to(4, vat), 4);
-    }
-
-    #[test]
-    fn beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_halving_finds_less() {
-        let vat = batch(limits(0.0, Some(2.1)), 2.1, Some(0.1), Some(0.1));
+        assert!((1..=21).all(|times| vat.fits(times)) && !vat.fits(22));
+        let most_of: Vec<_> = (1..=5).map(|limit| up_to(limit, vat)).collect();
+        assert_eq!(most_of, [1, 2, 3, 4, 5]);
         assert_eq!(most(vat), 21, "all that is there");
         let of =
             |beside: AnyBatchAmounts| most_times(&[f64::batch(vat), beside], i64::MAX as u64, 1);
         let syrup = batch(limits(0.0, None), 0.7, Some(0.1), None);
+        assert_eq!(of(f64::batch(syrup)), 7);
+        let labels = batch(limits(0, None), 16, Some(1), None);
+        assert_eq!(of(i64::batch(labels)), 16);
+    }
+
+    /// Two steps of an `f64` are left, and each time adds less than one. The
+    /// answer always fits, and the least of the batch is tried where halving
+    /// finds less.
+    #[test]
+    fn rounding_may_make_one_number_of_times_miss_and_a_larger_one_fit() {
+        let there = limits(0.0, Some(0.900_000_000_000_000_2));
+        let vat = batch(there, 0.9, Some(0.1), Some(0.100_000_000_000_000_06));
+        let fits: Vec<_> = (4..=8).map(|times| vat.fits(times)).collect();
+        assert_eq!(fits, [true, false, true, false, false]);
+        assert!((1..4).all(|times| vat.fits(times)));
+        let most_of: Vec<_> = (4..=8).map(|limit| up_to(limit, vat)).collect();
+        assert_eq!(most_of, [4, 4, 4, 6, 6], "always halved the same way");
+        let labels = i64::batch(batch(limits(0, None), 6, Some(1), None));
+        let of = |least| most_times(&[labels, f64::batch(vat)], 6, least);
         assert_eq!(
-            of(f64::batch(syrup)),
-            1,
+            (of(1), of(6)),
+            (4, 6),
             "6 would fit, and halving passes it by"
         );
-        assert_eq!(
-            of(i64::batch(batch(limits(0, None), 16, Some(1), None))),
-            16
-        );
-        assert_eq!(up_to(4, vat), 1);
-        assert_eq!(most_times(&[f64::batch(vat)], 4, 3), 3);
-        assert_eq!(
-            most_times(&[f64::batch(vat)], 4, 4),
-            1,
-            "4 times do not fit"
-        );
+        assert_eq!(of(5), 4, "5 times do not fit");
+        let syrup = batch(limits(0.0, None), 0.301, Some(0.1), None);
+        assert_eq!(most_times(&[f64::batch(vat), f64::batch(syrup)], 9, 1), 3);
     }
 
     /// Past 2^53 the division is some steps out, and those are not gone through
@@ -3818,9 +4317,11 @@ mod tests {
     #[test]
     fn it_takes_few_reckonings_whatever_the_number() {
         let takes = |number, take| batch(limits(0.0, None), number, Some(take), None);
+        let puts = |room, put| batch(limits(0.0, Some(room)), 0.0, None, Some(put));
+        let low = limits(-8_081_679_119_907_268.0, None);
         let surveyed = BatchAmountsAt {
-            at_least: Some(3_409_721_626_161_520.5),
-            ..takes(8_081_679_119_907_268.0, 0.000_776_196_898_258_947_8)
+            at_least: Some(-3_409_721_626_161_520.5),
+            ..batch(low, 0.0, Some(0.000_776_196_898_258_947_8), None)
         };
         let whole = batch(limits(0, None), 1_000_000_000_000_000_000, Some(7), None);
         let read = BatchAmountsAt {
@@ -3842,9 +4343,9 @@ mod tests {
                 i64::batch(batch(limits(0, None), 1_000_000_000, Some(1), None)),
                 5,
             ),
-            (f64::batch(takes(7e16, 0.3)), 24),
-            (f64::batch(takes(7e16, 0.7)), 24),
-            (f64::batch(takes(9e16, 0.3)), 24),
+            (f64::batch(puts(7e16, 0.3)), 24),
+            (f64::batch(puts(7e16, 0.7)), 24),
+            (f64::batch(puts(9e16, 0.3)), 24),
             (i64::batch(whole), 24),
             (f64::batch(surveyed), 24),
         ];
@@ -3872,7 +4373,7 @@ mod tests {
         let place = limits(1, None);
         let tasting = |tastes| {
             let there = wine(10, tastes);
-            let fits = there.judge_take(2, Some(5)).is_empty()
+            let fits = there.judge_take(2, Some(5), None).is_empty()
                 && there.judge_survey(Some(1), Some(2), Some(5)).is_none();
             (fits, there.surveyed(Some(2), Some(5)))
         };
@@ -3936,6 +4437,9 @@ mod vectors {
     use super::*;
     use crate::binding_function::LevelBuilder;
 
+    const ABSOLUTE: &str = "absolute_tolerance";
+    const RELATIVE: &str = "relative_tolerance";
+
     /// A number as the file writes it.
     trait Written: Quantity {
         const WORD: &'static str;
@@ -3946,12 +4450,20 @@ mod vectors {
         /// What a program could give for a number of this kind, `None` where
         /// the type admits no such value.
         fn offered(form: &str, value: Value) -> Option<Self>;
-        /// `limits` with the tolerance `value` declared, `None` where the
-        /// type admits none.
-        fn tolerant(limits: QuantityLimits<Self>, value: Value) -> Option<QuantityLimits<Self>>;
-        /// `made` with the tolerance `value` stated, for which only a level
-        /// in reals has a step.
-        fn stating_tolerance(made: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self>;
+        /// `limits` with the tolerance `name` declared as `value`, `None` where
+        /// the type admits none.
+        fn tolerant(
+            limits: QuantityLimits<Self>,
+            name: &str,
+            value: Value,
+        ) -> Option<QuantityLimits<Self>>;
+        /// `made` with the tolerance `name` stated as `value`, `None` where only a
+        /// level in reals has such a step.
+        fn stating(
+            made: LevelBuilder<Self>,
+            name: &str,
+            value: Value,
+        ) -> Option<LevelBuilder<Self>>;
     }
 
     impl Written for i64 {
@@ -3983,13 +4495,17 @@ mod vectors {
 
         /// It does not compile
         /// (`tests/ui/fail_tolerance_on_a_place_that_is_not_real.rs`).
-        fn tolerant(_: QuantityLimits<Self>, value: Value) -> Option<QuantityLimits<Self>> {
+        fn tolerant(
+            _: QuantityLimits<Self>,
+            _: &str,
+            value: Value,
+        ) -> Option<QuantityLimits<Self>> {
             assert!(value.is_i64() || f64::read(value).is_finite());
             None
         }
 
-        fn stating_tolerance(_: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self> {
-            panic!("a tolerance of {value} in whole numbers, which does not compile")
+        fn stating(_: LevelBuilder<Self>, _: &str, _: Value) -> Option<LevelBuilder<Self>> {
+            None
         }
     }
 
@@ -4034,14 +4550,25 @@ mod vectors {
 
         fn tolerant(
             mut limits: QuantityLimits<Self>,
+            name: &str,
             value: Value,
         ) -> Option<QuantityLimits<Self>> {
-            limits.declare_tolerance(f64::read(value));
+            match name {
+                ABSOLUTE => limits.declare_absolute_tolerance(f64::read(value)),
+                _ => limits.declare_relative_tolerance(f64::read(value)),
+            }
             Some(limits)
         }
 
-        fn stating_tolerance(made: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self> {
-            made.tolerance(f64::read(value))
+        fn stating(
+            made: LevelBuilder<Self>,
+            name: &str,
+            value: Value,
+        ) -> Option<LevelBuilder<Self>> {
+            Some(match name {
+                ABSOLUTE => made.absolute_tolerance(f64::read(value)),
+                _ => made.relative_tolerance(f64::read(value)),
+            })
         }
     }
 
@@ -4089,14 +4616,26 @@ mod vectors {
         }
 
         /// A place's limits as it declares them, `None` where its type admits
-        /// no such declaration. A tolerance is written only where one is
-        /// declared.
+        /// no such declaration.
         fn declared<Q: Written>(&mut self) -> Option<QuantityLimits<Q>> {
             let limits = QuantityLimits::declared(self.number("minimum"), self.some("capacity"));
-            match self.0.remove("tolerance") {
-                Some(tolerance) => Q::tolerant(limits, tolerance),
-                None => Some(limits),
-            }
+            self.with_tolerances(limits)
+        }
+
+        /// `limits` with the two tolerances, each `null` or left out where a
+        /// place declares none.
+        fn with_tolerances<Q: Written>(
+            &mut self,
+            limits: QuantityLimits<Q>,
+        ) -> Option<QuantityLimits<Q>> {
+            let given = [ABSOLUTE, RELATIVE]
+                .into_iter()
+                .filter_map(|name| Some((name, self.0.remove(name)?)));
+            let given: Vec<_> = given.filter(|(_, value)| !value.is_null()).collect();
+            let mut given = given.into_iter();
+            given.try_fold(limits, |limits, (name, value)| {
+                Q::tolerant(limits, name, value)
+            })
         }
 
         fn limits<Q: Written>(&mut self) -> QuantityLimits<Q> {
@@ -4104,15 +4643,11 @@ mod vectors {
             declared.settled().expect("limits a place may have")
         }
 
-        /// The limits of a place known by its `tolerance` alone, `null` for
-        /// none.
-        fn of_tolerance<Q: Written>(&mut self) -> QuantityLimits<Q> {
-            let limits = QuantityLimits::declared(Q::ZERO, None);
-            let limits = match self.take("tolerance") {
-                Value::Null => limits,
-                tolerance => Q::tolerant(limits, tolerance).expect("one of its type"),
-            };
-            limits.settled().expect("a tolerance a place may have")
+        /// The limits of a place known by its tolerances alone.
+        fn of_tolerances<Q: Written>(&mut self) -> QuantityLimits<Q> {
+            let limits = self.with_tolerances(QuantityLimits::declared(Q::ZERO, None));
+            let limits = limits.expect("tolerances of its type");
+            limits.settled().expect("tolerances a place may have")
         }
 
         fn place<Q: Written>(&mut self) -> Place<Q> {
@@ -4155,33 +4690,16 @@ mod vectors {
         number.map_or(Value::Null, Q::written)
     }
 
-    /// A reason as the file writes it, whether only rounding is in the way
-    /// where the case is one that `tells` so.
-    fn reason<Q: Written>(
-        (name, code): (&str, &str),
-        (asked, had, rounding): (Q, Q, bool),
-        tells: bool,
-    ) -> Value {
+    /// A reason as the file writes it.
+    fn reason<Q: Written>((name, code): (&str, &str), asked: Q, had: Q) -> Value {
         let mut told = json!({"asked": asked.written(), "had": had.written()});
         told[name] = json!(code);
-        if tells {
-            told["rounding"] = json!(rounding);
-        }
         told
     }
 
-    fn held_back<Q: Written>(
-        reasons: impl IntoIterator<Item = QuantityHeldBack<Q>>,
-        tells: bool,
-    ) -> Value {
+    fn held_back<Q: Written>(reasons: impl IntoIterator<Item = QuantityHeldBack<Q>>) -> Value {
         let told = reasons.into_iter().map(|held| {
-            let QuantityHeldBack {
-                by,
-                asked,
-                had,
-                rounding,
-            } = held;
-            let by = match by {
+            let by = match held.by {
                 QuantityBound::Minimum => "minimum",
                 QuantityBound::OwnRead => "own_read",
                 QuantityBound::Read => "read",
@@ -4190,36 +4708,30 @@ mod vectors {
                 QuantityBound::AtLeast => "at_least",
                 QuantityBound::Inhibitor => "inhibitor",
             };
-            reason(("by", by), (asked, had, rounding), tells)
+            reason(("by", by), held.asked, held.had)
         });
         told.collect()
     }
 
-    fn write<Q: Written>(outcome: Result<Q, Vec<QuantityRefusal<Q>>>, tells: bool) -> Value {
+    fn write<Q: Written>(outcome: Result<Q, Vec<QuantityRefusal<Q>>>) -> Value {
         let (number, refused) = match outcome {
             Ok(number) => (Some(number), Vec::new()),
             Err(refused) => (None, refused),
         };
         let told = refused.into_iter().map(|refusal| {
-            let QuantityRefusal {
-                reason: code,
-                asked,
-                had,
-                rounding,
-            } = refusal;
-            let code = match code {
+            let code = match refusal.reason {
                 QuantityRefusalReason::WithinTolerance => "within_tolerance",
                 QuantityRefusalReason::PlaceFull => "place_full",
                 QuantityRefusalReason::BelowMinimum => "below_minimum",
                 QuantityRefusalReason::AmountBeingRead => "amount_being_read",
             };
-            reason(("reason", code), (asked, had, rounding), tells)
+            reason(("reason", code), refusal.asked, refusal.had)
         });
         json!({"number": some_written(number), "refused": told.collect::<Value>()})
     }
 
     fn level<Q: Written>(level: Level<Q>) -> Value {
-        let mut told = json!({
+        json!({
             "amount": level.amount.written(),
             "out": level.out.written(),
             "coming": level.coming.written(),
@@ -4228,16 +4740,16 @@ mod vectors {
             "available": level.available.written(),
             "room": some_written(level.room),
             "reading": some_written(level.reading),
-        });
-        if let Some(tolerance) = level.tolerance {
-            told["tolerance"] = tolerance.written();
-        }
-        told
+            ABSOLUTE: some_written(level.absolute_tolerance),
+            RELATIVE: some_written(level.relative_tolerance),
+        })
     }
 
     /// A level made by hand of the `figures` stated and no others: the level,
-    /// or every reason it is refused for, in words.
-    fn by_hand<Q: Written>(figures: Value) -> Value {
+    /// or every reason it is refused for, in words. `None` where one of them does
+    /// not compile: a tolerance in whole numbers
+    /// (`tests/ui/fail_tolerance_on_a_level_in_whole_numbers.rs`).
+    fn by_hand<Q: Written>(figures: Value) -> Option<Value> {
         let mut figures = Fields::of(figures);
         let mut made = Level::of(figures.number::<Q>("amount"));
         for (figure, value) in std::mem::take(&mut figures.0) {
@@ -4249,21 +4761,17 @@ mod vectors {
                 "available" => made.available(Q::read(value)),
                 "room" => made.room(Q::read(value)),
                 "reading" => made.reading(Q::read(value)),
-                "tolerance" => Q::stating_tolerance(made, value),
+                ABSOLUTE | RELATIVE => Q::stating(made, &figure, value)?,
                 _ => panic!("no figure of a level: {figure}"),
             };
         }
-        match made.build() {
-            Ok(made) => {
-                let mut told = level(made);
-                told["tolerance"] = some_written(made.tolerance);
-                json!({"level": told, "refused": []})
-            }
+        Some(match made.build() {
+            Ok(made) => json!({"level": level(made), "refused": []}),
             Err(refused) => {
                 let words = refused.reasons.iter().map(ToString::to_string);
                 json!({"level": null, "refused": words.collect::<Vec<_>>()})
             }
-        }
+        })
     }
 
     /// An amount a firing moves, of a place of either kind.
@@ -4271,21 +4779,18 @@ mod vectors {
         let mut fields = Fields::of(value);
         let kind = fields.take("kind");
         let read = match kind.as_str().expect("a kind") {
-            i64::WORD => AmountMoved::Whole(fields.of_tolerance(), fields.number("amount")),
-            f64::WORD => AmountMoved::Real(fields.of_tolerance(), fields.number("amount")),
+            i64::WORD => AmountMoved::Whole(fields.of_tolerances(), fields.number("amount")),
+            f64::WORD => AmountMoved::Real(fields.of_tolerances(), fields.number("amount")),
             other => panic!("no kind of number: {other}"),
         };
         fields.end();
         read
     }
 
-    /// The answer to `question`, whose inputs are taken from `case`, one
-    /// whose reasons `tell` whether only rounding is in the way or leave that
-    /// out.
-    fn answer<Q: Written>(question: &str, case: &mut Fields, tells: bool) -> Value {
-        let held_back = |reasons: Vec<QuantityHeldBack<Q>>| held_back(reasons, tells);
-        let one = |reason: Option<QuantityHeldBack<Q>>| held_back(reason.into_iter().collect());
-        match question {
+    /// The answer to `question`, whose inputs are taken from `case`; `None`
+    /// where what it asks does not compile.
+    fn answer<Q: Written>(question: &str, case: &mut Fields) -> Option<Value> {
+        Some(match question {
             "number" => {
                 let mut offered = Fields::of(case.take("offered")).0.into_iter();
                 let (form, value) = offered.next().expect("something offered");
@@ -4320,31 +4825,32 @@ mod vectors {
                 own.end();
                 level(left.level())
             }
-            "level_by_hand" => by_hand::<Q>(case.take("figures")),
+            "level_by_hand" => by_hand::<Q>(case.take("figures"))?,
             "take" => {
                 let standing = case.place::<Q>().standing();
-                held_back(standing.judge_take(case.number("asked"), case.some("own_read")))
+                held_back(standing.judge_take(case.number("asked"), case.some("own_read"), None))
             }
             "put" => {
                 let standing = case.place::<Q>().standing();
-                let left = standing.as_own_arcs_leave(case.some("own_take"), None, None);
-                one(left.judge_put(case.number("asked"), case.some("named_take")))
+                // A fixed take and one that is named are judged alike.
+                let (fixed, named) = (case.some("own_take"), case.some("named_take"));
+                held_back(standing.judge_put(case.number("asked"), fixed.or(named), None))
             }
             "read" => {
                 let standing = case.place::<Q>().standing();
-                one(standing.judge_read(case.number("asked")))
+                held_back(standing.judge_read(case.number("asked")))
             }
             "survey" => {
                 let standing = case.place::<Q>().standing();
                 let (take, read) = (case.some("take"), case.some("read"));
                 json!({
                     "hands": standing.surveyed(take, read).written(),
-                    "held_back": one(standing.judge_survey(case.some("at_least"), take, read)),
+                    "held_back": held_back(standing.judge_survey(case.some("at_least"), take, read)),
                 })
             }
             "inhibitor" => {
                 let standing = case.place::<Q>().standing();
-                one(standing.judge_inhibitor(case.number("asked")))
+                held_back(standing.judge_inhibitor(case.number("asked")))
             }
             "as_much_as_fits" => {
                 let places = case.list("places", |place| {
@@ -4353,6 +4859,7 @@ mod vectors {
                         standing: at.place().standing(),
                         takes: at.flag("takes"),
                         puts: at.flag("puts"),
+                        fixed_take: at.0.remove("fixed_take").map(Q::read),
                     };
                     at.end();
                     read
@@ -4389,22 +4896,29 @@ mod vectors {
                     "remove" => limits.removed(*number, holds, asked),
                     _ => limits.set_to(*number, holds, asked),
                 };
-                write(outcome, tells)
+                write(outcome)
             }
             "compare" => {
-                let limits = case.of_tolerance::<Q>();
+                let limits = case.of_tolerances::<Q>();
                 let [first, second] = ["first", "second"].map(|name| case.number::<Q>(name));
                 let (first, second) = (first.reckoned(), second.reckoned());
+                // However many the comparison uses, their largest counts.
+                let used = case.list("numbers", |number| Q::read(number).reckoned());
+                let used = [used.into_iter().map(size).reduce(larger).expect("a number")];
+                let [no_more, more] = [(first, second), (second, first)]
+                    .map(|(first, second)| limits.no_more(first, second, used, None));
                 json!({
-                    "no_more": limits.no_more(first, second),
-                    "less": limits.less(first, second),
-                    "same": limits.same(first, second),
+                    "allowed": Q::within(limits.allowed(used)).written(),
+                    "no_more": no_more,
+                    "less": limits.less(first, second, used, None),
+                    "same": no_more && more,
                 })
             }
-            "fails_by_rounding" => {
-                let limits = case.of_tolerance::<Q>();
-                let [asked, had] = ["asked", "had"].map(|name| case.number::<Q>(name));
-                json!(limits.fails_by_rounding(asked.reckoned(), had.reckoned()))
+            "arc_limits" => {
+                let limits = case.of_tolerances::<Q>();
+                let (asked, least) = (case.number("asked"), case.number("at_least"));
+                let passed = passed_limit(&limits, asked, least, case.some("at_most"));
+                json!(passed.map(|passed| if passed.least { "at_least" } else { "at_most" }))
             }
             "times" => {
                 let places = case.list("places", |place| {
@@ -4423,13 +4937,13 @@ mod vectors {
                 json!(most_times(&places, limit, 1))
             }
             "fixed_amount" => {
-                let limits = case.of_tolerance::<Q>();
+                let limits = case.of_tolerances::<Q>();
                 let refused = fixed_amount_contradiction("Syrup", &limits, case.number("asked"));
                 json!(refused.is_none())
             }
             "moves_nothing" => json!(moves_nothing(case.list("amounts", moved))),
             _ => panic!("no question of the arithmetic: {question}"),
-        }
+        })
     }
 
     #[test]
@@ -4440,60 +4954,63 @@ mod vectors {
         assert!(file.take("seed").is_u64());
         let mut replayed = BTreeMap::<(String, String), usize>::new();
         let mut unlike = Vec::new();
-        // From this case on every reason tells whether only rounding is in
-        // the way; those before leave it out.
-        const TELLS_ROUNDING: &str = "a tolerance: two numbers";
-        let mut tells = false;
+        let mut does_not_compile = 0;
         for (at, case) in file.list("cases", |case| case).into_iter().enumerate() {
             let as_written = case.to_string();
             let mut case = Fields::of(case);
             // Only the cases worked by hand have a name.
-            let name = case.0.remove("name");
-            tells |= name.is_some_and(|name| name == TELLS_ROUNDING);
+            case.0.remove("name");
             let expected = case.take("answer");
             let question = case.take("question");
             let question = question.as_str().expect("a question");
             let kind = case.take("kind");
             let answered = match kind.as_str().expect("a kind") {
-                i64::WORD => answer::<i64>(question, &mut case, tells),
-                f64::WORD => answer::<f64>(question, &mut case, tells),
+                i64::WORD => answer::<i64>(question, &mut case),
+                f64::WORD => answer::<f64>(question, &mut case),
                 other => panic!("no kind of number: {other}"),
             };
             case.end();
+            let kind = kind.as_str().unwrap_or_default().to_owned();
+            *replayed.entry((question.to_owned(), kind)).or_default() += 1;
+            let Some(answered) = answered else {
+                // What the type refuses here the Python library refuses in words.
+                let refused = expected["refused"].as_array();
+                assert!(refused.is_some_and(|refused| !refused.is_empty()));
+                does_not_compile += 1;
+                continue;
+            };
             if answered != expected {
                 unlike.push(format!("case {at}: {as_written}\n  answered {answered}"));
             }
-            let kind = kind.as_str().unwrap_or_default().to_owned();
-            *replayed.entry((question.to_owned(), kind)).or_default() += 1;
         }
         file.end();
         assert!(unlike.is_empty(), "{}", unlike.join("\n"));
 
         // How many of each question, whole and real, the file is known to hold.
         let expected = [
-            ("add", 7, 61),
-            ("as_much_as_fits", 7, 16),
-            ("compare", 3, 25),
-            ("declaration", 7, 36),
-            ("fail", 7, 18),
-            ("fails_by_rounding", 1, 9),
+            ("add", 7, 89),
+            ("arc_limits", 3, 14),
+            ("as_much_as_fits", 8, 27),
+            ("compare", 3, 36),
+            ("declaration", 8, 48),
+            ("fail", 7, 21),
             ("fixed_amount", 1, 15),
             ("hold", 7, 14),
-            ("inhibitor", 9, 31),
-            ("land", 7, 84),
-            ("level", 18, 41),
-            ("level_by_hand", 55, 50),
+            ("inhibitor", 9, 50),
+            ("land", 7, 141),
+            ("level", 18, 43),
+            ("level_by_hand", 56, 55),
             ("moves_nothing", 3, 18),
             ("number", 7, 11),
-            ("put", 8, 37),
-            ("read", 7, 30),
-            ("remove", 10, 61),
-            ("save", 7, 19),
-            ("set", 9, 52),
-            ("survey", 10, 30),
-            ("take", 12, 37),
+            ("put", 9, 97),
+            ("read", 7, 44),
+            ("remove", 10, 94),
+            ("save", 7, 22),
+            ("set", 9, 64),
+            ("survey", 10, 45),
+            ("take", 12, 61),
             ("text", 1, 18),
-            ("times", 11, 25),
+            ("times", 11, 78),
             ("total", 7, 14),
         ];
         let expected = expected.into_iter().flat_map(|(question, whole, real)| {
@@ -4501,7 +5018,8 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 973);
+        assert_eq!(replayed.values().sum::<usize>(), 1346);
+        assert_eq!(does_not_compile, 1);
     }
 }
 
@@ -4525,10 +5043,11 @@ mod properties {
         fn wide() -> BoxedStrategy<Self>;
         /// Its size, the end of the range where that would pass it.
         fn size(self) -> Self;
-        /// The next number up.
-        fn next(self) -> Self;
         /// `quarters` quarters of it.
         fn part(self, quarters: u8) -> Self;
+        /// The next whole number up, or for a real one more than it by more than
+        /// any comparison with numbers no larger than `largest` allows.
+        fn clearly_more(self, largest: Self) -> Self;
         /// Whether `landed` is `limit`, or for a real no more than one
         /// rounding step at the largest of `figures` away.
         fn is_at(landed: Self, limit: Self, figures: [Self; 3]) -> bool;
@@ -4554,7 +5073,7 @@ mod properties {
             self.saturating_abs()
         }
 
-        fn next(self) -> Self {
+        fn clearly_more(self, _: Self) -> Self {
             self + 1
         }
 
@@ -4594,8 +5113,8 @@ mod properties {
             self.abs()
         }
 
-        fn next(self) -> Self {
-            self.next_up()
+        fn clearly_more(self, largest: Self) -> Self {
+            (self + 4e-9 * self.abs().max(largest.abs())).next_up()
         }
 
         fn part(self, quarters: u8) -> Self {
@@ -4630,9 +5149,11 @@ mod properties {
             |(mut numbers, bounded)| {
                 numbers.sort_by(|first, second| first.partial_cmp(second).unwrap());
                 let [minimum, number, capacity] = numbers;
+                // Too narrow for the tolerances of a real place, it has no capacity.
                 let limits = QuantityLimits::declared(minimum, bounded.then_some(capacity));
-                let limits = limits.settled().unwrap();
-                (limits, number)
+                let open = QuantityLimits::declared(minimum, None);
+                let limits = limits.settled().or(open.settled());
+                (limits.unwrap(), number)
             },
         )
     }
@@ -4729,8 +5250,9 @@ mod properties {
             hold(place(Q::near()), |(limits, number)| {
                 let standing = QuantityStanding::new(limits, number, &[]);
                 let available = standing.available();
-                prop_assert_eq!(standing.judge_take(available, None), vec![]);
-                prop_assert_eq!(standing.judge_take(available.next(), None).len(), 1);
+                prop_assert_eq!(standing.judge_take(available, None, None), vec![]);
+                let more = available.clearly_more(larger(number.size(), limits.minimum.size()));
+                prop_assert_eq!(standing.judge_take(more, None, None).len(), 1);
                 let out = QuantityHold::of_firing(Some(available), None, None);
                 let landed = limits.landed(number, &out, None);
                 prop_assert_eq!(limits.removed(number, &[], available), Ok(landed));
@@ -4753,8 +5275,9 @@ mod properties {
                 };
                 let standing = QuantityStanding::new(limits, number, &[]);
                 let room = standing.room();
-                prop_assert_eq!(standing.judge_put(room, None), None);
-                prop_assert!(standing.judge_put(room.next(), None).is_some());
+                prop_assert_eq!(standing.judge_put(room, None, None), None);
+                let more = room.clearly_more(larger(number.size(), capacity.size()));
+                prop_assert!(standing.judge_put(more, None, None).is_some());
                 let coming = QuantityHold::of_firing(None, Some(room), None);
                 let landed = limits.landed(number, &coming, Some(room));
                 prop_assert_eq!(limits.added(number, &[], room), Ok(landed));
@@ -4781,20 +5304,27 @@ mod properties {
                         standing,
                         takes,
                         puts: !takes,
+                        fixed_take: None,
                     });
                 let fits = as_much_as_fits(&places, Q::ZERO, most).unwrap().unwrap();
                 let judged = |amount| {
-                    source.judge_take(amount, None).is_empty()
-                        && target.judge_put(amount, None).is_none()
+                    source.judge_take(amount, None, None).is_empty()
+                        && target.judge_put(amount, None, None).is_none()
                 };
-                prop_assert!(judged(fits));
-                prop_assert!(most == Some(fits) || !judged(fits.next()));
+                let small = too_small(source.number, -fits.reckoned())
+                    || too_small(target.number, fits.reckoned());
+                prop_assert!(judged(fits) || small);
+                let figures = [source, target].map(|at| {
+                    let numbers = [at.amount, at.out, at.coming, or_zero(at.limits.capacity)];
+                    let numbers = largest(numbers);
+                    larger(Q::within(numbers), at.limits.minimum.size())
+                });
+                let more = fits.clearly_more(larger(figures[0], figures[1]));
+                prop_assert!(most == Some(fits) || !judged(more));
                 prop_assert!(most.is_none_or(|most| fits <= most));
                 prop_assert_eq!(
-                    as_much_as_fits(&places, fits.next(), None)
-                        .unwrap()
-                        .is_some(),
-                    { judged(fits.next()) }
+                    as_much_as_fits(&places, more, None).unwrap().is_some(),
+                    judged(more)
                 );
                 Ok(())
             });
@@ -4855,9 +5385,10 @@ mod properties {
                             let left = standing.as_own_arcs_leave(take, None, None);
                             let put = part(left.room(), put);
                             let read = part(left.available(), read);
-                            let fits = take
-                                .is_none_or(|take| standing.judge_take(take, read).is_empty())
-                                && put.is_none_or(|put| left.judge_put(put, None).is_none())
+                            let fits = take.is_none_or(|take| {
+                                standing.judge_take(take, read, None).is_empty()
+                            }) && put
+                                .is_none_or(|put| left.judge_put(put, None, None).is_none())
                                 && read.is_none_or(|read| standing.judge_read(read).is_none());
                             if fits {
                                 let left = standing.as_own_arcs_leave(take, put, read);
@@ -4905,9 +5436,10 @@ mod properties {
                                 Q::within(limits.minimum.reckoned() + above.reckoned())
                             });
                             if let Ok(after) = limits.set_to(number, &held, value) {
-                                prop_assert_eq!(after, value);
+                                let ends = [Some(limits.minimum), limits.capacity];
+                                prop_assert!(after == value || ends.contains(&Some(after)));
                                 number = after;
-                                kept = exact(value);
+                                kept = exact(after);
                                 lowest = smaller(limits.minimum, value);
                                 for (hold, _) in &mut firings {
                                     *hold = hold.as_a_set_leaves();
@@ -4942,12 +5474,7 @@ mod properties {
         );
     }
 
-    // ----- a tolerance -----
-
-    /// A tolerance of one of a few sizes.
-    fn tolerance() -> impl Strategy<Value = f64> {
-        prop::sample::select(vec![1e-9, 1e-6, 0.001, 0.01, 0.25])
-    }
+    // ----- the difference allowed -----
 
     /// `real` moved by `steps` numbers, up or, below 0, down.
     fn stepped(real: f64, steps: i32) -> f64 {
@@ -4960,100 +5487,343 @@ mod properties {
         })
     }
 
-    /// `real`, 0 or more, as whole numbers, with nothing rounded: the power
-    /// of two and the 64 binary digits, the first of them 1, that make it up.
-    /// The larger of two reals has the larger pair, and twice a real has the
-    /// next power.
-    fn exact(real: f64) -> (i32, u64) {
-        assert!(real >= 0.0 && real.is_finite());
-        let bits = real.to_bits();
-        let (power, digits) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
-        let (power, digits) = match (power, digits) {
-            (0, 0) => return (i32::MIN, 0),
-            (0, digits) => (1, digits),
-            (power, digits) => (power, digits | 1 << 52),
-        };
-        let before = digits.leading_zeros();
-        (power - before as i32, digits << before)
+    /// One step of an `f64` as large as `real`.
+    fn a_step(real: f64) -> f64 {
+        real.abs().next_up() - real.abs()
     }
 
-    fn with_tolerance(limits: QuantityLimits<f64>, tolerance: f64) -> QuantityLimits<f64> {
-        let mut declared = limits;
-        declared.declare_tolerance(tolerance);
-        declared.settled().expect("limits a place may have")
+    /// Limits with both tolerances, where a place may have them.
+    fn tolerant(
+        minimum: f64,
+        capacity: Option<f64>,
+        [absolute, relative]: [f64; 2],
+    ) -> Result<QuantityLimits<f64>, QuantityContradiction<f64>> {
+        let mut declared = QuantityLimits::declared(minimum, capacity);
+        declared.declare_absolute_tolerance(absolute);
+        declared.declare_relative_tolerance(relative);
+        declared.settled()
     }
 
-    /// A real place with room for its tolerance many times over, and a number
-    /// it may keep.
-    fn tolerant_place() -> impl Strategy<Value = (QuantityLimits<f64>, f64)> {
-        let height = prop_oneof![(20_i32..=300).prop_map(|n| f64::from(n) / 10.0), 2.0..1e6];
-        (f64::near(), height, 0.0..=1.0, any::<bool>(), tolerance()).prop_map(
-            |(minimum, height, part, bounded, tolerance)| {
-                let capacity = minimum + height;
-                let number = f64::clamp(minimum + height * part, minimum, capacity);
-                let limits = QuantityLimits::declared(minimum, bounded.then_some(capacity));
-                (with_tolerance(limits, tolerance), number)
-            },
-        )
-    }
-
-    /// Of the largest tolerances the limits allow and the first they do not,
-    /// and the numbers about half way between them.
+    /// Of tolerances about the largest the limits allow, and numbers about half
+    /// way between them.
     #[test]
-    fn no_number_is_within_a_tolerance_of_both_limits() {
+    fn no_number_is_the_same_amount_as_both_limits() {
         let real = || prop_oneof![f64::near(), f64::wide()];
         let height = prop_oneof![f64::near(), f64::wide(), Just(5e-324), Just(1e-323)];
-        let drawn = (real(), height.prop_map(f64::abs), -4_i32..=2, -4_i32..=4);
-        hold(drawn, |(minimum, height, more, aside)| {
+        let relative = prop::sample::select(vec![1e-9, 1e-6, 0.1, 0.4]);
+        let near = (0.0..1.1, -4_i32..=2, -4_i32..=4);
+        let drawn = (real(), height.prop_map(f64::abs), relative, near);
+        hold(drawn, |(minimum, height, relative, (part, more, aside))| {
             let capacity = (minimum + height).min(f64::MAX);
             let apart = capacity - minimum;
-            let tolerance = stepped((apart / 2.0).min(f64::MAX), more).min(f64::MAX);
-            let mut limits = QuantityLimits::declared(minimum, Some(capacity));
-            limits.declare_tolerance(tolerance);
-            let fits = limits.settled().is_ok();
-            if apart.is_finite() && tolerance > 0.0 {
-                let (power, digits) = exact(tolerance);
-                prop_assert_eq!(fits, (power + 1, digits) < exact(apart));
-            }
-            if fits {
-                let middle = stepped(minimum / 2.0 + capacity / 2.0, aside);
-                let near = [minimum, capacity].map(|limit| limits.same(middle, limit));
-                prop_assert_ne!(near, [true, true]);
-            }
-            prop_assert!(!fits || tolerance > 0.0);
+            let share = relative * minimum.abs().max(capacity.abs());
+            let absolute = stepped((apart / 2.0 - share).clamp(0.0, 1e308) * part, more);
+            let absolute = absolute.max(0.0);
+            let Ok(limits) = tolerant(minimum, Some(capacity), [absolute, relative]) else {
+                let too_much = 2.0 * (absolute + share) >= apart;
+                prop_assert!(too_much && apart > 0.0, "{minimum} {capacity} {absolute}");
+                return Ok(());
+            };
+            prop_assert!(apart == 0.0 || absolute + share < apart / 2.0);
+            let middle = stepped(minimum / 2.0 + capacity / 2.0, aside);
+            let same = [minimum, capacity].map(|limit| {
+                let allowed = limits.allowed([middle, limit]);
+                (middle - limit).abs() <= allowed
+            });
+            prop_assert!(apart == 0.0 || same != [true, true]);
             Ok(())
         });
     }
 
-    /// And then for that alone, whatever stands at the place; so is a fixed
-    /// amount of an arc, and a firing of such an amount moves nothing.
-    #[test]
-    fn an_amount_is_refused_as_nothing_up_to_the_tolerance_and_never_above_it() {
-        let amount = f64::amount().prop_map(|amount| amount.min(2.0)).boxed();
-        let part = prop::sample::select(vec![0.5, 1.0, 1.0, 1.0, 2.0]);
-        let drawn = (tolerant_place(), holds(amount), part, -3_i32..=3);
-        hold(drawn, |((limits, number), holds, part, steps)| {
-            let tolerance = limits.tolerance.expect("one");
-            let amount = stepped(part * tolerance, steps);
-            let nothing = exact(amount) <= exact(tolerance);
-            let plain = QuantityLimits::declared(limits.minimum, limits.capacity);
-            let told = |limits: QuantityLimits<f64>| {
-                let writes = [
-                    limits.added(number, &holds, amount),
-                    limits.removed(number, &holds, amount),
-                ];
-                writes.map(|outcome| -> Vec<_> {
-                    let refused = outcome.err().unwrap_or_default();
-                    refused.iter().map(|refused| refused.reason).collect()
-                })
-            };
-            for reasons in told(limits) {
-                let alone = reasons == [QuantityRefusalReason::WithinTolerance];
-                let among = reasons.contains(&QuantityRefusalReason::WithinTolerance);
-                prop_assert_eq!((alone, among), (nothing, nothing));
+    /// A real place of an odd size, the number it keeps and what other firings
+    /// hold there.
+    #[derive(Debug, Clone)]
+    struct Tank {
+        limits: QuantityLimits<f64>,
+        number: f64,
+        held: Vec<QuantityHold<f64>>,
+    }
+
+    impl Tank {
+        fn standing(&self) -> QuantityStanding<f64> {
+            QuantityStanding::new(self.limits, self.number, &self.held)
+        }
+
+        fn capacity(&self) -> f64 {
+            self.limits.capacity.expect("one")
+        }
+
+        fn absolute(&self) -> f64 {
+            self.limits.absolute_tolerance().expect("one")
+        }
+
+        /// The largest of its numbers and of those `asked`.
+        fn largest(&self, asked: &[f64]) -> f64 {
+            let own = [self.number, self.limits.minimum, self.capacity()];
+            let coming = self.held.iter().map(|hold| hold.coming);
+            let all = own.into_iter().chain(coming).chain(asked.iter().copied());
+            all.map(f64::abs).fold(0.0, f64::max)
+        }
+
+        /// The most that any comparison there, of the amounts `asked`, allows,
+        /// and more than every rounding of one act.
+        fn allowed(&self, asked: &[f64]) -> (f64, f64) {
+            let largest = self.largest(asked);
+            let relative = self.limits.relative_tolerance().expect("one");
+            (self.absolute() + relative * largest, 16.0 * a_step(largest))
+        }
+
+        /// The number once a firing that takes `take` and puts `put` has landed,
+        /// `None` where it does not fit.
+        fn moved(&self, take: Option<f64>, put: Option<f64>) -> Option<f64> {
+            let there = self.standing();
+            let takes = take.is_none_or(|take| there.judge_take(take, None, None).is_empty());
+            let puts = put.is_none_or(|put| there.judge_put(put, take, None).is_none());
+            let hold = QuantityHold::of_firing(take, put, None);
+            (takes && puts).then(|| self.limits.landed(self.number, &hold, put))
+        }
+    }
+
+    /// A place from a millionth of a millionth to a million million, full, at
+    /// its minimum or between them, with nothing held there, room kept, or an
+    /// amount being read.
+    fn tank() -> impl Strategy<Value = Tank> {
+        let least = prop::sample::select(vec![0.0, 0.0, 0.5, 0.99, -1.0]);
+        let part = || prop_oneof![Just(0.0), Just(1.0), 0.0..=1.0];
+        let tolerances = (
+            prop::sample::select(vec![0.0, 0.0, 1e-6, 0.01, 0.25]),
+            prop::sample::select(vec![1e-9, 1e-9, 1e-6]),
+        );
+        let held = (0_u8..4, 0.0..=1.0);
+        (-12.0..12.0, least, part(), tolerances, held).prop_map(
+            |(power, least, part, (absolute, relative), (holds, some))| {
+                let capacity = 10_f64.powf(power);
+                let minimum = least * capacity;
+                let span = capacity - minimum;
+                let number = (minimum + part * span).min(capacity);
+                let number = if part == 1.0 { capacity } else { number };
+                let limits = tolerant(minimum, Some(capacity), [absolute * span, relative]);
+                let held = match holds {
+                    0 => Some((Some(some * (capacity - number)), None)),
+                    1 => Some((None, Some(f64::max(some * number, 0.0)))),
+                    _ => None,
+                };
+                let held = held.map(|(put, read)| QuantityHold::of_firing(None, put, read));
+                Tank {
+                    limits: limits.expect("limits a place may have"),
+                    number,
+                    held: held.into_iter().collect(),
+                }
+            },
+        )
+    }
+
+    /// How an amount is sized at a [`Tank`]: a part of the place, or of the
+    /// difference allowed, or of one step of an `f64` there.
+    #[derive(Debug, Clone, Copy)]
+    enum Size {
+        Place(f64),
+        Allowed(f64),
+        Step(f64),
+    }
+
+    fn size_of_an_amount() -> impl Strategy<Value = Size> {
+        let about = vec![0.5, 0.999, 1.0, 1.000_000_04, 1.000_000_1, 1.001, 1.5, 2.0];
+        prop_oneof![
+            (-13.0..0.0).prop_map(|power| Size::Place(10_f64.powf(power))),
+            prop::sample::select(vec![0.1, 0.25, 1.0 / 3.0, 0.5]).prop_map(Size::Place),
+            prop::sample::select(about).prop_map(Size::Allowed),
+            prop::sample::select(vec![0.25, 0.5, 0.75, 1.0, 3.0]).prop_map(Size::Step),
+        ]
+    }
+
+    impl Size {
+        fn at(self, tank: &Tank) -> f64 {
+            match self {
+                Size::Place(part) => part * tank.largest(&[]),
+                Size::Allowed(part) => part * tank.allowed(&[]).0,
+                Size::Step(part) => part * a_step(tank.largest(&[])),
             }
-            for reasons in told(plain) {
-                prop_assert!(!reasons.contains(&QuantityRefusalReason::WithinTolerance));
+        }
+
+        /// The same, above the absolute tolerance.
+        fn that_moves(self, tank: &Tank) -> f64 {
+            let (amount, least) = (self.at(tank), tank.absolute());
+            if amount > least {
+                amount
+            } else {
+                (least + amount).next_up()
+            }
+        }
+    }
+
+    /// By a firing and from outside alike, until it no longer fits.
+    #[test]
+    fn an_amount_moved_one_way_moves_the_number_each_time_and_no_more_goes_than_there_was() {
+        let drawn = (tank(), size_of_an_amount(), any::<bool>());
+        hold(drawn, |(mut tank, size, adds)| {
+            let (amount, limits) = (size.that_moves(&tank), tank.limits);
+            let there = tank.standing();
+            let bound = if adds {
+                there.room()
+            } else {
+                there.available()
+            };
+            for done in 1..=12 {
+                let (write, number) = if adds {
+                    let write = limits.added(tank.number, &tank.held, amount);
+                    (write, tank.moved(None, Some(amount)))
+                } else {
+                    let write = limits.removed(tank.number, &tank.held, amount);
+                    (write, tank.moved(Some(amount), None))
+                };
+                prop_assert_eq!(write.ok(), number);
+                let Some(number) = number else { break };
+                let change = number - tank.number;
+                let change = if adds { change } else { -change };
+                let (allowed, step) = tank.allowed(&[amount]);
+                prop_assert!((change - amount).abs() <= allowed + step);
+                prop_assert!(change > 0.0, "the number stands still");
+                prop_assert!(number >= limits.minimum && number <= tank.capacity());
+                let done = f64::from(done);
+                prop_assert!(done * amount <= bound + allowed + done * step);
+                tank.number = number;
+            }
+            Ok(())
+        });
+    }
+
+    /// And by nothing where the two are equal. However often it fires, the
+    /// number is moved onto the limit it nears once, and that is all.
+    #[test]
+    fn what_a_firing_takes_and_puts_back_changes_the_number_by_the_difference() {
+        let apart = (
+            size_of_an_amount(),
+            prop::sample::select(vec![-1.0, 0.0, 1.0, 1.0]),
+        );
+        hold(
+            (tank(), size_of_an_amount(), apart),
+            |(mut tank, size, (apart, sign))| {
+                let (take, first) = (size.that_moves(&tank), tank.number);
+                let put = (take + sign * apart.at(&tank)).max(take / 2.0);
+                for done in 1..=12 {
+                    let Some(number) = tank.moved(Some(take), Some(put)) else {
+                        break;
+                    };
+                    prop_assert!(number >= tank.limits.minimum && number <= tank.capacity());
+                    let (allowed, step) = tank.allowed(&[take, put]);
+                    let strays = number - tank.number - (put - take);
+                    prop_assert!(strays.abs() <= allowed + step);
+                    let done = f64::from(done);
+                    let gone = number - first - done * (put - take);
+                    prop_assert!(gone.abs() <= 2.0 * allowed + done * step);
+                    prop_assert!(take != put || number == first);
+                    tank.number = number;
+                }
+                Ok(())
+            },
+        );
+    }
+
+    /// The rule of a put beside a take written out, held to every one that a
+    /// binding function could give: any that is no more than the room it is told
+    /// fits, and one that is more fits by what it adds beyond the take alone. "As
+    /// much as fits" is never held back, whatever other firings hold.
+    #[test]
+    fn a_put_of_the_room_it_is_told_is_never_held_back() {
+        let beyond = prop_oneof![
+            (0_i32..=2).prop_map(|steps| Size::Step(f64::from(steps))),
+            size_of_an_amount(),
+        ];
+        let others = (0.0..0.5, any::<bool>());
+        let part = prop::sample::select(vec![1.0, 1.0, 0.999, 0.5, 0.1]);
+        let drawn = (
+            tank(),
+            size_of_an_amount(),
+            others,
+            (part, beyond, 0_i32..=12),
+        );
+        hold(
+            drawn,
+            |(mut tank, size, (some, takes), (part, beyond, steps))| {
+                let take = size.that_moves(&tank);
+                let out = f64::max(some * tank.number, 0.0);
+                let put = (!takes).then(|| tank.capacity() - tank.number + out);
+                tank.held
+                    .push(QuantityHold::of_firing(Some(out), put, None));
+                let there = tank.standing();
+                if !there.judge_take(take, None, None).is_empty() {
+                    return Ok(());
+                }
+                let told = there.as_own_arcs_leave(Some(take), None, None).room();
+                prop_assert_eq!(there.judge_put(told * part, Some(take), None), None);
+                let more = told + beyond.at(&tank);
+                if more > told {
+                    let adds = more - take;
+                    let number = tank.number;
+                    let used = [
+                        more,
+                        take,
+                        there.amount,
+                        there.out,
+                        there.coming,
+                        tank.capacity(),
+                    ];
+                    let used = used.map(f64::abs).into_iter().fold(0.0, f64::max);
+                    let relative = tank.limits.relative_tolerance().expect("one");
+                    let allowed = tank.absolute() + relative * used;
+                    let close = adds > allowed && adds - there.room() <= allowed;
+                    let fits =
+                        adds <= 0.0 || number + adds != number && (adds <= there.room() || close);
+                    let judged = there.judge_put(more, Some(take), None).is_none();
+                    prop_assert_eq!(judged, fits);
+                }
+                let beside = NamedAmountAt {
+                    standing: there,
+                    takes: false,
+                    puts: true,
+                    fixed_take: Some(take),
+                };
+                let holds = stepped(take, steps);
+                let well = QuantityLimits::declared(0.0, None);
+                let well = NamedAmountAt {
+                    standing: QuantityStanding::new(well, holds, &[]),
+                    takes: true,
+                    puts: false,
+                    fixed_take: None,
+                };
+                for places in [&[beside][..], &[beside, well][..]] {
+                    let much = as_much_as_fits(places, 0.0, None).unwrap().unwrap();
+                    prop_assert!(much >= take.min(holds));
+                    prop_assert_eq!(there.judge_put(much, Some(take), None), None);
+                }
+                Ok(())
+            },
+        );
+    }
+
+    /// And then for that alone; so is a fixed amount of an arc, and a firing of
+    /// such an amount moves nothing.
+    #[test]
+    fn an_amount_is_refused_as_nothing_up_to_the_absolute_tolerance_and_never_above_it() {
+        let part = prop::sample::select(vec![0.5, 1.0, 1.0, 1.0, 2.0]);
+        hold((tank(), part, -3_i32..=3), |(tank, part, steps)| {
+            let (limits, tolerance) = (tank.limits, tank.absolute());
+            let amount = stepped(part * tolerance, steps);
+            if amount <= 0.0 {
+                return Ok(());
+            }
+            let nothing = amount <= tolerance;
+            for (outcome, change) in [
+                (limits.added(tank.number, &tank.held, amount), amount),
+                (limits.removed(tank.number, &tank.held, amount), -amount),
+            ] {
+                let refused = outcome.err().unwrap_or_default();
+                let told: Vec<_> = refused.iter().map(|refused| refused.reason).collect();
+                let alone = told == [QuantityRefusalReason::WithinTolerance];
+                let among = told.contains(&QuantityRefusalReason::WithinTolerance);
+                let small = tank.number + change == tank.number;
+                prop_assert_eq!((alone, among), (nothing || small, nothing || small));
             }
             let refused = fixed_amount_contradiction("Syrup", &limits, amount);
             prop_assert_eq!(refused.is_some(), nothing);
@@ -5063,144 +5833,13 @@ mod properties {
         });
     }
 
-    /// With none every answer is the exact comparison's, and with one only
-    /// what is asked within it of a figure is judged otherwise.
-    #[test]
-    fn an_amount_is_judged_otherwise_only_within_the_tolerance_of_its_figure() {
-        let amount = f64::amount().prop_map(|amount| amount.min(2.0)).boxed();
-        let near = (
-            0_usize..3,
-            prop::sample::select(vec![-1.0, 0.0, 1.0]),
-            -2_i32..=2,
-        );
-        let drawn = (tolerant_place(), holds(amount.clone()), near, some(amount));
-        hold(
-            drawn,
-            |((limits, number), holds, (at, sign, steps), read)| {
-                let plain = QuantityLimits::declared(limits.minimum, limits.capacity);
-                let tolerance = limits.tolerance.expect("one");
-                let there = QuantityStanding::new(limits, number, &holds);
-                let exactly = QuantityStanding::new(plain, number, &holds);
-                let figure = [there.amount, there.available(), there.room()][at];
-                let asked = stepped(figure + sign * tolerance, steps).abs().min(1e300);
-                let judged = |there: QuantityStanding<f64>| {
-                    let mut reasons = there.judge_take(asked, read);
-                    reasons.extend(there.judge_put(asked, None));
-                    reasons.extend(there.judge_read(asked));
-                    reasons.extend(there.judge_survey(Some(asked), None, read));
-                    reasons
-                };
-                let (lenient, exact) = (judged(there), judged(exactly));
-                let expected: Vec<_> = exact
-                    .iter()
-                    .filter(|reason| reason.asked - reason.had > tolerance)
-                    .map(|reason| QuantityHeldBack {
-                        rounding: false,
-                        ..*reason
-                    })
-                    .collect();
-                prop_assert_eq!(lenient, expected);
-                prop_assert!(exact.iter().all(|reason| reason.asked > reason.had));
-                let inhibits = there.judge_inhibitor(asked).is_some();
-                prop_assert_eq!(inhibits, there.judge_read(asked).is_none());
-                Ok(())
-            },
-        );
-    }
-
-    /// A story of acts at one place, each amount more than the tolerance and
-    /// up to the tolerance more or less than a part of what fits. The number
-    /// is within the limits after each, not just short of one where it moved,
-    /// and no further from the plain sum than the tolerance for each act and
-    /// what rounding explains.
-    #[test]
-    fn the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one() {
-        let part = prop::sample::select(vec![0.25, 0.5, 1.0, 1.0]);
-        let more = prop::sample::select(vec![-0.5, 0.0, 0.5, 1.0]);
-        let act = (0_u8..7, (part, more), any::<prop::sample::Index>());
-        let acts = proptest::collection::vec(act, 1..17);
-        hold((tolerant_place(), acts), |((limits, first), acts)| {
-            let tolerance = limits.tolerance.expect("one");
-            let near = |figure: f64, (part, more)| {
-                f64::clamp(figure * part + tolerance * more, 2.0 * tolerance, 1e7)
-            };
-            let (mut number, mut plain, mut moves) = (first, first, 0.0);
-            let ends = [limits.minimum, limits.capacity.unwrap_or(0.0), first];
-            let mut largest = ends.map(f64::abs).into_iter().fold(0.0, f64::max);
-            let mut firings: Vec<(QuantityHold<f64>, Option<f64>)> = Vec::new();
-            for (act, of, which) in acts {
-                let held: Vec<_> = firings.iter().map(|&(hold, _)| hold).collect();
-                let standing = QuantityStanding::new(limits, number, &held);
-                let before = number;
-                let mut moved = |after: f64, by: f64, amount: f64| {
-                    number = after;
-                    plain += by;
-                    moves += 1.0;
-                    largest = largest.max(amount);
-                };
-                match act {
-                    0..=2 => {
-                        let take = (act != 1).then(|| near(standing.available(), of));
-                        let left = standing.as_own_arcs_leave(take, None, None);
-                        let put = (act != 0).then(|| near(left.room(), of));
-                        if take.is_none_or(|take| standing.judge_take(take, None).is_empty())
-                            && put.is_none_or(|put| left.judge_put(put, None).is_none())
-                        {
-                            firings.push((QuantityHold::of_firing(take, put, None), put));
-                        }
-                    }
-                    3 | 4 if !firings.is_empty() => {
-                        let (hold, put) = firings.remove(which.index(held.len()));
-                        if act == 3 {
-                            let gave = put.unwrap_or(0.0);
-                            let after = limits.landed(before, &hold, put);
-                            moved(after, gave - hold.take, gave.max(hold.take));
-                        } else {
-                            prop_assert_eq!(limits.failed(before, &hold), before);
-                        }
-                    }
-                    5 => {
-                        let amount = near(standing.room(), of);
-                        if let Ok(after) = limits.added(before, &held, amount) {
-                            moved(after, amount, amount);
-                        }
-                    }
-                    6 => {
-                        let amount = near(standing.available(), of);
-                        if let Ok(after) = limits.removed(before, &held, amount) {
-                            moved(after, -amount, amount);
-                        }
-                    }
-                    _ => {}
-                }
-                prop_assert!(number >= limits.minimum && number <= limits.top());
-                if number != before {
-                    for limit in [Some(limits.minimum), limits.capacity]
-                        .into_iter()
-                        .flatten()
-                    {
-                        prop_assert!(number == limit || !limits.same(number, limit), "{number}");
-                    }
-                }
-                let step = largest.next_up() - largest;
-                let strays = moves * (tolerance + 64.0 * step);
-                prop_assert!((number - plain).abs() <= strays, "{number} and {plain}");
-            }
-            Ok(())
-        });
-    }
-
-    /// The most times fits and one more does not, and no more are answered
-    /// than are asked for.
+    /// The most times fits and one more does not; no more goes than there is,
+    /// but for the difference allowed, and never a whole time more.
     #[test]
     fn the_times_of_a_batch_are_the_most_that_fit() {
-        let one = prop_oneof![(1_i32..=50).prop_map(|n| f64::from(n) / 10.0), 0.01..100.0];
-        let drawn = (tolerant_place(), one, any::<bool>());
-        hold(drawn, |((limits, number), one, takes)| {
-            if limits.capacity.is_none() && !takes {
-                return Ok(());
-            }
-            let standing = QuantityStanding::new(limits, number, &[]);
+        let drawn = (tank(), size_of_an_amount(), any::<bool>());
+        hold(drawn, |(tank, size, takes)| {
+            let (one, standing) = (size.that_moves(&tank), tank.standing());
             let place = BatchAmountsAt {
                 standing,
                 take: takes.then_some(one),
@@ -5209,18 +5848,26 @@ mod properties {
                 at_least: None,
             };
             let most = |limit| most_times(&[f64::batch(place)], limit, 1);
-            let times = most(1_000_000_000_000);
-            prop_assert!((times == 0 || place.fits(times)) && !place.fits(times + 1));
+            const LIMIT: u64 = 1_000_000_000_000_000;
+            let times = most(LIMIT);
+            prop_assert!(times == 0 || place.fits(times));
+            prop_assert!(times == LIMIT || !place.fits(times + 1));
             prop_assert_eq!(most(times.min(3)), times.min(3));
             let bound = if takes {
                 standing.available()
             } else {
                 standing.room()
             };
-            let bound = bound + limits.tolerance.expect("one");
-            let step = 4.0 * ((bound + one).next_up() - (bound + one));
-            prop_assert!(times as f64 * one <= bound + step);
-            prop_assert!((times + 1) as f64 * one > bound - step);
+            let whole = times as f64 * one;
+            let (allowed, step) = tank.allowed(&[whole]);
+            let over = whole - bound;
+            prop_assert!(over <= allowed + step && over < one);
+            let least = tank.absolute()
+                + tank.limits.relative_tolerance().expect("one") * tank.number.abs();
+            prop_assert!(
+                over <= step || one > least,
+                "a small one fits exactly or not at all"
+            );
             Ok(())
         });
     }

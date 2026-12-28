@@ -268,12 +268,13 @@ fn one_time_s_amount_is_what_the_tolerance_is_compared_with() {
     let mut b = NetBuilder::new();
     let vat = b.quantitative_place::<f64>("Vat");
     b.seed_amount(vat, 1.0);
-    b.tolerance(vat, 0.1);
+    b.absolute_tolerance(vat, 0.1);
     b.transition("Bottle", (), (), || ())
         .amount_arc(vat.take(0.1).named("syrup"))
         .batch_at_least(5);
     let told = said(b.build().err());
-    let words = "the amount 0.1 is no more than the tolerance 0.1 of quantitative place \"Vat\"";
+    let words =
+        "the amount 0.1 is no more than the absolute tolerance 0.1 of quantitative place \"Vat\"";
     assert!(told.contains(words), "{told}");
 }
 

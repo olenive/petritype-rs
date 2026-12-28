@@ -17,8 +17,9 @@ pub use petritype::AnyAmount as Amount;
 pub use petritype::QuantityKind;
 
 /// What a quantitative [`Place`](super::Place) declares, written in the place
-/// itself: `{"quantity": "real", "capacity": 10.0, "minimum": 0.5, "tolerance":
-/// 0.001}`, each number of the place's kind.
+/// itself: `{"quantity": "real", "capacity": 10.0, "minimum": 0.5,
+/// "absolute_tolerance": 0.001, "relative_tolerance": 1e-09}`, each number of the
+/// place's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct PlaceQuantity {
     /// The kind of its number.
@@ -31,10 +32,13 @@ pub struct PlaceQuantity {
     /// What a firing leaves there; written only where it is not 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum: Option<Amount>,
-    /// How far apart two amounts may be there and still be the same; on a place
-    /// of a real number alone, where it declares one.
+    /// Its absolute tolerance, declared or not; on every place of a real number
+    /// and on no other.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tolerance: Option<Amount>,
+    pub absolute_tolerance: Option<Amount>,
+    /// Its relative tolerance, a share, as the absolute one is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_tolerance: Option<Amount>,
 }
 
 /// Its numbers are finite, so it is equal to itself.
@@ -43,7 +47,8 @@ impl Eq for PlaceQuantity {}
 impl PlaceQuantity {
     /// Reads what `place`, an object with a `quantity`, declares, or says why no
     /// quantitative place is like it: one with what goes with tokens, a number
-    /// of another kind, or limits that contradict each other.
+    /// of another kind, limits that contradict each other, or a real one that
+    /// leaves out a tolerance.
     pub(super) fn parse(place: &Map<String, Value>) -> Result<PlaceQuantity, String> {
         const OF_TOKENS: [&str; 8] = [
             "type_name",
@@ -72,17 +77,37 @@ impl PlaceQuantity {
                 .map(|number| number.spelt_for(kind, &format!("the {name}")))
                 .transpose()
         };
+        // A place of whole numbers has none, whatever number is given.
+        let tolerance = |name: &str| match kind {
+            QuantityKind::Real => number(name),
+            QuantityKind::Whole => given(place, name)
+                .map(|value| number_in(value, &format!("the {name}")))
+                .transpose(),
+        };
         let read = PlaceQuantity {
             kind,
             capacity: number("capacity")?,
             minimum: number("minimum")?,
-            tolerance: number("tolerance")?,
+            absolute_tolerance: tolerance("absolute_tolerance")?,
+            relative_tolerance: tolerance("relative_tolerance")?,
         };
-        let limits = (read.minimum, read.capacity, read.tolerance);
-        match petritype::limits_contradiction(kind, limits) {
-            Some(why) => Err(why),
-            None => Ok(read),
+        let tolerances = (read.absolute_tolerance, read.relative_tolerance);
+        let limits = (read.minimum, read.capacity);
+        if let Some(why) = petritype::limits_contradiction(kind, limits, tolerances) {
+            return Err(why);
         }
+        let missing: Vec<&str> = [
+            ("absolute_tolerance", read.absolute_tolerance),
+            ("relative_tolerance", read.relative_tolerance),
+        ]
+        .into_iter()
+        .filter_map(|(name, tolerance)| tolerance.is_none().then_some(name))
+        .collect();
+        if kind == QuantityKind::Real && !missing.is_empty() {
+            let missing = missing.join("` and its `");
+            return Err(format!("a real place carries its `{missing}`"));
+        }
+        Ok(read)
     }
 }
 

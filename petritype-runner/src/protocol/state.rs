@@ -382,8 +382,7 @@ pub struct TransitionState {
 /// `enabled` tell it (PROTOCOL.md §5.2): which limit, the transition's arc
 /// whose limit it is, and the place. It carries no numbers of a place of tokens:
 /// the marking and the topology hold them. At a quantitative place it carries
-/// `asked` and `had`, `rounding` where rounding alone stands between the two, and
-/// every further reason in `also`.
+/// `asked` and `had`, and every further reason in `also`.
 ///
 /// `arc` is the input arc for a minimum or for its own most, the output arc for room, and the
 /// input arc that reaches for room in a net its token carries. A place of
@@ -405,16 +404,15 @@ pub struct HeldBack {
     /// The nested id of the net a token carries that the place is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
-    /// At a quantitative place, the amount asked.
+    /// At a quantitative place, the amount asked: a put less the transition's own
+    /// take there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<Amount>,
     /// The figure it was compared with: what the minimum or a read leaves, the
-    /// room, or the arc's own most.
+    /// room, the arc's own most, or the place's number, which the amount is too
+    /// small to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub had: Option<Amount>,
-    /// Whether rounding alone stands between the two; written only when it does.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rounding: bool,
     /// Every further reason the same take does not fit, in the same form; written
     /// only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

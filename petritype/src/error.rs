@@ -8,7 +8,7 @@ use crate::encapsulated::{PUT, REMOVE};
 use crate::firing::Completed;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyKind, KeyValue};
-use crate::quantity::{Quantity, QuantityContradiction, nothing_words};
+use crate::quantity::{Quantity, QuantityContradiction};
 use crate::quantity_place::AnyAmount;
 use crate::transition::UnderWay;
 
@@ -193,7 +193,7 @@ pub enum BuildError {
     /// What a [quantitative place](crate::NetBuilder::quantitative_place)
     /// declares contradicts itself. Reported for the first such place in
     /// declaration order, with every reason: of its minimum, its capacity,
-    /// its tolerance, its initial number and its name, in that order.
+    /// its tolerances, its initial number and its name, in that order.
     #[error("quantitative place {place:?}: {}", reasons.join(ALSO))]
     QuantitativePlaceRefused {
         /// The place.
@@ -1731,13 +1731,29 @@ pub enum LevelRefusal<Q = i64> {
         /// What was given as coming.
         coming: Q,
     },
-    /// The tolerance is 0, where a place declares one above 0 or none.
-    ToleranceOfZero,
-    /// The tolerance is not less than half of the capacity less the minimum,
-    /// so that one number could be within it of both.
-    ToleranceTooLarge {
-        /// The tolerance given.
-        tolerance: Q,
+    /// The relative tolerance is less than 1e-9, the least that a place may
+    /// declare.
+    RelativeToleranceTooSmall {
+        /// The relative tolerance given.
+        relative_tolerance: Q,
+        /// The least.
+        least: Q,
+    },
+    /// The relative tolerance is no share: it is 1 or more.
+    RelativeToleranceNoShare {
+        /// The relative tolerance given.
+        relative_tolerance: Q,
+    },
+    /// What the two tolerances allow at the capacity and the minimum is not
+    /// less than half of the one less the other, so that one number could be
+    /// the same amount as both.
+    TolerancesTooLarge {
+        /// The absolute tolerance given.
+        absolute_tolerance: Q,
+        /// The relative tolerance given.
+        relative_tolerance: Q,
+        /// The difference they allow there.
+        allowed: Q,
         /// The capacity.
         capacity: Q,
         /// The minimum.
@@ -1814,20 +1830,34 @@ impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
                 "a level without a capacity has {} coming: room is reserved under a capacity alone",
                 coming.text()
             ),
-            LevelRefusal::ToleranceOfZero => write!(
+            LevelRefusal::RelativeToleranceTooSmall {
+                relative_tolerance: relative,
+                least,
+            } => write!(
                 f,
                 "a level says that {}",
-                QuantityContradiction::ToleranceNotAboveZero { tolerance: Q::ZERO }
+                QuantityContradiction::RelativeToleranceTooSmall { relative, least }
             ),
-            LevelRefusal::ToleranceTooLarge {
-                tolerance,
+            LevelRefusal::RelativeToleranceNoShare {
+                relative_tolerance: relative,
+            } => write!(
+                f,
+                "a level says that {}",
+                QuantityContradiction::RelativeToleranceNoShare { relative }
+            ),
+            LevelRefusal::TolerancesTooLarge {
+                absolute_tolerance: absolute,
+                relative_tolerance: relative,
+                allowed,
                 capacity,
                 minimum,
             } => write!(
                 f,
                 "a level says that {}",
-                QuantityContradiction::ToleranceTooLarge {
-                    tolerance,
+                QuantityContradiction::TolerancesTooLarge {
+                    absolute,
+                    relative,
+                    allowed,
                     capacity,
                     minimum
                 }
@@ -1881,6 +1911,40 @@ impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
 
 impl<Q: Quantity> std::error::Error for LevelRefusal<Q> {}
 
+impl<Q: Quantity> LevelRefusal<Q> {
+    /// A level's refusal for `found`, a contradiction of its tolerances that no
+    /// figure is refused for itself; `None` for any other.
+    pub(crate) fn of_a_tolerance(found: QuantityContradiction<Q>) -> Option<Self> {
+        match found {
+            QuantityContradiction::RelativeToleranceTooSmall { relative, least } => {
+                Some(LevelRefusal::RelativeToleranceTooSmall {
+                    relative_tolerance: relative,
+                    least,
+                })
+            }
+            QuantityContradiction::RelativeToleranceNoShare { relative } => {
+                Some(LevelRefusal::RelativeToleranceNoShare {
+                    relative_tolerance: relative,
+                })
+            }
+            QuantityContradiction::TolerancesTooLarge {
+                absolute,
+                relative,
+                allowed,
+                capacity,
+                minimum,
+            } => Some(LevelRefusal::TolerancesTooLarge {
+                absolute_tolerance: absolute,
+                relative_tolerance: relative,
+                allowed,
+                capacity,
+                minimum,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// What a message calls the figure of a level whose field is `figure`.
 fn figure_words(figure: &str) -> &'static str {
     match figure {
@@ -1891,7 +1955,8 @@ fn figure_words(figure: &str) -> &'static str {
         "capacity" => "the capacity",
         "available" => "what is available",
         "room" => "the room",
-        "tolerance" => "the tolerance",
+        "absolute_tolerance" => "the absolute tolerance",
+        "relative_tolerance" => "the relative tolerance",
         _ => "what is being read",
     }
 }
@@ -2852,7 +2917,7 @@ pub enum PressError {
 ///    told alone;
 /// 2. what is given: each token of another type, then each key that cannot
 ///    be read, then the nets each token carries; or an amount that is no
-///    number its place holds, or that the place's tolerance covers, the last
+///    number its place holds, or that the place's absolute tolerance covers, the last
 ///    told in place of the place's limits and of what is read there;
 /// 3. the net's definition: a place that is no port, then each encapsulated
 ///    net around, the nearest first, or, for a function's write, what its
@@ -3149,9 +3214,10 @@ pub enum NetError {
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
     },
-    /// An amount added to a quantitative place or removed from it that is no
-    /// more than the place's [tolerance](crate::NetBuilder::tolerance), and
-    /// so is nothing there. It is told alone of what the place itself refuses
+    /// An amount added to a quantitative place or removed from it that is
+    /// nothing there: it is no more than the place's
+    /// [absolute tolerance](crate::NetBuilder::absolute_tolerance), or too small
+    /// to change the number the place keeps. It is told alone of what the place itself refuses
     /// for, its limits and what is being read there, and with every reason
     /// of another kind, that the place is no port, say. Refused whole; the
     /// net is unchanged.
@@ -3163,8 +3229,10 @@ pub enum NetError {
         name: String,
         /// The amount given.
         amount: AnyAmount,
-        /// The place's tolerance.
-        tolerance: AnyAmount,
+        /// The place's absolute tolerance, 0 where it declares none.
+        absolute_tolerance: AnyAmount,
+        /// Why it is nothing there, in words.
+        why: Box<str>,
         /// The other reasons the write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
@@ -3189,9 +3257,6 @@ pub enum NetError {
         /// The firing that reads the most, and the transition asked to fire,
         /// boxed to keep the error small.
         read_by: Box<AmountReadBy>,
-        /// Whether only rounding stands between the amount and what may be
-        /// removed or taken.
-        rounding: bool,
         /// How the message ends.
         why: Box<str>,
         /// The other reasons a write is refused for, in their order: see
@@ -3219,8 +3284,6 @@ pub enum NetError {
         present: AnyAmount,
         /// The amount added, or the number set.
         adding: AnyAmount,
-        /// Whether only rounding stands between the two figures compared.
-        rounding: bool,
         /// How the message ends, after the place.
         why: Box<str>,
         also: Box<Vec<NetError>>,
@@ -3240,8 +3303,6 @@ pub enum NetError {
         present: AnyAmount,
         /// What the write would leave.
         left: AnyAmount,
-        /// Whether only rounding stands between the two figures compared.
-        rounding: bool,
         /// How the message ends, after the place.
         why: Box<str>,
         also: Box<Vec<NetError>>,
@@ -4956,12 +5017,11 @@ pub enum NotEnabledReason {
         name: String,
         /// The amount the arc takes.
         asked: AnyAmount,
-        /// What is present above the minimum.
+        /// What is present above the minimum; or the number the place keeps,
+        /// where the amount, one time's of a batch transition, is too small to
+        /// change it.
         had: AnyAmount,
-        /// Whether only rounding stands between the two, at a place that
-        /// declares no [tolerance](crate::NetBuilder::tolerance).
-        rounding: bool,
-        /// The reason in words, after the place's name.
+        /// The reason in words.
         why: Box<str>,
         /// Every further reason the same take does not fit, what is being
         /// read there: an [`AmountOwnRead`](NotEnabledReason::AmountOwnRead),
@@ -4982,8 +5042,6 @@ pub enum NotEnabledReason {
         asked: AnyAmount,
         /// The arc's most, as it stands.
         had: AnyAmount,
-        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
-        rounding: bool,
         /// The reason in words.
         why: Box<str>,
     },
@@ -5002,8 +5060,6 @@ pub enum NotEnabledReason {
         asked: AnyAmount,
         /// What is present above what the transition reads.
         had: AnyAmount,
-        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
-        rounding: bool,
         /// The reason in words.
         why: Box<str>,
     },
@@ -5022,13 +5078,11 @@ pub enum NotEnabledReason {
         asked: AnyAmount,
         /// What is present above the most that other firings read.
         had: AnyAmount,
-        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
-        rounding: bool,
         /// The reason in words.
         why: Box<str>,
     },
-    /// A quantitative place it puts an amount into has less room than that,
-    /// once the firing's own take there has gone. Hidden: its name is not
+    /// A quantitative place it puts an amount into has less room than that
+    /// less the firing's own take there. Hidden: its name is not
     /// settled.
     #[doc(hidden)]
     NoRoomForAmount {
@@ -5038,14 +5092,13 @@ pub enum NotEnabledReason {
         place: PlaceId,
         /// Its name, for the message.
         name: String,
-        /// The amount the arc puts.
+        /// The amount the arc puts, less what the firing takes there.
         asked: AnyAmount,
-        /// The room there.
+        /// The room there before that take; or the number the place keeps,
+        /// where what is asked, one time's of a batch transition, is too small
+        /// to change it.
         had: AnyAmount,
-        /// Whether only rounding stands between the two, at a place that
-        /// declares no [tolerance](crate::NetBuilder::tolerance).
-        rounding: bool,
-        /// The reason in words, after the place's name.
+        /// The reason in words.
         why: Box<str>,
     },
 }
@@ -5105,17 +5158,13 @@ impl std::fmt::Display for NotEnabledReason {
                  {from_name:?} carries: it has room for {room} and the firing needs {needs}",
                 token.0
             ),
-            NotEnabledReason::AmountKeepsMinimum {
-                name, why, also, ..
-            } => {
-                write!(f, "place {name:?} {why}")?;
+            NotEnabledReason::AmountKeepsMinimum { why, also, .. } => {
+                f.write_str(why)?;
                 also.iter()
                     .try_for_each(|reason| write!(f, "; also, {reason}"))
             }
-            NotEnabledReason::NoRoomForAmount { name, why, .. } => {
-                write!(f, "place {name:?} {why}")
-            }
-            NotEnabledReason::AmountAtMost { why, .. }
+            NotEnabledReason::NoRoomForAmount { why, .. }
+            | NotEnabledReason::AmountAtMost { why, .. }
             | NotEnabledReason::AmountOwnRead { why, .. }
             | NotEnabledReason::AmountRead { why, .. } => f.write_str(why),
         }
@@ -8908,15 +8957,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             pieces
         }
         NetError::WithinTolerance {
-            place,
-            name,
-            amount,
-            tolerance,
-            ..
+            place, name, why, ..
         } => {
-            let words = nothing_words(name, *amount, *tolerance, "the amount");
             let named = format!("place {name:?}");
-            let (before, after) = words.split_once(&named).expect("it names the place");
+            let (before, after) = why.split_once(&named).expect("it names the place");
             vec![
                 Piece::text(format!("{before}{named}")),
                 Piece::ids(format!(" ({place:?})"), ""),

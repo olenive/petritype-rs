@@ -435,7 +435,7 @@ fn at_rest(
     b.minimum(vat, 0.1);
     b.capacity(vat, 2.3);
     if let Some(tolerance) = tolerance {
-        b.tolerance(vat, tolerance);
+        b.absolute_tolerance(vat, tolerance);
     }
     let times_at_once = times as u32;
     let drain = b
@@ -499,7 +499,7 @@ fn at_rest(
     prop_assert_eq!((level.out, level.coming), (0.0, 0.0));
     prop_assert!((0.1..=2.3).contains(&level.amount));
     let off = (exact(level.amount) - sum).unsigned_abs() as f64 / 2_f64.powi(70);
-    let allowed = (tolerance.unwrap_or(0.0) + 1e-12) * (landed + 1) as f64;
+    let allowed = (tolerance.unwrap_or(0.0) + 1e-9 * 2.3 + 1e-12) * (landed + 1) as f64;
     prop_assert!(off <= allowed, "{} off, {} allowed", off, allowed);
     Ok(())
 }

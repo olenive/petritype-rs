@@ -6,15 +6,47 @@ use petritype::{
 };
 
 /// What a quantitative place's label says under its name, a line each: its
-/// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
-/// `tolerance 1e-06`, each only where declared; and with `number`, the number present, or, at a
+/// kind, `whole` or `real`; with `limits`, `capacity 2.0` and `keeps 0.5`, each
+/// only where declared, and `absolute tolerance 0.01` and
+/// `relative tolerance 1e-06`, each only where it is other than its default; and with `number`, the number present, or, at a
 /// place with a capacity where firings hold some out or have room coming,
 /// `1.2 here, 0.5 out, 0.3 coming`, a part that is 0 left out.
 pub(crate) fn lines(level: &AnyLevel, limits: bool, number: bool) -> Vec<String> {
     match level {
-        AnyLevel::Whole(level) => lines_of("whole", level, 0, |n| n.to_string(), (limits, number)),
-        AnyLevel::Real(level) => lines_of("real", level, 0.0, text_of_a_real, (limits, number)),
+        AnyLevel::Whole(level) => {
+            let text = |number: i64| number.to_string();
+            lines_of("whole", level, 0, text, (limits, number), Vec::new())
+        }
+        AnyLevel::Real(level) => {
+            let (tolerances, shown) = (tolerances(level), (limits, number));
+            lines_of("real", level, 0.0, text_of_a_real, shown, tolerances)
+        }
     }
+}
+
+/// Each tolerance of a real place that is other than its default, in a line of
+/// its own.
+fn tolerances(level: &Level<f64>) -> Vec<String> {
+    let default = Level::of(0.0).build();
+    let default = default.expect("the level of a place that declares nothing");
+    [
+        (
+            "absolute",
+            level.absolute_tolerance,
+            default.absolute_tolerance,
+        ),
+        (
+            "relative",
+            level.relative_tolerance,
+            default.relative_tolerance,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, tolerance, default)| tolerance != default)
+    .filter_map(|(called, tolerance, _)| {
+        Some(format!("{called} tolerance {}", text_of_a_real(tolerance?)))
+    })
+    .collect()
 }
 
 fn lines_of<Q: Copy + PartialEq>(
@@ -23,6 +55,7 @@ fn lines_of<Q: Copy + PartialEq>(
     zero: Q,
     text: impl Fn(Q) -> String,
     (limits, number): (bool, bool),
+    tolerances: Vec<String>,
 ) -> Vec<String> {
     let mut lines = vec![kind.to_owned()];
     if limits {
@@ -32,9 +65,7 @@ fn lines_of<Q: Copy + PartialEq>(
         if level.minimum != zero {
             lines.push(format!("keeps {}", text(level.minimum)));
         }
-        if let Some(tolerance) = level.tolerance {
-            lines.push(format!("tolerance {}", text(tolerance)));
-        }
+        lines.extend(tolerances);
     }
     if number {
         let held = level.out != zero || level.coming != zero;

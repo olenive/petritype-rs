@@ -58,7 +58,7 @@ fn water(
             b.capacity(water, capacity);
         }
         if let Some(tolerance) = tolerance {
-            b.tolerance(water, tolerance);
+            b.absolute_tolerance(water, tolerance);
         }
         water
     })
@@ -379,71 +379,102 @@ fn one_step_past_a_limit_of_a_whole_place_is_refused() {
     }
 }
 
-fn rounding(refusal: &NetError) -> bool {
-    match refusal {
-        NetError::AmountPastCapacity { rounding, .. }
-        | NetError::AmountBelowMinimum { rounding, .. }
-        | NetError::AmountBeingRead { rounding, .. } => *rounding,
-        other => panic!("another refusal: {other}"),
-    }
-}
-
 #[test]
-fn one_step_past_a_limit_of_a_real_place_is_refused_and_told_as_rounding() {
-    for (write, amount, had, kind, said) in [
+fn a_step_past_a_limit_of_a_real_place_is_at_it_and_clearly_more_is_refused() {
+    for (write, step, lands, amount, kind, said) in [
         (
             REAL[0],
             0.5_f64.next_up(),
-            "0.5",
+            2.0,
+            0.501,
             "place_full",
-            "has a capacity of 2.0 and holds 1.5, so it has room for 0.5 and not for \
-             0.5000000000000001",
+            "has a capacity of 2.0 and holds 1.5, so it has room for 0.5 and not for 0.501",
         ),
         (
             REAL[1],
             1.0_f64.next_up(),
-            "1.0",
+            0.5,
+            1.001,
             "below_minimum",
-            "keeps 0.5 and holds 1.5, so 1.0 may be removed and not 1.0000000000000002",
+            "keeps 0.5 and holds 1.5, so 1.0 may be removed and not 1.001",
         ),
         (
             REAL[2],
             2.0_f64.next_up(),
-            "2.0",
+            2.0,
+            2.001,
             "place_full",
-            "has a capacity of 2.0, and 2.0000000000000004 is above it",
+            "has a capacity of 2.0, and 2.001 is above it",
         ),
         (
             REAL[2],
             0.5_f64.next_down(),
-            "0.5",
+            0.5,
+            0.499,
             "below_minimum",
-            "keeps 0.5 and holds 1.5, and 0.49999999999999994 is less than both",
+            "keeps 0.5 and holds 1.5, and 0.499 is less than both",
         ),
     ] {
-        let (mut net, water) = water(1.5, 0.5, Some(2.0), None);
-        let refusal = refused(&mut net, water, write, amount);
-        assert_eq!((kinds(&refusal), rounding(&refusal)), (vec![kind], true));
-        assert_eq!(
-            words(&refusal),
-            format!(
-                "place \"Water\" {said}. {amount:?} and {had} are as close as rounding leaves \
-                 them, and this place compares them exactly: a tolerance declared on it would \
-                 take them as the same amount"
-            )
-        );
+        let (mut net, place) = water(1.5, 0.5, Some(2.0), None);
+        let refusal = refused(&mut net, place, write, amount);
+        assert_eq!(kinds(&refusal), [kind]);
+        assert_eq!(words(&refusal), format!("place \"Water\" {said}"));
+        write(&mut net, place, step).expect("the same amount as what fits");
+        assert_eq!(net.level(place).amount, lands);
     }
 }
 
 #[test]
-fn one_step_past_the_tolerance_is_refused() {
+fn more_than_the_difference_allowed_past_a_limit_is_refused() {
     for (write, fits) in REAL.into_iter().zip([0.75_f64, 1.25, 2.25]) {
         let of = || water(1.5, 0.5, Some(2.0), Some(0.25));
         let (mut net, place) = of();
-        write(&mut net, place, fits).expect("within the tolerance");
+        write(&mut net, place, fits).expect("the same amount as what fits");
         let (mut net, place) = of();
-        let refusal = refused(&mut net, place, write, fits.next_up());
-        assert!(!rounding(&refusal), "{refusal}");
+        refused(&mut net, place, write, fits + 0.001);
+    }
+}
+
+/// Of a full place of 1000.0 one part in a thousand million is allowed, and
+/// helps no amount that small.
+#[test]
+fn a_small_amount_moves_what_it_says_or_is_refused_by_its_limit() {
+    let small = 0.000_001;
+    let (mut net, tank) = water(1000.0, 0.0, Some(1000.0), None);
+    let refusal = refused(&mut net, tank, Net::add_amount, small);
+    assert_eq!(kinds(&refusal), ["place_full"]);
+    net.remove_amount(tank, small).expect("it is there");
+    assert_eq!(net.level(tank).amount, 1000.0 - small);
+}
+
+#[test]
+fn an_amount_too_small_to_change_the_number_is_nothing_there() {
+    let half_a_step = 0.000_000_000_000_05;
+    for (number, write, amount) in [
+        (1000.0, REAL[1], half_a_step),
+        (500.0, REAL[0], 0.000_000_000_000_01),
+        (1000.0, REAL[0], half_a_step),
+    ] {
+        let (mut net, vat) = water(number, 0.0, Some(1000.0), None);
+        let refusal = refused(&mut net, vat, write, amount);
+        assert!(matches!(
+            &refusal,
+            NetError::WithinTolerance { amount: told, absolute_tolerance, also, .. }
+                if (*told, *absolute_tolerance) == (AnyAmount::Real(amount), AnyAmount::Real(0.0))
+                    && also.is_empty()
+        ));
+        assert_eq!(
+            words(&refusal),
+            format!(
+                "the amount {} is too small to change the number {number:?} of quantitative \
+                 place \"Water\", and so is nothing there",
+                petritype::text_of_a_real(amount)
+            )
+        );
+        let named = format!("place \"Water\" ({:?}), and so is", vat.id());
+        assert!(refusal.to_string().contains(&named), "{refusal}");
+        net.set_amount(vat, 0.0).expect("within the limits");
+        net.add_amount(vat, amount).expect("while that is so");
     }
 }
 
@@ -548,7 +579,7 @@ fn syrup(b: &mut NetBuilder) -> QuantityRef<f64> {
     b.seed_amount(syrup, 2.0);
     b.capacity(syrup, 2.0);
     b.minimum(syrup, 1.0);
-    b.tolerance(syrup, 0.1);
+    b.absolute_tolerance(syrup, 0.1);
     syrup
 }
 
@@ -559,21 +590,21 @@ fn an_amount_no_more_than_the_tolerance_is_told_alone_among_the_place_s_own_reas
         let refusal = refused(&mut net, syrup, write, 0.1);
         assert!(matches!(
             &refusal,
-            NetError::WithinTolerance { place, name, amount, tolerance, also }
+            NetError::WithinTolerance { place, name, amount, absolute_tolerance, also, .. }
                 if *place == syrup.id()
                     && name == "Syrup"
-                    && (*amount, *tolerance) == (AnyAmount::Real(0.1), AnyAmount::Real(0.1))
+                    && (*amount, *absolute_tolerance) == (AnyAmount::Real(0.1), AnyAmount::Real(0.1))
                     && also.is_empty()
         ));
         assert_eq!(
             words(&refusal),
-            "the amount 0.1 is no more than the tolerance 0.1 of quantitative place \"Syrup\", \
+            "the amount 0.1 is no more than the absolute tolerance 0.1 of quantitative place \"Syrup\", \
              and so is nothing there"
         );
         assert_eq!(
             refusal.to_string(),
             format!(
-                "the amount 0.1 is no more than the tolerance 0.1 of quantitative place \"Syrup\" \
+                "the amount 0.1 is no more than the absolute tolerance 0.1 of quantitative place \"Syrup\" \
                  ({:?}), and so is nothing there",
                 syrup.id()
             )

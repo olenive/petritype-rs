@@ -50,10 +50,10 @@ use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
     AmountMoved, AnyBatchAmounts, BatchAmountsAt, ChosenBy, LeavesTooLittle, LimitRead,
     NamedAmountAt, Quantity, QuantityBound, QuantityHeldBack, QuantityHold, QuantityLimits,
-    QuantityStanding, QuantityTotals, as_much_as_fits, declared_amount, declared_inhibitor,
+    QuantityStanding, QuantityTotals, as_much_as_fits, beyond, declared_amount, declared_inhibitor,
     declared_least, declared_limits, declared_read, each_time_and_at_the_least, larger,
-    leaves_too_little, most_times, moves_nothing, passed_limit, rounding_words, settled_number,
-    waits_for_a_read,
+    leaves_too_little, most_times, moves_nothing, passed_limit, settled_number, too_small,
+    too_small_words, waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
@@ -589,8 +589,8 @@ impl<F> TransitionBuilder<'_, F> {
     /// ```
     ///
     /// The transition is enabled only while its amounts fit: it takes no more
-    /// than is [available](Level::available), and puts no more than the
-    /// [room](Level::room), what it takes there itself gone first. What a
+    /// than is [available](Level::available), and what it puts, less what it
+    /// takes there itself, is no more than the [room](Level::room). What a
     /// firing takes is out from its first moment, and room is kept for what
     /// it puts, until it ends; a failure gives both back. The transition
     /// function is handed the amount where it asks for it ([`Amount`]), and a
@@ -602,10 +602,10 @@ impl<F> TransitionBuilder<'_, F> {
     ///
     /// [`build`](crate::NetBuilder::build) refuses an amount that is not
     /// finite or not above 0, that is no more than its place's
-    /// [tolerance](crate::NetBuilder::tolerance), and, taken or put, more than
-    /// its capacity less its minimum; a read, or a survey's least, above the
-    /// capacity; a second arc of the transition of the same kind at the same
-    /// place; and arcs that take, read and survey more there in all than the
+    /// [absolute tolerance](crate::NetBuilder::absolute_tolerance), and, taken or
+    /// put, more than its capacity less its minimum; a read, or a survey's least,
+    /// above the capacity; a second arc of the transition of the same kind at the
+    /// same place; and arcs that take, read and survey more there in all than the
     /// capacity, telling every reason of the net at once. Of an amount that is
     /// named it refuses one that no binding function gives, one at places of two
     /// types, one named as an input arc of the transition or a parameter of the net
@@ -842,6 +842,11 @@ struct AmountAt<Q> {
     named_take: Option<(usize, usize)>,
     /// The same of the arc that puts there.
     named_put: Option<(usize, usize)>,
+    /// What one time takes there, where a batch firing of several times does
+    /// what is here: `take` and `put` are then those of every time.
+    one_take: Option<Q>,
+    /// What one time then puts there.
+    one_put: Option<Q>,
     /// What each firing holds there until it ends; `None` where it only
     /// surveys the place or is inhibited by it.
     hold: Option<QuantityHold<Q>>,
@@ -900,7 +905,7 @@ pub(crate) enum AnyAmountArc {
 }
 
 /// How many figures tell one [`AnyAmountArc`] from another.
-pub(crate) const FIGURES: usize = 19;
+pub(crate) const FIGURES: usize = 21;
 
 impl AnyAmountArc {
     /// As a guard's or a priority function's input.
@@ -940,13 +945,15 @@ impl AnyAmountArc {
                 available,
                 room,
                 reading,
-                tolerance,
+                absolute_tolerance,
+                relative_tolerance,
             } = arc.level;
             let there = |figure: Option<Q>| [figure.map_or(0, &bits), u64::from(figure.is_some())];
             let [capacity, has_capacity] = there(capacity);
             let [room, has_room] = there(room);
             let [reading, has_reading] = there(reading);
-            let [tolerance, has_tolerance] = there(tolerance);
+            let [absolute, has_absolute] = there(absolute_tolerance);
+            let [relative, has_relative] = there(relative_tolerance);
             let [own, has_own] = there(arc.arc_amount);
             let [most, has_most] = there(arc.at_most);
             [
@@ -967,8 +974,10 @@ impl AnyAmountArc {
                 has_room,
                 reading,
                 has_reading,
-                tolerance,
-                has_tolerance,
+                absolute,
+                has_absolute,
+                relative,
+                has_relative,
             ]
         }
         match self {
@@ -1022,33 +1031,23 @@ macro_rules! told_apart {
 told_apart!(i64, Whole);
 told_apart!(f64, Real);
 
-/// That only rounding stands between `asked` and `had`, in words.
-fn rounding_of(asked: AnyAmount, had: AnyAmount) -> String {
-    match (asked, had) {
-        (AnyAmount::Real(asked), AnyAmount::Real(had)) => rounding_words(asked, had),
-        // Whole numbers are exact.
-        _ => String::new(),
-    }
-}
-
 /// Which of an arc's `limits` the `amount` passes that its binding function gave
 /// at the place at `place`, compared as an amount left to the transition function
-/// is ([`passed_limit`]): the limit, and whether only rounding stands between the
-/// two.
+/// is ([`passed_limit`]).
 fn passed_by_given(
     places: &[PlaceSlot],
     place: PlaceId,
     amount: AnyAmount,
     limits: Limits,
-) -> Option<(AnyAmount, bool)> {
+) -> Option<AnyAmount> {
     fn of<Q: Quantity>(
         at: &QuantityLimits<Q>,
         amount: AnyAmount,
         (least, most): Limits,
-    ) -> Option<(AnyAmount, bool)> {
+    ) -> Option<AnyAmount> {
         let (amount, least) = (Q::of_any(amount)?, Q::of_any(least)?);
         let passed = passed_limit(at, amount, least, most.and_then(Q::of_any))?;
-        Some((passed.limit.any(), passed.rounding))
+        Some(passed.limit.any())
     }
     match quantity_at(places, place).expect(HOLDS_A_NUMBER) {
         AnyQuantity::Whole(at) => of(at.limits(), amount, limits),
@@ -1119,8 +1118,8 @@ enum Short<Q: Quantity> {
         QuantityStanding<Q>,
         Option<(Q, usize)>,
     ),
-    /// The put of the arc at this index, where this stands once the firing's
-    /// own take there, if it has one, has gone.
+    /// The put of the arc at this index, where this stands before any arc of
+    /// the firing, and what that takes there itself, if it does.
     Put(usize, QuantityHeldBack<Q>, QuantityStanding<Q>, Option<Q>),
 }
 
@@ -1132,6 +1131,8 @@ impl<Q: AmountSealed> AmountAt<Q> {
         let whole = |arc: Option<(Q, usize)>| {
             arc.map(|(amount, arc)| (Q::within(amount.multiplied(times)), arc))
         };
+        let one = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
+        (self.one_take, self.one_put) = (one(self.take), one(self.put));
         (self.take, self.put) = (whole(self.take), whole(self.put));
         self.settle(&[]);
         self
@@ -1241,11 +1242,8 @@ impl<Q: AmountSealed> AmountAt<Q> {
         let (Some(take), read) = self.own() else {
             return Vec::new();
         };
-        if self.named_take.is_some() {
-            return standing.judge_given_take(take, read);
-        }
-        let mut reasons = standing.judge_take(take, read);
-        if waits && waits_for_a_read(&reasons) {
+        let mut reasons = standing.judge_take(take, read, self.one_take);
+        if waits && self.named_take.is_none() && waits_for_a_read(&reasons) {
             reasons.clear();
         }
         reasons
@@ -1275,24 +1273,17 @@ impl<Q: AmountSealed> AmountAt<Q> {
         }
     }
 
-    /// Why the put does not fit, where it does not: judged by what its
-    /// firing's own take there leaves.
+    /// Why the put, less what its firing takes there itself, does not fit,
+    /// where it does not.
     fn put_short(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>) -> Option<Short<Q>> {
         let (put, arc) = self.put?;
         let (take, _) = self.own();
         if self.named_take.is_some() && take.is_none() {
-            return None; // judged with the take, once that is given
+            return None; // judged less the take, once that is given
         }
-        let mut standing = self.standing(places, ahead);
-        // A take that is given is compared with the put, not with the room.
-        let given = take.filter(|_| self.named_take.is_some());
-        if take.is_some() && given.is_none() {
-            standing = standing.as_own_arcs_leave(take, None, None);
-        }
-        let held_back = match self.named_put {
-            Some(_) => standing.judge_given_put(put, given),
-            None => standing.judge_put(put, given),
-        }?;
+        let standing = self.standing(places, ahead);
+        let one_time = self.one_put.map(|put| beyond(put, self.one_take));
+        let held_back = standing.judge_put(put, take, one_time)?;
         Some(Short::Put(arc, held_back, standing, take))
     }
 
@@ -1362,9 +1353,6 @@ impl<Q: AmountSealed> AmountAt<Q> {
                 present: Q::within(standing.amount).any(),
                 reading: reading.any(),
                 may: may_be_taken_words(reason.asked, reason.had),
-                rounding: reason
-                    .rounding
-                    .then(|| rounding_words(reason.asked, reason.had)),
             }
         })
     }
@@ -1391,11 +1379,7 @@ impl<Q: AmountSealed> AmountAt<Q> {
             } else {
                 "to let it put more, declare a higher at_most on the arc"
             };
-            return Err(if passed.rounding {
-                format!("{how}. {}", rounding_words(amount, passed.limit))
-            } else {
-                how.to_owned()
-            });
+            return Err(how.to_owned());
         }
         // A most that is a net parameter may have been set higher since the
         // firing's first moment, which is what it keeps room for.
@@ -1410,19 +1394,21 @@ impl<Q: AmountSealed> AmountAt<Q> {
             ));
         }
         // Room was kept for a most that is a number. For any none was, and what
-        // the firing took there counts as gone, asked only where it matters.
-        if most.is_none() && place.standing().judge_put(amount, None).is_some() {
+        // the firing took there is taken off the put, asked only where it matters.
+        if most.is_none() && amount > place.standing().room() {
             let by = (held_from(places, self.place), by.get());
-            let landing = place.room_as_it_lands(by);
-            if !place
-                .limits()
-                .no_more(amount.reckoned(), landing.reckoned())
-            {
+            let (standing, took) = place.as_it_lands(by);
+            if let Some(held_back) = standing.judge_given_put(amount, Some(took)) {
                 let (most, ends) = most_words(*place.limits());
+                let beside = if took == Q::ZERO {
+                    String::new()
+                } else {
+                    format!(" beyond the {} the firing took there", took.text())
+                };
                 return Err(format!(
-                    "place {:?} {most}{ends} and has room for {}",
+                    "place {:?} {most}{ends} and has room for {}{beside}",
                     places[self.place.0 as usize].meta.name,
-                    landing.text()
+                    held_back.had.text()
                 ));
             }
         }
@@ -1463,8 +1449,6 @@ pub(crate) struct AmountHeld {
     pub(crate) reading: AnyAmount,
     /// `so 1 may be taken and not the 3`.
     may: String,
-    /// Where only rounding stands between the two, that it does.
-    pub(crate) rounding: Option<String>,
 }
 
 impl AmountHeld {
@@ -1473,11 +1457,9 @@ impl AmountHeld {
         let amounts = transition.amounts.iter().flat_map(|amounts| &amounts.arcs);
         let arc = amounts.map(|arc| &arc.name).nth(self.arc);
         let arc = arc.expect("it is an arc of that transition");
-        let rounding = self.rounding.iter();
-        let rounding: String = rounding.map(|words| format!(". {words}")).collect();
         format!(
-            " holds, until it lands, {} of input arc {arc:?}{rounding}. Fire it again once that \
-             firing has landed",
+            " holds, until it lands, {} of input arc {arc:?}. Fire it again once that firing \
+             has landed",
             self.may
         )
     }
@@ -1503,13 +1485,6 @@ impl<Q: Quantity> Short<Q> {
             let of_place = places[place.0 as usize].meta.name.clone();
             (name.clone(), *place, of_place)
         };
-        let rounded = |mut why: String, held_back: &QuantityHeldBack<Q>| -> Box<str> {
-            if held_back.rounding {
-                why.push_str(". ");
-                why.push_str(&rounding_words(held_back.asked, held_back.had));
-            }
-            why.into()
-        };
         match self {
             Short::Take(at, reasons, standing, own_read) => {
                 let present = Q::within(standing.amount).text();
@@ -1518,7 +1493,6 @@ impl<Q: Quantity> Short<Q> {
                     let may = may_be_taken_words(held_back.asked, held_back.had);
                     let may = format!("{may} of input arc {arc:?}");
                     let (asked, had) = (held_back.asked.any(), held_back.had.any());
-                    let rounding = held_back.rounding;
                     match held_back.by {
                         QuantityBound::OwnRead => {
                             let (read, by) = own_read.expect("a reason of its own read");
@@ -1528,14 +1502,13 @@ impl<Q: Quantity> Short<Q> {
                                 amounts.arcs[by].name,
                                 read.text()
                             );
-                            let why = rounded(why, held_back);
+                            let why = why.into();
                             NotEnabledReason::AmountOwnRead {
                                 arc,
                                 place,
                                 name,
                                 asked,
                                 had,
-                                rounding,
                                 why,
                             }
                         }
@@ -1545,28 +1518,33 @@ impl<Q: Quantity> Short<Q> {
                                 "firings read {} of the {present} that place {name:?} holds, {may}",
                                 reading.text()
                             );
-                            let why = rounded(why, held_back);
+                            let why = why.into();
                             NotEnabledReason::AmountRead {
                                 arc,
                                 place,
                                 name,
                                 asked,
                                 had,
-                                rounding,
                                 why,
                             }
                         }
                         _ => {
                             let minimum = standing.limits.minimum.text();
-                            let why = format!("keeps {minimum} and holds {present}, {may}");
-                            let why = rounded(why, held_back);
+                            let small = -held_back.asked.reckoned();
+                            let why = if too_small(standing.number, small) {
+                                let amount = held_back.asked.text();
+                                let amount = format!("the {amount} of input arc {arc:?}");
+                                too_small_words(&amount, held_back.had, &format!("place {name:?}"))
+                            } else {
+                                format!("place {name:?} keeps {minimum} and holds {present}, {may}")
+                            };
+                            let why = why.into();
                             NotEnabledReason::AmountKeepsMinimum {
                                 arc,
                                 place,
                                 name,
                                 asked,
                                 had,
-                                rounding,
                                 why,
                                 also: Box::default(),
                             }
@@ -1583,24 +1561,32 @@ impl<Q: Quantity> Short<Q> {
                 let (arc, place, name) = told(*at);
                 let present = Q::within(standing.amount).text();
                 let (most, ends) = most_words(standing.limits);
-                let own = taken.map_or_else(String::new, |taken| {
-                    format!(" once the firing has taken {}", taken.text())
-                });
-                let why = format!(
-                    "{most}{ends} and holds {present}{own}{}, so it has room for {} and not for \
-                     the {} of output arc {arc:?}",
-                    under_way_words(standing),
-                    held_back.had.text(),
-                    held_back.asked.text()
-                );
+                let asked = held_back.asked.text();
+                let beyond = match taken {
+                    None => format!("{asked} of output arc {arc:?}"),
+                    Some(taken) => format!(
+                        "{asked} that output arc {arc:?} puts beyond the {} the firing takes there",
+                        taken.text()
+                    ),
+                };
+                let why = if too_small(standing.number, held_back.asked.reckoned()) {
+                    let of_place = format!("place {name:?}");
+                    too_small_words(&format!("the {beyond}"), held_back.had, &of_place)
+                } else {
+                    format!(
+                        "place {name:?} {most}{ends} and holds {present}{}, so it has room for {} \
+                         and not for the {beyond}",
+                        under_way_words(standing),
+                        held_back.had.text()
+                    )
+                };
                 NotEnabledReason::NoRoomForAmount {
                     arc,
                     place,
                     name,
                     asked: held_back.asked.any(),
                     had: held_back.had.any(),
-                    rounding: held_back.rounding,
-                    why: rounded(why, held_back),
+                    why: why.into(),
                 }
             }
         }
@@ -1686,9 +1672,10 @@ impl Amounts {
                     let (take, read) = at.own();
                     let put = at.put.map(|(put, _)| put);
                     NamedAmountAt {
-                        standing: standing.as_own_arcs_leave(take, put, read),
+                        standing: standing.as_own_arcs_leave(None, put, read),
                         takes: at.named_take.is_some(),
                         puts: at.named_put.is_some(),
+                        fixed_take: take,
                     }
                 })
                 .collect();
@@ -1941,12 +1928,12 @@ impl Moving<'_> {
 
     /// The first arc that moves more than its most of an amount the binding
     /// function gave: of the first such amount, in the order their arcs are
-    /// declared. With the amount, the most, and whether only rounding stands
-    /// between the two. No change of a place would let it go.
+    /// declared. With the amount and the most. No change of a place would let it
+    /// go.
     fn above_a_most(
         &self,
         places: &[PlaceSlot],
-    ) -> Option<(&DeclaredAmount, AnyAmount, AnyAmount, bool)> {
+    ) -> Option<(&DeclaredAmount, AnyAmount, AnyAmount)> {
         let mut arcs = self.named.iter().flat_map(|named| &named.arcs);
         arcs.find_map(|&at| {
             let arc = &self.arcs[at];
@@ -1955,8 +1942,8 @@ impl Moving<'_> {
             let amount = of_its_type!(place, at => at.moved(arc.does))?;
             // The least is judged before, and is told as nothing to move.
             let limits = (amount, Some(most?));
-            let (most, rounding) = passed_by_given(places, arc.place, amount, limits)?;
-            Some((arc, amount, most, rounding))
+            let most = passed_by_given(places, arc.place, amount, limits)?;
+            Some((arc, amount, most))
         })
     }
 
@@ -1988,16 +1975,32 @@ impl Moving<'_> {
         })
     }
 
-    /// Whether each amount a firing takes or puts is nothing at its place.
+    /// Whether each amount a firing takes or puts is nothing at its place, or
+    /// too small to change the number there. A batch transition is asked with what
+    /// one time moves.
     pub(crate) fn moves_nothing(&self, places: &[PlaceSlot]) -> bool {
+        /// What is taken and what is put there, but for what is too small.
+        fn moved<Q: AmountSealed>(
+            at: &AmountAt<Q>,
+            places: &[PlaceSlot],
+        ) -> (QuantityLimits<Q>, [Option<Q>; 2]) {
+            let place = kept::<Q>(places, at.place);
+            let moves = |arc: Option<(Q, usize)>, change: fn(Q::Reckoned) -> Q::Reckoned| {
+                let (amount, _) = arc?;
+                let changes = !too_small(place.number(), change(amount.reckoned()));
+                changes.then_some(amount)
+            };
+            let taken = moves(at.take, |amount| -amount);
+            (*place.limits(), [taken, moves(at.put, |amount| amount)])
+        }
         let of = |at: &AnyAmountAt| match at {
             AnyAmountAt::Whole(at) => {
-                let limits = *kept::<i64>(places, at.place).limits();
-                [at.take, at.put].map(|arc| Some(AmountMoved::Whole(limits, arc?.0)))
+                let (limits, moves) = moved(at, places);
+                moves.map(|amount| Some(AmountMoved::Whole(limits, amount?)))
             }
             AnyAmountAt::Real(at) => {
-                let limits = *kept::<f64>(places, at.place).limits();
-                [at.take, at.put].map(|arc| Some(AmountMoved::Real(limits, arc?.0)))
+                let (limits, moves) = moved(at, places);
+                moves.map(|amount| Some(AmountMoved::Real(limits, amount?)))
             }
         };
         moves_nothing(self.at.iter().flat_map(of).flatten())
@@ -2073,26 +2076,21 @@ impl Moving<'_> {
     /// a take waits: one above an arc's most, then a take and then a put, each in
     /// the order declared.
     pub(crate) fn held_back(&self, places: &[PlaceSlot]) -> Option<NotEnabledReason> {
-        if let Some((arc, asked, had, rounding)) = self.above_a_most(places) {
+        if let Some((arc, asked, had)) = self.above_a_most(places) {
             let (does, verb) = match arc.does {
                 AmountArcDoes::Put => ("puts", "put"),
                 _ => ("takes", "take"),
             };
-            let mut why = format!(
+            let why = format!(
                 "{} {does} at most {had}: the firing would {verb} {asked}",
                 way_words(arc)
             );
-            if rounding {
-                why.push_str(". ");
-                why.push_str(&rounding_of(asked, had));
-            }
             return Some(NotEnabledReason::AmountAtMost {
                 arc: arc.name.clone(),
                 place: arc.place,
                 name: places[arc.place.0 as usize].meta.name.clone(),
                 asked,
                 had,
-                rounding,
                 why: why.into(),
             });
         }
@@ -3438,6 +3436,8 @@ fn places_of(
             left,
             named_take,
             named_put,
+            one_take: None,
+            one_put: None,
             hold: holds.then(|| QuantityHold::of_firing(amount(take), amount(put), amount(read))),
         })
     }

@@ -80,7 +80,7 @@ fn an_amount_read_is_no_more_than_the_capacity_whatever_the_minimum() {
         said("the amount is 7, more than the capacity 6: no firing could read it")
     );
     assert_eq!(
-        alone!(f64, |vat| vat.read(6.000_000_000_000_001), tolerance: 0.1),
+        alone!(f64, |vat| vat.read(6.000_000_000_000_001), absolute_tolerance: 0.1),
         said(
             "the amount is 6.000000000000001, more than the capacity 6.0: no firing could read it"
         ),
@@ -103,16 +103,19 @@ fn an_amount_read_is_no_more_than_the_capacity_whatever_the_minimum() {
 #[test]
 fn an_amount_the_tolerance_covers_is_nothing_and_a_least_is_only_a_threshold() {
     let nothing = said(
-        "the amount 0.25 is no more than the tolerance 0.25 of quantitative place \"Vat\", and so \
+        "the amount 0.25 is no more than the absolute tolerance 0.25 of quantitative place \"Vat\", and so \
          is nothing there",
     );
-    assert_eq!(alone!(f64, |vat| vat.read(0.25), tolerance: 0.25), nothing);
     assert_eq!(
-        alone!(f64, |vat| vat.inhibit_from(0.25), tolerance: 0.25),
+        alone!(f64, |vat| vat.read(0.25), absolute_tolerance: 0.25),
         nothing
     );
     assert_eq!(
-        alone!(f64, |vat| vat.survey().at_least(0.25), tolerance: 0.25),
+        alone!(f64, |vat| vat.inhibit_from(0.25), absolute_tolerance: 0.25),
+        nothing
+    );
+    assert_eq!(
+        alone!(f64, |vat| vat.survey().at_least(0.25), absolute_tolerance: 0.25),
         None
     );
 }
@@ -165,7 +168,7 @@ fn what_one_transition_s_arcs_need_together_fits_the_capacity() {
     // Subtracted as a firing is judged, and compared exactly.
     let syrup = |amount: f64| {
         look!(f64, |vat| [vat.take(amount) => "syrup", vat.read(0.3) => "gauge"],
-            minimum: 0.0, tolerance: 0.1)
+            minimum: 0.0, absolute_tolerance: 0.1)
     };
     assert_eq!(syrup(5.7), None);
     let refused = syrup(5.700_000_000_000_001).expect("a step past it");

@@ -39,7 +39,10 @@ fn it_is_a_circle_that_says_its_kind_its_limits_and_its_number() {
         b.quantitative_place::<i64>("A \"tall\" one");
         let syrup = b.quantitative_place("Syrup");
         b.seed_amount(syrup, 0.7);
-        b.tolerance(syrup, 0.000_001);
+        b.absolute_tolerance(syrup, 0.000_001);
+        let plain = b.quantitative_place::<f64>("Plain");
+        b.absolute_tolerance(plain, 0.0);
+        b.relative_tolerance(plain, 1e-9);
     });
     let source = dot(&net);
     assert_eq!(
@@ -55,26 +58,40 @@ fn it_is_a_circle_that_says_its_kind_its_limits_and_its_number() {
         r#"p2 [shape=circle, style=filled, fillcolor="deepskyblue;0.96:white", gradientangle=90, color=black, penwidth=1, label="Account\nwhole\ncapacity 0\nkeeps -500\n-20"];"#
     );
     assert!(source.contains(r#"label="A \"tall\" one\nwhole\n0""#));
-    assert!(source.contains(r#"label="Syrup\nreal\ntolerance 1e-06\n0.7""#));
+    assert!(source.contains(r#"label="Syrup\nreal\nabsolute tolerance 1e-06\n0.7""#));
+    assert!(
+        source.contains(r#"label="Plain\nreal\n0.0""#),
+        "each is drawn where it is other than its default"
+    );
 }
 
 #[test]
-fn its_tolerance_is_a_line_after_what_it_keeps() {
-    let net = net(|b| {
-        let water = water(b);
-        b.tolerance(water, 0.01);
-    });
-    assert!(
-        dot(&net).contains(r#"label="Water\nreal\ncapacity 2.0\nkeeps 0.5\ntolerance 0.01\n1.2""#)
-    );
-    let style = Style {
-        show_tokens: false,
-        ..Style::default()
+fn each_tolerance_is_a_line_after_what_it_keeps() {
+    let of = |absolute: f64, relative: f64| {
+        net(|b| {
+            let water = water(b);
+            b.absolute_tolerance(water, absolute);
+            b.relative_tolerance(water, relative);
+        })
     };
-    let without_tokens = dot_with(&net, &style);
-    assert!(
-        without_tokens.contains(r#"label="Water\nreal\ncapacity 2.0\nkeeps 0.5\ntolerance 0.01""#)
-    );
+    for (net, lines) in [
+        (of(0.01, 1e-9), r"\nabsolute tolerance 0.01"),
+        (of(0.0, 1e-6), r"\nrelative tolerance 1e-06"),
+        (
+            of(0.01, 1e-6),
+            r"\nabsolute tolerance 0.01\nrelative tolerance 1e-06",
+        ),
+    ] {
+        let label = |number: &str| {
+            format!(r#"label="Water\nreal\ncapacity 2.0\nkeeps 0.5{lines}{number}""#)
+        };
+        assert!(dot(&net).contains(&label(r"\n1.2")), "{lines}");
+        let style = Style {
+            show_tokens: false,
+            ..Style::default()
+        };
+        assert!(dot_with(&net, &style).contains(&label("")), "{lines}");
+    }
 }
 
 #[test]
@@ -109,7 +126,7 @@ fn a_drawing_without_tokens_leaves_the_number_out() {
 fn a_port_s_cell_on_a_subnet_place_shows_its_kind_and_number() {
     let cellar = net(|b| {
         let keg = water(b);
-        b.tolerance(keg, 0.01);
+        b.absolute_tolerance(keg, 0.01);
         b.port(keg);
         let orders = b.place::<String>("Orders");
         b.seed(orders, ["ale".to_owned()]);

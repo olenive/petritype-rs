@@ -447,22 +447,19 @@ fn a_wrong_amount_fails_the_firing_whatever_tries_remain() {
             "{limits} for each firing, and this firing gave {gave} along it: {why}"
         ))
     };
-    let next = 2.0_f64.next_up();
-    let close = "2.0000000000000004 and 2.0 are as close as rounding leaves them, and this place \
-                 compares them exactly: a tolerance declared on it would take them as the same \
-                 amount";
+    assert_eq!(
+        gave!(f64, Some(2.0_f64.next_up()), .at_most(2.0), capacity: 3.0),
+        None,
+        "a step more is the same amount"
+    );
     let wrong = [
         (
             gave!(f64, Some(2.5), .at_most(2.0), capacity: 3.0),
             of("0.0..2.0", "2.5", more),
         ),
         (
-            gave!(f64, Some(next), .at_most(2.0), capacity: 3.0),
-            of(
-                "0.0..2.0",
-                "2.0000000000000004",
-                &format!("{more}. {close}"),
-            ),
+            gave!(f64, Some(2.000_001), .at_most(2.0), capacity: 3.0),
+            of("0.0..2.0", "2.000001", more),
         ),
         (
             gave!(f64, Some(0.25), .at_least(0.5).at_most(2.0), capacity: 3.0),
@@ -571,13 +568,13 @@ fn a_wrong_token_beside_a_right_amount_leaves_both_places_as_they_were() {
     assert_eq!(failed[0].amount, AnyAmount::Whole(2));
 }
 
-// ----- with a tolerance -----------------------------------------------------------
+// ----- the difference allowed --------------------------------------------------------
 
 #[test]
-fn with_a_tolerance_an_amount_is_judged_as_every_other_there() {
+fn with_an_absolute_tolerance_an_amount_is_judged_as_every_other_there() {
     let lands = |least: f64, gives: f64| {
         let mut of = dissolving!(
-            f64, Some(gives), .at_least(least).at_most(2.0), capacity: 3.0, tolerance: 0.1
+            f64, Some(gives), .at_least(least).at_most(2.0), capacity: 3.0, absolute_tolerance: 0.1
         );
         let firing = fire(&mut of.net, of.dissolve);
         landed(&firing).then(|| of.net.level(of.water).amount)
@@ -587,13 +584,13 @@ fn with_a_tolerance_an_amount_is_judged_as_every_other_there() {
         (0.0, 2.15, None),
         (0.5, 0.45, Some(0.45)),
         (0.5, 0.35, None),
-        // An amount no more than the tolerance is compared exactly, so that
+        // An amount no more than what is allowed is compared exactly, so that
         // nothing never serves for a least.
         (0.15, 0.1, None),
         (0.15, 0.0, None),
         (0.15, 0.11, Some(0.11)),
-        (0.0, 0.05, Some(0.0)),
-        (0.05, 0.05, Some(0.0)),
+        (0.0, 0.05, Some(0.05)),
+        (0.05, 0.05, Some(0.05)),
         (0.05, 0.01, None),
     ];
     let unlike = judged
@@ -606,9 +603,9 @@ fn with_a_tolerance_an_amount_is_judged_as_every_other_there() {
 }
 
 #[test]
-fn what_lands_within_the_tolerance_of_the_capacity_lands_at_it() {
+fn what_lands_the_same_amount_as_the_capacity_lands_at_it() {
     let mut of = dissolving!(
-        f64, Some(2.05), .at_most(2.0), seed_amount: 1.0, capacity: 3.0, tolerance: 0.1
+        f64, Some(2.05), .at_most(2.0), seed_amount: 1.0, capacity: 3.0, absolute_tolerance: 0.1
     );
     assert!(landed(&fire(&mut of.net, of.dissolve)));
     assert_eq!(figures!(of.net, of.water), (3.0, 0.0, 0.0));
@@ -682,7 +679,9 @@ fn with_any_for_its_most_what_others_hold_and_its_own_take_are_counted() {
         let left = if lands { TOP - 5 - 4 + 7 } else { TOP - 5 };
         assert_eq!(figures!(net, tank), (left, 0, 0));
         if !lands {
-            assert!(wrong(&firing).ends_with("and has room for 7"));
+            assert!(
+                wrong(&firing).ends_with("and has room for 3 beyond the 4 the firing took there")
+            );
         }
     }
 }

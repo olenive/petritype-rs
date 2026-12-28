@@ -10,7 +10,7 @@ fn a_syrup_tank_is_the_level_of_a_place_that_declares_as_much() {
     let made = Level::of(1.5)
         .capacity(2.0)
         .minimum(0.5)
-        .tolerance(0.01)
+        .absolute_tolerance(0.01)
         .build();
     let tank = made.expect("a tank");
     assert_eq!((tank.available, tank.room), (1.0, Some(0.5)));
@@ -20,7 +20,7 @@ fn a_syrup_tank_is_the_level_of_a_place_that_declares_as_much() {
     b.seed_amount(syrup, 1.5);
     b.capacity(syrup, 2.0);
     b.minimum(syrup, 0.5);
-    b.tolerance(syrup, 0.01);
+    b.absolute_tolerance(syrup, 0.01);
     assert_eq!(b.build().expect("a net").level(syrup), tank);
 }
 
@@ -30,13 +30,21 @@ fn what_is_left_out_is_as_at_a_place_that_declares_nothing() {
     assert_eq!((level.amount, level.out, level.coming), (3, 0, 0));
     assert_eq!((level.minimum, level.capacity), (0, None));
     assert_eq!((level.available, level.room), (3, None));
-    assert_eq!((level.reading, level.tolerance), (None, None));
+    assert_eq!(level.reading, None);
+    assert_eq!(
+        (level.absolute_tolerance, level.relative_tolerance),
+        (None, None)
+    );
+    let level = Level::of(3.0).build().expect("3 present");
+    assert_eq!(level.absolute_tolerance, Some(0.0));
+    assert_eq!(level.relative_tolerance, Some(1e-9));
 }
 
 #[test]
 fn each_step_states_the_figure_of_its_name_in_any_order() {
     let made = Level::of(8.0)
-        .tolerance(0.25)
+        .relative_tolerance(0.125)
+        .absolute_tolerance(0.25)
         .reading(3.0)
         .room(9.0)
         .available(5.0)
@@ -49,7 +57,9 @@ fn each_step_states_the_figure_of_its_name_in_any_order() {
     assert_eq!((level.amount, level.out, level.coming), (8.0, 2.0, 1.0));
     assert_eq!((level.minimum, level.capacity), (0.5, Some(20.0)));
     assert_eq!((level.available, level.room), (5.0, Some(9.0)));
-    assert_eq!((level.reading, level.tolerance), (Some(3.0), Some(0.25)));
+    assert_eq!(level.reading, Some(3.0));
+    assert_eq!(level.absolute_tolerance, Some(0.25));
+    assert_eq!(level.relative_tolerance, Some(0.125));
 }
 
 #[test]

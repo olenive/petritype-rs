@@ -113,8 +113,8 @@ fn a_net_whose_parameters_give_no_such_limits_is_refused_telling_every_reason() 
         "the at_most from parameter \"load\" is nan: a real number is finite"
     );
     assert_eq!(
-        refusal!(f64, None, .at_most(load()), {load: 0.1}, tolerance: 0.1),
-        "the at_most from parameter \"load\" 0.1 is no more than the tolerance 0.1 of \
+        refusal!(f64, None, .at_most(load()), {load: 0.1}, absolute_tolerance: 0.1),
+        "the at_most from parameter \"load\" 0.1 is no more than the absolute tolerance 0.1 of \
          quantitative place \"Water\", and so is nothing there"
     );
 }

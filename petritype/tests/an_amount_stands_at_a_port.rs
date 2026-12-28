@@ -133,7 +133,7 @@ fn what_the_port_declares_is_the_net_inside_s_to_say() {
     let options: [fn(&mut NetBuilder, QuantityRef<f64>); 4] = [
         |b, keg| b.capacity(keg, 5.0),
         |b, keg| b.minimum(keg, 1.0),
-        |b, keg| b.tolerance(keg, 0.1),
+        |b, keg| b.absolute_tolerance(keg, 0.1),
         |b, keg| b.seed_amount(keg, 2.0),
     ];
     for option in options {

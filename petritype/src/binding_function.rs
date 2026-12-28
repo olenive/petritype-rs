@@ -221,8 +221,8 @@ use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::quantity::{
-    Quantity, QuantityContradiction, QuantitySealed as _, above, larger, room,
-    tolerance_contradiction,
+    Quantity, QuantitySealed as _, Tolerances, above, larger, relative_contradiction, room,
+    tolerances_contradiction,
 };
 use crate::sealed::{
     Answered, BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
@@ -274,11 +274,17 @@ pub struct Level<Q> {
     /// always at a place of tokens, whose tokens in use are left out one by
     /// one.
     pub reading: Option<Q>,
-    /// How far apart two amounts may be there and still be the same amount
-    /// ([`NetBuilder::tolerance`](crate::NetBuilder::tolerance)), `None`
-    /// where the place declares none, and always in whole numbers. The other
-    /// figures are the exact ones, not widened by it.
-    pub tolerance: Option<Q>,
+    /// The place's
+    /// [absolute tolerance](crate::NetBuilder::absolute_tolerance), `None` in
+    /// whole numbers alone. Two amounts there that differ by no more than it,
+    /// plus `relative_tolerance` times the largest number their comparison
+    /// uses, are the same amount, for an amount asked that is larger than that.
+    /// The other figures are the exact ones, not widened by the two.
+    pub absolute_tolerance: Option<Q>,
+    /// The place's
+    /// [relative tolerance](crate::NetBuilder::relative_tolerance), a share,
+    /// `None` in whole numbers alone.
+    pub relative_tolerance: Option<Q>,
 }
 
 impl<Q: Quantity> Level<Q> {
@@ -287,14 +293,14 @@ impl<Q: Quantity> Level<Q> {
     /// figure is a step named as its field is, and
     /// [`build`](LevelBuilder::build) checks them all.
     ///
-    /// A syrup tank that holds 1.5 litres of at most 2.0, keeps 0.5 and has a
-    /// tolerance of 0.01:
+    /// A syrup tank that holds 1.5 litres of at most 2.0, keeps 0.5 and is
+    /// measured to 0.01:
     ///
     /// ```
     /// use petritype::{Level, LevelRefusal, LevelRefused};
     ///
-    /// let syrup = Level::of(1.5).capacity(2.0).minimum(0.5).tolerance(0.01).build();
-    /// let syrup = syrup.expect("its figures agree");
+    /// let syrup = Level::of(1.5).capacity(2.0).minimum(0.5).absolute_tolerance(0.01);
+    /// let syrup = syrup.build().expect("its figures agree");
     /// assert_eq!((syrup.available, syrup.room), (1.0, Some(0.5)));
     ///
     /// // In whole numbers, as at a place of tokens, 1 more coming.
@@ -318,7 +324,8 @@ impl<Q: Quantity> Level<Q> {
                 available: Q::ZERO,
                 room: None,
                 reading: None,
-                tolerance: None,
+                absolute_tolerance: Q::TOLERANCES.map(|its| its.absolute),
+                relative_tolerance: Q::TOLERANCES.map(|its| its.relative),
             },
             stated_available: None,
         }
@@ -331,7 +338,7 @@ impl<Q: Quantity> Level<Q> {
     /// A figure refused for itself judges no other; one that only disagrees
     /// with another does. A reason that follows from one told is left out:
     /// that present and out are over a capacity what is present alone is
-    /// over, and that a tolerance does not fit between limits that contradict
+    /// over, and that the tolerances do not fit between limits that contradict
     /// each other.
     pub(crate) fn contradictions(&self) -> Vec<LevelRefusal<Q>> {
         let mut found = Vec::new();
@@ -345,7 +352,10 @@ impl<Q: Quantity> Level<Q> {
         let available = fit_to_judge(&mut found, "available", self.available, false);
         let room = any_fit_to_judge(&mut found, "room", self.room, false);
         let reading = any_fit_to_judge(&mut found, "reading", self.reading, false);
-        let tolerance = any_fit_to_judge(&mut found, "tolerance", self.tolerance, false);
+        let absolute = self.absolute_tolerance;
+        let absolute = any_fit_to_judge(&mut found, "absolute_tolerance", absolute, false);
+        let relative = self.relative_tolerance;
+        let relative = any_fit_to_judge(&mut found, "relative_tolerance", relative, false);
 
         let mut limits = None;
         if let (Some(minimum), Some(Some(capacity))) = (minimum, capacity) {
@@ -374,24 +384,19 @@ impl<Q: Quantity> Level<Q> {
         {
             found.push(LevelRefusal::ComingWithoutCapacity { coming });
         }
-        if let Some(Some(tolerance)) = tolerance {
-            let (minimum, capacity) = limits.unzip();
-            let minimum = minimum.unwrap_or(Q::ZERO); // read beside a capacity alone
-            match tolerance_contradiction(tolerance, minimum, capacity) {
-                None => {}
-                Some(QuantityContradiction::ToleranceTooLarge {
-                    tolerance,
-                    capacity,
-                    minimum,
-                }) => found.push(LevelRefusal::ToleranceTooLarge {
-                    tolerance,
-                    capacity,
-                    minimum,
-                }),
-                // Finite and not below 0, as every figure here is: so 0.
-                Some(_) => found.push(LevelRefusal::ToleranceOfZero),
-            }
-        }
+        let relative = relative.flatten();
+        let unfit = relative.and_then(relative_contradiction);
+        // Two that no one refuses alone, between limits that agree.
+        let both = absolute.flatten().zip(relative).zip(limits);
+        let too_large = || {
+            let ((absolute, relative), (minimum, capacity)) = both?;
+            tolerances_contradiction(minimum, capacity, Tolerances { absolute, relative })
+        };
+        found.extend(
+            unfit
+                .or_else(too_large)
+                .and_then(LevelRefusal::of_a_tolerance),
+        );
         if let (Some(available), Some(amount), Some(minimum), Some(reading)) =
             (available, amount, minimum, reading)
         {
@@ -554,14 +559,14 @@ impl<Q: Quantity> LevelBuilder<Q> {
     /// reason, in this order: each figure that is not finite, or below 0
     /// where it may not be; a capacity below the minimum; more present than
     /// the capacity, or else, in whole numbers, more present and out;
-    /// anything coming without a capacity; a tolerance of 0, or one no place
-    /// could declare with these limits; and an
+    /// anything coming without a capacity; a relative tolerance that no place
+    /// could declare, or two tolerances that no place of these limits could; and an
     /// [`available`](LevelBuilder::available) and a
     /// [`room`](LevelBuilder::room) stated that are not what the other
     /// figures leave. One worked out is never refused.
     ///
-    /// A figure refused for itself, as one below 0 is, judges no other. A
-    /// tolerance is not judged by limits that contradict each other.
+    /// A figure refused for itself, as one below 0 is, judges no other. The
+    /// tolerances are not judged by limits that contradict each other.
     ///
     /// In reals what is present and out may add up to a rounding step past
     /// the capacity, so that sum is not judged.
@@ -579,7 +584,8 @@ impl<Q: Quantity> LevelBuilder<Q> {
             available: self.stated.available, // not read
             room: any_kept(self.stated.room),
             reading: any_kept(self.stated.reading),
-            tolerance: any_kept(self.stated.tolerance),
+            absolute_tolerance: any_kept(self.stated.absolute_tolerance),
+            relative_tolerance: any_kept(self.stated.relative_tolerance),
         };
         let Level {
             amount,
@@ -610,10 +616,17 @@ impl<Q: Quantity> LevelBuilder<Q> {
 }
 
 impl LevelBuilder<f64> {
-    /// [`Level::tolerance`]: none where left out, as at a place that declares
-    /// none. Only a level in reals has one.
-    pub fn tolerance(mut self, tolerance: f64) -> Self {
-        self.stated.tolerance = Some(tolerance);
+    /// [`Level::absolute_tolerance`]: 0 where left out, as at a place that
+    /// declares none. Only a level in reals has one.
+    pub fn absolute_tolerance(mut self, tolerance: f64) -> Self {
+        self.stated.absolute_tolerance = Some(tolerance);
+        self
+    }
+
+    /// [`Level::relative_tolerance`]: 1e-9 where left out, as at a place that
+    /// declares none. Only a level in reals has one.
+    pub fn relative_tolerance(mut self, tolerance: f64) -> Self {
+        self.stated.relative_tolerance = Some(tolerance);
         self
     }
 }
@@ -2177,7 +2190,8 @@ mod tests {
         available: 3,
         room: Some(1),
         reading: None,
-        tolerance: None,
+        absolute_tolerance: None,
+        relative_tolerance: None,
     };
 
     #[test]

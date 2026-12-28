@@ -97,7 +97,6 @@ struct BeingRead {
     amount: AnyAmount,
     present: AnyAmount,
     reading: AnyAmount,
-    rounding: bool,
     reader: Option<(TransitionId, String)>,
     firing: Option<FiringId>,
     transition: Option<(TransitionId, String)>,
@@ -108,7 +107,6 @@ fn being_read(refused: &NetError) -> BeingRead {
         amount,
         present,
         reading,
-        rounding,
         read_by,
         ..
     } = refused
@@ -123,7 +121,6 @@ fn being_read(refused: &NetError) -> BeingRead {
         amount: *amount,
         present: *present,
         reading: *reading,
-        rounding: *rounding,
         reader: owned(&read_by.reader),
         firing: read_by.firing,
         transition: owned(&read_by.transition),
@@ -162,10 +159,11 @@ fn a_read_enables_while_at_least_its_amount_is_present_whatever_the_minimum() {
     assert!(met!(i64, |vat| vat.read(5), 5, minimum: 4));
     assert!(met!(i64, |vat| vat.read(5), 5, minimum: 9));
     assert!(met!(f64, |vat| vat.read(0.3), 0.3));
-    assert!(!met!(f64, |vat| vat.read(0.300_000_000_000_000_04), 0.3));
-    assert!(met!(f64, |vat| vat.read(0.3), 0.299_999_999_999_999_93, tolerance: 0.01));
-    assert!(met!(f64, |vat| vat.read(0.75), 0.5, tolerance: 0.25));
-    assert!(!met!(f64, |vat| vat.read(0.75), 0.499_999_999_999_999_94, tolerance: 0.25));
+    assert!(met!(f64, |vat| vat.read(0.300_000_000_000_000_04), 0.3));
+    assert!(!met!(f64, |vat| vat.read(0.300_000_001), 0.3));
+    assert!(met!(f64, |vat| vat.read(0.3), 0.299_999_999_999_999_93, absolute_tolerance: 0.01));
+    assert!(met!(f64, |vat| vat.read(0.75), 0.5, absolute_tolerance: 0.25));
+    assert!(!met!(f64, |vat| vat.read(0.75), 0.499_999, absolute_tolerance: 0.25));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -234,7 +232,7 @@ fn a_read_that_ends_leaves_a_number_near_a_limit_as_it_is() {
     let vat = b.quantitative_place::<f64>("Vat");
     b.seed_amount(vat, 1.875);
     b.capacity(vat, 2.0);
-    b.tolerance(vat, 0.25);
+    b.absolute_tolerance(vat, 0.25);
     let look = waits(&mut b, "Look")
         .amount_arc(vat.read(1.0).named("gauge"))
         .id();
@@ -433,7 +431,6 @@ fn a_take_that_fits_but_for_a_read_waits_and_launches_when_the_read_ends() {
             amount: AnyAmount::Whole(3),
             present: AnyAmount::Whole(6),
             reading: AnyAmount::Whole(5),
-            rounding: false,
             reader: Some((high, "High".to_owned())),
             firing: Some(second),
             transition: Some((pour, "Pour".to_owned())),
@@ -557,28 +554,31 @@ fn a_net_inside_that_waits_for_an_amount_being_read_is_told_where_it_is() {
 }
 
 #[test]
-fn a_waiting_take_that_only_rounding_stands_between_says_so() {
-    let mut b = NetBuilder::new();
-    let vat = b.quantitative_place::<f64>("Vat");
-    b.seed_amount(vat, 0.3);
-    let look = waits(&mut b, "Look")
-        .amount_arc(vat.read(0.1).named("gauge"))
-        .id();
-    let pour = moves(&mut b, "Pour")
-        .amount_arc(vat.take(0.2).named("taken"))
-        .id();
-    let mut net = b.build().unwrap();
-    fire(&mut net, look);
-    let refused = net.fire(pour).unwrap_err();
-    assert!(being_read(&refused).rounding);
-    let words = refused.to_string();
-    let rounding = "of input arc \"taken\". 0.2 and 0.19999999999999998 are as close as rounding \
-                    leaves them";
-    assert!(words.contains(rounding), "{words}");
-    assert!(
-        words.ends_with(". Fire it again once that firing has landed"),
-        "{words}"
-    );
+fn a_take_that_only_rounding_stands_between_and_a_read_waits_for_nothing() {
+    for (takes, waiting) in [(0.2, false), (0.2001, true)] {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place::<f64>("Vat");
+        b.seed_amount(vat, 0.3);
+        let look = waits(&mut b, "Look")
+            .amount_arc(vat.read(0.1).named("gauge"))
+            .id();
+        let pour = moves(&mut b, "Pour")
+            .amount_arc(vat.take(takes).named("taken"))
+            .id();
+        let mut net = b.build().unwrap();
+        fire(&mut net, look);
+        assert!(net.level(vat).available < 0.2);
+        assert_eq!(enabling(&net, pour) == WAITING, waiting);
+        if waiting {
+            let words = net.fire(pour).unwrap_err().to_string();
+            let ends = "so 0.19999999999999998 may be taken and not the 0.2001 of input arc \
+                        \"taken\". Fire it again once that firing has landed";
+            assert!(words.ends_with(ends), "{words}");
+        } else {
+            fire(&mut net, pour);
+            assert_eq!(net.level(vat).amount, 0.3 - 0.2);
+        }
+    }
 }
 
 struct Held {
@@ -871,15 +871,14 @@ fn a_survey_enables_while_it_hands_at_least_its_least() {
     assert!(met!(i64, |vat| vat.survey(), -500, minimum: -500));
     assert!(!met!(i64, |vat| vat.survey().at_least(0), -500, minimum: -500));
     assert!(met!(i64, |vat| vat.survey().at_least(-500), -500, minimum: -500));
-    assert!(!met!(
+    assert!(met!(
         f64,
         |vat| vat.survey().at_least(0.300_000_000_000_000_04),
         0.3
     ));
-    assert!(met!(f64, |vat| vat.survey().at_least(0.75), 0.5, tolerance: 0.25));
-    assert!(
-        !met!(f64, |vat| vat.survey().at_least(0.75), 0.499_999_999_999_999_94, tolerance: 0.25)
-    );
+    assert!(!met!(f64, |vat| vat.survey().at_least(0.300_000_001), 0.3));
+    assert!(met!(f64, |vat| vat.survey().at_least(0.75), 0.5, absolute_tolerance: 0.25));
+    assert!(!met!(f64, |vat| vat.survey().at_least(0.75), 0.499_999, absolute_tolerance: 0.25));
 }
 
 #[test]
@@ -946,14 +945,15 @@ fn an_inhibitor_enables_while_less_than_its_amount_is_present() {
     assert!(met!(i64, |vat| vat.inhibit_from(4), 3));
     assert!(!met!(i64, |vat| vat.inhibit_from(4), 4));
     assert!(met!(i64, |vat| vat.inhibit_from(1), -3, minimum: -5));
-    assert!(met!(
+    assert!(met!(f64, |vat| vat.inhibit_from(1.5), 1.499_999_99));
+    assert!(!met!(
         f64,
         |vat| vat.inhibit_from(1.5),
         1.499_999_999_999_999_8
     ));
     assert!(!met!(f64, |vat| vat.inhibit_from(1.5), 1.5));
-    assert!(!met!(f64, |vat| vat.inhibit_from(1.5), 1.25, tolerance: 0.25));
-    assert!(met!(f64, |vat| vat.inhibit_from(1.5), 1.249_999_999_999_999_8, tolerance: 0.25));
+    assert!(!met!(f64, |vat| vat.inhibit_from(1.5), 1.25, absolute_tolerance: 0.25));
+    assert!(met!(f64, |vat| vat.inhibit_from(1.5), 1.249_999, absolute_tolerance: 0.25));
 }
 
 #[test]
@@ -1380,26 +1380,18 @@ fn told(net: &mut Net, transition: TransitionId) -> (NotEnabledReason, String) {
 }
 
 /// Which limit each of a take's further reasons is, with its figures.
-fn further(reason: &NotEnabledReason) -> Vec<(&str, &str, AnyAmount, AnyAmount, bool)> {
+fn further(reason: &NotEnabledReason) -> Vec<(&str, &str, AnyAmount, AnyAmount)> {
     let NotEnabledReason::AmountKeepsMinimum { also, .. } = reason else {
         panic!("another reason: {reason:?}")
     };
     also.iter()
         .map(|each| match each {
             NotEnabledReason::AmountOwnRead {
-                arc,
-                asked,
-                had,
-                rounding,
-                ..
-            } => ("own_read", &**arc, *asked, *had, *rounding),
+                arc, asked, had, ..
+            } => ("own_read", &**arc, *asked, *had),
             NotEnabledReason::AmountRead {
-                arc,
-                asked,
-                had,
-                rounding,
-                ..
-            } => ("read", &**arc, *asked, *had, *rounding),
+                arc, asked, had, ..
+            } => ("read", &**arc, *asked, *had),
             other => panic!("another reason: {other:?}"),
         })
         .collect()
@@ -1424,7 +1416,7 @@ fn a_take_that_the_minimum_and_reads_forbid_is_told_every_reason() {
     let mut net = b.build().unwrap();
     fire(&mut net, look);
     let whole = AnyAmount::Whole;
-    let others = ("read", "taken", whole(3), whole(1), false);
+    let others = ("read", "taken", whole(3), whole(1));
 
     let (held_back, words) = told(&mut net, pour);
     assert!(matches!(
@@ -1444,7 +1436,7 @@ fn a_take_that_the_minimum_and_reads_forbid_is_told_every_reason() {
     );
 
     let (held_back, words) = told(&mut net, taste);
-    let own = ("own_read", "taken", whole(3), whole(0), false);
+    let own = ("own_read", "taken", whole(3), whole(0));
     assert_eq!(further(&held_back), [own, others]);
     assert_eq!(
         words.split("; also, ").nth(1),

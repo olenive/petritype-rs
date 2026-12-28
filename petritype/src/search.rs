@@ -86,7 +86,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use crate::amount_arcs::{Amounts, AmountsFit, AnyAmountArc, CountedAmounts, Moves};
+use crate::amount_arcs::{Amounts, AmountsFit, AnyAmountArc, CountedAmounts, Moves, Moving};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
@@ -271,6 +271,29 @@ impl Notes {
             && self.said.is_empty()
             && self.bound.is_empty()
     }
+}
+
+/// Whether a firing of `transition` that takes the tokens `chosen`, by input arc,
+/// and moves the `amounts`, fixed or given, would move nothing, and so is no
+/// binding: it takes no token, no output arc carries tokens or leaves its amount
+/// to the transition function, and each amount it moves is nothing at its place.
+pub(crate) fn moves_nothing<'c>(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    chosen: impl IntoIterator<Item = Option<&'c Chosen>>,
+    amounts: Moving<'_>,
+) -> bool {
+    let takes_a_token = chosen
+        .into_iter()
+        .zip(&transition.inputs)
+        .any(|(chosen, (_, kind))| {
+            kind.consumes() && chosen.is_some_and(|it| crate::limits::chosen_count(it) > 0)
+        });
+    let left = transition
+        .amounts
+        .as_deref()
+        .is_some_and(Amounts::leaves_any);
+    !takes_a_token && !left && transition.outputs.is_empty() && amounts.moves_nothing(places)
 }
 
 /// [`search_setting_aside`] with nothing set aside and no place's limits
@@ -1834,20 +1857,8 @@ impl<'s> Search<'s> {
         let mut fit = AmountsFit::Fit;
         if let Some(amounts) = given {
             let moves = amounts.given_by_function(&gave);
-            let takes_a_token = chosen
-                .iter()
-                .zip(&transition.inputs)
-                .any(|(chosen, (_, kind))| {
-                    kind.consumes()
-                        && chosen
-                            .as_ref()
-                            .is_some_and(|it| crate::limits::chosen_count(it) > 0)
-                });
-            let puts_more = !transition.outputs.is_empty() || amounts.leaves_any();
-            if !takes_a_token
-                && !puts_more
-                && amounts.of_a_firing(&moves).moves_nothing(self.places)
-            {
+            let chosen = chosen.iter().map(Option::as_ref);
+            if moves_nothing(self.places, transition, chosen, amounts.of_a_firing(&moves)) {
                 return false;
             }
             // Above a most of its own, or past what a place allows, it holds the

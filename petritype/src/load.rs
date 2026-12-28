@@ -1041,7 +1041,7 @@ mod tests {
             b.seed_amount(keg, 1.5);
             b.capacity(keg, 2.0);
             b.minimum(keg, 0.5);
-            b.tolerance(keg, 0.1);
+            b.absolute_tolerance(keg, 0.1);
             b.port(keg);
             let orders = b.place::<String>("Orders");
             b.serializable(orders);

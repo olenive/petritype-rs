@@ -28,7 +28,7 @@ macro_rules! steps {
     }};
 }
 
-/// The figures `level` has, made by hand but for the tolerance: with what is
+/// The figures `level` has, made by hand but for the tolerances: with what is
 /// available and the room left out, and with both stated.
 macro_rules! by_hand {
     ($level:expr) => {{
@@ -101,6 +101,15 @@ fn a_few_whole() -> impl Strategy<Value = i64> {
     prop_oneof![6 => 0_i64..=9, 1 => Just(i64::MAX), 1 => whole()]
 }
 
+/// What is given for a relative tolerance: a share, or none.
+fn share() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        5 => prop::sample::select(vec![1e-9, 1e-6, 0.125, 0.5]),
+        1 => prop::sample::select(vec![0.0, 1e-10, 1.0]),
+        1 => real(),
+    ]
+}
+
 /// The like of reals.
 fn a_few_real() -> impl Strategy<Value = f64> {
     prop_oneof![
@@ -120,7 +129,8 @@ struct Stated<Q> {
     available: Option<Q>,
     room: Option<Q>,
     reading: Option<Q>,
-    tolerance: Option<Q>,
+    absolute: Option<Q>,
+    relative: Option<Q>,
 }
 
 /// The arithmetic of one kind of number, written out plainly.
@@ -133,8 +143,10 @@ trait Plain: Copy + PartialOrd + Default {
     fn add_up_past(first: Self, second: Self, most: Self) -> bool;
     /// Whether it is the end of the range, which stands for more.
     fn stands_for_more(self) -> bool;
-    /// Whether twice it is less than `high` less `low`.
-    fn fits_twice(self, low: Self, high: Self) -> bool;
+    /// Why no place has it for a relative tolerance.
+    fn no_relative_tolerance(self) -> Option<LevelRefusal<Self>>;
+    /// Why no place of these limits has both, each of which one may have.
+    fn no_tolerances(both: [Self; 2], low: Self, high: Self) -> Option<LevelRefusal<Self>>;
 }
 
 impl Plain for i64 {
@@ -155,7 +167,11 @@ impl Plain for i64 {
         self == i64::MAX
     }
 
-    fn fits_twice(self, _: i64, _: i64) -> bool {
+    fn no_relative_tolerance(self) -> Option<LevelRefusal<i64>> {
+        unreachable!("no tolerance in whole numbers")
+    }
+
+    fn no_tolerances(_: [i64; 2], _: i64, _: i64) -> Option<LevelRefusal<i64>> {
         unreachable!("no tolerance in whole numbers")
     }
 }
@@ -178,8 +194,33 @@ impl Plain for f64 {
         false
     }
 
-    fn fits_twice(self, low: f64, high: f64) -> bool {
-        self + self < high - low
+    fn no_relative_tolerance(self) -> Option<LevelRefusal<f64>> {
+        if self < 1e-9 {
+            Some(LevelRefusal::RelativeToleranceTooSmall {
+                relative_tolerance: self,
+                least: 1e-9,
+            })
+        } else {
+            (self >= 1.0).then_some(LevelRefusal::RelativeToleranceNoShare {
+                relative_tolerance: self,
+            })
+        }
+    }
+
+    fn no_tolerances(
+        [absolute, relative]: [f64; 2],
+        low: f64,
+        high: f64,
+    ) -> Option<LevelRefusal<f64>> {
+        let allowed = (absolute + relative * low.abs().max(high.abs())).min(f64::MAX);
+        let fit = low == high || allowed + allowed < high - low;
+        (!fit).then_some(LevelRefusal::TolerancesTooLarge {
+            absolute_tolerance: absolute,
+            relative_tolerance: relative,
+            allowed,
+            capacity: high,
+            minimum: low,
+        })
     }
 }
 
@@ -196,7 +237,8 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
         available,
         room,
         reading,
-        tolerance,
+        absolute,
+        relative,
     } = stated;
     let alone = [
         ("amount", Some(amount), true),
@@ -207,7 +249,8 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
         ("available", available, false),
         ("room", room, false),
         ("reading", reading, false),
-        ("tolerance", tolerance, false),
+        ("absolute_tolerance", absolute, false),
+        ("relative_tolerance", relative, false),
     ];
     let mut refused = Vec::new();
     let mut found = Vec::new();
@@ -228,6 +271,15 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
     let leaves = Q::less(amount, &[floor]);
     let room_left = capacity.map(|capacity| Q::less(capacity, &[amount, out, coming]));
     let more = out.stands_for_more() || coming.stands_for_more();
+    let of_reals = absolute.zip(relative);
+    let no_share = relative.filter(|_| !refused.contains(&"relative_tolerance"));
+    let no_share = no_share.and_then(Q::no_relative_tolerance);
+    let too_large = of_reals
+        .zip(capacity)
+        .filter(|_| !crossed && no_share.is_none() && !refused.contains(&"relative_tolerance"))
+        .and_then(|((absolute, relative), capacity)| {
+            Q::no_tolerances([absolute, relative], minimum, capacity)
+        });
     let checks: [(&[&str], Option<LevelRefusal<Q>>); 9] = [
         (
             &["minimum", "capacity"],
@@ -256,23 +308,8 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
             (capacity.is_none() && coming > zero)
                 .then_some(LevelRefusal::ComingWithoutCapacity { coming }),
         ),
-        (
-            &["tolerance"],
-            (tolerance == Some(zero)).then_some(LevelRefusal::ToleranceOfZero),
-        ),
-        (
-            &["tolerance", "minimum", "capacity"],
-            tolerance
-                .zip(capacity)
-                .filter(|&(tolerance, capacity)| {
-                    !crossed && tolerance > zero && !tolerance.fits_twice(minimum, capacity)
-                })
-                .map(|(tolerance, capacity)| LevelRefusal::ToleranceTooLarge {
-                    tolerance,
-                    capacity,
-                    minimum,
-                }),
-        ),
+        (&["relative_tolerance"], no_share),
+        (&["absolute_tolerance", "minimum", "capacity"], too_large),
         (
             &["available", "amount", "minimum", "reading"],
             available
@@ -332,13 +369,19 @@ fn declared<Q>(
     }
 }
 
-/// Whether a real place of these limits, `None` where they do not agree with
-/// each other, refuses `tolerance`.
-fn refuses_tolerance(tolerance: f64, limits: Option<(f64, Option<f64>)>) -> bool {
-    let apart = limits.and_then(|(minimum, capacity)| Some(capacity? - minimum));
-    !tolerance.is_finite()
-        || tolerance <= 0.0
-        || apart.is_some_and(|apart| 2.0 * tolerance >= apart)
+/// How many reasons refuse the tolerances of a real place of these limits,
+/// `None` where they do not agree with each other.
+fn refuses_tolerances(absolute: f64, relative: f64, limits: Option<(f64, Option<f64>)>) -> usize {
+    let alone = [
+        absolute.is_finite() && absolute >= 0.0,
+        relative.is_finite() && (1e-9..1.0).contains(&relative),
+    ];
+    let alone = alone.into_iter().filter(|fits| !fits).count();
+    let limits = limits.and_then(|(minimum, capacity)| Some((minimum, capacity?)));
+    let too_large = limits.is_some_and(|(minimum, capacity)| {
+        alone == 0 && f64::no_tolerances([absolute, relative], minimum, capacity).is_some()
+    });
+    alone + usize::from(too_large)
 }
 
 /// How many reasons refuse a place of these figures, `finite` telling
@@ -453,7 +496,7 @@ proptest! {
     #[test]
     fn a_place_is_built_where_its_reals_agree(
         minimum in real(), capacity in prop::option::of(real()), number in real(),
-        tolerance in prop::option::of(real()),
+        absolute in prop::option::of(real()), relative in prop::option::of(share()),
     ) {
         let built = declared(|b| {
             let place = b.quantitative_place("Water");
@@ -461,25 +504,29 @@ proptest! {
             if let Some(capacity) = capacity {
                 b.capacity(place, capacity);
             }
-            if let Some(tolerance) = tolerance {
-                b.tolerance(place, tolerance);
+            if let Some(tolerance) = absolute {
+                b.absolute_tolerance(place, tolerance);
+            }
+            if let Some(tolerance) = relative {
+                b.relative_tolerance(place, tolerance);
             }
             b.seed_amount(place, number);
             place
         });
         let agree = reasons(minimum, capacity, f64::MIN, f64::is_finite) == 0;
-        let refused = tolerance
-            .is_some_and(|tolerance| refuses_tolerance(tolerance, agree.then_some((minimum, capacity))));
-        let expected = reasons(minimum, capacity, number, f64::is_finite) + usize::from(refused);
+        let limits = agree.then_some((minimum, capacity));
+        let refused = refuses_tolerances(absolute.unwrap_or(0.0), relative.unwrap_or(1e-9), limits);
+        let expected = reasons(minimum, capacity, number, f64::is_finite) + refused;
         match built {
             Err(refused) => prop_assert_eq!(refused, expected),
             Ok((net, place)) => {
                 prop_assert_eq!(expected, 0);
                 let level = net.level(place);
                 prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
-                prop_assert_eq!(level.tolerance, tolerance);
+                prop_assert_eq!(level.absolute_tolerance, absolute.or(Some(0.0)));
+                prop_assert_eq!(level.relative_tolerance, relative.or(Some(1e-9)));
                 for made in by_hand!(level) {
-                    let made = steps!(made, tolerance: tolerance);
+                    let made = steps!(made, absolute_tolerance: absolute, relative_tolerance: relative);
                     prop_assert_eq!(made.build(), Ok(level));
                 }
             }
@@ -528,13 +575,15 @@ proptest! {
             real(),
         ]),
         reading in prop::option::of(a_few_real()),
-        tolerance in prop::option::weighted(0.2, real()),
+        absolute in prop::option::weighted(0.2, real()),
+        relative in prop::option::weighted(0.2, share()),
     ) {
         let made = steps!(
             Level::of(amount).out(out).coming(coming).minimum(minimum),
             capacity: capacity,
             reading: reading,
-            tolerance: tolerance,
+            absolute_tolerance: absolute,
+            relative_tolerance: relative,
         );
         match made.build() {
             Err(refused) => {
@@ -565,8 +614,10 @@ proptest! {
             prop::option::of(a_few_whole()),
         ),
     ) {
-        let tolerance = None;
-        let stated = Stated { amount, out, coming, minimum, capacity, available, room, reading, tolerance };
+        let (absolute, relative) = (None, None);
+        let stated = Stated {
+            amount, out, coming, minimum, capacity, available, room, reading, absolute, relative,
+        };
         let made = steps!(
             Level::of(amount).out(out).coming(coming).minimum(minimum),
             capacity: capacity,
@@ -582,21 +633,27 @@ proptest! {
     fn every_contradiction_of_a_level_of_reals_is_told(
         (amount, minimum) in (real(), real()), (out, coming) in (a_few_real(), a_few_real()),
         capacity in prop::option::of(real()),
-        (available, room, reading, tolerance) in (
+        (available, room, reading, absolute, relative) in (
             prop::option::of(a_few_real()),
             prop::option::of(a_few_real()),
             prop::option::of(a_few_real()),
             prop::option::of(a_few_real()),
+            prop::option::of(share()),
         ),
     ) {
-        let stated = Stated { amount, out, coming, minimum, capacity, available, room, reading, tolerance };
+        let stated = Stated {
+            absolute: absolute.or(Some(0.0)),
+            relative: relative.or(Some(1e-9)),
+            amount, out, coming, minimum, capacity, available, room, reading,
+        };
         let made = steps!(
             Level::of(amount).out(out).coming(coming).minimum(minimum),
             capacity: capacity,
             available: available,
             room: room,
             reading: reading,
-            tolerance: tolerance,
+            absolute_tolerance: absolute,
+            relative_tolerance: relative,
         );
         let told = made.build().map_or_else(|refused| refused.reasons, |_| Vec::new());
         prop_assert_eq!(in_words(&told), in_words(&reasons_of(stated)));

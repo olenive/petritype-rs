@@ -212,10 +212,11 @@ impl ControlConfig {
 /// own.
 ///
 /// A quantitative place, which holds one number in place of tokens, is `{name,
-/// quantity, port?, capacity?, minimum?, tolerance?, group?}`: what it declares is
-/// its [`quantity`](Place::quantity), and it carries nothing that goes with
-/// tokens. Read, one is refused that does, and one whose limits contradict each
-/// other.
+/// quantity, port?, capacity?, minimum?, absolute_tolerance?,
+/// relative_tolerance?, group?}`: what it declares is its
+/// [`quantity`](Place::quantity), and it carries nothing that goes with tokens.
+/// Read, one is refused that does, one whose limits contradict each other, and
+/// one of a real number that leaves out a tolerance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct Place {

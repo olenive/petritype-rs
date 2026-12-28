@@ -18,7 +18,7 @@ use crate::param::param_slot;
 use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
-use crate::search::{Found, search_setting_aside, search_without_limits};
+use crate::search::{Found, moves_nothing, search_setting_aside, search_without_limits};
 use crate::transition::{Batch, TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
@@ -1316,7 +1316,6 @@ impl Net {
                     present: held.present,
                     reading: held.reading,
                     read_by: Box::new(read_by.unwrap_or_default()),
-                    rounding: held.rounding.is_some(),
                     why: held.words(slot).into(),
                     also: Box::default(),
                 }
@@ -1549,7 +1548,15 @@ impl Net {
             return self.held_back_by_tokens(slot, notes);
         };
         if found.is_none() {
-            search_without_limits(self, slot, Busy::enabling(), notes)?;
+            let found = search_without_limits(self, slot, Busy::enabling(), notes)?;
+            if moves_nothing(
+                &self.places,
+                slot,
+                found.iter().map(Some),
+                amounts.as_declared(),
+            ) {
+                return None;
+            }
         }
         let order = |reason: &NotEnabledReason| match reason {
             NotEnabledReason::AtMost { .. } | NotEnabledReason::AmountAtMost { .. } => 0,

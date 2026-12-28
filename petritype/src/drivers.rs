@@ -129,13 +129,15 @@
 //!    before the nets inside it and each net's in the order launched, so
 //!    that the round judges what it launches with the shares those give
 //!    back;
-//! 2. the **launch phase**: pass after pass over the net and the nets inside
-//!    it, each judged on the marking the launches before it left, until a
-//!    pass launches nothing. A timed transition launches once in it, as in
-//!    a step. Nothing lands in it: an inline transition function runs as it
-//!    launches and lands with the others, so what it puts out is not seen
-//!    until the next round, and a net that can always fire makes one move a
-//!    round;
+//! 2. the **launch phase**: the tries due in the tree launch; then new
+//!    firings, pass after pass over the net and the nets inside it, each
+//!    judged on the marking the launches before it left, until a pass
+//!    launches nothing. A timed transition launches once in it, as in a
+//!    step. From the first new firing's launch to the last's nothing lands
+//!    and nothing fails: an inline transition function runs as it launches
+//!    and its result, or its failure, is found with the others', so what it
+//!    puts out is not seen until the next round, and a net that can always
+//!    fire makes one move a round;
 //! 3. the **land phase**: what has come home lands and what is out of time
 //!    fails, in the same order as in the first landing; then the tries due
 //!    in the tree launch, so that a try waiting for a thread a landing gave
@@ -1943,7 +1945,8 @@ fn ends_with_its_round(net: &Net, crew: &Crew) -> bool {
 /// The launch phase of a round: pass after pass over the net and every net
 /// inside it ([`Pass::round`]), each judged on the marking the launches
 /// before it left, until a pass launches nothing and lets go no net it
-/// passed over as held still. Nothing lands in it: an inline transition
+/// passed over as held still. From the first launch of a new firing to the
+/// last nothing lands and nothing fails: an inline transition
 /// function runs as it launches and lands in the land phase with the
 /// others. A timed transition launches once in it, in whichever pass.
 /// Returns how many firings it launched.
@@ -1977,7 +1980,9 @@ fn launch_phase(
         above: net.held_from_around(),
     };
     let mut launched = tries.launch(net) as u64;
-    if tally.capped(limits) {
+    // What the tries left, a firing out of time among it, may keep the round
+    // from launching; from here to its last launch nothing lands or fails.
+    if tally.capped(limits) || ending.is_stopped() || !may_launch(net, crew, false, ending) {
         return launched;
     }
     let mut timed = Vec::new();
@@ -1991,7 +1996,6 @@ fn launch_phase(
             above: net.held_from_around(),
             passed_over: Vec::new(),
             let_go: Vec::new(),
-            blocked: false,
         };
         let this = pass.round(net, &mut Way::new());
         // A net passed over while held, whose hold lapsed later in the
@@ -2000,15 +2004,8 @@ fn launch_phase(
             .passed_over
             .iter()
             .any(|held| pass.let_go.contains(held));
-        let blocked = pass.blocked;
         launched += this;
         if !ending.is_clear() {
-            return launched;
-        }
-        // A pass a function abandoned meanwhile stopped: the phase goes on
-        // only as one beginning now would, and else ends as that one would,
-        // failing the run where it does not wait for the function.
-        if blocked && !may_launch(net, crew, false, ending) {
             return launched;
         }
         if this == 0 && !lapsed {
@@ -2353,9 +2350,6 @@ struct Pass<'p> {
     passed_over: Vec<NetId>,
     /// The nets a net let go of in this pass, at its own step.
     let_go: Vec<NetId>,
-    /// Whether a net's sweep in this pass left a function the engine
-    /// abandoned: the pass launches nothing more.
-    blocked: bool,
 }
 
 impl Pass<'_> {
@@ -2378,24 +2372,11 @@ impl Pass<'_> {
     /// The nets this net holds still ([`NetHeld`](crate::NetHeld)) take no
     /// round, in whichever band.
     fn round(&mut self, net: &mut Net, way: &mut Way) -> u64 {
-        // A run changes the net: a firing found dropped is ended first, so
-        // that its transition and its tokens are free for the round. One
-        // the sweep finds past its real-time limit may leave its function
-        // abandoned, the net's own list then not empty (a function listed
-        // when the phase began would have kept it from beginning, and one
-        // returned since is told and left out by the sweep): nothing more
-        // launches in this pass, as nothing launches in a launch phase
-        // that begins while one runs ([`may_launch`]).
-        net.sweep_firings();
-        if !net.abandoned.is_empty() {
-            self.blocked = true;
-            return 0;
-        }
         let mut launched = 0;
         let round = net.round();
         let mut done = true;
         for member in &round.inner_first {
-            if !self.ending.is_clear() || self.blocked {
+            if !self.ending.is_clear() {
                 return launched;
             }
             done &= self.member(net, member, way, &mut launched);
@@ -2404,7 +2385,7 @@ impl Pass<'_> {
             return launched;
         }
         for turn in &round.ring {
-            if !self.ending.is_clear() || self.blocked {
+            if !self.ending.is_clear() {
                 return launched;
             }
             match turn {
@@ -2431,7 +2412,7 @@ impl Pass<'_> {
         // Asked afresh: this net's own step may have taken a token that
         // carries one, or put one in.
         for member in &net.outer_first() {
-            if !self.ending.is_clear() || self.blocked {
+            if !self.ending.is_clear() {
                 break;
             }
             self.member(net, member, way, &mut launched);

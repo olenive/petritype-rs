@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, Event, Lent, ManualTime, Net, NetBuilder, PlaceId, Stepping, TakeArc, Timing,
-    TransitionBuilder, TransitionId,
+    Clock, Event, InhibitorArc, Lent, ManualTime, Net, NetBuilder, PlaceId, Stepping, TakeArc,
+    Timing, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -37,6 +37,7 @@ impl Told {
                 Event::Launched { transition, .. } => ("launched", transition),
                 Event::Landed { transition, .. } => ("landed", transition),
                 Event::Failed { transition, .. } => ("failed", transition),
+                Event::TryFailed { transition, .. } => ("try failed", transition),
                 Event::TryLaunched { transition, .. } => ("tried again", transition),
                 _ => return,
             };
@@ -245,6 +246,7 @@ fn lands_net_by_net(home: Home) {
             return;
         }
         if home == Home::Never {
+            opens.arrivals(LAUNCHED.len());
             hand.move_on(HOUR);
         } else {
             waits.forget();
@@ -309,4 +311,152 @@ fn inline_firings_are_tried_again_net_by_net() {
         assert_eq!(told.of("tried again", &LAUNCHED), LANDED);
         assert_eq!(told.of("landed", &LAUNCHED), LANDED);
     }
+}
+
+// ----- between the launches of a round ----------------------------------------
+
+/// `Late` runs out of its real-time limit as `First` launches, in the net
+/// around or in a net inside that the round comes to next, with a try left
+/// or not. It fails once the round has launched `Second`, which can launch
+/// only on the next way round the nets, and `Third`, in the net after it.
+#[test]
+fn nothing_fails_between_the_launches_of_a_round() {
+    for inside in [false, true] {
+        for tries in [1, 2] {
+            let case = format!("in a net inside {inside}, tries {tries}");
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let gate = Gate::new();
+            let late = |b: &mut NetBuilder| {
+                let held = gate.clone();
+                let mut late = does(b, "Late", 1, move || held.pass());
+                late.real_time_limit(HOUR);
+                if tries > 1 {
+                    late.tries(tries).wait_between_tries(Timing::after(HOUR));
+                }
+            };
+            let mut b = NetBuilder::new();
+            b.exposed();
+            b.clock(Clock::real().source(hand.clone()));
+            if !inside {
+                late(&mut b);
+            }
+            let begun = gate.clone();
+            let mut two = NetBuilder::new();
+            let [before, from] = ["Ones", "Twos"].map(|name| two.place::<u32>(name));
+            two.seed(before, [1]);
+            two.seed(from, [1]);
+            two.transition(
+                "First",
+                (TakeArc::new(before).named("x"),),
+                (),
+                move |_: Lent<u32>| {
+                    begun.arrivals(1);
+                    hand.move_on(HOUR);
+                },
+            )
+            .real_time_limit(2 * HOUR)
+            .inline();
+            two.transition(
+                "Second",
+                (TakeArc::new(from).named("x"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inhibitor(InhibitorArc::new(before).named("ones"))
+            .inline();
+            let two = two.build().unwrap();
+            holds(&mut b, "Twos", Stepping::TakeTurns, two);
+            let mut inner = NetBuilder::new();
+            inner.exposed();
+            if inside {
+                late(&mut inner);
+            }
+            let inner = holds(&mut b, "Lates", Stepping::TakeTurns, inner.build().unwrap());
+            let third = net_of("Third", 1, true, || {});
+            holds(&mut b, "Thirds", Stepping::TakeTurns, third);
+            let mut net = b.build().unwrap();
+            let told = Told::by(&mut net);
+            if inside {
+                let token = net.tokens(inner).next().unwrap().0;
+                net.nested_scope(inner, token, |nets| nets[0].1.fire(None).unwrap())
+                    .unwrap()
+                    .expect("Late");
+            }
+
+            let ran = run(&mut net);
+            gate.open();
+            assert!(ran.is_err(), "{case}: {ran:?}");
+            let ends = if tries == 1 { "failed" } else { "try failed" };
+            let mut expected = vec![
+                "launched Late".to_owned(),
+                "launched First".to_owned(),
+                "launched Third".to_owned(),
+                "launched Second".to_owned(),
+                "landed First".to_owned(),
+                "landed Second".to_owned(),
+            ];
+            let lands = if inside { expected.len() } else { 4 };
+            expected.insert(lands, format!("{ends} Late"));
+            expected.push("landed Third".to_owned());
+            assert_eq!(*told.list(), expected, "{case}");
+        }
+    }
+}
+
+/// A try due launches before anything new: `Late` runs out of its
+/// real-time limit as `Again`'s lands, a try left, and its function runs
+/// on. So the round launches nothing new, `New` among it, and the run ends.
+#[test]
+fn a_round_launches_nothing_new_once_a_try_due_left_a_function_abandoned() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let held = gate.clone();
+    does(&mut b, "Late", 1, move || held.pass())
+        .real_time_limit(HOUR)
+        .tries(2)
+        .wait_between_tries(Timing::after(HOUR));
+    let [from, made] = ["Asked", "Made"].map(|name| b.place::<u32>(name));
+    b.seed(from, [1]);
+    let (moves, declined) = (hand.clone(), AtomicBool::new(false));
+    b.transition(
+        "Again",
+        (TakeArc::new(from).named("x"),),
+        (made.named("made"),),
+        move |_: Lent<u32>| {
+            assert!(declined.swap(true, Ordering::SeqCst), "declined once");
+            moves.move_on(HOUR);
+            (1_u32,)
+        },
+    )
+    .inline()
+    .real_time_limit(2 * HOUR)
+    .tries(2)
+    .wait_between_tries(Timing::after(Duration::from_secs(60)));
+    b.transition(
+        "New",
+        (TakeArc::new(made).named("x"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+    let mut net = b.build().unwrap();
+    let told = Told::by(&mut net);
+    for name in ["Late", "Again"] {
+        let transition = net.transition_named(name).unwrap();
+        net.fire(transition).unwrap().expect("named");
+    }
+    gate.arrivals(1);
+    hand.move_on(Duration::from_secs(60));
+
+    let ran = run(&mut net);
+    gate.open();
+    assert!(
+        matches!(&ran, Err(DriverError::FunctionStillRunning { .. })),
+        "{ran:?}"
+    );
+    assert_eq!(told.of("tried again", &["Again"]), ["Again"]);
+    assert_eq!(told.of("try failed", &["Late"]), ["Late"]);
+    assert_eq!(told.of("launched", &["New"]), [""; 0]);
 }

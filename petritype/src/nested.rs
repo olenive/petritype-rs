@@ -514,8 +514,7 @@ pub enum Stepping {
     /// round however busy the others are.
     TakeTurns,
     /// The nets in this place fire only when the net around them and its
-    /// turn-takers have nothing to fire, and nothing of the net around them
-    /// is in flight. An outer net that can always fire starves them, so a
+    /// turn-takers have nothing to fire. An outer net that can always fire starves them, so a
     /// net meant to run this way gives its transitions guards that wait on
     /// what is inside the token their arc hands them, as the `transit`
     /// example's city waits on where each vehicle's doors are.
@@ -1833,9 +1832,8 @@ impl Net {
     /// in the order a deep step comes to them: the turns ahead of this net's
     /// own, its own, the turns behind ([`Stepping`]), each net with every
     /// net inside it before the next; then, in walk order, a net those turns
-    /// pass over for now, one held for a transition that waits for its token
-    /// or in an outer-first place while something here is in flight. With
-    /// the way down to the net that gave it, empty for this one.
+    /// pass over for now, one held for a transition that waits for its token.
+    /// With the way down to the net that gave it, empty for this one.
     pub(crate) fn first_in_turns<T>(
         &self,
         find: &mut dyn FnMut(&Net) -> Option<T>,
@@ -1965,9 +1963,7 @@ impl Net {
     /// take-turns member comes before this net's own turn; after the member
     /// at `k`, those after `k` come before it and those up to `k` after it;
     /// with no cursor, or one that names no member, all of them come after
-    /// it. The outer-first members follow, while nothing of this net is in
-    /// flight: until a transition function out here lands, this net may
-    /// still have something to fire.
+    /// it. The outer-first members follow.
     fn turns(&self, part: Part) -> Vec<Member> {
         self.turns_among(&self.members(), part, &[])
     }
@@ -1995,15 +1991,12 @@ impl Net {
                 .chain(ring[start..].iter().copied())
                 .filter(free)
                 .collect(),
-            Part::Behind => {
-                let settled = self.in_flight().is_empty();
-                ring[..start]
-                    .iter()
-                    .copied()
-                    .chain(band(Stepping::OuterFirst).filter(|_| settled))
-                    .filter(free)
-                    .collect()
-            }
+            Part::Behind => ring[..start]
+                .iter()
+                .copied()
+                .chain(band(Stepping::OuterFirst))
+                .filter(free)
+                .collect(),
         }
     }
 

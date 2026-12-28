@@ -713,8 +713,7 @@ in this order and stops at the first firing:
    take turns, starting after the member that fired last and going round
    once; `N`'s turn is one firing of its own choice, another member's a
    deep step of that net;
-3. every net in a place of `N` whose rule is outer first, while nothing of
-   `N` is in flight.
+3. every net in a place of `N` whose rule is outer first.
 
 A passive place is in no band; only the program steps its nets, through
 `nested_scope`, and they do not count against quiescence. Walk order is

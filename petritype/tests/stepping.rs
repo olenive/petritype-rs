@@ -6,8 +6,8 @@
 //! nets, then outer-first nets, and a member's turn is a deep step of its
 //! own, so every level follows the rules of its own places. These tests are
 //! the bands on one net, two levels with rules of their own, the ring and
-//! its cursor, the default, a net that never comes to rest, the in-flight
-//! rule of outer first, and the drivers. `tests/taking_turns.rs` tests one
+//! its cursor, the default, a net that never comes to rest, a firing
+//! in flight in the net around, and the drivers. `tests/taking_turns.rs` tests one
 //! level of take turns, and the transit example's tests outer first at
 //! every place.
 
@@ -620,7 +620,7 @@ fn a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it() {
 /// `Forward` waits at a gate, so it is in flight for as long as the test
 /// needs; the thread limit leaves a thread for the worker beside it.
 #[test]
-fn outer_first_waits_for_a_firing_in_flight_and_the_other_rules_do_not() {
+fn no_rule_waits_for_a_firing_in_flight_in_the_net_around() {
     let two = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,
@@ -628,7 +628,7 @@ fn outer_first_waits_for_a_firing_in_flight_and_the_other_rules_do_not() {
     for (stepping, goes) in [
         (Stepping::InnerFirst, true),
         (Stepping::TakeTurns, true),
-        (Stepping::OuterFirst, false),
+        (Stepping::OuterFirst, true),
         (Stepping::Passive, false),
     ] {
         let gate = Gate::new();
@@ -654,13 +654,6 @@ fn outer_first_waits_for_a_firing_in_flight_and_the_other_rules_do_not() {
         }
         gate.open();
         assert!(o.net.wait(&[firing]).expect("it lands")[0].landed());
-        if stepping == Stepping::OuterFirst {
-            let step = o.net.fire_with(None, two).expect("nothing fails");
-            assert!(
-                step.is_some_and(|step| !step.path().is_empty()),
-                "once it has landed, the outer-first worker's turn"
-            );
-        }
     }
 }
 

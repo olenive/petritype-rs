@@ -785,7 +785,7 @@ impl Owner {
     /// The call of an unnamed `fire`, with what is told of it. Where the
     /// turn falls to a net inside, the sets the launch left are taken just
     /// before that transition function runs, to be told after its
-    /// `launched`, unless it is inline, and the heartbeat reads the tree as
+    /// `launched`, unless it lands at launch, and the heartbeat reads the tree as
     /// that launch left it while the function runs within the call. A run's
     /// turn says whether it is its last, `turn`.
     fn choose(
@@ -809,10 +809,11 @@ impl Owner {
             let hook = |firing: &Firing, outer: &Net| {
                 let key = (firing.net(), firing.id());
                 // The library's count as the launch left it, before the
-                // function runs within the call. An inline one lands before
-                // anything is told, as in the Python runner's call.
+                // function runs within the call. One that lands at launch
+                // does so before anything is told, as in the Python runner's
+                // call.
                 let known = inner.get(&firing.net()).map(|each| &each.last_path[..]);
-                if !runs_inline(outer, firing, known) {
+                if !lands_at_launch(outer, firing, known) {
                     let room = Room::of(outer);
                     after = Some(AfterLaunch::take(
                         outer,
@@ -1898,12 +1899,19 @@ fn try_waits_for_a_thread(
         && outer.in_flight_summary().in_flight > 0
 }
 
-/// Whether the transition function of `firing`, just launched in a net
-/// inside `outer`, last found at `known`, runs inline.
-fn runs_inline(outer: &Net, firing: &Firing, known: Option<&[crate::protocol::PathStep]>) -> bool {
+/// Whether `firing`, just launched in a net inside `outer`, last found at
+/// `known`, lands within its launch: its transition function runs inline, or
+/// it has none (PROTOCOL.md §5.1).
+fn lands_at_launch(
+    outer: &Net,
+    firing: &Firing,
+    known: Option<&[crate::protocol::PathStep]>,
+) -> bool {
+    use petritype::Runs;
     super::address::locate(outer, firing.net(), known).is_some_and(|(_, net)| {
-        net.transitions()
-            .any(|(id, info)| id == firing.transition() && info.runs == petritype::Runs::Inline)
+        net.transitions().any(|(id, info)| {
+            id == firing.transition() && matches!(info.runs, Runs::Inline | Runs::None)
+        })
     })
 }
 

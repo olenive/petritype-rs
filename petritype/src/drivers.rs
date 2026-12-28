@@ -72,9 +72,10 @@
 //!   a selector that declines included, stops the run as it does in
 //!   sequential mode.
 //! - **Which transition function comes home first is wall-clock order.** A
-//!   round lands what has come home by then, in the order launched, so the
-//!   event log and the final token ids depend on how long the transition
-//!   functions took. No more firings of a transition at a time than its
+//!   round lands what has come home by then, net by net, a net before the
+//!   nets inside it, each net's in the order launched, so the event log and
+//!   the final token ids depend on how long the transition functions took. No
+//!   more firings of a transition at a time than its
 //!   [auto-concurrency](crate::TransitionBuilder::auto_concurrency), 1
 //!   unless it says more: a transition with that many reserved, in flight
 //!   or between tries is not enabled.
@@ -125,8 +126,9 @@
 //! 1. the **first landing**: what has come home lands, what is out of time
 //!    fails and every return of a function the engine abandoned is told,
 //!    in the net and every net inside it, a passive place's included, a net
-//!    before the nets inside it, so that the round judges what it launches
-//!    with the shares those give back;
+//!    before the nets inside it and each net's in the order launched, so
+//!    that the round judges what it launches with the shares those give
+//!    back;
 //! 2. the **launch phase**: pass after pass over the net and the nets inside
 //!    it, each judged on the marking the launches before it left, until a
 //!    pass launches nothing. A timed transition launches once in it, as in
@@ -134,11 +136,10 @@
 //!    launches and lands with the others, so what it puts out is not seen
 //!    until the next round, and a net that can always fire makes one move a
 //!    round;
-//! 3. the **land phase**: every firing whose transition function has come
-//!    home lands, in the order the firings were launched, and every firing
-//!    whose real-time limit has passed fails; then the tries due in the
-//!    tree launch, so that a try waiting for a thread a landing gave back
-//!    launches in this round. It waits for no transition function;
+//! 3. the **land phase**: what has come home lands and what is out of time
+//!    fails, in the same order as in the first landing; then the tries due
+//!    in the tree launch, so that a try waiting for a thread a landing gave
+//!    back launches in this round. It waits for no transition function;
 //! 4. for [`run_indefinitely`], the program's `each_round`. What it
 //!    reserves, launches, lands and fails counts in the summary, and a
 //!    firing it leaves in flight is the run's to land from the next round on.
@@ -2826,9 +2827,8 @@ struct Crew {
     ears: Ears,
     /// The clock of the net run, which a recheck is due on.
     clock: Arc<SharedClock>,
-    /// The firings come home, by the order of their launch and their key,
-    /// not yet landed.
-    home: Vec<(u64, (NetId, FiringId))>,
+    /// The firings come home, not yet landed.
+    home: Vec<(NetId, FiringId)>,
     /// The inline firings a land phase landed whose tries failed, each next
     /// one due at once, in the order they landed: tried again before
     /// anything else launches ([`try_landed_again`](Crew::try_landed_again)).
@@ -3209,7 +3209,7 @@ impl Crew {
 
     /// Takes every ping waiting, without waiting, and notes each transition
     /// function come home, or firing ended, since: its result kept to be
-    /// landed in the order of launch. Its share of the thread limit stays
+    /// landed. Its share of the thread limit stays
     /// counted until then.
     fn collect(&mut self) {
         self.ears.try_hear();
@@ -3228,7 +3228,7 @@ impl Crew {
                 continue;
             }
             each.home = true;
-            self.home.push((each.launched, key));
+            self.home.push(key);
         }
     }
 
@@ -3377,28 +3377,47 @@ impl Crew {
         Some(each)
     }
 
-    /// Lands the firing come home that was launched first, in the net it is
-    /// in, and accounts for how it ended. True if there was one.
-    fn land_first(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> bool {
-        let Some(first) = (0..self.home.len()).min_by_key(|&at| self.home[at].0) else {
-            return false;
-        };
-        let (_, key) = self.home.swap_remove(first);
-        // Taken back before it lands, so that a panic as it lands leaves
-        // nothing airborne for good.
-        if let Some(each) = self.taken(key) {
-            land(net, &each.way, each.firing.id, each.watch.let_go());
-            account(&each, None, tally, ending);
-            let tried = Tried {
-                firing: each.firing.id,
-                transition: each.firing.transition,
-                way: each.way,
-            };
-            if each.firing.is_between_tries() && tries_again_at_once(net, &tried) {
-                self.again.push(tried);
+    /// Lands every firing come home, net by net, a net before the nets
+    /// inside it, each net's by firing id, as [`Net::land_down`] lands them,
+    /// each in the net it is in, and accounts for how it ended. Returns how
+    /// many there were.
+    fn land_home(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
+        in_walk_order(net, &mut self.home, |&key| key);
+        self.home.reverse();
+        let mut landed = 0;
+        while let Some(key) = self.home.pop() {
+            // Taken back before it lands, so that a panic as it lands leaves
+            // nothing airborne for good.
+            if let Some(each) = self.taken(key) {
+                land(net, &each.way, each.firing.id, each.watch.let_go());
+                account(&each, None, tally, ending);
             }
+            landed += 1;
         }
-        true
+        landed
+    }
+
+    /// Notes the inline firings airborne whose tries have just failed, each
+    /// next one due at once, net by net as they landed, for
+    /// [`try_landed_again`](Crew::try_landed_again).
+    fn note_due_at_once(&mut self, net: &mut Net) {
+        let failed = self
+            .airborne
+            .values()
+            .filter(|each| each.firing.is_between_tries());
+        let mut again: Vec<(NetId, Tried)> = failed
+            .map(|each| {
+                let tried = Tried {
+                    firing: each.firing.id,
+                    transition: each.firing.transition,
+                    way: each.way.clone(),
+                };
+                (each.firing.net, tried)
+            })
+            .collect();
+        again.retain(|(_, tried)| tries_again_at_once(net, tried));
+        in_walk_order(net, &mut again, |(net, tried)| (*net, tried.firing));
+        self.again.extend(again.into_iter().map(|(_, tried)| tried));
     }
 
     /// [`launch_try`](Crew::launch_try), and, of an inline try,
@@ -3479,7 +3498,7 @@ impl Crew {
         tally: &mut Tally,
         ending: &mut Ending,
     ) {
-        self.home.retain(|&(_, home)| home != (id, firing));
+        self.home.retain(|&home| home != (id, firing));
         if let Some(each) = self.taken((id, firing)) {
             land(net, &each.way, firing, false);
             account(&each, None, tally, ending);
@@ -3538,7 +3557,7 @@ impl Crew {
             .map(|(&key, _)| key)
             .collect();
         for &key in &over {
-            self.home.retain(|&(_, home)| home != key);
+            self.home.retain(|&home| home != key);
             self.taken(key);
         }
         over.len() as u64
@@ -3561,7 +3580,7 @@ impl Crew {
             .collect();
         ended.sort_unstable_by_key(|&(launched, _)| launched);
         for (_, key) in ended {
-            self.home.retain(|&(_, home)| home != key);
+            self.home.retain(|&home| home != key);
             if let Some(each) = self.taken(key) {
                 land(net, &each.way, each.firing.id, each.watch.let_go());
                 account(&each, None, tally, ending);
@@ -3571,47 +3590,74 @@ impl Crew {
         accounted
     }
 
-    /// What a round does before anything else (`firing.md` 2): what has
-    /// come home lands and what is out of time fails in the net run and in
-    /// every net inside it, a net before the nets inside it
-    /// ([`Net::land_down`]), each firing of the run's it ended accounted
-    /// for; then, as a land phase does, whatever the walk did not come to.
-    /// So the round judges its launches with no share held by a call that
-    /// has come back. Returns how many landed, failed or ended their try.
+    /// What a round does before anything else, and again once it has
+    /// launched (`firing.md` 2, 4): what has come home lands and what is out
+    /// of time fails in the net run and in every net inside it, a net before
+    /// the nets inside it, each net's by firing id ([`Net::land_down`]), each
+    /// firing of the run's it ended accounted for. So the round judges its
+    /// launches with no share held by a call that had come back as it began.
+    /// Then, in the same order, what had come home or was out of time as
+    /// this began in a net the walk did not come to. What comes home
+    /// meanwhile, its net passed, waits for the next landing, so that a net
+    /// lands before the nets inside it whenever a function returns. Waits for
+    /// nothing. Returns how many landed, failed or ended their try.
     fn land_tree(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
-        net.land_down();
-        self.account_ended(net, tally, ending) + self.land_phase(net, tally, ending)
+        self.land_walk(net, false, tally, ending)
     }
 
-    /// The land phase of a round: every firing whose transition function
-    /// has come home landed, in the order the firings were launched, then
-    /// every firing out of time failed. Waits for nothing. Returns how many
-    /// landed or failed.
+    /// The land phase of a round: [`land_tree`](Crew::land_tree), each inline
+    /// firing whose try failed and whose next is due at once noted for
+    /// [`try_landed_again`](Crew::try_landed_again).
     fn land_phase(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
-        self.collect();
-        let mut ended = 0;
-        while self.land_first(net, tally, ending) {
-            ended += 1;
-        }
-        ended + self.time_up(net, tally, ending)
+        self.land_walk(net, true, tally, ending)
     }
 
-    /// Fails every firing airborne out of time, out of its real-time limit
-    /// or past its deadline, whose transition function has not come home,
-    /// in the net it is in: its tokens back, a
-    /// [`Failed`](crate::Event::Failed) of kind
+    fn land_walk(
+        &mut self,
+        net: &mut Net,
+        again: bool,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> u64 {
+        self.collect();
+        let out_of_time = self.out_of_time();
+        net.land_down();
+        if again {
+            self.note_due_at_once(net);
+        }
+        self.account_ended(net, tally, ending)
+            + self.land_home(net, tally, ending)
+            + self.time_up(net, out_of_time, tally, ending)
+    }
+
+    /// The firings airborne that are out of time, out of their real-time
+    /// limit or past their deadline, whose transition functions have not come
+    /// home.
+    fn out_of_time(&self) -> Vec<(NetId, FiringId)> {
+        self.airborne
+            .iter()
+            .filter(|(_, each)| !each.home && each.watch.ran_out().is_some())
+            .map(|(&key, _)| key)
+            .collect()
+    }
+
+    /// Fails each firing of `due`, out of its real-time limit or past its
+    /// deadline ([`out_of_time`](Crew::out_of_time)), that is airborne still,
+    /// net by net as they land ([`land_home`](Crew::land_home)), in the net it
+    /// is in: its tokens back, a [`Failed`](crate::Event::Failed) of kind
     /// [`TimedOut`](crate::FailureKind::TimedOut) or
     /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), by the limit
     /// it ran out of first, and the run stopped. A transition function
     /// that has not returned is abandoned. Returns how many it failed.
-    fn time_up(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
-        let mut due: Vec<(NetId, FiringId)> = self
-            .airborne
-            .iter()
-            .filter(|(_, each)| !each.home && each.watch.ran_out().is_some())
-            .map(|(&key, _)| key)
-            .collect();
-        due.sort_unstable_by_key(|&(net, firing)| (net.0, firing.get()));
+    fn time_up(
+        &mut self,
+        net: &mut Net,
+        mut due: Vec<(NetId, FiringId)>,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> u64 {
+        due.retain(|key| self.airborne.contains_key(key));
+        in_walk_order(net, &mut due, |&key| key);
         let mut failed = 0;
         for key in due {
             let each = &self.airborne[&key];
@@ -3645,8 +3691,8 @@ impl Crew {
     }
 
     /// Waits for every firing still airborne to come home or run out of
-    /// time, and lands each, those come home together in the order they
-    /// were launched, wherever it is: the drain a run ends with, however its
+    /// time, and lands each, those come home together net by net
+    /// ([`land_home`](Crew::land_home)): the drain a run ends with, however its
     /// loop ended. A wait that would block an async function's executor on
     /// the calling thread is not made: what is still airborne then is left
     /// in flight. A panic of the net's own code while one lands (a key
@@ -3657,12 +3703,13 @@ impl Crew {
         while self.airborne() > 0 {
             let landing = catch_unwind(AssertUnwindSafe(|| {
                 self.collect();
-                if self.land_first(net, tally, ending) {
+                if self.land_home(net, tally, ending) > 0 {
                     return;
                 }
                 let earliest = self.earliest_out();
                 if earliest.is_some_and(|earliest| earliest.is_zero()) {
-                    self.time_up(net, tally, ending);
+                    let due = self.out_of_time();
+                    self.time_up(net, due, tally, ending);
                 } else if let Some(refused) = self.would_block() {
                     // Left in flight, for `catch_up`.
                     self.blocked.get_or_insert(refused);
@@ -3806,6 +3853,25 @@ fn with_crew<T>(
 }
 
 // ----- the pieces the loops share ------------------------------------------
+
+/// Sorts `each`, whose nets and firings `of` tells, net by net: `net` and
+/// every net inside it in walk order, a net before the nets inside it, then
+/// those in no place of the tree any more; each net's by firing id.
+fn in_walk_order<T>(net: &Net, each: &mut [T], of: impl Fn(&T) -> (NetId, FiringId)) {
+    fn walk(net: &Net, order: &mut HashMap<NetId, usize>) {
+        order.insert(net.id, order.len());
+        net.each_net_within(&mut |_, inner| walk(inner, order));
+    }
+    if each.len() < 2 {
+        return;
+    }
+    let mut order = HashMap::new();
+    walk(net, &mut order);
+    each.sort_by_key(|each| {
+        let (net, firing) = of(each);
+        (order.get(&net).copied().unwrap_or(usize::MAX), firing.get())
+    });
+}
 
 /// Whether the next try of `tried`, whose last has just failed, runs straight
 /// away ([`Net::tries_again_at_once`]).

@@ -813,8 +813,7 @@ pub struct Longest {
 /// JSON value (PROTOCOL.md §6.3, §7.1). A whole number is written without a
 /// fraction, `3` and not `3.0`, as the Python runner writes the whole
 /// number a launch was handed; any other number as JSON writes it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LaunchValue {
     /// A boolean.
     Bool(bool),
@@ -822,6 +821,22 @@ pub enum LaunchValue {
     Number(f64),
     /// A text.
     Text(String),
+    /// A whole number past 2^53 either side of 0, where an `f64` does not
+    /// hold every one; a nearer one is a [`Number`](LaunchValue::Number).
+    /// Hidden: its name is not settled.
+    #[doc(hidden)]
+    Whole(i64),
+}
+
+/// Read as the library reads a launch's value, so that a whole number is
+/// kept exactly.
+impl<'de> Deserialize<'de> for LaunchValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = petritype::control::Value::deserialize(deserializer)?;
+        crate::translate::launch_value_out(&value).ok_or_else(|| {
+            serde::de::Error::custom("a launch value is a boolean, a finite number or a text")
+        })
+    }
 }
 
 impl Serialize for LaunchValue {
@@ -833,6 +848,7 @@ impl Serialize for LaunchValue {
                 Some(Whole::Unsigned(whole)) => serializer.serialize_u64(whole),
                 None => serializer.serialize_f64(*number),
             },
+            LaunchValue::Whole(whole) => serializer.serialize_i64(*whole),
             LaunchValue::Text(text) => serializer.serialize_str(text),
         }
     }
@@ -1665,6 +1681,10 @@ mod tests {
             (Some(LaunchValue::Number(-0.0)), r#""launch_value":0,"#),
             (Some(LaunchValue::Number(-7.0)), r#""launch_value":-7,"#),
             (Some(LaunchValue::Number(-0.5)), r#""launch_value":-0.5,"#),
+            (
+                Some(LaunchValue::Whole(9_007_199_254_740_993)),
+                r#""launch_value":9007199254740993,"#,
+            ),
             (
                 Some(LaunchValue::Number(1e19)),
                 r#""launch_value":10000000000000000000,"#,

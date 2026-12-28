@@ -421,25 +421,41 @@ where
     }
 }
 
-/// A length as a number of seconds.
+/// A length as a number of seconds, a whole number of them past 2^53 that an
+/// `i64` holds written as one, since an `f64` does not hold every such.
 #[cfg(feature = "serde")]
 fn length_to_json(value: &dyn std::any::Any) -> Result<serde_json::Value, serde_json::Error> {
     Ok(value
         .downcast_ref::<std::time::Duration>()
         .map_or(serde_json::Value::Null, |length| {
-            serde_json::Value::from(length.as_secs_f64())
+            match i64::try_from(length.as_secs()) {
+                Ok(seconds) if seconds > EXACT_SECONDS && length.subsec_nanos() == 0 => {
+                    serde_json::Value::from(seconds)
+                }
+                _ => serde_json::Value::from(length.as_secs_f64()),
+            }
         }))
 }
 
-/// A length from a number of seconds, 0 or more.
+/// The largest number up to which an `f64` holds every whole number: 2^53.
+#[cfg(feature = "serde")]
+const EXACT_SECONDS: i64 = 1 << f64::MANTISSA_DIGITS;
+
+/// A length from a number of seconds, 0 or more, a whole one an `i64` holds
+/// kept as it is.
 #[cfg(feature = "serde")]
 fn length_from_json(
     value: serde_json::Value,
 ) -> Result<crate::place::BoxedToken, serde_json::Error> {
-    value
-        .as_f64()
-        .filter(|seconds| *seconds >= 0.0)
-        .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok())
+    let whole = value
+        .as_i64()
+        .and_then(|seconds| u64::try_from(seconds).ok());
+    whole
+        .map(std::time::Duration::from_secs)
+        .or_else(|| {
+            let seconds = value.as_f64().filter(|seconds| *seconds >= 0.0)?;
+            std::time::Duration::try_from_secs_f64(seconds).ok()
+        })
         .map(|length| Box::new(length) as crate::place::BoxedToken)
         .ok_or_else(|| {
             serde::de::Error::custom(format!(
@@ -627,6 +643,47 @@ mod tests {
         for slot in [slot(Opaque), slot(200_u64), slot(1.5_f32)] {
             assert_eq!(slot.key_kind(), None, "{}", slot.type_name);
             assert_eq!(slot.key(), None, "{}", slot.type_name);
+        }
+    }
+
+    /// A length of whole seconds past 2^53, which an `f64` need not hold, is
+    /// read and written as it is; any other as a number of seconds.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_length_of_whole_seconds_is_read_and_written_exactly() {
+        use serde_json::json;
+        use std::time::Duration;
+
+        let form = ParamForm::of::<Duration>();
+        let top = 1_u64 << 53;
+        for (read, length, written) in [
+            (json!(top + 1), Duration::from_secs(top + 1), json!(top + 1)),
+            (
+                json!(i64::MAX),
+                Duration::from_secs(i64::MAX as u64),
+                json!(i64::MAX),
+            ),
+            (json!(top), Duration::from_secs(top), json!(top as f64)),
+            (json!(60), Duration::from_secs(60), json!(60.0)),
+            (json!(1.5), Duration::from_millis(1500), json!(1.5)),
+        ] {
+            let kept = (form.from_json)(read).unwrap();
+            assert_eq!(kept.downcast_ref::<Duration>(), Some(&length));
+            assert_eq!((form.to_json)(&length).unwrap(), written);
+        }
+        let parts = Duration::new(top + 2, 500_000_000);
+        assert!((form.to_json)(&parts).unwrap().is_f64());
+        // Past what an `i64` holds, the number nearest to it.
+        let longer = Duration::from_secs((1 << 63) + 1);
+        assert!((form.to_json)(&longer).unwrap().is_f64());
+        for refused in [
+            json!(-1),
+            json!(-0.5),
+            json!(u64::MAX),
+            json!(1e300),
+            json!("60"),
+        ] {
+            assert!((form.from_json)(refused.clone()).is_err(), "{refused}");
         }
     }
 

@@ -259,16 +259,48 @@ pub enum ClockKind {
 
 /// The rate of a simulated clock: a finite number, 0 or more, written
 /// without a fraction when it is a whole number (`0`, `60`), as Python
-/// writes one.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(transparent)]
-pub struct Rate(pub f64);
+/// writes one. A whole number past 2^53, which an `f64` need not hold, is
+/// kept beside it and written as it was sent; any other rate is made with
+/// [`Rate::from`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate(pub f64, Option<i64>);
+
+impl From<f64> for Rate {
+    fn from(rate: f64) -> Rate {
+        Rate(rate, None)
+    }
+}
+
+impl Rate {
+    /// The rate `rate` that was given as the whole number `whole`, where it
+    /// was, which is kept where `rate` is the `f64` nearest to it.
+    pub(crate) fn given_as(rate: f64, whole: Option<i64>) -> Rate {
+        let past = |whole: &i64| *whole > EXACT as i64 && *whole as f64 == rate;
+        Rate(rate, whole.filter(past))
+    }
+}
+
+/// 2^53: up to it a double holds every whole number.
+const EXACT: f64 = 9_007_199_254_740_992.0;
+
+/// Read as it is written, a whole number kept exactly.
+impl<'de> Deserialize<'de> for Rate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = serde_json::Number::deserialize(deserializer)?;
+        let rate = number
+            .as_f64()
+            .ok_or_else(|| serde::de::Error::custom("a rate is a finite number"))?;
+        Ok(Rate::given_as(rate, number.as_i64()))
+    }
+}
 
 impl Serialize for Rate {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Whole numbers a double holds exactly are written as integers.
-        const EXACT: f64 = 9_007_199_254_740_992.0;
-        if self.0.fract() == 0.0 && (0.0..=EXACT).contains(&self.0) {
+        // A whole number is written as one, where a double holds it exactly
+        // or it was given as one.
+        if let Rate(_, Some(whole)) = Rate::given_as(self.0, self.1) {
+            serializer.serialize_i64(whole)
+        } else if self.0.fract() == 0.0 && (0.0..=EXACT).contains(&self.0) {
             serializer.serialize_u64(self.0 as u64)
         } else {
             serializer.serialize_f64(self.0)
@@ -813,7 +845,7 @@ mod tests {
             next_due: None,
             kind: ClockKind::Simulated,
             now: "2030-01-01T00:00:00.000Z".into(),
-            rate: Some(Rate(60.0)),
+            rate: Some(Rate::from(60.0)),
         };
         assert_eq!(
             serde_json::to_string(&clock).unwrap(),
@@ -821,8 +853,19 @@ mod tests {
         );
         let back: Clock = serde_json::from_value(to_value(&clock)).unwrap();
         assert_eq!(back, clock);
-        assert_eq!(serde_json::to_string(&Rate(0.0)).unwrap(), "0");
-        assert_eq!(serde_json::to_string(&Rate(0.5)).unwrap(), "0.5");
+        assert_eq!(serde_json::to_string(&Rate::from(0.0)).unwrap(), "0");
+        assert_eq!(serde_json::to_string(&Rate::from(0.5)).unwrap(), "0.5");
+        // A whole number no double holds is kept as it is read, beside the
+        // rate; one that is not the rate is not kept.
+        let large: Rate = serde_json::from_str("9007199254740993").unwrap();
+        assert_eq!(large.0, 9_007_199_254_740_992.0);
+        assert_eq!(serde_json::to_string(&large).unwrap(), "9007199254740993");
+        let mut changed = large;
+        changed.0 = 5.0;
+        assert_eq!(serde_json::to_string(&changed).unwrap(), "5");
+        assert_eq!(Rate::given_as(60.0, Some(60)), Rate::from(60.0));
+        assert_eq!(Rate::given_as(2.0, Some((1 << 53) + 1)), Rate::from(2.0));
+        assert_eq!(Rate::given_as(1e17, Some((1 << 53) + 1)), Rate::from(1e17));
         let real = Clock {
             next_due: None,
             kind: ClockKind::Real,

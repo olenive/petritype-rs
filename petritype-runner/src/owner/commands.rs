@@ -18,7 +18,7 @@ use crate::translate::{self, Names};
 
 use super::address::{Found, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
-use super::clock::clock_arg;
+use super::clock::{self, clock_arg};
 use super::dispatch::Method;
 use super::events::enablings;
 use super::firing::{Done, LAUNCH, panicked};
@@ -648,7 +648,7 @@ impl Owner {
         &mut self,
         entry: usize,
         params: Params,
-        (threads, clock): (Option<NonZeroUsize>, Clock),
+        (threads, clock): (Option<NonZeroUsize>, clock::Named),
         reason: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
@@ -664,26 +664,27 @@ impl Owner {
                 )
             })?
             .map_err(|error| RpcError::core(CoreError::Load(&error)))?;
-        net.set_clock(clock.clone()).map_err(|error| match error {
-            // A net the factory hands back with a firing reserved or in
-            // flight cannot be given the clock the request names. The nets
-            // inside it are named as nets that are not loaded.
-            NetError::InFlight { .. } => {
-                let nets: Vec<(&str, Named)> = super::naming::said_nets(&net, &net, &error)
-                    .into_iter()
-                    .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
-                    .collect();
-                let said = renamed(&error.message_naming(None, None), &nets);
-                RpcError::new(
-                    ErrorCode::InvalidParams,
-                    format!(
-                        "a firing of the net is reserved, in flight or between tries ({said}), \
+        net.set_clock(clock.clock.clone())
+            .map_err(|error| match error {
+                // A net the factory hands back with a firing reserved or in
+                // flight cannot be given the clock the request names. The nets
+                // inside it are named as nets that are not loaded.
+                NetError::InFlight { .. } => {
+                    let nets: Vec<(&str, Named)> = super::naming::said_nets(&net, &net, &error)
+                        .into_iter()
+                        .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
+                        .collect();
+                    let said = renamed(&error.message_naming(None, None), &nets);
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "a firing of the net is reserved, in flight or between tries ({said}), \
                          and a clock is given only to a net at rest"
-                    ),
-                )
-            }
-            _ => RpcError::core(CoreError::Net(&error)),
-        })?;
+                        ),
+                    )
+                }
+                _ => RpcError::core(CoreError::Net(&error)),
+            })?;
         let mut carried = Vec::new();
         if self.loaded.is_some() {
             self.done_with(out);
@@ -720,6 +721,7 @@ impl Owner {
         self.install(entry, params, threads, net);
         let loaded = self.loaded_mut();
         loaded.carried = carried;
+        loaded.whole_rate = clock.whole_rate;
         loaded.clock = clock;
         let running = loaded.running;
         push(
@@ -821,7 +823,8 @@ impl Owner {
             name: self.nets[entry].name,
             params,
             net,
-            clock: Clock::real(),
+            clock: Clock::real().into(),
+            whole_rate: None,
             topology,
             names,
             running,

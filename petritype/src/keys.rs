@@ -171,6 +171,16 @@ impl KeyValue {
     }
 }
 
+/// How `real` stands to the whole number `whole`, both as the numbers they
+/// are: `None` for a `NaN`. A whole number past 2^53 is not rounded to an
+/// `f64` first, so 2^53 is below 2^53 + 1.
+pub(crate) fn compare_whole(real: f64, whole: i64) -> Option<std::cmp::Ordering> {
+    // A real that differs from the one nearest to `whole` stands to `whole`
+    // as it does to that one. The nearest is a whole number itself.
+    let to_nearest = real.partial_cmp(&(whole as f64))?;
+    Some(to_nearest.then_with(|| (real as i128).cmp(&i128::from(whole))))
+}
+
 /// The value a fraction is compared, hashed and ordered as: `-0.0` as
 /// `0.0`, and every `NaN` as one, so that the three agree.
 fn settled(value: f64) -> f64 {

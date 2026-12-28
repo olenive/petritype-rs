@@ -284,7 +284,11 @@ struct Loaded {
     net: Net,
     /// The clock `load` named, which a `reset` makes again: the real clock
     /// for a hosted net, whose clock is the host program's.
-    clock: petritype::Clock,
+    clock: clock::Named,
+    /// The rate of the net's clock as the request that set it last gave it,
+    /// where that was a whole number: what the wire tells of a rate past
+    /// 2^53, which the clock's `f64` rounds.
+    whole_rate: Option<i64>,
     topology: Topology,
     names: Names,
     /// Whether the net runs, and how often that has changed, which goes on

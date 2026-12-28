@@ -1231,6 +1231,7 @@ fn control_value(value: &petritype::control::Value) -> Option<Value> {
     match value {
         V::Bool(on) => Some(Value::Bool(*on)),
         V::Number(n) => serde_json::Number::from_f64(*n).map(Value::Number),
+        V::Whole(n) => Some(Value::from(*n)),
         V::Text(text) => Some(Value::String(text.clone())),
         _ => None,
     }
@@ -1259,7 +1260,10 @@ fn value_of(value: Option<&Value>, what: &str) -> Result<petritype::control::Val
     Ok(match value {
         None => V::None,
         Some(Value::Bool(on)) => V::Bool(*on),
-        Some(Value::Number(n)) => V::Number(n.as_f64().ok_or("the value is not a number")?),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(whole) => V::whole(whole),
+            None => V::Number(n.as_f64().ok_or("the value is not a number")?),
+        },
         Some(Value::String(text)) => V::Text(text.clone()),
         Some(_) => return Err(format!("{what} is a boolean, a number or a string")),
     })
@@ -1273,6 +1277,7 @@ pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<prot
     match value {
         V::Bool(on) => Some(protocol::LaunchValue::Bool(*on)),
         V::Number(n) if n.is_finite() => Some(protocol::LaunchValue::Number(*n)),
+        V::Whole(n) => Some(protocol::LaunchValue::Whole(*n)),
         V::Text(text) => Some(protocol::LaunchValue::Text(text.clone())),
         _ => None,
     }

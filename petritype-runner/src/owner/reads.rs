@@ -731,7 +731,7 @@ impl Owner {
             running_stamp: loaded.running.stamp,
             // The loaded net's clock, which every net inside it goes by,
             // and what is next due in its tree (§5).
-            clock: clock_of(net, next_due_of(&loaded.net)),
+            clock: clock_of(net, next_due_of(&loaded.net), loaded.whole_rate),
             topology: protocol::Topology {
                 // The outer net's alone: a control is pressed on the outer
                 // net (`press` is outer-level, §12.3).

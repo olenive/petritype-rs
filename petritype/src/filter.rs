@@ -67,7 +67,7 @@ use std::sync::Arc;
 
 use crate::error::FilterRefusal;
 use crate::ids::PlaceId;
-use crate::keys::{KeyKind, KeyValue, Keys};
+use crate::keys::{KeyKind, KeyValue, Keys, compare_whole};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceMeta;
 
@@ -1259,8 +1259,8 @@ impl<'f> Node<'f> {
 /// which are never equal and have no order between them.
 fn order(have: &KeyValue, against: &KeyValue) -> Option<Ordering> {
     match (have, against) {
-        (KeyValue::Float(a), KeyValue::Int(b)) => a.partial_cmp(&(*b as f64)),
-        (KeyValue::Int(a), KeyValue::Float(b)) => (*a as f64).partial_cmp(b),
+        (KeyValue::Float(a), KeyValue::Int(b)) => compare_whole(*a, *b),
+        (KeyValue::Int(a), KeyValue::Float(b)) => compare_whole(*b, *a).map(Ordering::reverse),
         _ if have.kind() == against.kind() => Some(have.cmp(against)),
         _ => None,
     }
@@ -1377,6 +1377,37 @@ mod tests {
             accepts(&Filter::not_equal("zone", "7"), &parcel),
             "and so it is not equal"
         );
+    }
+
+    /// A whole number past 2^53 is compared as the number it is, not as the
+    /// `f64` nearest to it.
+    #[test]
+    fn a_large_whole_number_compares_with_a_fraction_exactly() {
+        use Ordering::{Equal, Greater, Less};
+        let top = 9_007_199_254_740_992_i64;
+        let end = 9_223_372_036_854_775_808.0;
+        for (real, whole, stands) in [
+            (top as f64, top + 1, Less),
+            (top as f64, top, Equal),
+            (top as f64, top - 1, Greater),
+            ((top + 2) as f64, top + 1, Greater),
+            (-top as f64, -top - 1, Greater),
+            (end, i64::MAX, Greater),
+            (-end, i64::MIN, Equal),
+            (f64::INFINITY, i64::MAX, Greater),
+            (2.5, 2, Greater),
+            (-2.5, -2, Less),
+            (-0.0, 0, Equal),
+        ] {
+            let (real, whole) = (KeyValue::Float(real), KeyValue::Int(whole));
+            assert_eq!(order(&real, &whole), Some(stands), "{real} and {whole}");
+            let turned = order(&whole, &real);
+            assert_eq!(turned, Some(stands.reverse()), "{whole} and {real}");
+        }
+        assert_eq!(order(&f64::NAN.into(), &1.into()), None);
+        let pallet = keys(&[("weight", (top as f64).into())]);
+        assert!(accepts(&Filter::less_than("weight", top + 1), &pallet));
+        assert!(!accepts(&Filter::at_least("weight", top + 1), &pallet));
     }
 
     /// A missing key is equal to nothing and has no order.

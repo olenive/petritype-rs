@@ -55,6 +55,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
@@ -62,6 +63,7 @@ use std::sync::Arc;
 use crate::command::Command;
 use crate::error::{ControlError, PressError};
 use crate::ids::{PlaceId, PlaceRef, TransitionId, foreign_place};
+use crate::keys::compare_whole;
 use crate::net::Net;
 
 /// The widget a control is, and so the [`Value`] a press of it carries.
@@ -152,6 +154,15 @@ impl ControlKind {
                     Err(format!("{n} is outside {start}..{stop}"))
                 }
             }
+            (ControlKind::Slider { start, stop, .. }, Value::Whole(n)) => {
+                let below = compare_whole(*start, *n).is_some_and(Ordering::is_le);
+                let above = compare_whole(*stop, *n).is_some_and(Ordering::is_ge);
+                if below && above {
+                    Ok(())
+                } else {
+                    Err(format!("{n} is outside {start}..{stop}"))
+                }
+            }
             (ControlKind::Slider { .. }, _) => Err("a slider takes a number".to_owned()),
             (ControlKind::Select { options }, Value::Text(choice)) => {
                 if options.contains(choice) {
@@ -210,20 +221,67 @@ impl Action {
 /// value itself: `null`, a boolean, a number or a string.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(untagged))]
+#[cfg_attr(feature = "serde", serde(untagged, from = "ValueRead"))]
 #[non_exhaustive]
 pub enum Value {
     /// A button's press.
     None,
     /// A toggle's new state.
     Bool(bool),
-    /// A slider's value.
+    /// A slider's value, or a number a launch hands. A whole number past 2^53
+    /// either side of 0, which an `f64` need not hold, comes as a variant of
+    /// its own that holds it exactly.
     Number(f64),
     /// A select's option, or a text box's text.
     Text(String),
+    /// A whole number past 2^53 either side of 0, where an `f64` does not
+    /// hold every one: as [`whole`](Value::whole) makes it. A nearer one is a
+    /// [`Number`](Value::Number). Hidden: its name is not settled.
+    #[doc(hidden)]
+    Whole(i64),
+}
+
+/// A [`Value`] as it is read, a whole number tried before one with a
+/// fraction, which would round it.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ValueRead {
+    None,
+    Bool(bool),
+    Whole(i64),
+    Number(f64),
+    Text(String),
+}
+
+#[cfg(feature = "serde")]
+impl From<ValueRead> for Value {
+    fn from(read: ValueRead) -> Value {
+        match read {
+            ValueRead::None => Value::None,
+            ValueRead::Bool(on) => Value::Bool(on),
+            ValueRead::Whole(number) => Value::whole(number),
+            ValueRead::Number(number) => Value::Number(number),
+            ValueRead::Text(text) => Value::Text(text),
+        }
+    }
 }
 
 impl Value {
+    /// `number` as a value that holds it exactly: a
+    /// [`Number`](Value::Number) up to 2^53 either side of 0, where an `f64`
+    /// holds every whole number, and past that a value of its own. Hidden:
+    /// its name is not settled.
+    #[doc(hidden)]
+    pub fn whole(number: i64) -> Value {
+        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
+        if number.unsigned_abs() <= EXACT {
+            Value::Number(number as f64)
+        } else {
+            Value::Whole(number)
+        }
+    }
+
     /// Whether it is [`Value::None`], a button's press.
     pub fn is_none(&self) -> bool {
         matches!(self, Value::None)
@@ -1019,6 +1077,45 @@ impl What {
 mod tests {
     use super::*;
 
+    /// A whole number is kept exactly: as a `Number` up to 2^53, and past it
+    /// apart, also read from JSON, where a number with a fraction or an
+    /// exponent stays one.
+    #[test]
+    fn a_whole_number_is_kept_exactly() {
+        let top = 1_i64 << 53;
+        for near in [0, 3, -7, top, -top] {
+            assert_eq!(Value::whole(near), Value::Number(near as f64));
+        }
+        for past in [top + 1, top + 2, -top - 1, i64::MAX, i64::MIN] {
+            assert_eq!(Value::whole(past), Value::Whole(past));
+        }
+        #[cfg(feature = "serde")]
+        for (text, value) in [
+            ("null", Value::None),
+            ("true", Value::Bool(true)),
+            ("3", Value::Number(3.0)),
+            ("2.5", Value::Number(2.5)),
+            ("9007199254740992", Value::Number(top as f64)),
+            ("9007199254740993", Value::Whole(top + 1)),
+            ("-9007199254740993", Value::Whole(-top - 1)),
+            ("9223372036854775808", Value::Number(2.0_f64.powi(63))),
+            ("1e300", Value::Number(1e300)),
+            (
+                "\"9007199254740993\"",
+                Value::Text("9007199254740993".into()),
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value);
+            let written = serde_json::to_string(&value).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), value);
+        }
+        #[cfg(feature = "serde")]
+        assert_eq!(
+            serde_json::to_string(&Value::Whole(top + 1)).unwrap(),
+            "9007199254740993"
+        );
+    }
+
     #[test]
     fn each_kind_checks_its_value() {
         let slider = ControlKind::Slider {
@@ -1028,6 +1125,11 @@ mod tests {
         };
         let select = ControlKind::Select {
             options: vec!["a".into(), "b".into()],
+        };
+        let far = ControlKind::Slider {
+            start: 9_007_199_254_740_994.0,
+            stop: 1e17,
+            step: 1.0,
         };
         let text = ControlKind::Text { placeholder: None };
         let cases = [
@@ -1039,6 +1141,11 @@ mod tests {
             (&slider, Value::Number(10.0), true),
             (&slider, Value::Number(10.5), false),
             (&slider, Value::Number(f64::NAN), false),
+            (&slider, Value::Whole((1 << 53) + 1), false),
+            (&slider, Value::Whole(-(1 << 53) - 1), false),
+            (&far, Value::Whole((1 << 53) + 1), false),
+            (&far, Value::Whole((1 << 53) + 2), true),
+            (&far, Value::Whole((1 << 53) + 3), true),
             (&slider, Value::Text("5".into()), false),
             (&select, Value::Text("b".into()), true),
             (&select, Value::Text("c".into()), false),

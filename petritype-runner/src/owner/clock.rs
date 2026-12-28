@@ -15,9 +15,32 @@ use crate::time::{iso8601, parse_iso8601};
 use super::args::{Args, optional};
 use super::{Outgoing, Owner, RpcError, push};
 
+/// The clock a request names: the core's, and the rate as it was given where
+/// that was a whole number, since the core's rate is an `f64`.
+#[derive(Debug, Clone)]
+pub(super) struct Named {
+    pub(super) clock: Clock,
+    pub(super) whole_rate: Option<i64>,
+}
+
+impl From<Clock> for Named {
+    /// A clock whose rate, if it has one, is the core's alone.
+    fn from(clock: Clock) -> Named {
+        Named {
+            clock,
+            whole_rate: None,
+        }
+    }
+}
+
 /// The clock `net` goes by, as a state tells it, with `next_due`, the
-/// loaded net's ([`next_due_of`]).
-pub(super) fn clock_of(net: &Net, next_due: Option<String>) -> protocol::Clock {
+/// loaded net's ([`next_due_of`]), and its rate as the whole number
+/// `whole_rate` where a request gave it as one.
+pub(super) fn clock_of(
+    net: &Net,
+    next_due: Option<String>,
+    whole_rate: Option<i64>,
+) -> protocol::Clock {
     let now = iso8601(net.now());
     match net.clock_rate() {
         None => protocol::Clock {
@@ -29,7 +52,7 @@ pub(super) fn clock_of(net: &Net, next_due: Option<String>) -> protocol::Clock {
         Some(rate) => protocol::Clock {
             kind: ClockKind::Simulated,
             now,
-            rate: Some(Rate(rate)),
+            rate: Some(Rate::given_as(rate, whole_rate)),
             next_due,
         },
     }
@@ -68,9 +91,9 @@ pub(super) fn real_time_until(net: &Net, at: SystemTime) -> Option<Duration> {
 /// the real clock when there is none. As everywhere on the wire
 /// (PROTOCOL.md §2), a key it does not know is ignored and a `null` is an
 /// absent key. Anything else is `invalid_params`.
-pub(super) fn clock_arg(args: &Args) -> Result<Clock, RpcError> {
+pub(super) fn clock_arg(args: &Args) -> Result<Named, RpcError> {
     let Some(given) = optional(args, "clock") else {
-        return Ok(Clock::real());
+        return Ok(Clock::real().into());
     };
     let invalid = |why: &str| RpcError::new(ErrorCode::InvalidParams, format!("\"clock\" {why}"));
     let Value::Object(given) = given else {
@@ -82,7 +105,7 @@ pub(super) fn clock_arg(args: &Args) -> Result<Clock, RpcError> {
             if field("start").is_some() || field("rate").is_some() {
                 return Err(invalid("of kind \"real\" has no start and no rate"));
             }
-            Ok(Clock::real())
+            Ok(Clock::real().into())
         }
         Some("simulated") => {
             let start = field("start")
@@ -96,10 +119,16 @@ pub(super) fn clock_arg(args: &Args) -> Result<Clock, RpcError> {
                 })?;
             let clock = Clock::simulated(start);
             match field("rate") {
-                None => Ok(clock),
-                Some(rate) => Ok(clock.rate(rate_of(rate).ok_or_else(|| {
-                    invalid("has a \"rate\" that is not a finite number, 0 or more")
-                })?)),
+                None => Ok(clock.into()),
+                Some(given) => {
+                    let rate = rate_of(given).ok_or_else(|| {
+                        invalid("has a \"rate\" that is not a finite number, 0 or more")
+                    })?;
+                    Ok(Named {
+                        clock: clock.rate(rate),
+                        whole_rate: given.as_i64(),
+                    })
+                }
             }
         }
         _ => Err(invalid("needs a \"kind\", \"real\" or \"simulated\"")),
@@ -163,17 +192,19 @@ impl Owner {
         args: &Args,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
-        let rate = optional(args, "rate")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| {
-                RpcError::new(
-                    ErrorCode::InvalidParams,
-                    "set_clock_rate needs a \"rate\", a number",
-                )
-            })?;
-        let net = &mut self.loaded_mut().net;
-        net.set_clock_rate(rate)
+        let given = optional(args, "rate");
+        let rate = given.and_then(Value::as_f64).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::InvalidParams,
+                "set_clock_rate needs a \"rate\", a number",
+            )
+        })?;
+        let loaded = self.loaded_mut();
+        loaded
+            .net
+            .set_clock_rate(rate)
             .map_err(|error| clock_refused(&error))?;
+        loaded.whole_rate = given.and_then(Value::as_i64);
         // One reading for the line and the answer, which on a clock that
         // moves would otherwise each read their own.
         let clock = self.tell_advanced(out);
@@ -190,7 +221,8 @@ impl Owner {
     /// it told.
     fn tell_clock(&self, out: &mut Vec<Outgoing>) -> protocol::Clock {
         let loaded = self.loaded_ref();
-        let clock = clock_of(&loaded.net, next_due_of(&loaded.net));
+        let next_due = next_due_of(&loaded.net);
+        let clock = clock_of(&loaded.net, next_due, loaded.whole_rate);
         if let Some(rate) = clock.rate {
             push(
                 out,

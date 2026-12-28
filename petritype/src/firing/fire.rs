@@ -1853,7 +1853,16 @@ impl Net {
     /// [`catch_up`](Net::catch_up) but for the tries due, which it leaves:
     /// what has returned landed and what is out of time failed.
     pub(crate) fn land_and_fail(&mut self) -> Vec<Firing> {
-        let mut ended = self.land_returned();
+        self.land_and_fail_but(&|_, _| false)
+    }
+
+    /// [`land_and_fail`](Net::land_and_fail), landing no firing `later`
+    /// names ([`land_returned`](Net::land_returned)).
+    pub(super) fn land_and_fail_but(
+        &mut self,
+        later: &dyn Fn(NetId, FiringId) -> bool,
+    ) -> Vec<Firing> {
+        let mut ended = self.land_returned(later);
         // A firing that tries again has not ended.
         ended.retain(|firing| firing.outcome().is_some());
         ended.extend(self.sweep_firings());

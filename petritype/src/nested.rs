@@ -514,10 +514,10 @@ pub enum Stepping {
     /// round however busy the others are.
     TakeTurns,
     /// The nets in this place fire only when the net around them and its
-    /// turn-takers have nothing to fire. An outer net that can always fire starves them, so a
-    /// net meant to run this way gives its transitions guards that wait on
-    /// what is inside the token their arc hands them, as the `transit`
-    /// example's city waits on where each vehicle's doors are.
+    /// turn-takers have nothing to fire. An outer net that can always fire
+    /// starves them, so a net meant to run this way gives its transitions
+    /// guards that wait on what is inside the token their arc hands them, as
+    /// the `transit` example's city waits on where each vehicle's doors are.
     OuterFirst,
     /// A deep step and a run never enter this place, and its nets do not
     /// count against [`Net::is_quiescent_deep`]: only the program fires

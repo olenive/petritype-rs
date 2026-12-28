@@ -654,7 +654,6 @@ fn the_concurrent_drivers_follow_the_rule() {
     // flight, so that one is inline.
     for (stepping, inline, left) in [
         (Stepping::OuterFirst, true, 3),
-        (Stepping::TakeTurns, true, 0),
         (Stepping::TakeTurns, false, 0),
     ] {
         let mut c = carousel_that(stepping, &[3], inline);

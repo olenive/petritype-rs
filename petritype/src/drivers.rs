@@ -3546,9 +3546,8 @@ impl Crew {
     /// launches with no share held by a call that had come back as it began.
     /// Then, in the same order, what had come home or was out of time as
     /// this began in a net the walk did not come to. What comes home
-    /// meanwhile, its net passed, waits for the next landing, so that a net
-    /// lands before the nets inside it whenever a function returns. Waits for
-    /// nothing. Returns how many landed, failed or ended their try.
+    /// meanwhile waits for the next landing, so that a net lands before the
+    /// nets inside it whenever their functions return. Waits for nothing. Returns how many landed, failed or ended their try.
     fn land_tree(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
         self.land_walk(net, false, tally, ending)
     }
@@ -3569,7 +3568,12 @@ impl Crew {
     ) -> u64 {
         self.collect();
         let out_of_time = self.out_of_time();
-        net.land_down();
+        let airborne = &self.airborne;
+        net.land_down_but(&|inner, firing| {
+            airborne
+                .get(&(inner, firing))
+                .is_some_and(|each| !each.home)
+        });
         if again {
             self.note_due_at_once(net);
         }

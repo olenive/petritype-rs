@@ -155,6 +155,9 @@ impl Returns {
 enum Home {
     /// While the round that launched them still launches.
     AsTheRoundLaunches,
+    /// While it lands `Quick`, of the net around: they wait for the next
+    /// round, `A` as well, though the round comes to its net after.
+    AsTheRoundLands,
     /// After it has landed what it lands: the next round begins with them.
     AsTheNextRoundBegins,
     /// After a failure has ended the run, which lands what is in flight.
@@ -176,6 +179,7 @@ const LANDED: [&str; 4] = ["Own", "A", "B", "C"];
 fn firings_land_net_by_net_whenever_their_functions_return() {
     for home in [
         Home::AsTheRoundLaunches,
+        Home::AsTheRoundLands,
         Home::AsTheNextRoundBegins,
         Home::AsTheRunEnds,
         Home::Never,
@@ -198,6 +202,7 @@ fn lands_net_by_net(home: Home) {
     b.clock(Clock::real().source(hand.clone()));
     let held = gate.clone();
     does(&mut b, "Own", 0, move || held.pass()).real_time_limit(HOUR);
+    does(&mut b, "Quick", 0, || {}).inline();
     // `First` fires alone before the run, so that the nets after it have the
     // next turns, then `Own`, and `First` itself the last of the round.
     let (opens, waits, fired) = (gate.clone(), returns.clone(), AtomicBool::new(false));
@@ -230,10 +235,15 @@ fn lands_net_by_net(home: Home) {
     for (name, place) in inside {
         feed(&mut net, Some(place), name);
     }
-    if home == Home::AsTheRoundLaunches {
-        feed(&mut net, Some(firsts), "First");
-    } else {
-        feed(&mut net, Some(last), "Last");
+    // What the observer below hears end.
+    let ends = match home {
+        Home::AsTheRoundLands => "Quick",
+        _ => "Last",
+    };
+    match home {
+        Home::AsTheRoundLaunches => feed(&mut net, Some(firsts), "First"),
+        Home::AsTheRoundLands => feed(&mut net, None, "Quick"),
+        _ => feed(&mut net, Some(last), "Last"),
     }
     let told = Told::by(&mut net);
     let (opens, waits) = (gate.clone(), returns.clone());
@@ -242,7 +252,7 @@ fn lands_net_by_net(home: Home) {
             Event::Landed { transition, .. } | Event::Failed { transition, .. } => transition,
             _ => return,
         };
-        if named(inside, *transition) != "Last" {
+        if named(inside, *transition) != ends {
             return;
         }
         if home == Home::Never {

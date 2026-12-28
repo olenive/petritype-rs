@@ -257,14 +257,16 @@ impl Net {
     /// returned and whose result waits here, in the order the firings were
     /// launched: what every call that lands does first. Hands back what it
     /// landed or failed, each with its outcome, together with any other
-    /// firing swept while doing so.
-    pub(crate) fn land_returned(&mut self) -> Vec<Firing> {
+    /// firing swept while doing so. Each firing `later` names by its net and
+    /// its id stays in flight.
+    pub(crate) fn land_returned(&mut self, later: &dyn Fn(NetId, FiringId) -> bool) -> Vec<Firing> {
         let mut ready: Vec<FiringId> = self
             .transitions
             .iter()
             .flat_map(|slot| slot.flights.iter())
             .filter(|flight| flight.end.has_returned())
             .map(|flight| flight.id)
+            .filter(|&firing| !later(self.id, firing))
             .collect();
         if ready.is_empty() {
             return Vec::new();

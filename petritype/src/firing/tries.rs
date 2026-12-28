@@ -1169,15 +1169,27 @@ impl Net {
     /// it came to them, this net's first, each by the ids of the way down to
     /// it.
     pub(crate) fn land_down(&mut self) -> EndedByNet {
+        self.land_down_but(&|_, _| false)
+    }
+
+    /// [`land_down`](Net::land_down), landing no firing `later` names by its
+    /// net and its id: for a run, whose landing leaves what returns while it
+    /// goes on to the next.
+    pub(crate) fn land_down_but(&mut self, later: &dyn Fn(NetId, FiringId) -> bool) -> EndedByNet {
         let mut ended = EndedByNet::new();
-        self.land_down_from(&[], &mut ended);
+        self.land_down_from(&[], later, &mut ended);
         ended
     }
 
-    /// [`land_down`](Net::land_down) from this net, `way` the way down to it
-    /// from the net asked, into `ended`.
-    fn land_down_from(&mut self, way: &[crate::deep::Level], ended: &mut EndedByNet) {
-        let own = self.land_and_fail();
+    /// [`land_down_but`](Net::land_down_but) from this net, `way` the way
+    /// down to it from the net asked, into `ended`.
+    fn land_down_from(
+        &mut self,
+        way: &[crate::deep::Level],
+        later: &dyn Fn(NetId, FiringId) -> bool,
+        ended: &mut EndedByNet,
+    ) {
+        let own = self.land_and_fail_but(later);
         ended.push((
             way.iter().map(|level| level.id).collect(),
             own.into_iter().map(|firing| along(way, firing)).collect(),
@@ -1201,7 +1213,7 @@ impl Net {
             // A net no longer where it was listed, or one a firing reads, is
             // passed over.
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.land_down_from(&deeper, ended);
+                inner.land_down_from(&deeper, later, ended);
             });
         }
     }

@@ -22,7 +22,7 @@ use crate::ids::{PlaceId, QuantityRef};
 use crate::net::Net;
 use crate::quantity::{
     Quantity, QuantityLimits, QuantityRefusal, QuantityRefusalReason, QuantityStanding,
-    nothing_words, settled_number, too_small_words, written_amount,
+    end_of_the_range, nothing_words, settled_number, too_small_words, written_amount,
 };
 use crate::quantity_place::{AnyAmount, QuantityKind, quantity_in};
 
@@ -558,32 +558,25 @@ impl Net {
     }
 }
 
-/// What firings hold at a place, in words that follow what it holds; empty for
-/// nothing.
+/// What firings hold at a place, in words that follow what it holds, a figure
+/// past the range as its end; empty for nothing.
 pub(crate) fn under_way_words<Q: Quantity>(standing: &QuantityStanding<Q>) -> String {
     if standing.out + standing.coming == Q::ZERO.reckoned() {
         return String::new();
     }
     format!(
         ", with {} out and {} coming by firings reserved, in flight or between tries",
-        Q::reckoned_text(standing.out),
-        Q::reckoned_text(standing.coming)
+        Q::within(standing.out).text(),
+        Q::within(standing.coming).text()
     )
 }
 
 /// What bounds a place of `limits` from above, in words that follow its name,
 /// and the comma that ends them where another clause follows with "and".
 pub(crate) fn most_words<Q: Quantity>(limits: QuantityLimits<Q>) -> (String, &'static str) {
-    let top = limits.top().text();
     match limits.capacity {
-        Some(_) => (format!("has a capacity of {top}"), ""),
-        None => (
-            format!(
-                "may hold at most {top}, the end of the range of a {} number",
-                Q::KIND.word()
-            ),
-            ",",
-        ),
+        Some(capacity) => (format!("has a capacity of {}", capacity.text()), ""),
+        None => (format!("may hold at most {}", end_of_the_range::<Q>()), ","),
     }
 }
 
@@ -843,6 +836,69 @@ mod tests {
                  reserved, in flight or between tries, comes to 9223372036854775807"
             ]
         );
+    }
+
+    /// What the refusal of a put, of an amount added and of a number set say that
+    /// firings hold at `Vat`, and the `held` of the two writes, as text.
+    fn told_of_what_firings_hold<Q: Quantity>(
+        [amount, minimum]: [Q; 2],
+        holds: [QuantityHold<Q>; 3],
+        [put, set]: [Q; 2],
+    ) -> ([String; 3], [String; 2]) {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place::<Q>("Vat");
+        b.seed_amount(vat, amount);
+        b.minimum(vat, minimum);
+        b.port(vat);
+        let mut fill = b.transition("Fill", (), (), || ());
+        let fill = fill.amount_arc(vat.put(put).named("mix")).id();
+        let mut net = b.build().expect("a vat");
+        hold(&mut net, vat, holds);
+        let status = net.transition_status(fill).expect("its status");
+        let status = status.held_back.expect("no room").to_string();
+        let fired = net.fire(fill).expect_err("no room").to_string();
+        assert!(fired.contains(&status), "{fired}");
+        let mut held = Vec::new();
+        let [added, set] = [net.add_amount(vat, put), net.set_amount(vat, set)].map(|refused| {
+            let refused = refused.expect_err("refused");
+            let NetError::AmountPastCapacity { held: figure, .. } = &refused else {
+                panic!("{refused}")
+            };
+            held.push(figure.to_string());
+            refused.to_string()
+        });
+        let told = [status, added, set].map(|words| {
+            for no_number in ["inf", "nan", "NaN"] {
+                let mut words = words.split(|c: char| !c.is_alphanumeric());
+                assert!(!words.any(|word| word == no_number));
+            }
+            let (_, from) = words.split_once(", with ").expect("what they hold");
+            let (told, _) = from.split_once(" by firings reserved").expect("by whom");
+            told.to_owned()
+        });
+        (told, held.try_into().expect("two writes"))
+    }
+
+    /// What it adds up to is no number of the place's kind.
+    #[test]
+    fn what_firings_hold_past_the_range_is_told_as_its_end() {
+        const TOP: i64 = i64::MAX;
+        const END: f64 = f64::MAX;
+        const MUCH: i64 = 5_000_000_000_000_000_000;
+        let (top, end) = ("9223372036854775807", "1.7976931348623157e+308");
+        let told = |held: String, figures: [&str; 2]| {
+            ([(); 3].map(|()| held.clone()), figures.map(str::to_owned))
+        };
+        let out = told_of_what_firings_hold([TOP, i64::MIN], [take(MUCH); 3], [TOP, TOP]);
+        // 9223372036854775807 less 15000000000000000000 is present.
+        assert_eq!(out, told(format!("{top} out and 0 coming"), [top, top]));
+        let coming = told_of_what_firings_hold([i64::MIN; 2], [put(MUCH); 3], [MUCH, 0]);
+        let held = ["5776627963145224192", top];
+        assert_eq!(coming, told(format!("0 out and {top} coming"), held));
+        let out = told_of_what_firings_hold([END, -END], [take(1e308); 3], [1e308, 1.0]);
+        assert_eq!(out, told(format!("{end} out and 0.0 coming"), [end; 2]));
+        let coming = told_of_what_firings_hold([-END; 2], [put(1e308); 3], [1e308, 1.0]);
+        assert_eq!(coming, told(format!("0.0 out and {end} coming"), [end; 2]));
     }
 
     #[test]

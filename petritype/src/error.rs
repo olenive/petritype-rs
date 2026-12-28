@@ -3278,7 +3278,8 @@ pub enum NetError {
         /// Its capacity, or the end of the range where it declares none.
         capacity: AnyAmount,
         /// What counts against it beside what is given: what is present, out
-        /// and coming, and for a number set what is out and coming.
+        /// and coming, and for a number set what is out and coming; a sum past
+        /// the range as its end.
         held: AnyAmount,
         /// What is present.
         present: AnyAmount,

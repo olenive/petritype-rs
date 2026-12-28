@@ -3327,7 +3327,7 @@ fn too_much<Q: Quantity>(
     let text = |number: Option<Q>| number.map_or_else(String::new, Q::text);
     let [taking, reading, surveying] = arcs.map(|arc| arc.map_or("", |arc| &arc.name));
     let capacity = at.limits().top().text();
-    let whole = take.map(|take| Q::within(take.multiplied(least)));
+    let whole = take.map(|take| take.multiplied(least));
     let (each, of_the_least) = match take {
         Some(take) if least > 1 => (
             format!("{},", each_time_and_at_the_least(take, least)),

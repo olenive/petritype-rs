@@ -292,19 +292,158 @@ fn a_read_arc_of_tokens_beside_an_arc_that_takes_an_amount_is_accepted() {
     assert!(b.build().is_ok());
 }
 
-/// A refusal writes numbers of the place's kind, and an infinity is none.
+// ----- past the range -------------------------------------------------------------
+
+const END: f64 = f64::MAX;
+const LOWEST: i64 = i64::MIN;
+const TOP: i64 = i64::MAX;
+
+/// Declares `Vat`, which keeps `minimum`, has `capacity` and holds what lies
+/// nearest to 1.
+macro_rules! vat {
+    ($b:expr, $one:expr, $minimum:expr, $capacity:expr) => {{
+        let vat = $b.quantitative_place("Vat");
+        let capacity = $capacity;
+        $b.minimum(vat, $minimum);
+        $b.seed_amount(
+            vat,
+            capacity.map_or($one, |most| if most < $one { most } else { $one }),
+        );
+        if let Some(capacity) = capacity {
+            $b.capacity(vat, capacity);
+        }
+        vat
+    }};
+}
+
+/// What a net is refused with whose batch transition `Bottle` does `$least` times
+/// or more the `$way`, `take` or `put`, of `$amount` at a `vat!`, beside an order
+/// it takes; `None` where the net is built.
+macro_rules! moving {
+    ($way:ident, $amount:expr, $least:expr, $one:expr, $minimum:expr, $capacity:expr) => {{
+        let mut b = NetBuilder::new();
+        let vat = vat!(b, $one, $minimum, $capacity);
+        let orders = b.place::<String>("Orders");
+        let order = TakeArc::new(orders).list_of(1).named("order");
+        b.transition("Bottle", (order,), (), |_: Vec<Lent<String>>| ())
+            .amount_arc(vat.$way($amount).named("syrup"))
+            .batch_at_least($least);
+        b.build().err().map(|refused| refused.to_string())
+    }};
+}
+
+/// No firing could move one, whatever its place holds: a place with room for
+/// less, one whose limits are as far apart as the amount or further, one with no
+/// capacity and one that spans the range.
 #[test]
-fn a_real_amount_past_the_range_at_the_least_of_the_batch_is_told_as_its_end() {
+fn an_amount_past_the_range_at_the_least_of_the_batch_is_refused_at_any_place() {
+    let real = |way: &str, rest: &str| {
+        Some(format!(
+            "{way} arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is 1e+300 each \
+             time, past 1.7976931348623157e+308, the end of the range of a real number, at its \
+             least of 1000000000 times{rest}"
+        ))
+    };
+    let whole = |way: &str, least: u32, rest: &str| {
+        Some(format!(
+            "{way} arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is \
+             4611686018427387904 each time, past 9223372036854775807, the end of the range of a \
+             whole number, at its least of {least} times{rest}"
+        ))
+    };
+    let (taken, put) = (": no firing could take it", ": no firing could put it");
+    const LEAST: u32 = 1_000_000_000;
+    for (minimum, capacity) in [
+        (0.0, None),
+        (-END, None),
+        (-END, Some(END)),
+        (-1e308, Some(END)),
+    ] {
+        let takes = moving!(take, 1e300, LEAST, 1.0, minimum, capacity);
+        assert_eq!(takes, real("input", taken));
+        let puts = moving!(put, 1e300, LEAST, 1.0, minimum, capacity);
+        assert_eq!(puts, real("output", put));
+    }
+    for (minimum, capacity) in [
+        (0, None),
+        (LOWEST, None),
+        (LOWEST, Some(TOP)),
+        (LOWEST, Some(0)),
+    ] {
+        let takes = moving!(take, 1_i64 << 62, 2, 1, minimum, capacity);
+        assert_eq!(takes, whole("input", 2, taken));
+        let puts = moving!(put, 1_i64 << 62, 2, 1, minimum, capacity);
+        assert_eq!(puts, whole("output", 2, put));
+    }
+
+    // And more than the limits leave.
+    let more = ", more than the capacity 5e+300 less the minimum 0.0";
+    let takes = moving!(take, 1e300, LEAST, 1.0, 0.0, Some(5e300));
+    assert_eq!(takes, real("input", &format!("{more}{taken}")));
+    let puts = moving!(put, 1e300, LEAST, 1.0, 0.0, Some(5e300));
+    assert_eq!(puts, real("output", &format!("{more}{put}")));
+    let more = ", more than the capacity 10 less the minimum 0";
+    let takes = moving!(take, 1_i64 << 62, 4, 1, 0, Some(10));
+    assert_eq!(takes, whole("input", 4, &format!("{more}{taken}")));
+    let puts = moving!(put, 1_i64 << 62, 4, 1, 0, Some(10));
+    assert_eq!(puts, whole("output", 4, &format!("{more}{put}")));
+}
+
+#[test]
+fn an_amount_that_is_the_end_of_the_range_at_the_least_of_the_batch_is_built() {
+    for (minimum, capacity) in [(0.0, None), (0.0, Some(END)), (-END, Some(END))] {
+        assert_eq!(moving!(take, END, 1, 1.0, minimum, capacity), None);
+        assert_eq!(moving!(put, END, 1, 1.0, minimum, capacity), None);
+        assert_eq!(moving!(put, END / 2.0, 2, 1.0, minimum, capacity), None);
+    }
+    for (minimum, capacity) in [(0, None), (0, Some(TOP)), (LOWEST, Some(TOP))] {
+        assert_eq!(moving!(take, TOP, 1, 1, minimum, capacity), None);
+        assert_eq!(moving!(put, TOP, 1, 1, minimum, capacity), None);
+        assert_eq!(moving!(take, TOP / 7, 7, 1, minimum, capacity), None);
+    }
+    // Where it is more than the limits leave, it is written as the number it is.
+    assert_eq!(
+        moving!(take, TOP / 7, 7, 1, 0, Some(10)).expect("it is refused"),
+        "input arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is \
+         1317624576693539401 each time, 9223372036854775807 at its least of 7 times, more than \
+         the capacity 10 less the minimum 0: no firing could take it"
+    );
+}
+
+#[test]
+fn every_amount_past_the_range_is_told_at_once() {
     let mut b = NetBuilder::new();
-    let vat = b.quantitative_place::<f64>("Vat");
-    b.capacity(vat, 5e300);
+    let vat = b.quantitative_place::<i64>("Vat");
+    let tank = b.quantitative_place::<f64>("Tank");
     b.transition("Bottle", (), (), || ())
-        .amount_arc(vat.take(1e300).named("syrup"))
-        .batch_at_least(1_000_000_000);
+        .amount_arc(vat.take(1 << 62).named("syrup"))
+        .amount_arc(tank.put(1e308).named("crate"))
+        .batch_at_least(2);
     assert_eq!(
         said(b.build().err()),
-        "input arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is 1e+300 each \
-         time, 1.7976931348623157e+308 at its least of 1000000000 times, more than the capacity \
-         5e+300 less the minimum 0.0: no firing could take it"
+        "input arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is \
+         4611686018427387904 each time, past 9223372036854775807, the end of the range of a whole \
+         number, at its least of 2 times: no firing could take it; also, output arc \"crate\" of \
+         transition \"Bottle\" on place \"Tank\": the amount is 1e+308 each time, past \
+         1.7976931348623157e+308, the end of the range of a real number, at its least of 2 times: \
+         no firing could put it"
     );
+}
+
+/// The take is refused by itself, so what it leaves for the read is not told.
+#[test]
+fn a_take_past_the_range_beside_a_read_is_refused_at_a_place_that_spans_the_range() {
+    let beside_a_read = |read: bool| {
+        let mut b = NetBuilder::new();
+        let vat = vat!(b, 1.0, -END, Some(END));
+        let mut bottle = b.transition("Bottle", (), (), || ());
+        bottle.amount_arc(vat.take(1e300).named("syrup"));
+        if read {
+            bottle.amount_arc(vat.read(1.0).named("gauge"));
+        }
+        bottle.batch_at_least(1_000_000_000);
+        said(b.build().err())
+    };
+    assert_eq!(beside_a_read(true), beside_a_read(false));
+    assert!(beside_a_read(true).ends_with("times: no firing could take it"));
 }

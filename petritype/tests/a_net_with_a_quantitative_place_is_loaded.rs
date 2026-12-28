@@ -292,3 +292,51 @@ fn a_net_whose_amount_an_arc_reaches_is_refused_as_it_is_loaded() {
     );
     assert_eq!(yard.count(FIRST), 0);
 }
+
+/// A form gives the least of a batch its net is built with: a net loaded, and
+/// one that arrives in a token, are refused as one built is.
+#[test]
+fn a_net_whose_batch_would_move_an_amount_past_the_range_is_refused_as_it_is_loaded() {
+    let mut templates = Templates::new();
+    templates.register("a press", |params: &Params| {
+        let mut b = NetBuilder::new();
+        let least = params.get("least").and_then(Value::as_u64).unwrap_or(1);
+        b.param("least", least);
+        let vat = b.quantitative_place::<i64>("Vat");
+        b.seed_amount(vat, 7);
+        b.transition_no_function("Bottle")
+            .amount_arc(vat.take(1 << 62).named("syrup"))
+            .batch_at_least(u32::try_from(least).expect("a small number"));
+        b.build()
+    });
+    let presses = templates.clone();
+    templates.register("a yard", move |_: &Params| {
+        let mut b = NetBuilder::new();
+        let yard = b.place_nested::<Net>("Yard");
+        b.serializable(yard);
+        b.templates(&presses);
+        b.build()
+    });
+    let press = templates.build("a press", &Params::new()).expect("a press");
+    let form = |least: u64| {
+        let mut form = press.to_json().expect("a form");
+        form["params"]["least"] = json!(least);
+        form["built_with"] = json!({"least": least});
+        form
+    };
+    let arrives = |least: u64| {
+        let mut yard = templates.build("a yard", &Params::new()).expect("a yard");
+        let marking = petritype::serde_json::from_value::<Marking>(json!({"Yard": [form(least)]}));
+        yard.import_marking(&marking.expect("a marking"))
+            .map(|()| yard.count(FIRST))
+    };
+    assert_eq!(arrives(1).expect("one time is no more than the range"), 1);
+    assert!(templates.restore(form(1)).is_ok());
+    let why = "the amount is 4611686018427387904 each time, past 9223372036854775807, the end of \
+               the range of a whole number, at its least of 2 times: no firing could take it";
+    let loaded = templates.restore(form(2)).expect_err("refused").to_string();
+    let arrived = arrives(2).expect_err("refused").to_string();
+    for refused in [loaded, arrived] {
+        assert!(refused.contains(why), "{refused}");
+    }
+}

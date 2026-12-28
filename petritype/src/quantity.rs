@@ -123,10 +123,6 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// same `f64`.
     fn text(self) -> String;
 
-    /// `figure` in writing, as [`text`](Self::text) writes a number, also
-    /// where it is past the range.
-    fn reckoned_text(figure: Self::Reckoned) -> String;
-
     /// This number, its type set aside.
     fn any(self) -> AnyAmount;
 
@@ -254,10 +250,6 @@ impl QuantitySealed for i64 {
         self.to_string()
     }
 
-    fn reckoned_text(figure: i128) -> String {
-        figure.to_string()
-    }
-
     fn serve(given: Given, what: &str) -> Result<Self, String> {
         match given {
             Given::Whole(whole) => i64::try_from(whole).map_err(|_| {
@@ -355,10 +347,6 @@ impl QuantitySealed for f64 {
             let (whole, rest) = digits.split_at(whole);
             format!("{sign}{whole}.{rest}")
         }
-    }
-
-    fn reckoned_text(figure: f64) -> String {
-        figure.text()
     }
 
     fn serve(given: Given, what: &str) -> Result<Self, String> {
@@ -1510,8 +1498,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
 
     /// What a put of `asked` adds beyond its firing's `own_take`, where that is
     /// more than the room before that take; what is allowed helps `moved`. Where
-    /// `asked` is past the range and what it adds is not more than the room, the end
-    /// of the range is told.
+    /// `asked` is past the range it never fits, and the end of the range is told.
     fn past_the_room(
         &self,
         asked: Q::Reckoned,
@@ -1534,7 +1521,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
         let past_the_range = asked > Q::HIGHEST.reckoned();
         (!fits || past_the_range).then_some(QuantityHeldBack {
             by: QuantityBound::Room,
-            asked: if fits { Q::HIGHEST } else { Q::within(more) },
+            asked: Q::within(if past_the_range { asked } else { more }),
             had,
         })
     }
@@ -1636,7 +1623,8 @@ pub(crate) fn waits_for_a_read<Q>(held_back: &[QuantityHeldBack<Q>]) -> bool {
 /// the place's absolute tolerance ([`fixed_amount_contradiction`]), and no more than
 /// the capacity less the minimum, one subtraction, compared exactly as every
 /// figure declared is. On a batch transition this last is asked of its `least`
-/// times the amount, 1 on any other.
+/// times the amount, 1 on any other, and those are within the range, whatever
+/// the limits.
 pub(crate) fn declared_amount<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
@@ -1645,12 +1633,13 @@ pub(crate) fn declared_amount<Q: Quantity>(
     least: u64,
 ) -> Result<Q, String> {
     let amount = declared_above_0(place, limits, amount, "an arc moves more than 0")?;
-    let never = if puts {
-        FITS_BELOW_THE_MINIMUM
-    } else {
-        NEVER_TAKEN
-    };
     let whole = amount.multiplied(least);
+    let past_the_range = whole > Q::HIGHEST.reckoned();
+    let never = match (puts, past_the_range) {
+        (false, _) => NEVER_TAKEN,
+        (true, true) => NEVER_PUT,
+        (true, false) => FITS_BELOW_THE_MINIMUM,
+    };
     let shown = if least > 1 {
         each_time_and_at_the_least(amount, least)
     } else {
@@ -1658,23 +1647,41 @@ pub(crate) fn declared_amount<Q: Quantity>(
     };
     match more_than_the_limits_leave(limits, whole, ("the amount", &shown), never) {
         Some(more) => Err(more),
+        None if past_the_range => Err(format!("the amount is {shown}: {never}")),
         None => Ok(amount),
     }
 }
 
 /// `3 each time, 12 at its least of 4 times`: what an arc of a batch
-/// transition moves of `amount`; of a real one the end of the range where that
-/// passes it.
+/// transition moves of `amount`. Where that is past the range, and so no number
+/// of the place's kind, it says so in place of the 12.
 pub(crate) fn each_time_and_at_the_least<Q: Quantity>(amount: Q, least: u64) -> String {
+    let whole = amount.multiplied(least);
+    let whole = if whole > Q::HIGHEST.reckoned() {
+        format!("past {},", end_of_the_range::<Q>())
+    } else {
+        Q::within(whole).text()
+    };
     format!(
-        "{} each time, {} at its least of {least} times",
-        amount.text(),
-        Q::reckoned_text(Q::step(amount.multiplied(least)))
+        "{} each time, {whole} at its least of {least} times",
+        amount.text()
+    )
+}
+
+/// The end of the range of a place's kind of number, and that it is that.
+pub(crate) fn end_of_the_range<Q: Quantity>() -> String {
+    format!(
+        "{}, the end of the range of a {} number",
+        Q::HIGHEST.text(),
+        Q::KIND.word()
     )
 }
 
 /// Why no arc may take more than the capacity less the minimum.
 const NEVER_TAKEN: &str = "no firing could take it";
+
+/// Why no arc may put an amount past the range.
+const NEVER_PUT: &str = "no firing could put it";
 
 /// Why no arc may put more than the capacity less the minimum.
 const FITS_BELOW_THE_MINIMUM: &str = "it would fit only while the place stands below its minimum";
@@ -1946,20 +1953,25 @@ pub(crate) enum LeavesTooLittle<Q> {
 /// Which arc of a transition that takes `take` from a place of these
 /// `limits`, reads `read` there and surveys at least `at_least`, each a number
 /// it may declare alone, no firing could satisfy beside the others. Subtracted
-/// as a firing is judged and compared exactly.
+/// as a firing is judged and compared exactly, `take`, every time's of a batch
+/// firing, as what it comes to.
 pub(crate) fn leaves_too_little<Q: Quantity>(
     limits: &QuantityLimits<Q>,
-    take: Option<Q>,
+    take: Option<Q::Reckoned>,
     read: Option<Q>,
     at_least: Option<Q>,
 ) -> Option<LeavesTooLittle<Q>> {
     let capacity = limits.capacity?;
     if let (Some(take), Some(read)) = (take, read)
-        && take.reckoned() > Q::step(capacity.reckoned() - read.reckoned())
+        && take > Q::step(capacity.reckoned() - read.reckoned())
     {
         return Some(LeavesTooLittle::ForTheRead);
     }
-    let left = QuantityStanding::new(*limits, capacity, &[]).surveyed(take, read);
+    let mut full = QuantityStanding::new(*limits, capacity, &[]);
+    if let Some(take) = take {
+        full.amount = Q::step(full.amount - take);
+    }
+    let left = full.surveyed(None, read);
     (at_least? > left).then_some(LeavesTooLittle::ForTheSurvey(left))
 }
 
@@ -4404,6 +4416,74 @@ mod tests {
         assert_eq!(most(fine), 1_000_000_000_000);
     }
 
+    /// Though what the put adds beyond the take has room, and though all of the
+    /// range is there to take. The end of the range is told as asked.
+    #[test]
+    fn no_whole_amount_past_the_range_fits() {
+        const TOP: i64 = i64::MAX;
+        let deep = limits(i64::MIN, None);
+        let both = batch(deep, 0, Some(1 << 61), Some(1 << 62));
+        assert_eq!(
+            [1, 2, 3].map(|times| both.fits(times)),
+            [true, false, false]
+        );
+        assert_eq!(up_to(3, both), 1);
+        assert_eq!(up_to(3, batch(deep, 0, None, Some(1 << 62))), 1);
+        assert_eq!(up_to(3, batch(deep, TOP, Some(1 << 62), None)), 1);
+        let one_less = batch(deep, 0, Some((1 << 62) - 2), Some((1 << 62) - 1));
+        assert_eq!(up_to(3, one_less), 2);
+        for take in [None, Some(1)] {
+            assert_eq!(up_to(3, batch(deep, 0, take, Some(TOP))), 1);
+        }
+
+        let room = |asked, had| Some(back(QuantityBound::Room, asked, had));
+        let least = |asked, had| vec![back(QuantityBound::Minimum, asked, had)];
+        let there = both.standing;
+        let twice = |one: i64| one.multiplied(2);
+        let judged = there.judge_put(twice(1 << 62), Some(1 << 62), Some(1 << 61));
+        assert_eq!(judged, room(TOP, TOP));
+        assert_eq!(there.judge_put(TOP.reckoned(), None, Some(1)), None);
+        // What the put adds is more than the room as well.
+        let near = standing(deep, TOP - 5, &[]);
+        let judged = near.judge_put(twice(1 << 62), Some(1 << 62), Some(1 << 61));
+        assert_eq!(judged, room(TOP, 5));
+        let full = standing(deep, TOP, &[]);
+        assert_eq!(
+            full.judge_take(twice(1 << 62), None, Some(1 << 62)),
+            least(TOP, TOP)
+        );
+        assert_eq!(full.judge_take(TOP.reckoned(), None, Some(1)), []);
+
+        let lake = standing(limits(0.0, None), LARGEST, &[]);
+        let much = 1e300.multiplied(1_000_000_000);
+        let told = lake.judge_take(much, None, Some(1e300));
+        assert_eq!(told, [back(QuantityBound::Minimum, LARGEST, LARGEST)]);
+        assert_eq!(lake.judge_take(LARGEST, None, Some(1e300)), []);
+        let empty = standing(limits(0.0, None), 0.0, &[]);
+        let told = Some(back(QuantityBound::Room, LARGEST, LARGEST));
+        for (take, one) in [(None, 1e300), (Some(1e9), 1e300)] {
+            assert_eq!(empty.judge_put(much, take, Some(one)), told);
+        }
+        assert_eq!(empty.judge_put(LARGEST, None, Some(1e300)), None);
+    }
+
+    /// The net is refused for the take alone; what it is compared with here is
+    /// what it comes to, and not the end of the range.
+    #[test]
+    fn a_take_past_the_range_leaves_too_little_where_all_of_the_range_is_there() {
+        let sea = limits(-LARGEST, Some(LARGEST));
+        let too_little = |take| leaves_too_little(&sea, Some(take), Some(1.0), None);
+        let much = 1e300.multiplied(1_000_000_000);
+        assert_eq!(too_little(much), Some(LeavesTooLittle::ForTheRead));
+        assert_eq!(too_little(LARGEST), None);
+        let till = limits(i64::MIN, Some(i64::MAX));
+        let too_little = |take| leaves_too_little(&till, Some(take), Some(1), None);
+        assert_eq!(too_little(1_i128 << 63), Some(LeavesTooLittle::ForTheRead));
+        assert_eq!(too_little((1_i128 << 63) - 2), None);
+        let survey = leaves_too_little(&till, Some(1_i128 << 64), None, Some(i64::MIN + 1));
+        assert_eq!(survey, Some(LeavesTooLittle::ForTheSurvey(i64::MIN)));
+    }
+
     /// A full place given back what is taken. The answer always fits.
     #[test]
     fn a_full_place_is_given_back_what_every_time_takes() {
@@ -5138,7 +5218,7 @@ mod vectors {
             ("hold", 7, 14),
             ("inhibitor", 9, 50),
             ("land", 7, 141),
-            ("level", 18, 43),
+            ("level", 20, 44),
             ("level_by_hand", 56, 55),
             ("moves_nothing", 3, 18),
             ("number", 7, 11),
@@ -5150,7 +5230,7 @@ mod vectors {
             ("survey", 10, 45),
             ("take", 12, 61),
             ("text", 1, 18),
-            ("times", 11, 81),
+            ("times", 21, 82),
             ("total", 7, 14),
         ];
         let expected = expected.into_iter().flat_map(|(question, whole, real)| {
@@ -5158,7 +5238,7 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 1369);
+        assert_eq!(replayed.values().sum::<usize>(), 1383);
         assert_eq!(does_not_compile, 1);
     }
 }

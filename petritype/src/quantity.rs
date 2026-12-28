@@ -1640,10 +1640,16 @@ pub(crate) fn declared_amount<Q: Quantity>(
         (true, true) => NEVER_PUT,
         (true, false) => FITS_BELOW_THE_MINIMUM,
     };
-    let shown = if least > 1 {
-        each_time_and_at_the_least(amount, least)
+    // Past the range it is no number of the place's kind to write.
+    let all_told = if past_the_range {
+        format!("past {},", end_of_the_range::<Q>())
     } else {
-        amount.text()
+        Q::within(whole).text()
+    };
+    let shown = if least > 1 {
+        each_time_and_at_the_least(amount, &all_told, least)
+    } else {
+        all_told
     };
     match more_than_the_limits_leave(limits, whole, ("the amount", &shown), never) {
         Some(more) => Err(more),
@@ -1653,15 +1659,12 @@ pub(crate) fn declared_amount<Q: Quantity>(
 }
 
 /// `3 each time, 12 at its least of 4 times`: what an arc of a batch
-/// transition moves of `amount`. Where that is past the range, and so no number
-/// of the place's kind, it says so in place of the 12.
-pub(crate) fn each_time_and_at_the_least<Q: Quantity>(amount: Q, least: u64) -> String {
-    let whole = amount.multiplied(least);
-    let whole = if whole > Q::HIGHEST.reckoned() {
-        format!("past {},", end_of_the_range::<Q>())
-    } else {
-        Q::within(whole).text()
-    };
+/// transition moves of `amount`, `whole` being the 12 in words.
+pub(crate) fn each_time_and_at_the_least<Q: Quantity>(
+    amount: Q,
+    whole: &str,
+    least: u64,
+) -> String {
     format!(
         "{} each time, {whole} at its least of {least} times",
         amount.text()

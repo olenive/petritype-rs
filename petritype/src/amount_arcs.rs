@@ -847,8 +847,6 @@ struct AmountAt<Q> {
     one_take: Option<Q>,
     /// What one time then puts there.
     one_put: Option<Q>,
-    /// How many times that is, 1 for any other firing.
-    times: u64,
     /// What each firing holds there until it ends; `None` where it only
     /// surveys the place or is inhibited by it.
     hold: Option<QuantityHold<Q>>,
@@ -1127,24 +1125,18 @@ enum Short<Q: Quantity> {
 
 impl<Q: AmountSealed> AmountAt<Q> {
     /// This as a batch firing of `times` times moves it: what is taken and what
-    /// is put multiplied once, and what is read as it is. Past the range it is
-    /// the end of it, and is judged as what it comes to
-    /// ([`every_time`](Self::every_time)).
+    /// is put multiplied once, and what is read as it is. That is within the
+    /// range: a net whose least would pass it is refused as it is built, and any
+    /// other `times` is one that fitted.
     fn of_times(mut self, times: u64) -> Self {
         let whole = |arc: Option<(Q, usize)>| {
             arc.map(|(amount, arc)| (Q::within(amount.multiplied(times)), arc))
         };
         let one = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
-        (self.one_take, self.one_put, self.times) = (one(self.take), one(self.put), times);
+        (self.one_take, self.one_put) = (one(self.take), one(self.put));
         (self.take, self.put) = (whole(self.take), whole(self.put));
         self.settle(&[]);
         self
-    }
-
-    /// What `moved` comes to, which every time takes or puts here where one time
-    /// does `one`: it may pass the range, whose end `moved` then is.
-    fn every_time(&self, moved: Q, one: Option<Q>) -> Q::Reckoned {
-        one.map_or(moved.reckoned(), |one| one.multiplied(self.times))
     }
 
     /// What one time of a batch firing does here, beside the firings `ahead`,
@@ -1251,8 +1243,7 @@ impl<Q: AmountSealed> AmountAt<Q> {
         let (Some(take), read) = self.own() else {
             return Vec::new();
         };
-        let whole = self.every_time(take, self.one_take);
-        let mut reasons = standing.judge_take(whole, read, self.one_take);
+        let mut reasons = standing.judge_take(take.reckoned(), read, self.one_take);
         if waits && self.named_take.is_none() && waits_for_a_read(&reasons) {
             reasons.clear();
         }
@@ -1293,8 +1284,7 @@ impl<Q: AmountSealed> AmountAt<Q> {
         }
         let standing = self.standing(places, ahead);
         let one_time = self.one_put.map(|put| beyond(put, self.one_take));
-        let whole = self.every_time(put, self.one_put);
-        let held_back = standing.judge_put(whole, take, one_time)?;
+        let held_back = standing.judge_put(put.reckoned(), take, one_time)?;
         Some(Short::Put(arc, held_back, standing, take))
     }
 
@@ -3316,7 +3306,8 @@ fn refused_at_one_place(
 
 /// Why the arcs of the transition named `transition` that take, read and survey
 /// `at`, `on` in words, one of each or none, may not stand there together. A
-/// batch transition is judged at the least of its times, `least`.
+/// batch transition is judged at the least of its times, `least`, for which its
+/// take, no more than its place's range, may stand there alone.
 fn too_much<Q: Quantity>(
     (transition, on, least): (&str, &str, u64),
     at: &QuantityPlace<Q>,
@@ -3327,16 +3318,16 @@ fn too_much<Q: Quantity>(
     let text = |number: Option<Q>| number.map_or_else(String::new, Q::text);
     let [taking, reading, surveying] = arcs.map(|arc| arc.map_or("", |arc| &arc.name));
     let capacity = at.limits().top().text();
-    let whole = take.map(|take| take.multiplied(least));
+    let whole = take.map(|take| Q::within(take.multiplied(least)));
     let (each, of_the_least) = match take {
         Some(take) if least > 1 => (
-            format!("{},", each_time_and_at_the_least(take, least)),
+            format!("{},", each_time_and_at_the_least(take, &text(whole), least)),
             format!(" at its least of {least} times"),
         ),
         _ => (text(take), String::new()),
     };
     Some(
-        match leaves_too_little(at.limits(), whole, read, at_least)? {
+        match leaves_too_little(at.limits(), whole.map(Q::reckoned), read, at_least)? {
             LeavesTooLittle::ForTheRead => format!(
                 "transition {transition:?} takes {each} and reads {} at {on}, along arcs {taking:?} and \
              {reading:?}, more than the capacity {capacity} in all: no firing could do both",
@@ -3449,7 +3440,6 @@ fn places_of(
             named_put,
             one_take: None,
             one_put: None,
-            times: 1,
             hold: holds.then(|| QuantityHold::of_firing(amount(take), amount(put), amount(read))),
         })
     }

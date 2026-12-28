@@ -430,6 +430,48 @@ fn every_amount_past_the_range_is_told_at_once() {
     );
 }
 
+/// By the whole put, whatever it adds beyond the take, and from the first number
+/// of times that is past the range.
+#[test]
+fn a_put_past_the_range_beside_a_take_there_is_refused() {
+    let real = |put: f64, least: u32| {
+        let mut b = NetBuilder::new();
+        let vat = vat!(b, 1.0, 0.0, None);
+        b.transition("Bottle", (), (), || ())
+            .amount_arc(vat.take(1.0).named("syrup"))
+            .amount_arc(vat.put(put).named("back"))
+            .batch_at_least(least);
+        b.build().err().map(|refused| refused.to_string())
+    };
+    assert_eq!(real(1e300, 179_769_313), None);
+    assert_eq!(
+        real(1e300, 179_769_314).expect("it is refused"),
+        "output arc \"back\" of transition \"Bottle\" on place \"Vat\": the amount is 1e+300 each \
+         time, past 1.7976931348623157e+308, the end of the range of a real number, at its least of \
+         179769314 times: no firing could put it"
+    );
+    let whole = |take: i64| {
+        let mut b = NetBuilder::new();
+        let vat = vat!(b, 1, LOWEST, None);
+        b.transition("Bottle", (), (), || ())
+            .amount_arc(vat.take(take).named("syrup"))
+            .amount_arc(vat.put(1 << 62).named("back"))
+            .batch_at_least(2);
+        said(b.build().err())
+    };
+    let past = |arc: &str| {
+        format!(
+            "{arc} of transition \"Bottle\" on place \"Vat\": the amount is 4611686018427387904 \
+             each time, past 9223372036854775807, the end of the range of a whole number, at its \
+             least of 2 times: no firing could "
+        )
+    };
+    let put = past("output arc \"back\"") + "put it";
+    assert_eq!(whole(1 << 61), put);
+    let take = past("input arc \"syrup\"") + "take it";
+    assert_eq!(whole(1 << 62), format!("{take}; also, {put}"));
+}
+
 /// The take is refused by itself, so what it leaves for the read is not told.
 #[test]
 fn a_take_past_the_range_beside_a_read_is_refused_at_a_place_that_spans_the_range() {

@@ -25,23 +25,45 @@ What is not built yet, and what happens meanwhile, is rule 44.
    capacity less `amount`, less `out`, less `coming`, in that order;
    each 0 where that is below 0. `amount`, `minimum` and `capacity` may
    be below 0, no other figure. A figure past the range is handed as its
-   end. `tolerance` is the place's, none where it declares none; no
-   other figure is widened by it.
-7. A real place may declare a tolerance: a number above 0 in the place's
-   own unit, fixed in its definition and no net parameter. It is less
-   than half of the capacity less the minimum, where a capacity is
-   declared, so that no number is within it of both limits. None is
-   declared by default, and every comparison is then exact. A place of
-   whole numbers has none: money, and anything counted, belong there. A
-   tolerance is for what is measured.
-8. Two numbers whose difference, one subtraction, is no more than the
-   tolerance are the same amount, in every comparison made there: a take
-   against what is available, a put against the room, a read, a survey's
-   `at least`, and a write. An inhibitor enables only where what is
-   present is less than its amount by more than the tolerance. The
-   numbers a place declares are compared exactly.
-9. An amount no more than the tolerance is the same as 0, and so is
-   nothing there:
+   end. `absolute_tolerance` and `relative_tolerance` are the place's, none
+   at a place of whole numbers; no other figure is widened by them.
+7. A real place has two tolerances, fixed in its definition and no net
+   parameters. Its absolute tolerance is an amount in the place's own
+   unit, 0 unless declared and never below 0. Its relative tolerance is
+   a share, one part in a thousand million unless declared, never
+   declared smaller, and less than 1. A place of whole numbers has
+   neither and is always exact: money, and anything counted, belong
+   there. A tolerance is for what is measured.
+8. A comparison at a real place allows a difference: the absolute
+   tolerance, plus the relative tolerance times the largest number the
+   comparison uses, each without its sign. Those numbers are the amount
+   asked, what is present, what firings hold there, and the limit
+   compared with. Two numbers whose difference, one subtraction, is no
+   more than that are the same amount, in every comparison made there: a
+   take against what is available, a put against the room, a read, a
+   survey's `at least`, and a write. An inhibitor enables only where
+   what is present is less than its amount by more than that. The
+   difference helps only an amount larger than it: an amount no more
+   than the difference allowed, one time's amount on a batch transition,
+   is compared exactly. A put at a place its firing also takes from,
+   fixed or given, is judged by what it adds beyond that take, one
+   time's on a batch transition, and 0 or less always fits. Such a put
+   also fits where it is no more than the room that take leaves, the
+   room a binding function is told (rule 27), on a batch transition
+   the whole of its puts beside the whole of its takes; this second
+   comparison is exact, and a put that fits by it alone may add too
+   little to change the place's number, which then stays as it stood.
+   Any other amount that would leave the place's number as it stood,
+   too small for a float beside it, does not fit there, and is nothing
+   there (rule 9) while that is so. The numbers a place declares are
+   compared exactly. Where a capacity is declared above the minimum, the
+   difference allowed at those two is less than half of the capacity
+   less the minimum, so that no number is the same amount as both
+   limits; a place that breaks this is refused as it is declared, with
+   the advice to count from another origin.
+9. Where the absolute tolerance is above 0, an amount no more than it is
+   the same as 0, and so is nothing there. The relative tolerance has no
+   part in this.
    - added or removed from outside, it is refused, `within_tolerance`,
      whatever stands at the place: told alone of the place's own limits
      and reads, and with every reason of another kind, that the place is
@@ -52,21 +74,32 @@ What is not built yet, and what happens meanwhile, is rule 44.
      place, moves nothing, and is no binding where one that moves 0
      would be none.
 
-   A set says what is there and moves no amount, so one within the
-   tolerance of what is present is done. Whether a set leaves less than
-   was present is compared exactly, so that a place below its minimum is
-   not set down a tolerance at a time.
+   A set says what is there and moves no amount, so one that is the same
+   amount as what is present (rule 8) is done. Whether a set leaves less
+   than was present is compared exactly, so that a place below its
+   minimum is not set down a little at a time.
 10. No sum is rounded, but for one that ends at the place's number, and
-    a set: within the tolerance of the minimum or the capacity, on
-    either side, it lands at that limit. A firing that moves nothing
-    there leaves the number as it is. So a firing may be handed 0.1
+    a set. One that has passed a limit lands at it. One that is the
+    same amount as the minimum or the capacity (rule 8) lands at that
+    limit only where its firing's put less its take there moved the
+    number towards that limit and is more than the difference allowed;
+    one that is the same amount as both limits, at a place that stood
+    far outside them, lands only at one it has passed. A set lands at a
+    limit it is the same amount as. A firing that puts back what it took
+    there leaves the number as it stood. So a firing may be handed 0.1
     where 0.09999999999999998 stood, and the quantity is conserved only
-    to within the tolerance for each firing.
-11. Where no tolerance is declared and an amount does not fit though it
-    is as close to the figure as rounding leaves two numbers, a relative
-    1e-09, the reason says so. An inhibitor's never does.
+    to within the difference allowed for each firing: amounts are kept
+    well above the tolerances.
+11. A place that a firing over time takes from or puts into declares an
+    absolute tolerance above 0, or its net is refused when built. What
+    solves a firing over time uses each place's absolute tolerance as
+    its own there, has a relative accuracy of its own, no finer than the
+    relative tolerance of any place it moves, and counts a level that is
+    the same amount as a limit (rule 8) as at that limit. Not built:
+    rule 44.
 
-Drawn: `tolerance 0.01`, a line among the place's limits.
+Drawn: `absolute tolerance 0.01` and `relative tolerance 1e-06`, each a
+line among the place's limits where it is other than its default.
 
 12. A level made by hand states what is present, and whatever else it
     needs: a figure left out is as at a place that declares nothing and
@@ -119,15 +152,15 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     name share it. No number of tokens follows an amount, nor the
     reverse.
 21. Refused when the net is built, telling every reason: an arc that
-    breaks rule 20, an amount at a place of tokens, one the tolerance
-    covers (rule 9), one above the capacity less the minimum, compared
-    exactly, and a same key on such an arc; also a read, or a survey's
-    `at least`, above the capacity, and arcs of one transition that
-    take, read and survey more there in all than the capacity; and an
-    arc that breaks rule 36.
+    breaks rule 20, an amount at a place of tokens, one the absolute
+    tolerance covers (rule 9), one above the capacity less the minimum,
+    compared exactly, and a same key on such an arc; also a read, or a
+    survey's `at least`, above the capacity, and arcs of one transition
+    that take, read and survey more there in all than the capacity; and
+    an arc that breaks rule 36.
 22. A transition is enabled only while its amounts fit: a take is no
-    more than `available`, and a put no more than `room` once the
-    firing's own take there has gone. Fixed amounts are judged before a
+    more than `available`, and a put, less the firing's own take there,
+    no more than `room` (rule 8). Fixed amounts are judged before a
     designer's function is asked, and a function that names an amount
     that does not fit is not asked.
 23. From its first moment a firing's takes are out and room is kept for
@@ -137,7 +170,7 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     changes meanwhile. The enabling degree counts each earlier firing
     so.
 24. A landing changes the number once, less the take and then plus the
-    put. What rounding alone would carry past a limit is at the limit;
+    put, and not at all where the two are equal. What rounding alone would carry past a limit is at the limit;
     only a place the firing took from is lifted to its minimum.
 25. A failure leaves the number as it was, but for what was taken before
     a set (rule 16). What the firing took is free at once, also while
@@ -210,9 +243,9 @@ at the place, hollow, or filled with its `at least` beside it.
     capacity, and may declare a least, 0 unless given. Each number is of
     the place's kind or a net parameter that holds one. The least is 0
     or more and no more than the most; the most is above 0, more than
-    the tolerance, and no more than the capacity less the minimum; a
-    parameter set or loaded that would break this is refused. Beside
-    such an arc a transition declares no placement function.
+    the absolute tolerance, and no more than the capacity less the
+    minimum; a parameter set or loaded that would break this is refused.
+    Beside such an arc a transition declares no placement function.
 37. The most counts as the arc's put until the firing lands: room is
     kept for it, as it stands at the firing's first moment, none for
     any. What the function does not use is free as the firing lands.
@@ -223,8 +256,7 @@ at the place, hollow, or filled with its `at least` beside it.
     pass the range where the most is any. A limit that is a net
     parameter is read as the firing lands, and one set higher meanwhile
     lets it put no more than it keeps room for. The limits are compared
-    as rule 8 has it, but exactly for an amount no more than the
-    tolerance.
+    as rule 8 has it.
 39. A transition may have no transition function where it takes or puts
     an amount, has no output arc of tokens, leaves no amount to a
     function and declares no reach. It may take and read tokens. Refused
@@ -252,7 +284,8 @@ names none.
     - a named amount no binding function gives, and one at places of two
       kinds;
     - an `at least` below 0; an `at most` of 0 or less, or that the
-      tolerance covers; either above the capacity less the minimum;
+      absolute tolerance covers; either above the capacity less the
+      minimum;
     - limits of the arcs that share an amount that cannot all be met.
 
     A parameter set or loaded that would cause one of the last two is
@@ -264,8 +297,7 @@ names none.
     transition back, and the state tells what rule 26 lists, an arc's
     limit before a place's. A take is no more than `available`, and so
     never waits for a read; a put, less a take there that is given too,
-    is no more than `room`. An amount no more than its place's tolerance
-    is compared exactly.
+    is no more than `room`, each compared as rule 8 has it.
 43. A firing that would move nothing is no binding: one that takes no
     token, whose every amount is nothing at its place (rule 9), and that
     has no output arc of tokens and none of rule 36.

@@ -336,9 +336,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 30. A quantitative place is `QuantitativePlace(name, kind, amount)`,
     `kind` the word `"whole"` or `"real"`: a whole number is an `int`
     and never a `bool`, a real a `float`, for which an `int` serves
-    where a float holds it exactly. `tolerance=0.01`, by keyword, is a
-    real place's alone, and `Level.tolerance` has it; how close rounding
-    leaves two numbers is `math.isclose` with its own default.
+    where a float holds it exactly. `absolute_tolerance=0.01` and
+    `relative_tolerance=1e-6`, by keyword, are a real place's alone, and
+    `Level` has both by those names, `None` in whole numbers.
     `NestedNets.level` reads its level: a `Level[int]`, which plain
     `Level` is too, or a `Level[float]` at a real place. A level made by
     hand requires `amount` alone, the others by keyword, `room=None`

@@ -157,8 +157,9 @@ and nothing for the default.
       `coming`, both none where no capacity is declared;
     - `reading`, none: at a quantitative place it is the most being
       read there (`quantitative-places.md` 6).
-    - `tolerance`, none: at a real quantitative place it is the one the
-      place declares (`quantitative-places.md` 7).
+    - `absolute_tolerance` and `relative_tolerance`, none: at a real
+      quantitative place they are the place's
+      (`quantitative-places.md` 7).
 
     So the function may send to the place `room` and as many more as it
     takes from there itself. An earlier firing in the enabling degree
@@ -218,7 +219,7 @@ and nothing for the default.
     - "As much as fits" decides one arc: the most that fits. Or it gives
       the one amount its transition's arcs name: the largest that fits
       at every such arc, within their limits. That it is no less than an
-      `at least` is judged with the tolerance of the place that bounds
+      `at least` is judged with the tolerances of the place that bounds
       it, the first where two bound it alike, and then as any answer is.
     - "Declaration order" gives each arc as much as fits, leaving each
       later one its least of the room and the candidates they share.

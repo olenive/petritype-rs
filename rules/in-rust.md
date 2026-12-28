@@ -244,19 +244,20 @@ what; `in-python.md` is its twin.
 
 23. A quantitative place is `NetBuilder::quantitative_place::<Q>(name)`,
     `Q` an `i64` or an `f64`; `seed_amount` gives its initial number,
-    and `capacity` and `minimum` take numbers of `Q`. `tolerance`
-    (`quantitative-places.md` 7) takes a `QuantityRef<f64>`, so one on a
-    place of `i64` or of tokens does not compile. Its handle,
+    and `capacity` and `minimum` take numbers of `Q`.
+    `absolute_tolerance` and `relative_tolerance`
+    (`quantitative-places.md` 7) take a `QuantityRef<f64>`, so one on a
+    place of `i64` or of tokens does not compile, and `Level` has both by
+    those names, `None` in whole numbers. Its handle,
     `QuantityRef<Q>`, is no `PlaceRef`: an act on tokens there does not
     compile, and one that names the place by its id or by a string is
     refused, `NetError::QuantitativePlace`. A read by an id that answers
     no error finds no token there. `Net::level` reads a level, of a
     place in a subnet in that subnet (`Net::subnet`). A level is made
     by hand in named steps, `Level::of(amount)`, one for each other
-    figure and `build` at the end. `tolerance` is a step of a level of
-    `f64` alone. `build` answers every `LevelRefusal`, in order, in one
-    `LevelRefused`. How close rounding leaves two numbers
-    (`quantitative-places.md` 11) is a part of 1e-09 of the larger.
+    figure and `build` at the end. `absolute_tolerance` and
+    `relative_tolerance` are steps of a level of `f64` alone. `build`
+    answers every `LevelRefusal`, in order, in one `LevelRefused`.
 24. `Net::add_amount`, `remove_amount` and `set_amount` write one, by
     its handle, in the net it is in; the commands are
     `Command::AddAmount`, `RemoveAmount` and `SetAmount`, and one names

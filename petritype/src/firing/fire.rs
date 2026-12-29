@@ -2368,8 +2368,10 @@ impl Net {
     /// function asked again only of what has changed, until none is offered
     /// or `seats` cuts it short. A selector that declines is a choice that cannot be made.
     ///
-    /// Once the step is over, and not cut short, the net sets what it holds
-    /// still ([`set_holds`](Net::set_holds)).
+    /// As it makes its first offer the step ends the holds of what it finds
+    /// offered or waiting no more ([`end_holds`](Net::end_holds)), however
+    /// it goes on from there. Once it is over, and not cut short, the net
+    /// sets what it holds still ([`set_holds`](Net::set_holds)).
     ///
     /// # Errors
     ///
@@ -2405,6 +2407,8 @@ impl Net {
             .collect();
         // Those offered to the selector in this step, chosen or not.
         let mut offered_now = vec![false; self.transitions.len()];
+        // What the net held still before its first offer.
+        let mut held_before = None;
         loop {
             if !seats.more() {
                 return Ok(());
@@ -2421,6 +2425,11 @@ impl Net {
                 .collect();
             for transition in &offered {
                 offered_now[transition.0 as usize] = true;
+            }
+            if held_before.is_none() {
+                held_before = Some(self.end_holds(&|net: &Net, transition| {
+                    net.needs_no_seat(transition) || seats.can_start(net, transition)
+                }));
             }
             let Some(chosen) = self.select_among(&offered)? else {
                 break;
@@ -2478,6 +2487,7 @@ impl Net {
             seats.launched(self, firing);
             resume(told);
         }
+        self.holds = held_before.unwrap_or_default();
         self.set_holds(&offered_now, &|net: &Net, transition| {
             net.needs_no_seat(transition) || seats.can_start(net, transition)
         });
@@ -2488,6 +2498,27 @@ impl Net {
     /// waits for its launch, which takes the seat.
     pub(crate) fn needs_no_seat(&self, transition: TransitionId) -> bool {
         self.transitions[transition.0 as usize].waits_for_launch
+    }
+
+    /// Ends, as a choice of this net's own makes its first offer, each hold
+    /// of a transition that is offered, is no longer firable or waits only
+    /// for firings reserved or between tries
+    /// ([`holding_nets`](Net::holding_nets)), and begins none: what a step
+    /// or an unnamed fire does whatever ends it after, a failure or a panic
+    /// among them. Hands back the holds as they were, by which
+    /// [`set_holds`](Net::set_holds) judges once the choice is over.
+    pub(crate) fn end_holds(
+        &mut self,
+        can_start: &dyn Fn(&Net, TransitionId) -> bool,
+    ) -> Vec<(TransitionId, NetId)> {
+        if self.holds.is_empty() {
+            return Vec::new();
+        }
+        let held = |transition: TransitionId| self.holds.iter().any(|&(by, _)| by == transition);
+        // One offered can launch and start, and so holds nothing here.
+        let mut left = self.holding_nets(held, |transition| can_start(self, transition));
+        left.retain(|&(by, _)| held(by));
+        std::mem::replace(&mut self.holds, left)
     }
 
     /// Sets what this net holds still, at a choice of its own: the nets of

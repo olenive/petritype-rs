@@ -1692,38 +1692,32 @@ impl Net {
 
     // ----- selection ------------------------------------------------------
 
-    /// The net's own choice of one firing, taken to be fired: among the
-    /// firable transitions that can launch now and whose transition
-    /// function `can_start`, which share one priority, the selector's
-    /// answer, or the tie-break's, which moves the [round
-    /// robin](TieBreak::RoundRobin)'s cursor. With the choice, what was
-    /// offered, in declaration order, for the hold
-    /// ([`set_holds`](Net::set_holds)). `Ok(None)` when nothing is offered,
-    /// with what was, none.
+    /// The net's own choice of one firing, taken to be fired, among
+    /// `offered`, what it is [`offered`](Net::offered) at `priority`: the
+    /// selector's answer, or the tie-break's, which moves the [round
+    /// robin](TieBreak::RoundRobin)'s cursor. `Ok(None)` when nothing is
+    /// offered.
     ///
     /// # Errors
     ///
-    /// A choice that cannot be made: a priority that is not a finite
-    /// number, or a selector that declined or answered with a transition it
-    /// was not offered. Nothing moves, the cursor included.
-    pub(crate) fn choose_within(
+    /// A choice that cannot be made: a selector that declined or answered
+    /// with a transition it was not offered. Nothing moves, the cursor
+    /// included.
+    pub(crate) fn choose_among(
         &mut self,
-        can_start: &dyn Fn(&Net, TransitionId) -> bool,
-    ) -> Result<(Option<Choice>, Vec<TransitionId>), SelectionFailed> {
+        offered: &[TransitionId],
+        priority: f64,
+    ) -> Result<Option<Choice>, SelectionFailed> {
         // Selection reads the net and nothing more, so it ends before the
         // cursor is written, and a failed one writes nothing.
-        let (offered, priority) = self.offer(can_start)?;
-        let Some(transition) = self.select_from(&offered)? else {
-            return Ok((None, offered));
+        let Some(transition) = self.select_from(offered)? else {
+            return Ok(None);
         };
         self.count_choice(transition);
-        Ok((
-            Some(Choice {
-                transition,
-                priority,
-            }),
-            offered,
-        ))
+        Ok(Some(Choice {
+            transition,
+            priority,
+        }))
     }
 
     /// What a step launching several firings together may launch, fixed as
@@ -1814,14 +1808,15 @@ impl Net {
         expect(dead_code, reason = "the library's own tests ask it")
     )]
     pub(crate) fn select(&self) -> Result<Option<TransitionId>, SelectionFailed> {
-        let (offered, _) = self.offer(&|_, _| true)?;
+        let (offered, _) = self.offered(&|_, _| true)?;
         self.select_from(&offered)
     }
 
     /// What the choice is offered now: the firable transitions that can
     /// launch and whose transition function `can_start`, in declaration
-    /// order, and the priority they share.
-    fn offer(
+    /// order, and the priority they share. An error for a priority that is
+    /// not a finite number.
+    pub(crate) fn offered(
         &self,
         can_start: &dyn Fn(&Net, TransitionId) -> bool,
     ) -> Result<(Vec<TransitionId>, f64), SelectionFailed> {

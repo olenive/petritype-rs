@@ -3,6 +3,7 @@
 mod support;
 
 mod a_concurrent_run_goes_through_nets_inside_by_rounds;
+mod a_hold_ends_however_its_step_ends;
 mod a_net_a_firing_holds_is_in_its_tree;
 mod a_net_a_firing_holds_says_which_one_holds_it;
 mod a_reach_states_what_its_transition_function_removes;

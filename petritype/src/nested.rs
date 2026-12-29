@@ -1410,7 +1410,7 @@ impl Net {
     /// of the step, of a transition whose firing would launch rather than
     /// be reserved blows it, once the selector has chosen it and before it
     /// launches. The step ends there, `Ok(None)`, nothing launched, no
-    /// cursor moved and no hold set by that choice, and `blown` says which.
+    /// cursor moved and no hold begun by that choice, and `blown` says which.
     ///
     /// The firing, here or inside, launched or reserved, is added to
     /// `launched` before an observer's panic goes on.
@@ -1690,7 +1690,9 @@ impl Net {
     /// unless it is the choice of the net the runner stepped, which it
     /// seats itself.
     /// The choice moves the round robin's cursor and the ring's, and sets
-    /// what this net holds still.
+    /// what this net holds still; one that fails, or that a run's fuse ends,
+    /// ends the holds of what it was offered all the same
+    /// ([`end_holds`](Net::end_holds)).
     ///
     /// A transition whose function does not fit is not offered. Where the
     /// system refuses a thread for the choice, both cursors are put back,
@@ -1703,20 +1705,26 @@ impl Net {
         watch: &mut Watch,
     ) -> Result<Option<(Choice, Option<Seat>)>, StepError> {
         let mut offered_now = vec![false; self.transitions.len()];
+        // What the net held still before its first offer.
+        let mut held_before = None;
         let seated = !watch.path.is_empty() || watch.seat_own;
         let chosen = loop {
             let before = (self.last_pick, self.ring_cursor);
             let thread_limit = &watch.thread_limit;
-            let (chosen, offered) =
-                self.choose_within(&|net: &Net, transition| fits(net, transition, thread_limit))?;
-            for transition in offered {
+            let can_start =
+                |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
+            let (offered, priority) = self.offered(&can_start)?;
+            for transition in &offered {
                 offered_now[transition.0 as usize] = true;
             }
-            let Some(chosen) = chosen else {
+            if held_before.is_none() {
+                held_before = Some(self.end_holds(&can_start));
+            }
+            let Some(chosen) = self.choose_among(&offered, priority)? else {
                 break None;
             };
             // A run's spent fuse blows at a choice that would launch: the
-            // choice is undone, and nothing is launched or held.
+            // choice is undone, nothing is launched and no hold begins.
             if watch.fuse && !self.needs_no_seat(chosen.transition) {
                 (self.last_pick, self.ring_cursor) = before;
                 watch.blown = Some(Blown {
@@ -1758,6 +1766,7 @@ impl Net {
                 }
             }
         };
+        self.holds = held_before.unwrap_or_default();
         let thread_limit = &watch.thread_limit;
         self.set_holds(&offered_now, &|net: &Net, transition| {
             fits(net, transition, thread_limit)

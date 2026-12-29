@@ -13,7 +13,8 @@
 //! from the next firing. As the firing lands, before any of its tokens is judged,
 //! each amount given is compared with its arc's limits, in the order the arcs are
 //! declared, and one at fault fails the firing, whatever tries remain
-//! ([`FailureKind::Unplaced`]).
+//! ([`FailureKind::Unplaced`]). An arc may require its limits to be checked again
+//! as the firing lands: the amount is then within both.
 //!
 //! [`FailureKind::Unplaced`]: crate::FailureKind::Unplaced
 
@@ -49,6 +50,7 @@ pub struct PutByFunctionArc<Q, M = MostDeclared> {
     at_least: Option<BindingBound<Q>>,
     /// `None` for any.
     at_most: Option<BindingBound<Q>>,
+    rechecks: bool,
     most: PhantomData<fn() -> M>,
 }
 
@@ -138,6 +140,7 @@ impl<Q: Quantity> QuantityRef<Q> {
             place: self,
             at_least: None,
             at_most: None,
+            rechecks: false,
             most: PhantomData,
         }
     }
@@ -150,6 +153,50 @@ impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
     pub fn at_least(self, at_least: impl Into<BindingBound<Q>>) -> Self {
         PutByFunctionArc {
             at_least: Some(at_least.into()),
+            ..self
+        }
+    }
+
+    /// This arc with its limits checked again as a firing lands, for which one of
+    /// them is a net parameter: what the function gives is then within those the
+    /// firing began with and within those as it lands, or the firing fails. Without
+    /// it a parameter set while a firing is under way applies from the next firing.
+    ///
+    /// ```
+    /// use petritype::control::Value;
+    /// use petritype::{NetBuilder, Parameter};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let water = b.quantitative_place::<f64>("Water");
+    /// b.param("load", 2.0);
+    /// let arc = water
+    ///     .put_by_function()
+    ///     .at_most(Parameter::named("load"))
+    ///     .recheck_limits_when_landing();
+    /// let dissolve = b
+    ///     .transition("Dissolve", (), (arc.named("dissolved"),), || (1.5,))
+    ///     .waits_for_launch()
+    ///     .inline()
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// net.fire(dissolve)?;
+    /// net.set_param("load", 1.0)?;
+    /// let firing = net.launch(dissolve, Value::None)?;
+    /// assert!(!firing.outcome().expect("it ended").landed());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`build`](crate::NetBuilder::build) refuses it where neither limit is a net
+    /// parameter.
+    ///
+    /// Hidden: its name is not settled.
+    #[doc(hidden)]
+    pub fn recheck_limits_when_landing(self) -> Self {
+        PutByFunctionArc {
+            rechecks: true,
             ..self
         }
     }
@@ -172,6 +219,7 @@ impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
             place: self.place,
             at_least: self.at_least,
             at_most,
+            rechecks: self.rechecks,
             most: PhantomData,
         }
     }
@@ -193,6 +241,7 @@ impl<Q: Quantity> PutByFunctionArc<Q> {
                 zero: Q::ZERO.any(),
                 at_least: self.at_least.clone().map(|least| least.map(Q::any)),
                 at_most: self.at_most.clone().map(|most| most.map(Q::any)),
+                rechecks: self.rechecks,
             }),
         }
     }
@@ -208,6 +257,8 @@ pub(crate) struct LeftToFunction {
     pub(crate) at_least: Option<AmountLimit>,
     /// `None` for any.
     pub(crate) at_most: Option<AmountLimit>,
+    /// Whether they are checked again as a firing lands.
+    pub(crate) rechecks: bool,
 }
 
 /// It stands in a tuple of outputs beside those of tokens.
@@ -423,7 +474,7 @@ impl Net {
             let (at_least, at_most) = kept.began_with(arc);
             let gave = gave.iter().find(|(at, _)| *at == arc);
             let gave = gave.map(|&(_, amount)| amount);
-            match kept.given(&self.places, arc, chosen.stand, gave, by) {
+            match kept.given(&self.places, arc, chosen, gave, by) {
                 Ok(amount) => given.push((arc, amount)),
                 Err(why) => {
                     let mut positions = amounts.positions.iter();
@@ -476,6 +527,7 @@ pub(crate) fn declared(name: String, place: PlaceId, left: LeftToFunction) -> De
             named: None,
             at_least: left.at_least,
             at_most: left.at_most,
+            rechecks: left.rechecks,
             stand: (left.zero, None),
         })),
     }

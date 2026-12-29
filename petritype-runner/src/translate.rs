@@ -1128,6 +1128,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                             reaches: Vec::new(),
                             cancels_reserved: None,
                             chosen_by: None,
+                            recheck_limits_when_landing: None,
                             amount: None,
                         })
                     }
@@ -1345,6 +1346,7 @@ fn input_arc(
         reaches: reaches.iter().map(reach).collect(),
         cancels_reserved: cancels_reserved.then_some(true),
         chosen_by: chosen.then(|| "binding_function".to_owned()),
+        recheck_limits_when_landing: None,
         amount: None,
     })
 }

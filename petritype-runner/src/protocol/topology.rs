@@ -7,7 +7,7 @@ use petritype::BindingBound;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::amount::{Amount, ArcAmount, Moves, NO_AMOUNT_PUT, PlaceQuantity, QuantityKind};
+use super::amount::{Amount, ArcAmount, Moves, NO_AMOUNT_PUT, PlaceQuantity, QuantityKind, given};
 use super::shape::{Misshapen, Shape, called};
 use super::{BindingFunction, Filter, Guard, Timing};
 
@@ -94,10 +94,10 @@ impl<'de> Deserialize<'de> for Topology {
         let holding = Holding::of(&places);
         let mut fitted = Vec::with_capacity(arcs.len());
         // The faults of each arc stand together, those of its place after its own.
-        for (arc, own) in arcs {
-            faults.extend(own.iter().cloned());
+        for ArcRead { arc, own, unread } in arcs {
+            faults.extend(own);
             let holds = holding.get(&arc);
-            let (arc, unfit) = arc.fitted_to(holds, !own.is_empty());
+            let (arc, unfit) = arc.fitted_to(holds, unread);
             faults.extend(unfit);
             fitted.push(arc);
         }
@@ -840,6 +840,12 @@ pub struct TopologyArc {
     /// inhibits, and as any other word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_by: Option<String>,
+    /// `true` on an output arc that leaves its amount to the transition function,
+    /// reads a limit from a net parameter and has its limits checked again as a
+    /// firing lands (§5.1); written only there. Read, it is refused on any other
+    /// arc, and as `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck_limits_when_landing: Option<bool>,
     /// What an arc on a quantitative place moves or looks at, its limits, the
     /// `at_least` and `at_most` of the wire, among it; `None` for an arc of
     /// tokens. An output arc read alone, with a range of whole numbers, is read
@@ -862,6 +868,8 @@ impl Serialize for TopologyArc {
             does: Option<&'a Does>,
             #[serde(flatten)]
             amount: &'a ArcAmount,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            recheck_limits_when_landing: Option<bool>,
         }
         let Some(amount) = &self.amount else {
             return TopologyArc::serialize(self, serializer);
@@ -874,6 +882,7 @@ impl Serialize for TopologyArc {
             direction: self.direction,
             does: self.does.as_ref(),
             amount,
+            recheck_limits_when_landing: self.recheck_limits_when_landing,
         }
         .serialize(serializer)
     }
@@ -883,16 +892,52 @@ impl<'de> Deserialize<'de> for TopologyArc {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<TopologyArc, D::Error> {
         let read = TopologyArc::read(Value::Object(Map::deserialize(reader)?));
         match read {
-            Ok((arc, faults)) if faults.is_empty() => Ok(arc),
-            Ok((_, faults)) | Err(faults) => Err(refused_for(faults)),
+            Ok(ArcRead { arc, own, .. }) if own.is_empty() => Ok(arc),
+            Ok(ArcRead { own: faults, .. }) | Err(faults) => Err(refused_for(faults)),
         }
     }
 }
 
+/// An arc of its shape, as [`TopologyArc::read`] reads one.
+struct ArcRead {
+    arc: TopologyArc,
+    /// What is wrong with it wherever it stands.
+    own: Vec<String>,
+    /// Whether its amount is among that, so that the arc has none.
+    unread: bool,
+}
+
+/// Why no arc that does as `moves` and is `written` so has its limits checked
+/// again as a firing lands (§5.1), as it says; `None` for one that may, and for one
+/// that does not say so.
+fn rechecks_none(written: &Map<String, Value>, moves: Moves) -> Option<&'static str> {
+    match given(written, "recheck_limits_when_landing")? {
+        Value::Bool(true) => {}
+        Value::Bool(false) => {
+            return Some(
+                "`recheck_limits_when_landing: false`, which the protocol writes only as true",
+            );
+        }
+        _ => return None, // told as another type
+    }
+    let beside = |name| given(written, name).is_some();
+    if moves != Moves::Puts || beside("amount") || beside("count") {
+        return Some(
+            "`recheck_limits_when_landing`, which only an output arc that leaves its amount to the \
+             transition function carries",
+        );
+    }
+    let of_a_parameter = |name| given(written, name).is_some_and(Value::is_object);
+    (!of_a_parameter("at_least") && !of_a_parameter("at_most")).then_some(
+        "`recheck_limits_when_landing`, and neither its `at_least` nor its `at_most` is a net \
+         parameter",
+    )
+}
+
 impl TopologyArc {
-    /// An arc as a topology carries it, with what is wrong with its amount; or what
-    /// is wrong with it, where it is not of its shape.
-    fn read(written: Value) -> Result<(TopologyArc, Vec<String>), Vec<String>> {
+    /// An arc as a topology carries it, with what is wrong with its amount and the
+    /// checking of its limits; or what is wrong with it, where it is not of its shape.
+    fn read(written: Value) -> Result<ArcRead, Vec<String>> {
         let mut written = Map::deserialize(written).map_err(|refused| vec![refused.to_string()])?;
         let moves = match (written.get("direction"), written.get("does")) {
             (Some(Value::String(out)), _) if out == "out" => Moves::Puts,
@@ -905,6 +950,7 @@ impl TopologyArc {
             _ => Moves::Unknown,
         };
         let amount = ArcAmount::parse(&written, moves);
+        let rechecks = rechecks_none(&written, moves);
         if !matches!(amount, Ok(None)) {
             for name in ["amount", "at_least", "at_most"] {
                 written.remove(name);
@@ -928,6 +974,7 @@ impl TopologyArc {
                 "reaches",
                 "passes_on",
                 "chosen_by",
+                "recheck_limits_when_landing",
             ],
             read: |written| TopologyArc::deserialize(written),
         };
@@ -935,22 +982,26 @@ impl TopologyArc {
             shape.read(Value::Object(written), TopologyArc::called),
             amount,
         ) {
-            (Ok(mut arc), Ok(amount)) => {
-                arc.amount = amount;
-                Ok((arc, Vec::new()))
+            (Ok(mut arc), amount) => {
+                let rechecks = rechecks.map(|why| arc.refused(why));
+                let refused = amount.as_ref().err().map(|why| arc.refused(why));
+                let unread = refused.is_some();
+                arc.amount = amount.unwrap_or_default();
+                let own = rechecks.into_iter().chain(refused).collect();
+                Ok(ArcRead { arc, own, unread })
             }
-            (Ok(arc), Err(why)) => {
-                let refused = arc.refused(&why);
-                Ok((arc, vec![refused]))
-            }
-            (Err(misshapen), Ok(_)) => Err(misshapen.told()),
-            (Err(mut misshapen), Err(why)) => {
+            (Err(misshapen), Ok(_)) if rechecks.is_none() => Err(misshapen.told()),
+            (Err(mut misshapen), amount) => {
                 // What it may carry is judged by what it does.
                 let mut wrong = misshapen.wrong.iter().map(|(name, _)| name.as_str());
                 let judged = !wrong.any(|name| ["direction", "does"].contains(&name));
                 let rest = misshapen.rest.take().filter(|_| judged);
                 let mut faults = misshapen.told();
-                faults.extend(rest.map(|arc| arc.refused(&why)));
+                faults.extend(rest.into_iter().flat_map(|arc| {
+                    let amount = amount.as_ref().err().map(String::as_str);
+                    let whys = rechecks.into_iter().chain(amount);
+                    whys.map(|why| arc.refused(why)).collect::<Vec<_>>()
+                }));
                 Err(faults)
             }
         }

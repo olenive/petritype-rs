@@ -273,6 +273,20 @@ fn a_parameter_is_written_at_the_place_in_angle_brackets() {
     assert_eq!(left!(f64, .at_least(few()).at_most_any()), "<few>..any");
 }
 
+/// Limits that are checked again as a firing lands say so on a line above them.
+#[test]
+fn limits_checked_again_as_a_firing_lands_say_so_above_them() {
+    let (few, load) = (|| Parameter::named("few"), || Parameter::named("load"));
+    assert_eq!(
+        left!(f64, .at_least(few()).at_most(load()).recheck_limits_when_landing()),
+        "rechecked when landing\\n<few>..<load>"
+    );
+    assert_eq!(
+        left!(f64, .at_least(few()).at_most_any().recheck_limits_when_landing()),
+        "rechecked when landing\\n<few>..any"
+    );
+}
+
 /// The box of a transition with no transition function names none, and nothing
 /// its net sets for a function that fails.
 #[test]

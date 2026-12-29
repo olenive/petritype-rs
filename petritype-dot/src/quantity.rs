@@ -184,8 +184,9 @@ fn sum(first: f64, second: f64) -> (f64, f64) {
 /// The attributes of `arc`, on a quantitative place: the line and the head of an
 /// arc of tokens that does the same; and at the place's end its amount, as its
 /// place keeps it, left out where it is 1; or, for one that leaves that to the
-/// transition function, its least and its most, `0..2`, `0.0..any`; or, for a
-/// survey, a square, filled where it declares a least, which is then always
+/// transition function, its least and its most, `0..2`, `0.0..any`, under
+/// `rechecked when landing` where a firing is judged by them again as it lands; or,
+/// for a survey, a square, filled where it declares a least, which is then always
 /// beside it.
 pub(crate) fn arc_attrs(arc: &AmountArcInfo, highlight: Option<&str>) -> String {
     let (does, amount) = (arc.does, arc.amount);
@@ -226,6 +227,11 @@ pub(crate) fn arc_attrs(arc: &AmountArcInfo, highlight: Option<&str>) -> String 
             None => limits,
             Some(name) if limited => format!("{name} {limits}"),
             Some(name) => name.clone(),
+        };
+        let words = if arc.recheck_limits_when_landing {
+            format!("rechecked when landing\n{words}")
+        } else {
+            words
         };
         attrs.push(format!("{end}=\"{}\"", crate::escape(&words)));
     } else if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {

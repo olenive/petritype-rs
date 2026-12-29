@@ -44,6 +44,7 @@ mod a_wait_waits_for_the_thread_its_try_needs;
 mod a_write_past_its_firing_s_limit_is_refused_at_once;
 mod abandoned_functions;
 mod an_abandoned_function_that_fails_says_so;
+mod an_arc_may_check_its_limits_again_as_a_firing_lands;
 mod an_async_function_let_go_of_past_its_limit_fails_by_the_limit;
 mod async_functions;
 mod bounded_workers;

@@ -513,7 +513,7 @@ fn compared(first: Amount, second: Amount) -> Option<Ordering> {
 }
 
 /// A member of an object, `null` being absent.
-fn given<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+pub(super) fn given<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     object.get(name).filter(|value| !value.is_null())
 }
 

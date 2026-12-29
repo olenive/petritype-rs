@@ -628,6 +628,7 @@ impl<F> TransitionBuilder<'_, F> {
                 named: Some(names.amount),
                 at_least: names.at_least.map(|least| least.map(Q::any)),
                 at_most: names.at_most.map(|most| most.map(Q::any)),
+                rechecks: false,
                 stand: (Q::ZERO.any(), None),
             })
         });
@@ -664,6 +665,8 @@ pub struct AmountArcInfo {
     pub declares_a_least: bool,
     /// The most of such an arc, `None` for any or none.
     pub at_most: Option<BindingBound<AnyAmount>>,
+    /// Whether its limits are checked again as a firing lands.
+    pub recheck_limits_when_landing: bool,
 }
 
 /// An amount a firing moves along one arc, or reads and holds until it ends,
@@ -737,6 +740,9 @@ pub(crate) struct ChosenAmount {
     pub(crate) at_least: Option<AmountLimit>,
     /// The most as declared, `None` for any.
     pub(crate) at_most: Option<AmountLimit>,
+    /// Whether what the transition function gives is within them as the firing
+    /// lands too.
+    pub(crate) rechecks: bool,
     /// The two as they stand, a net parameter read, as the place keeps them:
     /// set as the net is built, and again as such a parameter changes.
     pub(crate) stand: (AnyAmount, Option<AnyAmount>),
@@ -1418,12 +1424,13 @@ impl<Q: AmountSealed> AmountAt<Q> {
     fn given(
         &self,
         places: &[PlaceSlot],
-        (least, most): Limits,
+        chosen: &ChosenAmount,
         gave: Option<AnyAmount>,
         by: FiringId,
     ) -> Result<AnyAmount, String> {
         let limits = kept::<Q>(places, self.place).limits();
         let began = self.left.expect(LEFT_TO_THE_FUNCTION).limits;
+        let (least, most) = chosen.stand;
         let now = LeftLimits {
             least: Q::of_any(least).expect(HOLDS_A_NUMBER),
             most: most.and_then(Q::of_any),
@@ -1449,18 +1456,35 @@ impl<Q: AmountSealed> AmountAt<Q> {
         if amount < Q::ZERO {
             return Err(refused("an arc puts 0 or more".to_owned()));
         }
-        if let Some(passed) = passed_limit(limits, amount, began.least, began.most) {
-            return Err(if now == began {
-                refused(passed.advice().to_owned())
-            } else {
-                format!(
-                    "declared {} as this firing began, and {gives}, {}: a limit set meanwhile \
-                     applies from the next firing, which may put {}",
-                    began.text(),
-                    passed.words(),
-                    now.text()
-                )
-            });
+        let passed = |by: LeftLimits<Q>| passed_limit(limits, amount, by.least, by.most);
+        let rechecks = chosen.rechecks && now != began;
+        let (first, later) = (passed(began), rechecks.then(|| passed(now)).flatten());
+        let (declared, stand) = (began.text(), now.text());
+        match (first, later) {
+            (None, None) => {}
+            (Some(first), _) if now == began => return Err(refused(first.advice().to_owned())),
+            (Some(first), _) if !rechecks => {
+                return Err(format!(
+                    "declared {declared} as this firing began, and {gives}, {}: a limit set \
+                     meanwhile applies from the next firing, which may put {stand}",
+                    first.words()
+                ));
+            }
+            (first, later) => {
+                let told = match (first, later) {
+                    (Some(first), Some(later)) if first == later => first.words(),
+                    _ => {
+                        let first = first.map(|first| format!("{} it began with", first.words()));
+                        let later = later.map(|later| format!("{} set meanwhile", later.words()));
+                        let told: Vec<String> = first.into_iter().chain(later).collect();
+                        told.join(" and ")
+                    }
+                };
+                return Err(format!(
+                    "declared {declared} as this firing began and declares {stand} as it lands, \
+                     and {gives}, {told}: with recheck_limits_when_landing an amount is within both"
+                ));
+            }
         }
         match self.past_the_room(places, (amount, began.most), by) {
             Some(why) => Err(refused(why)),
@@ -2087,17 +2111,18 @@ impl Moving<'_> {
     /// The amount the function of the firing `by` `gave` along the arc at
     /// `arc`, which leaves it to the function, as the place keeps it, `None`
     /// for nothing given; or why it is not put there, in words that follow the
-    /// arc's name. It is judged by the limits this firing began with. `now` are the
-    /// arc's least and most as they stand, for the words.
+    /// arc's name. It is judged by the limits this firing began with, and, where
+    /// `chosen`, the arc's own, are checked again as it lands, by those as they
+    /// stand too.
     pub(crate) fn given(
         &self,
         places: &[PlaceSlot],
         arc: usize,
-        now: Limits,
+        chosen: &ChosenAmount,
         gave: Option<AnyAmount>,
         by: FiringId,
     ) -> Result<AnyAmount, String> {
-        of_its_type!(&self.at[self.index_at(arc)], at => at.given(places, now, gave, by))
+        of_its_type!(&self.at[self.index_at(arc)], at => at.given(places, chosen, gave, by))
     }
 
     /// The least and the most, as this firing began, of the arc at `arc`, which
@@ -2544,6 +2569,8 @@ pub(crate) fn amount_arcs_of(
                         .is_some_and(|chosen| chosen.at_least.is_some()),
                     at_least,
                     at_most: at_most.flatten(),
+                    recheck_limits_when_landing: (arc.chosen.as_ref())
+                        .is_some_and(|chosen| chosen.rechecks),
                 }
             })
         })
@@ -2809,19 +2836,35 @@ fn settled<'v>(
         )]);
     }
     let slot = &places[arc.place.0 as usize];
-    if batch.is_some() && arc.is_left() {
+    if let Some(chosen) = arc.chosen.as_ref().filter(|_| batch.is_some())
+        && chosen.named.is_none()
+    {
         let example = match slot.meta.quantity.expect(HOLDS_A_NUMBER) {
             QuantityKind::Whole => "2",
             QuantityKind::Real => "2.0",
         };
-        return Err(vec![format!(
+        let why = format!(
             "it leaves its amount to the transition function, and a batch transition moves fixed \
              amounts, each multiplied by its times: declare a number, put({example})"
-        )]);
+        );
+        return Err([why]
+            .into_iter()
+            .chain(refused_to_recheck(chosen))
+            .collect());
     }
     if let Some(chosen) = &mut arc.chosen {
-        chosen.stand = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)?;
-        return Ok(());
+        let rechecks_none = refused_to_recheck(chosen);
+        let stand = limits_as_they_stand(chosen, (arc.does, arc.place), places, value);
+        return match (stand, rechecks_none) {
+            (Ok(stand), None) => {
+                chosen.stand = stand;
+                Ok(())
+            }
+            (stand, why) => {
+                let limits = stand.err().unwrap_or_default().into_iter();
+                Err(limits.chain(why).collect())
+            }
+        };
     }
     let least = batch.map_or(1, |batch| batch.at_least);
     let name = &slot.meta.name;
@@ -2836,6 +2879,18 @@ fn settled<'v>(
         _ => unreachable!("a handle names a place of its own type"),
     };
     Ok(())
+}
+
+/// Why `chosen`, which has its limits checked again as a firing lands, may not:
+/// neither of them can change while one is under way.
+fn refused_to_recheck(chosen: &ChosenAmount) -> Option<String> {
+    let none = chosen.rechecks && chosen.parameters().next().is_none();
+    none.then(|| {
+        "it declares recheck_limits_when_landing, and neither of its limits is a net parameter, so \
+         none can change while a firing is under way: read one from a net parameter, \
+         .at_most(Parameter::named(\"load\")), or leave the option out"
+            .to_owned()
+    })
 }
 
 /// The names of the parameters the limits of the arcs of `slot` on

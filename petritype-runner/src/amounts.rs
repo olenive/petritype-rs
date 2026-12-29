@@ -85,6 +85,7 @@ fn arcs<'a>(net: &'a Net, names: &'a Names) -> impl Iterator<Item = protocol::To
             reaches: Vec::new(),
             cancels_reserved: None,
             chosen_by: None,
+            recheck_limits_when_landing: arc.recheck_limits_when_landing.then_some(true),
             amount: Some(amount_of(arc)),
         }
     })
@@ -467,6 +468,67 @@ mod tests {
         ] {
             assert_eq!(arc(&told, name), carries, "{name}");
         }
+    }
+
+    /// One whose limits are checked again as a firing lands says so, and is read
+    /// back as it was written; every other arc leaves that out.
+    #[test]
+    fn an_arc_tells_that_its_limits_are_checked_again() {
+        let mut b = NetBuilder::new();
+        b.param("load", 2.0_f64);
+        let flour = b.quantitative_place::<f64>("Flour");
+        let load = || Parameter::named("load");
+        let again = flour.put_by_function().at_most(load());
+        let again = again.recheck_limits_when_landing().named("again");
+        b.transition("Grind", (), (again,), || (0.5,));
+        let told = sent(&b.build().unwrap());
+        assert_eq!(
+            arc(&told, "again"),
+            json!({"place": "Flour", "at_least": 0.0, "at_most": {"parameter": "load"},
+                   "recheck_limits_when_landing": true})
+        );
+        assert_eq!(serde_json::to_value(read(&told).unwrap()).unwrap(), told);
+    }
+
+    /// A reader takes it from no arc that declares none.
+    #[test]
+    fn a_reader_refuses_limits_checked_again_on_any_other_arc() {
+        let only = "carries `recheck_limits_when_landing`, which only an output arc that leaves \
+                    its amount to the transition function carries, which the protocol refuses there";
+        let neither = "carries `recheck_limits_when_landing`, and neither its `at_least` nor its \
+                       `at_most` is a net parameter, which the protocol refuses there";
+        let untrue = "carries `recheck_limits_when_landing: false`, which the protocol writes only \
+                      as true, which the protocol refuses there";
+        for name in ["order", "water", "gauge", "full", "till", "in", "out"] {
+            let again = json!({"recheck_limits_when_landing": true});
+            refused("arcs", name, again, only);
+        }
+        let of_a_count = json!({"recheck_limits_when_landing": true, "at_least": null,
+                                "at_most": null, "count": 1});
+        refused("arcs", "flour", of_a_count, only);
+        let again = json!({"recheck_limits_when_landing": true});
+        refused("arcs", "chaff", again, neither);
+        for name in ["flour", "water"] {
+            let never = json!({"recheck_limits_when_landing": false});
+            refused("arcs", name, never, untrue);
+        }
+        let null = json!({"recheck_limits_when_landing": null});
+        assert!(read(&changed("arcs", "water", null)).is_ok());
+    }
+
+    /// It is told beside what else is wrong with the arc.
+    #[test]
+    fn limits_checked_again_are_refused_beside_the_arc_s_other_faults() {
+        let fields = json!({"recheck_limits_when_landing": true, "amount": 0.0, "list_of": 1});
+        let told = changed("arcs", "water", fields);
+        let said = read(&told).expect_err("refused");
+        let reasons = [
+            "which only an output arc",
+            "an `amount` of 0.0",
+            "`list_of`",
+        ];
+        let told = reasons.map(|reason| said.find(reason).unwrap_or_else(|| panic!("{said}")));
+        assert!(told.is_sorted(), "{said}");
     }
 
     /// Transition by transition, inputs then outputs (§5.1).

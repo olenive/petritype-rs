@@ -737,6 +737,35 @@ fn a_launch_of_the_wrong_shape_is_invalid_params_and_changes_nothing() {
     assert_eq!(state["transitions"]["Go"]["reserved"][0]["firing"], 1);
 }
 
+/// A launch or a cancel that names a firing numbered below 1, or by no
+/// whole number, is `invalid_params` and says what a firing's id is, and
+/// the reservation stands (PROTOCOL.md §6.3).
+#[test]
+fn a_firing_numbered_below_1_is_invalid_params() {
+    let mut h = H::crossing();
+    h.send("fire", json!({"transition": "Go"}));
+    for method in ["launch", "cancel"] {
+        for (firing, says) in [
+            (json!(0), "a whole number of 1 or more, not 0"),
+            (json!(-1), "a whole number of 1 or more, not -1"),
+            (json!("1"), "a whole number, not \"1\""),
+            (json!(1.5), "a whole number, not 1.5"),
+            (json!(true), "a whole number, not true"),
+        ] {
+            let refused = h.error(method, json!({"firing": firing}));
+            assert_eq!(
+                (&refused["code"], &refused["message"]),
+                (
+                    &json!("invalid_params"),
+                    &json!(format!("\"firing\" is a firing's id, {says}"))
+                ),
+                "{method}"
+            );
+        }
+    }
+    assert_eq!(h.state()["transitions"]["Go"]["reserved"][0]["firing"], 1);
+}
+
 /// A launch of nothing reserved is `not_reserved`, naming the net and the
 /// transition or the firing: a transition that does not wait for its
 /// launch, one that waits with nothing reserved, and a firing that is not

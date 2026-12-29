@@ -71,6 +71,27 @@ pub(super) fn u64_arg(args: &Args, key: &str) -> Result<Option<u64>, RpcError> {
     }
 }
 
+/// The `firing` a `launch` or a `cancel` may name: a firing's id, a whole
+/// number of 1 or more, or `None` when absent or `null`; anything else is
+/// `invalid_params` (PROTOCOL.md §6.3).
+pub(super) fn firing_arg(args: &Args) -> Result<Option<u64>, RpcError> {
+    let Some(value) = optional(args, "firing") else {
+        return Ok(None);
+    };
+    if let Some(id @ 1..) = value.as_u64() {
+        return Ok(Some(id));
+    }
+    let kind = if value.is_u64() || value.is_i64() {
+        "a whole number of 1 or more"
+    } else {
+        "a whole number"
+    };
+    Err(RpcError::new(
+        ErrorCode::InvalidParams,
+        format!("\"firing\" is a firing's id, {kind}, not {value}"),
+    ))
+}
+
 pub(super) fn usize_arg(args: &Args, key: &str) -> Result<Option<usize>, RpcError> {
     Ok(u64_arg(args, key)?.map(|n| usize::try_from(n).unwrap_or(usize::MAX)))
 }

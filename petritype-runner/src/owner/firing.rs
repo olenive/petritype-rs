@@ -16,7 +16,7 @@ use crate::time::iso8601;
 use crate::translate;
 
 use super::address::{Found, Level, Target, descend, descend_mut, inner_address};
-use super::args::{Args, flag, optional, optional_string, u64_arg};
+use super::args::{Args, firing_arg, flag, optional, optional_string};
 use super::clock::next_due_of;
 use super::dispatch::Method;
 use super::events::{AfterLaunch, Flushed};
@@ -288,7 +288,7 @@ impl Owner {
             "launching"
         };
         let named = optional_string(args, "transition")?;
-        let number = u64_arg(args, "firing")?;
+        let number = firing_arg(args)?;
         if named.is_some() == number.is_some() {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,

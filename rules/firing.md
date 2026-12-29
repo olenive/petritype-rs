@@ -47,10 +47,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    launch of a new firing and its last, nothing lands and nothing fails:
    an inline firing's result, or its failure, is found once every net
    has launched. Firings land net by net, a net before the nets inside
-   it, and each net's in the order launched. The thread limit and the
-   limit on launches count over the whole tree and are asked before each
-   launch, in the order the nets are visited. Firings in different nets,
-   and several in one net inside, may be in flight together: the run
+   it, and each net's by firing number, lowest first. The thread limit
+   and the limit on launches count over the whole tree and are asked
+   before each launch, in the order the nets are visited. Firings in
+   different nets, and several in one net inside, may be in flight
+   together: the run
    waits for a function only when nothing in its tree can launch or
    land, and it is at rest only when nothing is in flight in its tree,
    advancing a clock that stands still (`time.md`) only then.

@@ -1909,14 +1909,19 @@ fn run_to(net: &mut Net, mode: Mode, end: &'static str) -> RunSummary {
             signal.stop();
             drivers::run_indefinitely(net, mode, None, &signal, |_| {})
         }
-        _ => {
+        // The real clock may move on between the reading and the run, which
+        // then refuses the instant as past and has done nothing: read again.
+        _ => loop {
             let until = (end == "its instant").then(|| net.now());
             let limits = Limits {
                 until,
                 ..Limits::default()
             };
-            drivers::run(net, mode, limits)
-        }
+            match drivers::run(net, mode, limits) {
+                Err(DriverError::BeforeNow { .. }) => {}
+                ran => break ran,
+            }
+        },
     })
     .unwrap()
 }

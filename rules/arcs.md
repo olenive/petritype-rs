@@ -94,10 +94,12 @@ An arc that cancels what
 is reserved writes `cancels reserved` there, and one its binding
 function decides `chosen`, each on a line above any number,
 `cancels reserved` first. An arc that takes is a solid line, dashed
-where it has a filter; a read or inhibitor arc with no filter is dotted
-grey. An arc that takes or reads has its name written at it where
-another arc of its transition takes or reads at its place; an inhibitor
-arc is neither named nor counted.
+where it has a filter; the filter of rule 12 that asks of no key is
+written at its arc, `nothing in flight inside`, on a line after those
+two and above any number; a read or inhibitor arc with no filter is
+dotted grey. An arc that takes or reads has its name
+written at it where another arc of its transition takes or reads at its
+place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 
@@ -115,6 +117,22 @@ arc is neither named nor counted.
     parameter (equal, not equal, less than, at most, greater than, at
     least), ask whether it is one of a set of values, absent or present,
     or join several filters (all of).
+
+    One standard filter asks of no key: nothing in flight inside
+    accepts a token none of whose nets has a firing in flight, at any
+    depth; a firing reserved or between tries is not counted. It is a
+    filter of an arc alone, refused when the net is built at a place
+    that holds no nets, and in a join it is asked last. A token it
+    refuses is passed over as any a filter refuses. While it has
+    accepted no token and its transition has no binding, the
+    transition's status says that it waits for work inside a token to
+    end, and names the firing in flight in the first token refused. That
+    is told only of an arc that takes or reads and needs a token, where
+    the search came to it, and of a transition that is switched on and
+    may have one more firing (`enabling.md` 6). It holds no net still
+    (`nets-inside-nets.md` 21): a net in which a function always runs
+    can keep its transition waiting. A net may wait otherwise too, by
+    its own places and arcs or by a guard on what the net inside holds.
 13. A token that lacks a key passes "not equal" and "absent" on that
     key, and fails every other standard filter on it.
 14. Refused when the net is built:

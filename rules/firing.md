@@ -80,6 +80,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    Excepted are a failure by a cancel that was asked for or that an arc
    declares, and one that switched its transition off (rule 28).
 
+   A firing in flight in a net that an abandoned function keeps
+   (`nets-inside-nets.md` 20) cannot land until that function returns: a
+   run that ends meanwhile leaves it in flight for the first call that
+   lands after the return, and a run that goes on waits for the return.
+
 ## The life of a firing
 
 5. A firing takes its tokens at its first moment: its reservation, or

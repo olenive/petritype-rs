@@ -54,7 +54,9 @@
    degree 0, waiting for a free token. A token is in use:
    - to an arc that takes, while a reserved or launched firing reads it;
    - to any arc except an inhibitor arc, while a net it carries has a
-     firing in flight at any depth;
+     firing in flight at any depth, unless the arc only passes its
+     tokens on and its transition has one try and does not wait for its
+     launch;
    - to an arc that takes, while a net it carries has a firing reserved
      or between tries at any depth, unless the arc cancels what is
      reserved (`arcs.md` 3) or every token it takes is passed on.
@@ -66,7 +68,15 @@
    function returns. Every token an arc takes is passed on where an
    output arc passes the arc on and declares nothing else, or where a
    reach entry that declares nothing else passes it on into the net of a
-   token of another arc whose own tokens are all passed on.
+   token of another arc whose own tokens are all passed on. An arc only
+   passes its tokens on where every token it takes is passed on, and it
+   declares no reach and cancels nothing reserved.
+
+   So a token is moved while a function runs in a net it carries
+   (`nets-inside-nets.md` 20), and stays where it is for an arc that
+   consumes it, changes its nets, cancels in them or reads it, and for a
+   transition that waits for its launch or has more tries than one. A
+   transition that so waits tells the firing in flight it waits for.
 9. An enabled transition is firable when any delay it declares has
    passed and no transition of higher priority holds it back (rule 13).
 

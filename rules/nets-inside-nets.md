@@ -168,28 +168,41 @@ The arc that takes the token is drawn as any arc.
     or its abandoned function keeps it (`firing.md` 18), nothing except
     its transition function changes the nets the token carries, at any
     depth: a write, a setting, a fire, a launch, a cancel, a control's
-    press and a load there are refused, and nothing there launches or
-    fails.
+    press and a load there are refused, and nothing there launches,
+    lands or fails.
+    - A function running there as the token was taken (`enabling.md` 8)
+      runs on. What it returned is kept with the moment it returned,
+      which is what its limits are judged by, and its thread stays
+      counted (`firing.md` 15).
     - A run going on in a net so held, or held at a port (rule 5),
       launches nothing until it is let go, and waits for that where it
-      has something to launch.
-    - A firing there past its deadline between tries, or whose cancel
-      was asked (`firing.md` 23), fails at the first call that lands
-      once the token is let go, the former saying when its deadline
-      passed and which firing held its net.
+      has something to launch or a firing in flight. In a net held at a
+      port a firing in flight does land.
+    - A firing there past its deadline between tries or in flight, past
+      its real-time limit, or whose cancel was asked (`firing.md` 23),
+      fails at the first call that lands once the token is let go, one
+      past a limit saying when the limit passed and which firing held
+      its net.
+
+    A firing that took such a token and fails puts it back, and the work
+    inside lands there. One that lands has moved the net with its work:
+    each firing in it lands, or goes on to its next try, in that net
+    where the token now is, its launch told at the old place and its
+    landing at the new, and the stepping rule of the new place orders
+    the net from then on.
 
     As a firing whose arc cancels what is reserved lands, and before its
     landing is told, every firing reserved or between tries in the nets
     of the tokens that arc took, at any depth, is cancelled, whether
     those tokens are consumed or passed on; a firing that fails cancels
     nothing.
-21. A token whose net has a firing in flight, at any depth, is in use. A
-    step, or a fire with no transition named, in the net around that
-    finds a firable transition waiting for such a token holds the nets
-    the tokens of its binding carry, and those of every token a filter
-    over all of its arcs that take all would be handed: each launches
-    nothing new, refusing a fire, a step, a run and the launch of a
-    reservation, but no cancel or write.
+21. A token whose net has a firing in flight, at any depth, is in use to
+    the arcs `enabling.md` 8 lists. A step, or a fire with no transition
+    named, in the net around that finds a firable transition waiting for
+    such a token holds the nets the tokens of its binding carry, and
+    those of every token a filter over all of its arcs that take all
+    would be handed: each launches nothing new, refusing a fire, a step,
+    a run and the launch of a reservation, but no cancel or write.
 
     Only such a step or fire ends the hold, once it finds the transition
     offered to the selector, no longer firable, or waiting only for

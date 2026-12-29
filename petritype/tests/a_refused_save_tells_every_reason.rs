@@ -30,17 +30,35 @@ impl petritype::Nested for Bus {
     }
 }
 
+/// A token of a place of speeds, of which one below 0 has no JSON form.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Speed(f64);
+
+/// One no save writes.
+const UNWRITTEN: Speed = Speed(-1.0);
+
+impl serde::Serialize for Speed {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 < 0.0 {
+            true => Err(serde::ser::Error::custom(
+                "a speed below 0 is not written down",
+            )),
+            false => serializer.serialize_f64(self.0),
+        }
+    }
+}
+
 /// `Seats`, holding `seats`.
-fn seated(seats: impl IntoIterator<Item = f64>) -> Result<Net, BuildError> {
+fn seated(seats: impl IntoIterator<Item = Speed>) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
-    let place = b.place::<f64>("Seats");
+    let place = b.place::<Speed>("Seats");
     b.serializable(place);
     b.seed(place, seats);
     b.build()
 }
 
 /// [`seated`], which no template built.
-fn cabin(seats: impl IntoIterator<Item = f64>) -> Net {
+fn cabin(seats: impl IntoIterator<Item = Speed>) -> Net {
     seated(seats).unwrap()
 }
 
@@ -60,18 +78,18 @@ fn depot(cabins: impl IntoIterator<Item = Net>) -> NetBuilder {
 /// serialise.
 fn templates() -> Templates {
     let mut templates = Templates::new();
-    templates.register("Cabin", |_: &Params| seated([1.0]));
-    templates.register("Depot", |_: &Params| depot([cabin([1.0])]).build());
+    templates.register("Cabin", |_: &Params| seated([Speed(1.0)]));
+    templates.register("Depot", |_: &Params| depot([cabin([Speed(1.0)])]).build());
     let inner = templates.clone();
     templates.register("World", move |_: &Params| {
         let build = |name| inner.build(name, &Params::new()).expect("it builds");
-        let mut b = depot([cabin([1.0]), build("Cabin"), cabin([2.0])]);
+        let mut b = depot([cabin([Speed(1.0)]), build("Cabin"), cabin([Speed(2.0)])]);
         b.subnet_place("Yard", build("Depot"));
         b.place::<u32>("Plain");
-        b.subnet_place("Shed", cabin([f64::NAN]));
-        let speeds = b.place::<f64>("Speed");
+        b.subnet_place("Shed", cabin([UNWRITTEN]));
+        let speeds = b.place::<Speed>("Speed");
         b.serializable(speeds);
-        b.seed(speeds, [f64::NAN, 3.0]);
+        b.seed(speeds, [UNWRITTEN, Speed(3.0)]);
         b.build()
     });
     templates
@@ -134,7 +152,7 @@ fn a_refused_save_tells_every_reason() {
 fn a_subnet_s_reasons_are_told_together_and_the_words_name_three() {
     let mut templates = Templates::new();
     templates.register("Depot", |_: &Params| {
-        depot((0..5).map(|n| cabin([f64::from(n)]))).build()
+        depot((0..5).map(|n| cabin([Speed(f64::from(n))]))).build()
     });
     let mut b = NetBuilder::new();
     b.subnet_place("Yard", templates.build("Depot", &Params::new()).unwrap());
@@ -163,7 +181,7 @@ fn said(subnets: Vec<(&str, Net)>) -> Vec<String> {
         .map(|reason| {
             [
                 (" holds a subnet that cannot be saved", ""),
-                ("the value is NaN, a number JSON has no way to write", "NaN"),
+                ("a speed below 0 is not written down", "below 0"),
                 (NO_TEMPLATE, "no template"),
             ]
             .iter()
@@ -178,9 +196,9 @@ fn yard(bad: usize, with_plain: bool) -> Net {
     let mut templates = Templates::new();
     templates.register("Yard", move |_: &Params| {
         let mut b = NetBuilder::new();
-        let speeds = b.place::<f64>("Speed");
+        let speeds = b.place::<Speed>("Speed");
         b.serializable(speeds);
-        b.seed(speeds, vec![f64::NAN; bad]);
+        b.seed(speeds, vec![UNWRITTEN; bad]);
         if with_plain {
             b.place::<u32>("Plain");
         }
@@ -201,7 +219,7 @@ fn four_subnets_with_bad_tokens_do_not_hide_one_without_a_template() {
     let token = |name: &str, at: usize| {
         format!(
             "place \"{name}\" (PlaceId({at})): place \"Speed\" (PlaceId(0)): token TokenId(0) \
-             cannot be serialised: NaN"
+             cannot be serialised: below 0"
         )
     };
     assert_eq!(
@@ -228,7 +246,7 @@ fn nor_a_place_not_marked_in_a_later_subnet() {
     let token = |name: &str, at: usize, token: usize| {
         format!(
             "place \"{name}\" (PlaceId({at})): place \"Speed\" (PlaceId(0)): token \
-             TokenId({token}) cannot be serialised: NaN"
+             TokenId({token}) cannot be serialised: below 0"
         )
     };
     assert_eq!(
@@ -257,7 +275,9 @@ fn a_reason_two_subnets_deep_names_both_places() {
     assert_eq!(
         said(vec![("Town", street)]),
         [
-            format!("{within} \"Speed\" (PlaceId(0)): token TokenId(0) cannot be serialised: NaN"),
+            format!(
+                "{within} \"Speed\" (PlaceId(0)): token TokenId(0) cannot be serialised: below 0"
+            ),
             format!("{within} \"Plain\" (PlaceId(1)) is not marked serializable"),
         ]
     );

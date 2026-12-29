@@ -1272,24 +1272,24 @@ fn gauges(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let readings = b.place::<f64>("Readings");
     b.serializable(readings);
+    b.exposed();
     b.seed(readings, [2.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
     Ok(b.build()?)
 }
 
 #[test]
-fn a_token_that_holds_a_nan_or_an_infinity_is_text_and_has_no_json() {
+fn a_token_that_is_a_nan_or_an_infinity_is_its_text_in_json() {
     let mut h = H::over(vec![NetEntry::new("gauges", gauges)]);
     h.send("load", json!({"net": "gauges", "threads": 4}));
     let t = h.result("get_token", json!({"id": "0"}));
     assert_eq!(t["kind"], "json");
     assert_eq!(t["value"], 2.5);
-    for (id, text) in [("1", "NaN"), ("2", "inf"), ("3", "-inf")] {
+    for (id, text) in [("1", "NaN"), ("2", "Infinity"), ("3", "-Infinity")] {
         let t = h.result("get_token", json!({ "id": id }));
         assert_eq!(
             t,
-            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "text", "marking_stamp": 0, "text": text,
-                   "running": false, "running_stamp": 0}),
-            "no JSON form, where it was json with a null"
+            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "json", "marking_stamp": 0, "value": text,
+                   "running": false, "running_stamp": 0})
         );
     }
     let found = h.result("query", json!({}));
@@ -1299,7 +1299,27 @@ fn a_token_that_holds_a_nan_or_an_infinity_is_text_and_has_no_json() {
         .iter()
         .map(|found| found.get("json"))
         .collect();
-    assert_eq!(json, [Some(&json!(2.5)), None, None, None]);
+    let texts = ["NaN", "Infinity", "-Infinity"].map(|text| json!(text));
+    let [nan, infinity, below] = &texts;
+    assert_eq!(
+        json,
+        [Some(&json!(2.5)), Some(nan), Some(infinity), Some(below)]
+    );
+
+    // An inject reads the three texts as the numbers, and no other.
+    for text in &texts {
+        h.result("inject", json!({"place": "Readings", "token": text}));
+    }
+    assert_eq!(
+        h.error("inject", json!({"place": "Readings", "token": "nan"})),
+        "invalid_token"
+    );
+    let listed = h.result("get_place_tokens", json!({"place": "Readings"}));
+    let labels: Vec<&Value> = listed["tokens"].as_array().unwrap()[4..]
+        .iter()
+        .map(|token| &token["label"])
+        .collect();
+    assert_eq!(labels, ["NaN", "inf", "-inf"], "the numbers, not texts");
 }
 
 // ----- the firing cycle ------------------------------------------------------

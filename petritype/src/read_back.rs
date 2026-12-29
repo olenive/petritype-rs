@@ -1,7 +1,9 @@
-//! Whether a save keeps a parameter's value: it is written as JSON and read
-//! back as itself (`rules/from-outside.md` 6).
+//! Whether a save keeps a value: it is written as JSON and read back as itself.
+//! Asked of a parameter's (`rules/from-outside.md` 6), and of a token that holds
+//! a `NaN` or an infinity, whose text may be read as a text
+//! (`rules/nets-and-tokens.md` 8).
 //!
-//! A parameter's type need not be `PartialEq`, so the value read back is
+//! A value's type need not be `PartialEq`, so the value read back is
 //! compared by what its own `Serialize` tells of it: [`Told`] records that
 //! whole, where JSON leaves things out. JSON has one `null` for a `None`, a
 //! `Some(None)` and a `()`, and a parameter's [`Duration`](std::time::Duration)
@@ -11,9 +13,12 @@
 use std::fmt::Display;
 
 use serde::Serialize;
-use serde::ser;
+use serde::de::DeserializeOwned;
+use serde::ser::{self, Error as _};
 
+use crate::json_form::text_of;
 use crate::place::{FromJsonFn, ToJsonFn};
+use crate::template::nets_aside;
 
 /// Why a save does not keep a value, in words that do not tell it, with the
 /// error met.
@@ -41,40 +46,110 @@ pub(crate) fn not_kept<T: Serialize + 'static>(
             });
         }
     };
-    let kind = match &written {
+    let kind = kind_of(&written);
+    let back = match from_json(written) {
+        Ok(back) => back,
+        Err(source) => return Some(NotKept::unread(kind, source)),
+    };
+    let told = value.serialize(Teller);
+    let told_back = back.downcast_ref::<T>().map(|back| back.serialize(Teller));
+    match (told, told_back) {
+        (Ok(told), Some(Ok(back))) => told.lost(&back).map(|lost| NotKept::another(&lost)),
+        _ => Some(NotKept::untold()),
+    }
+}
+
+/// Why `written`, the JSON a token `token` is written as, does not read back as
+/// it, or `None` where it does. What a net it carries holds is not asked, and no
+/// template is called.
+pub(crate) fn token_not_kept<T>(token: &T, written: &serde_json::Value) -> Option<serde_json::Error>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let ask = || -> Option<NotKept> {
+        let back = match crate::strict::token_from_value::<T>(written.clone()) {
+            Ok(back) => back,
+            Err(source) => return Some(NotKept::unread(kind_of(written), source)),
+        };
+        match (token.serialize(Teller), back.serialize(Teller)) {
+            (Ok(told), Ok(back)) => told.lost(&back).map(|lost| {
+                let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
+                match read_as.and_then(Told::text_of_a_real) {
+                    Some((number, text)) => NotKept::a_text(&lost.at, number, text),
+                    None => NotKept::another(&lost),
+                }
+            }),
+            _ => Some(NotKept::untold()),
+        }
+    };
+    let (not_kept, _) = nets_aside(ask);
+    not_kept.map(|not_kept| serde_json::Error::custom(not_kept.why))
+}
+
+/// What `written` is, in words.
+fn kind_of(written: &serde_json::Value) -> &'static str {
+    match written {
         serde_json::Value::Null => "null",
         serde_json::Value::Bool(_) => "true or false",
         serde_json::Value::Number(_) => "a number",
         serde_json::Value::String(_) => "a string",
         serde_json::Value::Array(_) => "an array",
         serde_json::Value::Object(_) => "an object",
-    };
-    let back = match from_json(written) {
-        Ok(back) => back,
-        Err(source) => {
-            return Some(NotKept {
-                why: format!("it is written as JSON, {kind}, which does not read back as its type"),
-                source: Some(source),
-            });
+    }
+}
+
+impl NotKept {
+    /// Its JSON, `kind`, does not read back.
+    fn unread(kind: &str, source: serde_json::Error) -> NotKept {
+        NotKept {
+            why: format!("it is written as JSON, {kind}, which does not read back as its type"),
+            source: Some(source),
         }
-    };
-    let told = value.serialize(Teller);
-    let told_back = back.downcast_ref::<T>().map(|back| back.serialize(Teller));
-    match (told, told_back) {
-        (Ok(told), Some(Ok(back))) => told.lost(&back).map(|at| NotKept {
+    }
+
+    /// Another value reads back.
+    fn another(Lost { at, .. }: &Lost) -> NotKept {
+        NotKept {
             why: if at.is_empty() {
                 "it is written as JSON and reads back as another value".to_owned()
             } else {
                 format!("it is written as JSON and reads back as another value at {at}")
             },
             source: None,
-        }),
-        // It was written as JSON, and is not told whole.
-        _ => Some(NotKept {
+        }
+    }
+
+    /// It was written as JSON, and is not told whole.
+    fn untold() -> NotKept {
+        NotKept {
             why: "it is written as JSON, and what reads back cannot be compared with it".to_owned(),
             source: None,
-        }),
+        }
     }
+
+    /// The `text` that stands for `number`, which is `at` this place in it, reads
+    /// back as a text.
+    fn a_text(at: &str, number: &str, text: &str) -> NotKept {
+        let at = match at.is_empty() {
+            true => String::new(),
+            false => format!(" at {at:?}"),
+        };
+        NotKept {
+            why: format!(
+                "its {number}{at} would be written {text:?}, which is read back as a text there"
+            ),
+            source: None,
+        }
+    }
+}
+
+/// Where the value that reads back first differs.
+struct Lost {
+    /// The way there, `""` for the whole of it.
+    at: String,
+    /// What the value tells there, and what the other does.
+    told: Told,
+    back: Told,
 }
 
 /// How two values are compared where serde tells a set and a list alike.
@@ -108,7 +183,7 @@ enum Told {
     Bool(bool),
     Signed(i128),
     Unsigned(u128),
-    /// By its bits, so that `-0.0` is not `0.0`.
+    /// By its bits, so that `-0.0` is not `0.0`, and every `NaN` by one's.
     Number(u64),
     Char(char),
     Text(String),
@@ -124,22 +199,41 @@ impl Told {
     /// where the two are one value. The elements of a set are told in no
     /// order, which serde writes as a list's, so two sequences that tell the
     /// same elements are one value.
-    fn lost(&self, back: &Told) -> Option<String> {
+    fn lost(&self, back: &Told) -> Option<Lost> {
         if self == back || self.clone().in_no_order() == back.clone().in_no_order() {
             return None;
         }
-        Some(self.differs(back))
+        let (at, told, back) = self.differs(back);
+        let (told, back) = (told.clone(), back.clone());
+        Some(Lost { at, told, back })
     }
 
-    /// The way to the first place where `back`, another value, differs.
-    fn differs(&self, back: &Told) -> String {
-        let step = |step: String, (one, other): (&Told, &Told)| {
-            let rest = one.differs(other);
-            match rest.starts_with('[') || rest.is_empty() {
+    /// A `NaN` or an infinity in words and as the text that stands for it; `None`
+    /// for anything else.
+    fn text_of_a_real(&self) -> Option<(&'static str, &'static str)> {
+        let Told::Number(bits) = self else {
+            return None;
+        };
+        let text = text_of(f64::from_bits(*bits))?;
+        Some(match text {
+            "NaN" => ("nan", text),
+            "Infinity" => ("inf", text),
+            _ => ("-inf", text),
+        })
+    }
+
+    /// The way to the first place where `back`, another value, differs, and what
+    /// the two tell there.
+    fn differs<'a>(&'a self, back: &'a Told) -> (String, &'a Told, &'a Told) {
+        let step = |step: String, (one, other): (&'a Told, &'a Told)| {
+            let (rest, one, other) = one.differs(other);
+            let way = match rest.starts_with('[') || rest.is_empty() {
                 true => step + &rest,
                 false => format!("{step}.{rest}"),
-            }
+            };
+            (way, one, other)
         };
+        let here = || (String::new(), self, back);
         match (self, back) {
             (Told::Some(one), Told::Some(other)) => one.differs(other),
             (Told::Variant(name, one), Told::Variant(named, other)) if name == named => {
@@ -150,18 +244,18 @@ impl Told {
                 .zip(others)
                 .enumerate()
                 .find(|(_, (one, other))| one != other)
-                .map_or_else(String::new, |(at, pair)| step(format!("[{at}]"), pair)),
+                .map_or_else(here, |(at, pair)| step(format!("[{at}]"), pair)),
             (Told::Entries(ones), Told::Entries(others)) if ones.len() == others.len() => ones
                 .iter()
                 .zip(others)
                 .find(|(one, other)| one != other)
-                .map_or_else(String::new, |((key, one), (other_key, other))| {
+                .map_or_else(here, |((key, one), (other_key, other))| {
                     match (key, key == other_key) {
                         (Told::Text(name), true) => step(name.clone(), (one, other)),
-                        _ => String::new(),
+                        _ => here(),
                     }
                 }),
-            _ => String::new(),
+            _ => here(),
         }
     }
 
@@ -302,6 +396,7 @@ impl ser::Serializer for Teller {
         self.serialize_f64(value.into())
     }
     fn serialize_f64(self, value: f64) -> Result<Told, Refused> {
+        let value = if value.is_nan() { f64::NAN } else { value };
         Ok(Told::Number(value.to_bits()))
     }
     fn serialize_char(self, value: char) -> Result<Told, Refused> {

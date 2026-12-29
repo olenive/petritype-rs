@@ -7,13 +7,21 @@
 //! What serde gathers up before it reads it, the content of an untagged or
 //! an internally tagged enum and of a flattened field, it reads from its own
 //! copy, and takes both forms there still.
+//!
+//! In a token the texts `"NaN"`, `"Infinity"` and `"-Infinity"` are read as
+//! those numbers where a real is asked for ([`token_from_value`]), and nowhere
+//! in a parameter, which is finite.
 
+use serde::Serialize;
 use serde::de::value::StringDeserializer;
 use serde::de::{
     DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, Error as _, Expected, MapAccess,
     SeqAccess, Unexpected, VariantAccess, Visitor,
 };
 use serde_json::{Error, Map, Value, map};
+
+use crate::json_form::{real_of, texts_in, with_texts};
+use crate::template::nets_read_aside;
 
 /// A `T` from `value`, as `serde_json::from_value` reads one, strictly.
 ///
@@ -24,11 +32,52 @@ use serde_json::{Error, Map, Value, map};
 /// serde's error for a value that is no `T`.
 #[doc(hidden)]
 pub fn strictly_from_value<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
-    T::deserialize(Strict(value))
+    T::deserialize(Strict(value, Texts::Kept))
+}
+
+/// A token of type `T` from `value`, as [`strictly_from_value`] reads one, but
+/// with the text of a `NaN` or an infinity read as that number where a real is
+/// asked for.
+///
+/// Nothing asks for a real in what serde gathers up first, so where the token
+/// does not read, it is read once more with each such text there given as the
+/// number. That reading is taken only where none of the texts is lost by it, as
+/// one would be that stands where any value may.
+pub(crate) fn token_from_value<T: Serialize + DeserializeOwned>(value: Value) -> Result<T, Error> {
+    let texts = texts_in(&value);
+    if texts == 0 {
+        return strictly_from_value(value);
+    }
+    let refused = match T::deserialize(Strict(value.clone(), Texts::AsReals)) {
+        Ok(token) => return Ok(token),
+        Err(refused) => refused,
+    };
+    let aside = || nets_read_aside().map_or(0, |read| read.texts);
+    let before = aside();
+    let Ok(token) = T::deserialize(Strict(value, Texts::GatheredToo)) else {
+        return Err(refused);
+    };
+    // A net aside is written as nothing, and has said what its form held.
+    let of_nets = aside() - before;
+    match with_texts(&token) {
+        Ok((again, _)) if texts_in(&again) + of_nets == texts => Ok(token),
+        _ => Err(refused),
+    }
+}
+
+/// How a text that may stand for a real is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Texts {
+    /// As a text everywhere: in a parameter.
+    Kept,
+    /// As the number where a real is asked for.
+    AsReals,
+    /// So too where serde gathers up what stands there.
+    GatheredToo,
 }
 
 /// A value read strictly, and everything in it.
-struct Strict(Value);
+struct Strict(Value, Texts);
 
 /// Hands each of these to `serde_json`'s own reading of the value: none
 /// reaches a struct or an enum inside it.
@@ -42,6 +91,16 @@ macro_rules! as_serde_json_does {
     };
 }
 
+impl Strict {
+    /// The real its text stands for, where one is asked for.
+    fn real(&self) -> Option<f64> {
+        match &self.0 {
+            Value::String(text) if self.1 != Texts::Kept => real_of(text),
+            _ => None,
+        }
+    }
+}
+
 impl<'de> Deserializer<'de> for Strict {
     type Error = Error;
 
@@ -49,10 +108,23 @@ impl<'de> Deserializer<'de> for Strict {
         deserialize_bool
         deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 deserialize_i128
         deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
-        deserialize_f32 deserialize_f64
         deserialize_char deserialize_str deserialize_string
         deserialize_bytes deserialize_byte_buf
         deserialize_unit deserialize_identifier deserialize_ignored_any
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self.real() {
+            Some(number) => visitor.visit_f64(number),
+            None => self.0.deserialize_f32(visitor),
+        }
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self.real() {
+            Some(number) => visitor.visit_f64(number),
+            None => self.0.deserialize_f64(visitor),
+        }
     }
 
     fn deserialize_unit_struct<V: Visitor<'de>>(
@@ -64,9 +136,14 @@ impl<'de> Deserializer<'de> for Strict {
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        if self.1 == Texts::GatheredToo
+            && let Some(number) = self.real()
+        {
+            return visitor.visit_f64(number);
+        }
         match self.0 {
-            Value::Array(items) => visit_list(items, visitor),
-            Value::Object(fields) => visit_object(fields, visitor),
+            Value::Array(items) => visit_list(items, self.1, visitor),
+            Value::Object(fields) => visit_object(fields, self.1, visitor),
             other => other.deserialize_any(visitor),
         }
     }
@@ -88,7 +165,7 @@ impl<'de> Deserializer<'de> for Strict {
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.0 {
-            Value::Array(items) => visit_list(items, visitor),
+            Value::Array(items) => visit_list(items, self.1, visitor),
             other => other.deserialize_seq(visitor),
         }
     }
@@ -112,7 +189,7 @@ impl<'de> Deserializer<'de> for Strict {
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.0 {
-            Value::Object(fields) => visit_object(fields, visitor),
+            Value::Object(fields) => visit_object(fields, self.1, visitor),
             other => other.deserialize_map(visitor),
         }
     }
@@ -136,7 +213,10 @@ impl<'de> Deserializer<'de> for Strict {
         match self.0 {
             Value::Object(fields) if fields.len() == 1 => {
                 let (variant, held) = fields.into_iter().next().expect("one field");
-                visitor.visit_enum(Variant { variant, held })
+                visitor.visit_enum(Variant {
+                    variant,
+                    held: Strict(held, self.1),
+                })
             }
             other => other.deserialize_enum(name, variants, visitor),
         }
@@ -153,9 +233,13 @@ impl Expected for Fewer {
     }
 }
 
-fn visit_list<'de, V: Visitor<'de>>(items: Vec<Value>, visitor: V) -> Result<V::Value, Error> {
+fn visit_list<'de, V: Visitor<'de>>(
+    items: Vec<Value>,
+    texts: Texts,
+    visitor: V,
+) -> Result<V::Value, Error> {
     let count = items.len();
-    let mut items = List(items.into_iter());
+    let mut items = List(items.into_iter(), texts);
     let read = visitor.visit_seq(&mut items)?;
     if items.0.len() == 0 {
         Ok(read)
@@ -166,11 +250,13 @@ fn visit_list<'de, V: Visitor<'de>>(items: Vec<Value>, visitor: V) -> Result<V::
 
 fn visit_object<'de, V: Visitor<'de>>(
     fields: Map<String, Value>,
+    texts: Texts,
     visitor: V,
 ) -> Result<V::Value, Error> {
     let count = fields.len();
     let mut fields = Object {
         fields: fields.into_iter(),
+        texts,
         value: None,
     };
     let read = visitor.visit_map(&mut fields)?;
@@ -181,7 +267,7 @@ fn visit_object<'de, V: Visitor<'de>>(
     }
 }
 
-struct List(std::vec::IntoIter<Value>);
+struct List(std::vec::IntoIter<Value>, Texts);
 
 impl<'de> SeqAccess<'de> for List {
     type Error = Error;
@@ -192,7 +278,7 @@ impl<'de> SeqAccess<'de> for List {
     ) -> Result<Option<T::Value>, Error> {
         self.0
             .next()
-            .map(|item| seed.deserialize(Strict(item)))
+            .map(|item| seed.deserialize(Strict(item, self.1)))
             .transpose()
     }
 
@@ -203,6 +289,7 @@ impl<'de> SeqAccess<'de> for List {
 
 struct Object {
     fields: map::IntoIter,
+    texts: Texts,
     /// The value of the key read last.
     value: Option<Value>,
 }
@@ -225,7 +312,7 @@ impl<'de> MapAccess<'de> for Object {
 
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, Error> {
         match self.value.take() {
-            Some(value) => seed.deserialize(Strict(value)),
+            Some(value) => seed.deserialize(Strict(value, self.texts)),
             None => Err(Error::custom("value is missing")),
         }
     }
@@ -257,7 +344,7 @@ impl<'de, K: DeserializeSeed<'de>> Visitor<'de> for OneKey<K> {
 /// holds.
 struct Variant {
     variant: String,
-    held: Value,
+    held: Strict,
 }
 
 impl<'de> EnumAccess<'de> for Variant {
@@ -271,7 +358,7 @@ impl<'de> EnumAccess<'de> for Variant {
 }
 
 /// What a variant holds.
-struct Held(Value);
+struct Held(Strict);
 
 impl<'de> VariantAccess<'de> for Held {
     type Error = Error;
@@ -284,13 +371,14 @@ impl<'de> VariantAccess<'de> for Held {
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Error> {
-        seed.deserialize(Strict(self.0))
+        seed.deserialize(self.0)
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, Error> {
-        match self.0 {
+        let Strict(held, texts) = self.0;
+        match held {
             Value::Array(items) if items.is_empty() => visitor.visit_unit(),
-            Value::Array(items) => visit_list(items, visitor),
+            Value::Array(items) => visit_list(items, texts, visitor),
             held => Err(Error::invalid_type(unexpected(&held), &"tuple variant")),
         }
     }
@@ -300,8 +388,9 @@ impl<'de> VariantAccess<'de> for Held {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self.0 {
-            Value::Object(fields) => visit_object(fields, visitor),
+        let Strict(held, texts) = self.0;
+        match held {
+            Value::Object(fields) => visit_object(fields, texts, visitor),
             held => Err(Error::invalid_type(unexpected(&held), &"struct variant")),
         }
     }

@@ -1,21 +1,29 @@
-//! A token that holds a `NaN` or an infinity has no JSON form, as in the
-//! Python library: JSON has no number for either. [`Net::json`],
+//! A token may have no JSON form: its own `Serialize` refuses. [`Net::json`],
 //! [`Snapshot::json`](petritype::Snapshot::json) and
-//! [`Match::json`](petritype::Match::json) say so with [`NoJsonForm`], as
-//! they say it of a token whose `Serialize` refuses, where they wrote `null`
-//! for the number and the refusal's text for the token; a save and
-//! [`Command::to_json`] refuse it, where they wrote `null`.
+//! [`Match::json`](petritype::Match::json) say so with [`NoJsonForm`], and a save
+//! and [`Command::to_json`] refuse it. A `NaN` or an infinity is written, as its
+//! text (`a_token_may_be_a_real_that_is_not_a_number.rs`).
 #![cfg(feature = "serde")]
 
 use petritype::serde_json::{self, json};
 use petritype::{Command, CommandError, Net, NetBuilder, NetError, PlaceId, Query, TokenId};
 use serde::{Serialize, Serializer};
 
-/// A reading with a number JSON may not be able to write.
+/// A reading, of which one below 0 has no JSON form.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 struct Reading {
     sensor: String,
+    #[serde(serialize_with = "unless_below_0")]
     value: f64,
+}
+
+fn unless_below_0<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    match *value < 0.0 {
+        true => Err(serde::ser::Error::custom(format!(
+            "{value} is not written down"
+        ))),
+        false => serializer.serialize_f64(*value),
+    }
 }
 
 /// A token whose `Serialize` always refuses.
@@ -34,8 +42,8 @@ impl<'de> serde::Deserialize<'de> for Secret {
     }
 }
 
-/// `Readings` holding a finite reading, a NaN, an infinity and minus
-/// infinity, and `Secrets` holding one secret, both serializable ports.
+/// `Readings` holding a reading and three below 0, and `Secrets` holding one
+/// secret, both serializable ports.
 fn readings() -> (Net, PlaceId, Vec<TokenId>, PlaceId) {
     let mut b = NetBuilder::new();
     let readings = b.place::<Reading>("Readings");
@@ -55,8 +63,8 @@ fn readings() -> (Net, PlaceId, Vec<TokenId>, PlaceId) {
         readings,
         [
             seed("a", 2.5),
-            seed("b", f64::NAN),
-            seed("c", f64::INFINITY),
+            seed("b", -1.0),
+            seed("c", -2.0),
             seed("d", f64::NEG_INFINITY),
         ],
     );
@@ -67,21 +75,18 @@ fn readings() -> (Net, PlaceId, Vec<TokenId>, PlaceId) {
 }
 
 #[test]
-fn a_token_that_holds_a_nan_or_an_infinity_has_no_json_form() {
+fn a_token_whose_serialize_refuses_has_no_json_form() {
     let (net, place, tokens, secrets) = readings();
     assert_eq!(
         net.json(place, tokens[0]),
         Some(Ok(json!({"sensor": "a", "value": 2.5})))
     );
-    for (token, number) in tokens[1..].iter().zip(["NaN", "inf", "-inf"]) {
+    for (token, number) in tokens[1..].iter().zip(["-1", "-2", "-inf"]) {
         let none = net
             .json(place, *token)
             .expect("a serializable place")
             .expect_err("no JSON form");
-        assert_eq!(
-            none.message,
-            format!("the value holds {number} at value, a number JSON has no way to write")
-        );
+        assert_eq!(none.message, format!("{number} is not written down"));
         assert_eq!(
             none.to_string(),
             format!("the token has no JSON form: {}", none.message)
@@ -114,13 +119,13 @@ fn a_token_that_holds_a_nan_or_an_infinity_has_no_json_form() {
 }
 
 #[test]
-fn a_save_refuses_a_token_that_holds_a_nan() {
+fn a_save_refuses_a_token_whose_serialize_refuses() {
     let (mut net, place, _, secrets) = readings();
     // The secret refuses on its own account; take it out first.
     let (secret, _) = net.tokens(secrets).next().unwrap();
     net.remove(secrets, secret)
         .expect("a write from the program");
-    let error = net.export_marking().expect_err("no JSON form for NaN");
+    let error = net.export_marking().expect_err("no JSON form");
     let NetError::CannotSerialize {
         place: refused,
         name,
@@ -131,20 +136,17 @@ fn a_save_refuses_a_token_that_holds_a_nan() {
         panic!("CannotSerialize, not {error:?}");
     };
     assert_eq!((*refused, name.as_str()), (place, "Readings"));
-    assert_eq!(
-        source.to_string(),
-        "the value holds NaN at value, a number JSON has no way to write"
-    );
+    assert_eq!(source.to_string(), "-1 is not written down");
     assert!(serde_json::to_string(&net).is_err(), "nor is the net saved");
 
     let command = Command::put(
         net.place_ref::<Reading>("Readings").unwrap(),
         Reading {
             sensor: "e".into(),
-            value: f64::NAN,
+            value: -1.0,
         },
     );
-    let refused = command.to_json(&net).expect_err("no JSON form for NaN");
+    let refused = command.to_json(&net).expect_err("no JSON form");
     assert!(
         matches!(&refused, CommandError::CannotEncodeToken { name, .. } if name == "Readings"),
         "{refused:?}"

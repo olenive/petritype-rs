@@ -742,9 +742,11 @@ impl Net {
     /// place or token.
     ///
     /// Inside the `Some`, the JSON, or [`NoJsonForm`](crate::NoJsonForm) for
-    /// a token that has none now: its own `Serialize` refused, or it holds a
-    /// `NaN` or an infinity, which JSON has no number for. A program that
-    /// wants something to show falls back on [`debug`](Net::debug).
+    /// a token that has none now: its own `Serialize` refused. JSON has no
+    /// number for a `NaN` or an infinity, so one is written as the text `"NaN"`,
+    /// `"Infinity"` or `"-Infinity"`, which reads back as the number where a real
+    /// is asked for; where it would read back as a text the token has no form. A
+    /// program that wants something to show falls back on [`debug`](Net::debug).
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -758,9 +760,7 @@ impl Net {
     /// let tokens: Vec<_> = net.tokens(readings.id()).map(|(token, _)| token).collect();
     ///
     /// assert_eq!(net.json(readings.id(), tokens[0]), Some(Ok(json!(2.5))));
-    /// let none = net.json(readings.id(), tokens[1]).unwrap().unwrap_err();
-    /// assert!(none.message.contains("NaN"), "{none}");
-    /// assert_eq!(net.debug(readings.id(), tokens[1]).as_deref(), Some("NaN"));
+    /// assert_eq!(net.json(readings.id(), tokens[1]), Some(Ok(json!("NaN"))));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(feature = "serde")]

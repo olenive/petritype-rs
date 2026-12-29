@@ -181,8 +181,8 @@ impl<'a, T: Clone + Send + Sync + 'static> Extract<'a, T> for Param<T> {
 ///
 /// The same hand-rolled vtable idea as [`PlaceMeta`](crate::place::PlaceMeta),
 /// and the same functions ([`clone_of`](crate::place::clone_of),
-/// [`to_json_of`](crate::place::to_json_of),
-/// [`from_json_of`](crate::place::from_json_of)) instantiated by the builder,
+/// [`to_finite_json_of`](crate::place::to_finite_json_of),
+/// [`from_finite_json_of`](crate::place::from_finite_json_of)) instantiated by the builder,
 /// which is the one place `T` is still known.
 pub(crate) struct ParamSlot {
     /// The parameter's name, unique among the net's parameters: what a
@@ -422,8 +422,8 @@ where
         (instant_or_none_to_json, instant_or_none_from_json)
     } else {
         (
-            crate::place::to_json_of::<T>,
-            crate::place::from_json_of::<T>,
+            crate::place::to_finite_json_of::<T>,
+            crate::place::from_finite_json_of::<T>,
         )
     }
 }

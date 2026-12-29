@@ -646,8 +646,8 @@ pub struct Match {
     /// Its [`label`](Net::label), cut at the net's label limit.
     pub label: String,
     /// Its JSON value, or why it has none ([`Net::json`]); `None` for a
-    /// place not marked serializable. A token whose `Serialize` refuses, or
-    /// that holds a `NaN` or an infinity, is `Some(Err(..))`.
+    /// place not marked serializable. A token whose `Serialize` refuses is
+    /// `Some(Err(..))`.
     #[cfg(feature = "serde")]
     pub json: Option<Result<serde_json::Value, crate::NoJsonForm>>,
 }

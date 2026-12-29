@@ -468,9 +468,8 @@ impl Owner {
                 let (name, port) = view.names.split(place);
                 QueryMatch {
                     token: view.entry(place, token),
-                    // Left out for a token that has no JSON form, one that
-                    // holds a NaN or an infinity among them (§13.3), as the
-                    // Python runner leaves it out.
+                    // Left out for a token that has no JSON form (§13.3), as
+                    // the Python runner leaves it out.
                     json: translate::json(net, place, token),
                     place: name,
                     port,
@@ -845,9 +844,8 @@ impl Owner {
         {
             return Err(unknown());
         }
-        // A token that has no JSON form now, one that holds a NaN or an
-        // infinity among them, is shown as text (§6.5), as the Python
-        // runner shows it.
+        // A token that has no JSON form now is shown as text (§6.5), as the
+        // Python runner shows it.
         let value = match translate::json(net, place.id, token) {
             Some(value) => TokenBody::Json { value },
             None => TokenBody::Text {

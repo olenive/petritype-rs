@@ -352,6 +352,44 @@ pub(crate) fn in_a_save<R>(write: impl FnOnce() -> R) -> R {
     write()
 }
 
+thread_local! {
+    /// What came of the nets of the token this thread asks something of beside
+    /// them ([`nets_aside`]); `None` where it asks nothing so.
+    static ASIDE: Cell<Option<NetsRead>> = const { Cell::new(None) };
+}
+
+/// The nets read as a token is read with them [aside](nets_aside).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NetsRead {
+    /// How many there were.
+    pub(crate) nets: usize,
+    /// How many texts of a real that is no number their forms held, whatever
+    /// each was meant as ([`texts_in`](crate::json_form::texts_in)).
+    pub(crate) texts: usize,
+}
+
+/// Runs `ask`, which writes or reads a token to ask something of what it is
+/// beside its nets: each net is written as nothing and read as a net with no
+/// nodes, so no template is called. With what was read of them.
+pub(crate) fn nets_aside<R>(ask: impl FnOnce() -> R) -> (R, NetsRead) {
+    /// Puts back what was, by return or by unwinding.
+    struct Before(Option<NetsRead>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            ASIDE.set(self.0);
+        }
+    }
+    let _before = Before(ASIDE.replace(Some(NetsRead::default())));
+    let answer = ask();
+    (answer, ASIDE.get().unwrap_or_default())
+}
+
+/// What was read so far of the nets that are [aside](nets_aside), `None` where
+/// none are.
+pub(crate) fn nets_read_aside() -> Option<NetsRead> {
+    ASIDE.get()
+}
+
 /// A net as it is written: the template that builds it, if one did, and
 /// what has happened to it since (DESIGN §6.6).
 #[derive(serde::Serialize)]
@@ -815,6 +853,9 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// net in this form under the field's name.
 impl serde::Serialize for Net {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if ASIDE.get().is_some() {
+            return serializer.serialize_unit();
+        }
         if IN_A_SAVE.get() && self.stamp.is_none() {
             return Err(S::Error::custom(NetError::NoTemplate));
         }
@@ -845,6 +886,13 @@ impl serde::Serialize for Net {
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;
+        if let Some(NetsRead { nets, texts }) = ASIDE.get() {
+            ASIDE.set(Some(NetsRead {
+                nets: nets + 1,
+                texts: texts + form.values().map(crate::json_form::texts_in).sum::<usize>(),
+            }));
+            return crate::NetBuilder::new().build().map_err(D::Error::custom);
+        }
         let Some(template) = form.get("template").and_then(Value::as_str) else {
             return Err(D::Error::custom(
                 "a saved net names the template that rebuilds it, and this one names none: build \

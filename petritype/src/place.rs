@@ -1058,15 +1058,30 @@ pub(crate) fn clone_of<T: Clone + Send + Sync + 'static>(value: &dyn Any) -> Era
 ///
 /// Fallible, because a token may have no JSON form: its `Serialize` may
 /// refuse, as a token holding a [`Net`](crate::Net) that no template built
-/// does, and a token that holds a `NaN` or an infinity has none
-/// ([`json_form`](crate::json_form)). A save and a command take the error;
-/// a reader takes it as [`NoJsonForm`] through [`json_of`].
+/// does, and a token that holds a `NaN` or an infinity has none where its text
+/// ([`json_form`](crate::json_form)) reads back as a text. A save and a command
+/// take the error; a reader takes it as [`NoJsonForm`] through [`json_of`].
 #[cfg(feature = "serde")]
-pub(crate) fn to_json_of<T: serde::Serialize + 'static>(
+pub(crate) fn to_json_of<T>(value: &dyn Any) -> Result<serde_json::Value, serde_json::Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + 'static,
+{
+    let Some(value) = value.downcast_ref::<T>() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let (json, texts) = crate::json_form::with_texts(value)?;
+    let not_kept = texts.then(|| crate::read_back::token_not_kept(value, &json));
+    not_kept.flatten().map_or(Ok(json), Err)
+}
+
+/// `to_finite_json_of::<T>` renders an erased parameter as JSON, which is
+/// finite.
+#[cfg(feature = "serde")]
+pub(crate) fn to_finite_json_of<T: serde::Serialize + 'static>(
     value: &dyn Any,
 ) -> Result<serde_json::Value, serde_json::Error> {
     match value.downcast_ref::<T>() {
-        Some(value) => crate::json_form::to_json(value),
+        Some(value) => crate::json_form::to_finite_json(value),
         None => Ok(serde_json::Value::Null),
     }
 }
@@ -1087,6 +1102,17 @@ pub(crate) fn json_of(
 /// `from_json_of::<T>` parses a token from JSON, strictly, erasing it again.
 #[cfg(feature = "serde")]
 pub(crate) fn from_json_of<T>(value: serde_json::Value) -> Result<BoxedToken, serde_json::Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    crate::strict::token_from_value::<T>(value).map(|value| Box::new(value) as BoxedToken)
+}
+
+/// `from_finite_json_of::<T>` parses a parameter, which is finite, so.
+#[cfg(feature = "serde")]
+pub(crate) fn from_finite_json_of<T>(
+    value: serde_json::Value,
+) -> Result<BoxedToken, serde_json::Error>
 where
     T: serde::de::DeserializeOwned + Send + Sync + 'static,
 {

@@ -6940,8 +6940,8 @@ impl CommandError {
 /// [`Match::json`](crate::Match::json).
 ///
 /// Its own `Serialize` refused, as a token holding a net that no template
-/// built does, or it holds a `NaN` or an infinity, which JSON has no number
-/// for, as the Python library holds. The same token is refused by a save
+/// built does, or it holds a `NaN` or an infinity whose text would read back as
+/// a text, in an untagged enum of a real or a text. The same token is refused by a save
 /// ([`NetError::CannotSerialize`]) and by
 /// [`Command::to_json`](crate::Command::to_json)
 /// ([`CommandError::CannotEncodeToken`]). Its label, its `Debug`, is
@@ -6951,7 +6951,7 @@ impl CommandError {
 #[non_exhaustive]
 #[error("the token has no JSON form: {message}")]
 pub struct NoJsonForm {
-    /// Why: what its `Serialize` said, or which number JSON cannot write
+    /// Why: what its `Serialize` said, or which number would read back as a text
     /// and where in the token it is.
     pub message: String,
 }

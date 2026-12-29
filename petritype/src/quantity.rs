@@ -893,7 +893,7 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// minimum and the capacity that are not finite, or else the one above the
     /// other; each tolerance that no place may declare; and, where there is
     /// none of these, two that allow too much between the limits.
-    fn of_the_limits(&self) -> Vec<QuantityContradiction<Q>> {
+    pub(crate) fn of_the_limits(&self) -> Vec<QuantityContradiction<Q>> {
         let (minimum, capacity) = (self.minimum, self.capacity);
         let mut found = Vec::new();
         found.extend(settled_number(minimum, "the minimum").err());

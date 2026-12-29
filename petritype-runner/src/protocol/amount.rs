@@ -90,25 +90,21 @@ impl PlaceQuantity {
                 .transpose(),
         };
         // Each number that is none is told, and no other is judged by it.
-        let before = found.len();
         let mut or_told = |read: Result<Option<Amount>, String>| {
-            read.unwrap_or_else(|why| {
+            read.map_err(|why| {
                 found.push(why);
-                None
+                petritype::NotRead
             })
         };
-        let read = PlaceQuantity {
+        let (capacity, minimum) = (or_told(number("capacity")), or_told(number("minimum")));
+        let absolute = or_told(tolerance("absolute_tolerance"));
+        let relative = or_told(tolerance("relative_tolerance"));
+        let limits = (minimum, capacity);
+        found.extend(petritype::limits_contradictions(
             kind,
-            capacity: or_told(number("capacity")),
-            minimum: or_told(number("minimum")),
-            absolute_tolerance: or_told(tolerance("absolute_tolerance")),
-            relative_tolerance: or_told(tolerance("relative_tolerance")),
-        };
-        let tolerances = (read.absolute_tolerance, read.relative_tolerance);
-        let limits = (read.minimum, read.capacity);
-        if found.len() == before {
-            found.extend(petritype::limits_contradiction(kind, limits, tolerances));
-        }
+            limits,
+            (absolute, relative),
+        ));
         let missing: Vec<&str> = ["absolute_tolerance", "relative_tolerance"]
             .into_iter()
             .filter(|name| given(place, name).is_none())
@@ -117,10 +113,19 @@ impl PlaceQuantity {
             let missing = missing.join("` and its `");
             found.push(format!("a real place carries its `{missing}`"));
         }
-        if found.is_empty() {
-            Ok(read)
-        } else {
-            Err(found)
+        match (capacity, minimum, absolute, relative) {
+            (Ok(capacity), Ok(minimum), Ok(absolute_tolerance), Ok(relative_tolerance))
+                if found.is_empty() =>
+            {
+                Ok(PlaceQuantity {
+                    kind,
+                    capacity,
+                    minimum,
+                    absolute_tolerance,
+                    relative_tolerance,
+                })
+            }
+            _ => Err(found),
         }
     }
 }

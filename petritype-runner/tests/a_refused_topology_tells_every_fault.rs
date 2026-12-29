@@ -98,6 +98,84 @@ fn every_place_and_transition_a_reader_refuses_is_told_before_the_arcs() {
     );
 }
 
+/// Every contradiction among the numbers of a quantitative place is told, and a
+/// number of another JSON type hides none but those it would be judged in.
+#[test]
+fn every_contradiction_of_a_quantitative_place_is_told() {
+    let of = |place: Value| {
+        let mut topology = of_arcs(json!([]));
+        let mut vat = json!({"name": "Vat", "quantity": "real", "absolute_tolerance": 0.0,
+                             "relative_tolerance": 1e-9});
+        let place = place.as_object().expect("an object").clone();
+        vat.as_object_mut().expect("an object").extend(place);
+        topology["places"][1] = vat;
+        let prefix = "quantitative place \"Vat\" is one that no net has: ";
+        let faults = told(topology).into_iter();
+        faults
+            .map(|fault| fault.strip_prefix(prefix).expect("of the vat").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let above = "the minimum 8.0 is above the capacity 5.0";
+    let below = "the absolute tolerance is -1.0: it is 0 or more";
+    let share = "the relative tolerance is 1.0: it is a share, less than 1";
+    let no_capacity = "the capacity is a number, not \"five\"";
+    let no_minimum = "the minimum is a number, not \"low\"";
+    let too_large = "the absolute tolerance 4.0 and the relative tolerance 1e-09 allow";
+    for (place, faults) in [
+        (
+            json!({"capacity": 5.0, "minimum": 8.0, "absolute_tolerance": -1.0}),
+            vec![above, below],
+        ),
+        (
+            json!({"capacity": 5.0, "minimum": 8.0, "absolute_tolerance": -1.0,
+                   "relative_tolerance": 1.0}),
+            vec![above, below, share],
+        ),
+        // The capacity is judged by nothing, and judges nothing.
+        (
+            json!({"capacity": "five", "minimum": 8.0, "absolute_tolerance": -1.0}),
+            vec![no_capacity, below],
+        ),
+        (
+            json!({"capacity": "five", "minimum": 8.0}),
+            vec![no_capacity],
+        ),
+        // Nor is it by the 0 that a place has for its minimum where it says none.
+        (
+            json!({"capacity": -18.0, "minimum": "low"}),
+            vec![no_minimum],
+        ),
+        (
+            json!({"capacity": 5.0, "absolute_tolerance": 4.0}),
+            vec![too_large],
+        ),
+        (
+            json!({"capacity": 5.0, "minimum": "low", "absolute_tolerance": 4.0}),
+            vec![no_minimum],
+        ),
+        (
+            json!({"capacity": 5.0, "absolute_tolerance": 4.0, "relative_tolerance": "none"}),
+            vec!["the relative_tolerance is a number, not \"none\""],
+        ),
+        (
+            json!({"quantity": "whole", "capacity": "five", "absolute_tolerance": 1,
+                   "relative_tolerance": 1}),
+            vec![
+                no_capacity,
+                "an absolute tolerance is declared, and whole numbers are compared exactly",
+                "a relative tolerance is declared, and whole numbers are compared exactly",
+            ],
+        ),
+    ] {
+        let told = of(place.clone());
+        let each = told.iter().zip(&faults);
+        assert!(
+            told.len() == faults.len() && each.clone().all(|(told, begin)| told.starts_with(begin)),
+            "{place}: {told:#?}"
+        );
+    }
+}
+
 #[test]
 fn a_topology_that_lacks_a_field_says_that_first() {
     let mut topology = of_arcs(json!([

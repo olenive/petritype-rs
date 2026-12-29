@@ -175,58 +175,82 @@ impl<'de> serde::Deserialize<'de> for AnyAmount {
     }
 }
 
-/// Why no quantitative place of `kind` declares this `minimum`, `capacity`,
-/// `absolute` and `relative` tolerance, the first reason in words, or `None`:
-/// each a number of that kind. Hidden: for the runner's reader, which judges a
-/// place as the builder does.
+/// Every reason no quantitative place of `kind` declares this `minimum`,
+/// `capacity`, `absolute` and `relative` tolerance, in words and in the order a
+/// net tells them: each a number of that kind, `None` where it is not declared,
+/// or `Err` where it is no such number, by which no other is judged. Hidden: for
+/// the runner's reader, which judges a place as the builder does.
 #[doc(hidden)]
-pub fn limits_contradiction(
+pub fn limits_contradictions(
     kind: QuantityKind,
-    (minimum, capacity): (Option<AnyAmount>, Option<AnyAmount>),
-    (absolute, relative): (Option<AnyAmount>, Option<AnyAmount>),
-) -> Option<String> {
-    // With no initial number to judge: its capacity is within its limits.
-    fn first<Q: Quantity>(limits: QuantityLimits<Q>, within: Q) -> Option<String> {
-        let found = limits.contradictions(within);
-        found.first().map(ToString::to_string)
+    (minimum, capacity): (GivenLimit, GivenLimit),
+    (absolute, relative): (GivenLimit, GivenLimit),
+) -> Vec<String> {
+    let limits_read = minimum.is_ok() && capacity.is_ok();
+    let all_read = limits_read && absolute.is_ok() && relative.is_ok();
+    fn told<Q: Quantity>(
+        limits: QuantityLimits<Q>,
+        limits_read: bool,
+        all_read: bool,
+    ) -> Vec<String> {
+        let found = limits.of_the_limits().into_iter();
+        found
+            .filter(|found| match found {
+                QuantityContradiction::MinimumAboveCapacity { .. } => limits_read,
+                QuantityContradiction::TolerancesTooLarge { .. } => all_read,
+                _ => true,
+            })
+            .map(|found| found.to_string())
+            .collect()
     }
     let whole = |amount| match amount {
-        Some(AnyAmount::Whole(whole)) => Some(whole),
+        Ok(Some(AnyAmount::Whole(whole))) => Some(whole),
         _ => None,
     };
     let real = |amount| match amount {
-        Some(AnyAmount::Real(real)) => Some(real),
+        Ok(Some(AnyAmount::Real(real))) => Some(real),
         _ => None,
     };
     match kind {
         QuantityKind::Whole => {
-            let (minimum, capacity) = (whole(minimum).unwrap_or_default(), whole(capacity));
-            let limits = QuantityLimits::declared(minimum, capacity);
-            first(limits, capacity.unwrap_or_default()).or_else(|| {
-                let called = match (absolute, relative) {
-                    (Some(_), _) => "an absolute tolerance",
-                    (None, Some(_)) => "a relative tolerance",
-                    (None, None) => return None,
-                };
-                Some(format!(
+            let limits =
+                QuantityLimits::declared(whole(minimum).unwrap_or_default(), whole(capacity));
+            let mut found = told(limits, limits_read, all_read);
+            let tolerances = [
+                (absolute, "an absolute tolerance"),
+                (relative, "a relative tolerance"),
+            ];
+            for (_, called) in (tolerances.iter()).filter(|(given, _)| matches!(given, Ok(Some(_))))
+            {
+                found.push(format!(
                     "{called} is declared, and whole numbers are compared exactly: only a real \
                      place may declare one"
-                ))
-            })
+                ));
+            }
+            found
         }
         QuantityKind::Real => {
-            let (minimum, capacity) = (real(minimum).unwrap_or_default(), real(capacity));
-            let mut limits = QuantityLimits::declared(minimum, capacity);
+            let mut limits =
+                QuantityLimits::declared(real(minimum).unwrap_or_default(), real(capacity));
             if let Some(tolerance) = real(absolute) {
                 limits.declare_absolute_tolerance(tolerance);
             }
             if let Some(tolerance) = real(relative) {
                 limits.declare_relative_tolerance(tolerance);
             }
-            first(limits, capacity.unwrap_or_default())
+            told(limits, limits_read, all_read)
         }
     }
 }
+
+/// A limit or a tolerance as [`limits_contradictions`] is given it. Hidden.
+#[doc(hidden)]
+pub type GivenLimit = Result<Option<AnyAmount>, NotRead>;
+
+/// That what is given for a number of a place is no number of its kind. Hidden.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotRead;
 
 /// What is given for a number of a quantitative place by a sender that does
 /// not know the type of its number.

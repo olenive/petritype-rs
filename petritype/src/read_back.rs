@@ -1,6 +1,7 @@
 //! Whether a save keeps a value: it is written as JSON and read back as itself.
-//! Asked of a parameter's (`rules/from-outside.md` 6), and of a token that holds
-//! a `NaN` or an infinity, whose text may be read as a text
+//! Asked of a parameter's (`rules/from-outside.md` 6), of every token a save
+//! writes, which an untagged enum may read as another variant (10), and of any
+//! token that holds a `NaN` or an infinity, whose text may be read as a text
 //! (`rules/nets-and-tokens.md` 8).
 //!
 //! A value's type need not be `PartialEq`, so the value read back is
@@ -11,6 +12,7 @@
 //! `Serialize` does not tell, a field it skips, cannot be seen to be lost.
 
 use std::fmt::Display;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,7 +51,7 @@ pub(crate) fn not_kept<T: Serialize + 'static>(
     let kind = kind_of(&written);
     let back = match from_json(written) {
         Ok(back) => back,
-        Err(source) => return Some(NotKept::unread(kind, source)),
+        Err(source) => return Some(NotKept::unread(kind, Some(source))),
     };
     let told = value.serialize(Teller);
     let told_back = back.downcast_ref::<T>().map(|back| back.serialize(Teller));
@@ -62,27 +64,41 @@ pub(crate) fn not_kept<T: Serialize + 'static>(
 /// Why `written`, the JSON a token `token` is written as, does not read back as
 /// it, or `None` where it does. What a net it carries holds is not asked, and no
 /// template is called.
-pub(crate) fn token_not_kept<T>(token: &T, written: &serde_json::Value) -> Option<serde_json::Error>
+///
+/// A type may look into its net as it is read, and refuse or panic at the net with
+/// no nodes it meets here. Whether its token reads back is then not known: it is
+/// not kept where it holds `texts` that stand for reals, and kept otherwise.
+pub(crate) fn token_not_kept<T>(
+    token: &T,
+    written: &serde_json::Value,
+    texts: bool,
+) -> Option<serde_json::Error>
 where
     T: Serialize + DeserializeOwned,
 {
-    let ask = || -> Option<NotKept> {
-        let back = match crate::strict::token_from_value::<T>(written.clone()) {
-            Ok(back) => back,
-            Err(source) => return Some(NotKept::unread(kind_of(written), source)),
-        };
-        match (token.serialize(Teller), back.serialize(Teller)) {
-            (Ok(told), Ok(back)) => told.lost(&back).map(|lost| {
-                let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
-                match read_as.and_then(Told::text_of_a_real) {
-                    Some((number, text)) => NotKept::a_text(&lost.at, number, text),
-                    None => NotKept::another(&lost),
-                }
-            }),
-            _ => Some(NotKept::untold()),
+    let read = || crate::strict::token_from_value::<T>(written.clone());
+    let (read, of_nets) = nets_aside(|| catch_unwind(AssertUnwindSafe(read)));
+    let unknown = of_nets.nets > 0 && !texts;
+    let back = match read {
+        Ok(Ok(back)) => back,
+        _ if unknown => return None,
+        Ok(Err(source)) => {
+            let NotKept { why, .. } = NotKept::unread(kind_of(written), None);
+            return Some(serde_json::Error::custom(format!("{why}: {source}")));
         }
+        Err(panic) => resume_unwind(panic),
     };
-    let (not_kept, _) = nets_aside(ask);
+    let ((told, told_back), _) = nets_aside(|| (token.serialize(Teller), back.serialize(Teller)));
+    let not_kept = match (told, told_back) {
+        (Ok(told), Ok(back)) => told.lost(&back).map(|lost| {
+            let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
+            match read_as.and_then(Told::text_of_a_real) {
+                Some((number, text)) => NotKept::a_text(&lost.at, number, text),
+                None => NotKept::another(&lost),
+            }
+        }),
+        _ => Some(NotKept::untold()),
+    };
     not_kept.map(|not_kept| serde_json::Error::custom(not_kept.why))
 }
 
@@ -100,10 +116,10 @@ fn kind_of(written: &serde_json::Value) -> &'static str {
 
 impl NotKept {
     /// Its JSON, `kind`, does not read back.
-    fn unread(kind: &str, source: serde_json::Error) -> NotKept {
+    fn unread(kind: &str, source: Option<serde_json::Error>) -> NotKept {
         NotKept {
             why: format!("it is written as JSON, {kind}, which does not read back as its type"),
-            source: Some(source),
+            source,
         }
     }
 

@@ -141,6 +141,10 @@ pub(crate) struct PlaceMeta {
     /// [`serializable`](crate::NetBuilder::serializable).
     #[cfg(feature = "serde")]
     pub(crate) to_json: Option<ToJsonFn>,
+    /// `to_saved_json_of::<T>`, beside `to_json`: what a save writes, which
+    /// reads back as the token.
+    #[cfg(feature = "serde")]
+    pub(crate) to_saved_json: Option<ToJsonFn>,
     /// `from_json_of::<T>`, `Some` only for a place marked
     /// [`serializable`](crate::NetBuilder::serializable). It is what
     /// [`Command::from_json`](crate::Command::from_json) decodes a wire
@@ -220,6 +224,8 @@ impl PlaceMeta {
             clone: None,
             #[cfg(feature = "serde")]
             to_json: None,
+            #[cfg(feature = "serde")]
+            to_saved_json: None,
             #[cfg(feature = "serde")]
             from_json: None,
             nested: None,
@@ -1070,8 +1076,25 @@ where
         return Ok(serde_json::Value::Null);
     };
     let (json, texts) = crate::json_form::with_texts(value)?;
-    let not_kept = texts.then(|| crate::read_back::token_not_kept(value, &json));
+    let not_kept = texts.then(|| crate::read_back::token_not_kept(value, &json, texts));
     not_kept.flatten().map_or(Ok(json), Err)
+}
+
+/// `to_saved_json_of::<T>` renders an erased token as a save writes it: as
+/// [`to_json_of`] does, where that reads back as the token.
+///
+/// An untagged enum is read as its first variant that takes the JSON, which may
+/// be another than the one written (`rules/from-outside.md` 10).
+#[cfg(feature = "serde")]
+pub(crate) fn to_saved_json_of<T>(value: &dyn Any) -> Result<serde_json::Value, serde_json::Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + 'static,
+{
+    let Some(value) = value.downcast_ref::<T>() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let (json, texts) = crate::json_form::with_texts(value)?;
+    crate::read_back::token_not_kept(value, &json, texts).map_or(Ok(json), Err)
 }
 
 /// `to_finite_json_of::<T>` renders an erased parameter as JSON, which is

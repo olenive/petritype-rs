@@ -3936,7 +3936,9 @@ pub enum NetError {
     },
     /// A token's own `Serialize` refused, on the way to a marking: most
     /// often a token holding a [`Net`](crate::Net) that no template built,
-    /// which cannot be saved because it could not be restored.
+    /// which cannot be saved because it could not be restored. Or its JSON would
+    /// not read back as the token, as in an untagged enum with an earlier variant
+    /// that takes it.
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
     CannotSerialize {

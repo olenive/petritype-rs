@@ -1402,6 +1402,11 @@ impl NetBuilder {
     /// [`Net::export_marking`] and [`Net::import_marking`], which want every
     /// place marked.
     ///
+    /// A save keeps each token as it is or is refused: a token is written, read
+    /// back and compared with itself by what its `Serialize` tells. So one variant
+    /// of an untagged enum whose JSON an earlier variant takes is not saved: put
+    /// the variant that asks for more first.
+    ///
     /// Serialisation is opt-in per place: most tokens are never inspected
     /// structurally, and requiring `Serialize` on every token type would tax
     /// every author for a feature few need.
@@ -1431,6 +1436,7 @@ impl NetBuilder {
         }
         let meta = &mut self.places[index].meta;
         meta.to_json = Some(crate::place::to_json_of::<T> as crate::place::ToJsonFn);
+        meta.to_saved_json = Some(crate::place::to_saved_json_of::<T> as crate::place::ToJsonFn);
         meta.from_json = Some(crate::place::from_json_of::<T> as crate::place::FromJsonFn);
     }
 

@@ -840,7 +840,8 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// unless its `preserve_order` is on.
 ///
 /// It is an error, not a quiet loss, to serialise a net that could not be
-/// brought back: one with a place that is not serializable, or one that
+/// brought back: one with a place that is not serializable, one with a token
+/// whose JSON reads back as another ([`NetError::CannotSerialize`]), or one that
 /// holds a net that no template built ([`NetError::NoTemplate`]), in a token
 /// ([`NetError::CannotSerialize`]) or in a [subnet
 /// place](crate::NetBuilder::subnet_place)

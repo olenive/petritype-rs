@@ -223,7 +223,7 @@ impl Net {
                 marking.insert_number(name, number);
                 continue;
             }
-            let Some(to_json) = slot.meta.to_json else {
+            let Some(to_json) = slot.meta.to_saved_json else {
                 refused.push(NetError::NotSerializable {
                     place,
                     name: name.clone(),

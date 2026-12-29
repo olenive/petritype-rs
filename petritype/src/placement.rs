@@ -347,8 +347,10 @@ impl<F, G> fmt::Debug for WithPlacementFunction<F, G> {
 /// Every variant means the same kind of mistake: a pair whose arc is not one
 /// this transition may send a token along. They are found as the firing
 /// lands, *before* any of its tokens are written, so a placement with a good
-/// pair and a bad one writes neither, and the first bad pair in the list is
-/// the one named. The firing then fails exactly as a transition function
+/// pair and a bad one writes neither. Every pair along an arc that is not the
+/// transition's is told, in the order of the list, the first leading and the
+/// others its `also`, before the first fault of each output arc
+/// (`rules/arcs.md` 23). The firing then fails exactly as a transition function
 /// returning `Err` does: the tokens it took are back in their places, an
 /// [`Event::Failed`](crate::Event::Failed) records them, and the error is
 /// the [`source`](std::error::Error::source) of the

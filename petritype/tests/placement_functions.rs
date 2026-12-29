@@ -946,6 +946,56 @@ fn each_pair_at_fault_is_told_in_a_fixed_order() {
     }
 }
 
+/// `Sort` declares `kept`, which carries one, and `spare`, which may carry
+/// none. Two pairs go along arcs of no transition, and leave `kept` short: each
+/// such pair is told, in the order of the list, then `kept`'s number, and
+/// nothing of `spare`.
+#[test]
+fn two_pairs_along_no_output_arc_are_told_with_the_arc_they_leave_short() {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let shelf = b.place::<u32>("Shelf");
+    let hall = b.place::<u32>("Hall");
+    let bin = b.place::<u32>("Bin");
+    b.seed(inbox, [1]);
+    let strays = [
+        bin.named("floor").arc_ref(),
+        shelf.named("spares").arc_ref(),
+    ];
+    let sort = b
+        .transition(
+            "Sort",
+            (TakeArc::new(inbox).named("inbox"),),
+            (
+                shelf.named("kept"),
+                hall.named("spare").at_least(0).at_most(1),
+            ),
+            (|n: Lent<u32>| *n).placement_function("astray", move |n: u32| {
+                Placement::new().along(&strays[0], n).along(&strays[1], n)
+            }),
+        )
+        .id();
+    let mut net = b.build().expect("a placement needs no routing table");
+    let Err(NetError::FiringFailed(failure)) = net.fire_and_wait(sort) else {
+        panic!("two pairs are at fault")
+    };
+    let told = failure.error.to_string();
+    assert_eq!(
+        told.split("; also, ").collect::<Vec<_>>(),
+        [
+            "transition \"Sort\" (TransitionId(0)) placed a token along arc \"floor\" into place \
+             \"Bin\" (PlaceId(3)), which is not one of its output arcs",
+            "transition \"Sort\" (TransitionId(0)) placed a token along arc \"spares\" into place \
+             \"Shelf\" (PlaceId(1)), which is not one of its output arcs",
+            "output arc \"kept\" of transition \"Sort\" carries exactly 1 token, and the firing \
+             produced 0: declare the number it produces on the arc, a count, as_many_as, or a \
+             range from at_least to at_most, at_most_any or at_most_as_many_as",
+        ]
+    );
+    assert_eq!((net.count(inbox.id()), net.count(shelf.id())), (1, 0));
+    assert_eq!(net.count(bin.id()), 0);
+}
+
 #[test]
 fn a_placement_may_name_the_same_arc_twice_and_repeat_a_type() {
     let mut b = NetBuilder::new();

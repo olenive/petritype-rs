@@ -10,7 +10,8 @@ use crate::support;
 
 use petritype::control::{Control, Value};
 use petritype::{
-    Launch, Lent, Net, NetBuilder, NetError, PressError, ReadArc, SubnetRef, TakeArc, TransitionId,
+    Launch, Lent, Net, NetBuilder, NetError, PlaceRef, PressError, ReadArc, SubnetRef, TakeArc,
+    TransitionId,
 };
 use support::gate::Gate;
 
@@ -248,5 +249,65 @@ fn a_write_the_rule_refuses_is_not_said_to_wait_for_the_firing() {
             "reserved {reserved}: {pressed:?}"
         );
         gate.open();
+    }
+}
+
+/// A catch-up in a net a firing holds, reserved, is refused as every call that
+/// changes it: the subnet of a port the firing has an arc on, and the net of a
+/// token it reads or has taken, each let go once that firing has ended
+/// (`rules/nets-inside-nets.md` 5, 20).
+#[test]
+fn a_catch_up_in_a_net_a_firing_holds_is_refused() {
+    let catch_up = |level: &mut Net| level.catch_up().expect("nothing keeps it").len();
+    let (mut net, level_1, enter) = world(true, &Gate::opened());
+    net.fire(enter).unwrap().expect("reserved");
+    let refused = net.subnet_scope(level_1.id(), catch_up);
+    assert!(
+        matches!(refused, Err(NetError::SubnetHeld { .. })),
+        "{refused:?}"
+    );
+    net.cancel(enter).expect("reserved");
+    assert_eq!(net.subnet_scope(level_1.id(), catch_up).expect("let go"), 0);
+
+    for takes in [false, true] {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let yard: PlaceRef<Net> = b.place_nested("Yard");
+        b.seed(yard, [level()]);
+        let hold = match takes {
+            true => b.transition(
+                "Hold",
+                (TakeArc::new(yard).named("level"),),
+                (),
+                |_: Lent<Net>| (),
+            ),
+            false => b.transition(
+                "Hold",
+                (ReadArc::new(yard).named("level"),),
+                (),
+                |_: &Net| (),
+            ),
+        }
+        .waits_for_launch()
+        .inline()
+        .id();
+        let mut net = b.build().expect("a yard");
+        let token = net.tokens(yard.id()).next().expect("a level").0;
+        let mut there =
+            |net: &mut Net| net.nested_scope(yard.id(), token, |nets| catch_up(nets[0].1));
+        net.fire(hold).unwrap().expect("reserved");
+        let refused = there(&mut net);
+        match takes {
+            true => assert!(
+                matches!(refused, Err(NetError::NoSuchToken { .. })),
+                "{refused:?}"
+            ),
+            false => assert!(
+                matches!(refused, Err(NetError::BeingRead { .. })),
+                "{refused:?}"
+            ),
+        }
+        net.cancel(hold).expect("reserved");
+        assert_eq!(there(&mut net).expect("let go"), 0, "takes: {takes}");
     }
 }

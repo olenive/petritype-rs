@@ -174,8 +174,8 @@ parameter in angle brackets: `lands by after <grace>`.
     order:
     - the net asked itself, where a firing holds it
       (`nets-inside-nets.md` 5, 20) and it has something enabled, or a
-      firing reserved whose cancel was not asked: that firing, since
-      nothing there launches;
+      firing reserved whose cancel was not asked: that firing, of
+      several the first to take hold, since nothing there launches;
     - a firing reserved whose cancel was not asked (`firing.md` 9, 23),
       with the clock beside it;
     - what was due by a run's instant, or is due in a net held;

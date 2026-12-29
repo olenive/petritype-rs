@@ -378,7 +378,9 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     A fire, step, launch, catch-up or cancel of one firing looks once
     for tries due, before anything of its own: a try that comes due, or
     free to launch, after that waits for the next call that lands. A
-    wait and a run look again as they go on. But where a try of an
+    wait and a run look again as they go on: a run that fires one firing
+    at a time until none is due, before it chooses each new firing, and
+    a concurrent run as its round orders (rule 4). But where a try of an
     inline firing fails and its next is due at that instant, no wait
     between them, the call that ran it runs the next straight away,
     before any other, whether it launched the firing or found its try

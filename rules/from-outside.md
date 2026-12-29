@@ -81,7 +81,11 @@ beside its firings. Firing it is in `firing.md`.
    parameter is saved and shown.
 7. A net may declare controls. A control's function is handed the value
    pressed and the net; it reads what it likes, changes nothing, and
-   gives one command or none. The twelve commands:
+   gives one command or none. A press whose value its control cannot
+   have is refused, and the function is not asked: any value for a
+   button, none for another kind, one of another kind, a number outside
+   a slider's range, an option a select does not list. The twelve
+   commands:
    1. put tokens into a place;
    2. set all of a place's tokens;
    3. remove a token by its id;

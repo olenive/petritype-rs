@@ -25,8 +25,8 @@
    While a firing with such an arc, other than an inhibitor arc, is
    reserved or in flight, the subnet fires nothing and nothing from
    outside changes it or a net inside it: a write, a setting, a fire, a
-   step, a run, a launch, a cancel, a control's press and a load there
-   are refused until that firing ends. A firing in the subnet holds
+   step, a run, a launch, a cancel, a catch-up, a control's press and a
+   load there are refused until that firing ends. A firing in the subnet holds
    nothing back in the net around; a transition with an arc on a port
    waits only for a token it needs that is in use.
 6. A port keeps one set of tokens, with the subnet's ids, whichever net
@@ -167,9 +167,9 @@ The arc that takes the token is drawn as any arc.
     While a firing, reserved or in flight, has taken or reads a token,
     or its abandoned function keeps it (`firing.md` 18), nothing except
     its transition function changes the nets the token carries, at any
-    depth: a write, a setting, a fire, a launch, a cancel, a control's
-    press and a load there are refused, and nothing there launches,
-    lands or fails.
+    depth: a write, a setting, a fire, a launch, a cancel, a catch-up,
+    a control's press and a load there are refused, and nothing there
+    launches, lands or fails.
     - A function running there as the token was taken (`enabling.md` 8)
       runs on. What it returned is kept with the moment it returned,
       which is what its limits are judged by, and its thread stays

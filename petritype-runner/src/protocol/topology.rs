@@ -494,7 +494,7 @@ pub struct Transition {
     /// one without the other, a bound of 0 or a least above a numeric most
     /// is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch_at_least: Option<u32>,
+    pub batch_at_least: Option<u64>,
     /// For a transition that fires in batches (§5.1), the most times each
     /// of its firings does it: a number, or `"any"`. Written for such a
     /// transition alone, beside `batch_at_least`.
@@ -1437,7 +1437,7 @@ fn transitions_in_full<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BatchAtMost {
     /// A number, 1 or more.
-    Number(u32),
+    Number(u64),
     /// `"any"`: as many times as fit.
     Any,
 }
@@ -1445,7 +1445,7 @@ pub enum BatchAtMost {
 impl BatchAtMost {
     /// The most of a transition's [`Batch`](petritype::Batch) as the wire
     /// writes it.
-    pub fn of(most: Option<u32>) -> BatchAtMost {
+    pub fn of(most: Option<u64>) -> BatchAtMost {
         most.map_or(BatchAtMost::Any, BatchAtMost::Number)
     }
 }
@@ -1453,7 +1453,7 @@ impl BatchAtMost {
 impl Serialize for BatchAtMost {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            BatchAtMost::Number(most) => serializer.serialize_u32(*most),
+            BatchAtMost::Number(most) => serializer.serialize_u64(*most),
             BatchAtMost::Any => serializer.serialize_str("any"),
         }
     }
@@ -1464,7 +1464,7 @@ impl<'de> Deserialize<'de> for BatchAtMost {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Written {
-            Number(u32),
+            Number(u64),
             Word(String),
             Other(Value),
         }
@@ -3276,6 +3276,12 @@ mod tests {
             (2, json!(3), BatchAtMost::Number(3)),
             (2, json!(2), BatchAtMost::Number(2)),
             (5, json!("any"), BatchAtMost::Any),
+            (1 << 32, json!(1_u64 << 32), BatchAtMost::Number(1 << 32)),
+            (
+                (1 << 63) - 1,
+                json!((1_u64 << 63) - 1),
+                BatchAtMost::Number((1 << 63) - 1),
+            ),
         ] {
             let topology = of_transitions(json!([throw(
                 json!({"batch_at_least": least, "batch_at_most": most})

@@ -19,7 +19,7 @@ use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
 use crate::search::{Found, moves_nothing, search_setting_aside, search_without_limits};
-use crate::transition::{Batch, TransitionSlot, UnderWay};
+use crate::transition::{TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
 use super::in_flight::Outranker;
@@ -1347,7 +1347,7 @@ impl Net {
         // Of a batch firing, what its least takes.
         let amount = || {
             let amounts = slot.amounts.as_deref()?;
-            let least = amounts.of_times(slot.batch.map_or(1, Batch::least));
+            let least = amounts.of_times(slot.batch.map_or(1, |batch| batch.at_least));
             amounts.of_a_firing(&least).being_read(&self.places)
         };
         let mut used = self.arcs_in_use(slot, &oldest);

@@ -22,12 +22,18 @@ fn lines_for<'a>(text: &'a str, id: &str) -> Vec<&'a str> {
 /// not fire in batches draws none. The arc of a list of 1 writes its 1.
 #[test]
 fn a_batch_transition_draws_a_row_for_its_bounds() {
-    let forms: [(Option<u32>, Option<u32>, &str, &str); 5] = [
+    let forms: [(Option<u64>, Option<u64>, &str, &str); 6] = [
         (None, None, "", ""),
         (Some(1), None, "\\nbatch", ""),
         (Some(5), None, "\\nbatch 5..any", ", at least 5"),
         (None, Some(10), "\\nbatch 1..10", ", at most 10"),
         (Some(5), Some(10), "\\nbatch 5..10", ", from 5 to 10"),
+        (
+            Some(1 << 32),
+            Some((1 << 63) - 1),
+            "\\nbatch 4294967296..9223372036854775807",
+            ", from 4294967296 to 9223372036854775807",
+        ),
     ];
     let mut b = NetBuilder::new();
     let lumps = b.place::<u32>("Lumps");

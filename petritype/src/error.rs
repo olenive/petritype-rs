@@ -666,16 +666,17 @@ pub enum BuildError {
         transition: String,
     },
     /// A [batch firing](crate::TransitionBuilder::batch) whose bounds no
-    /// firing can keep to: a least or a most of 0, or a least above the
-    /// most. Reported for the first such transition in declaration order.
+    /// firing can keep to: a least or a most of 0 or above 2^63 - 1, or a
+    /// least above the most. Reported for the first such transition in
+    /// declaration order.
     #[error("{}", batch_bounds_words(.transition, *.at_least, *.at_most))]
     InvalidBatch {
         /// The transition.
         transition: String,
         /// The least declared, 1 where none was.
-        at_least: u32,
+        at_least: u64,
         /// The most declared, `None` for any.
-        at_most: Option<u32>,
+        at_most: Option<u64>,
     },
     /// A transition that [fires in batches](crate::TransitionBuilder::batch)
     /// declares what a batch firing cannot do: an arc that takes all, a
@@ -9910,18 +9911,27 @@ fn names_and(names: &[String]) -> String {
     }
 }
 
-/// The message of a [`BuildError::InvalidBatch`]: a bound of 0, the least
-/// first, or a least above the most.
-fn batch_bounds_words(transition: &str, at_least: u32, at_most: Option<u32>) -> String {
+/// The message of a [`BuildError::InvalidBatch`]: a bound of 0 or past the
+/// most times a firing may be, the least first, or a least above the most.
+fn batch_bounds_words(transition: &str, at_least: u64, at_most: Option<u64>) -> String {
+    let largest = crate::transition::Batch::LARGEST;
+    let bounds = [
+        ("batch_at_least", Some(at_least)),
+        ("batch_at_most", at_most),
+    ];
+    for (declares, bound) in bounds {
+        let range = match bound {
+            Some(0) => "of 1 or more".to_owned(),
+            Some(bound) if bound > largest => format!("of {largest} or less"),
+            _ => continue,
+        };
+        return format!(
+            "transition {transition:?} declares {declares}({}): a bound of a batch is a whole \
+             number {range}",
+            bound.unwrap_or_default()
+        );
+    }
     match at_most {
-        _ if at_least == 0 => format!(
-            "transition {transition:?} declares batch_at_least(0): a bound of a batch is a whole \
-             number of 1 or more"
-        ),
-        Some(0) => format!(
-            "transition {transition:?} declares batch_at_most(0): a bound of a batch is a whole \
-             number of 1 or more"
-        ),
         Some(most) => format!(
             "transition {transition:?} declares batch_at_least({at_least}) above \
              batch_at_most({most}): no batch firing can keep to both"

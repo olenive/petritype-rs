@@ -328,7 +328,7 @@ fn five(declare: impl FnOnce(&mut TransitionBuilder<'_>)) -> (Net, TransitionId)
 
 #[test]
 fn the_least_and_the_most_of_the_batch_bound_it() {
-    let bounds: [(Option<u32>, Option<u32>, u64); 3] = [
+    let bounds: [(Option<u64>, Option<u64>, u64); 3] = [
         (None, Some(4), 4),
         (Some(5), None, 5),
         (Some(5), Some(5), 5),
@@ -891,7 +891,7 @@ fn no_limit_of_tokens_is_told_while_an_inhibitor_arc_of_an_amount_is_not_met() {
 }
 
 /// `Bottle` takes 2 a time of 10, and `Taste` reads 5 until it is launched.
-fn tasting(least: u32) -> (Net, TransitionId, TransitionId) {
+fn tasting(least: u64) -> (Net, TransitionId, TransitionId) {
     let mut b = NetBuilder::new();
     let vat = syrup!(b, 10);
     let bottle = bottle(&mut b)

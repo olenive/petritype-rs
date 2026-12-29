@@ -61,8 +61,8 @@ macro_rules! story {
                 pump.amount_arc(vat.put(n(each.put)).named("put"));
             }
             if let Some((least, most)) = each.batch {
-                pump.batch_at_least(least as u32);
-                most.map(|most| pump.batch_at_most(most as u32));
+                pump.batch_at_least(least as u64);
+                most.map(|most| pump.batch_at_most(most as u64));
             }
             pump.id()
         }

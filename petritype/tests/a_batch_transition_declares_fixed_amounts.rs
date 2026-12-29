@@ -16,7 +16,7 @@ type Arc = NamedArc<FixedAmountArc<i64>>;
 fn bottle(
     capacity: Option<i64>,
     orders: bool,
-    least: u32,
+    least: u64,
     arcs: impl FnOnce(QuantityRef<i64>) -> Vec<Arc>,
 ) -> Option<BuildError> {
     let mut b = NetBuilder::new();
@@ -344,7 +344,7 @@ fn an_amount_past_the_range_at_the_least_of_the_batch_is_refused_at_any_place() 
              least of 1000000000 times{rest}"
         ))
     };
-    let whole = |way: &str, least: u32, rest: &str| {
+    let whole = |way: &str, least: u64, rest: &str| {
         Some(format!(
             "{way} arc \"syrup\" of transition \"Bottle\" on place \"Vat\": the amount is \
              4611686018427387904 each time, past 9223372036854775807, the end of the range of a \
@@ -352,7 +352,7 @@ fn an_amount_past_the_range_at_the_least_of_the_batch_is_refused_at_any_place() 
         ))
     };
     let (taken, put) = (": no firing could take it", ": no firing could put it");
-    const LEAST: u32 = 1_000_000_000;
+    const LEAST: u64 = 1_000_000_000;
     for (minimum, capacity) in [
         (0.0, None),
         (-END, None),
@@ -434,7 +434,7 @@ fn every_amount_past_the_range_is_told_at_once() {
 /// of times that is past the range.
 #[test]
 fn a_put_past_the_range_beside_a_take_there_is_refused() {
-    let real = |put: f64, least: u32| {
+    let real = |put: f64, least: u64| {
         let mut b = NetBuilder::new();
         let vat = vat!(b, 1.0, 0.0, None);
         b.transition("Bottle", (), (), || ())

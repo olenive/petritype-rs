@@ -1901,9 +1901,9 @@ impl Amounts {
         places: &[PlaceSlot],
         batch: Batch,
     ) -> Option<NotEnabledReason> {
-        let least = self.of_times(batch.least());
+        let least = self.of_times(batch.at_least);
         let short = self.of_a_firing(&least).held_back(places)?;
-        let bounds = (batch.most(), batch.least());
+        let bounds = (batch.most(), batch.at_least);
         let more = self.most_times(places, &CountedAmounts::default(), true, bounds);
         (more == 0).then_some(short)
     }
@@ -1912,7 +1912,7 @@ impl Amounts {
     /// inhibited by is met, whatever it takes and puts: where it is not there is
     /// no binding, whatever the limits.
     pub(crate) fn least_is_met(&self, places: &[PlaceSlot], batch: Batch) -> bool {
-        let least = self.of_times(batch.least());
+        let least = self.of_times(batch.at_least);
         let counted = CountedAmounts::default();
         self.of_a_firing(&least).fit(places, &counted, true) != AmountsFit::NotMet
     }
@@ -2721,7 +2721,7 @@ fn settled<'v>(
         chosen.stand = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)?;
         return Ok(());
     }
-    let least = batch.map_or(1, Batch::least);
+    let least = batch.map_or(1, |batch| batch.at_least);
     let name = &slot.meta.name;
     arc.amount = match (quantity_at(places, arc.place), arc.amount) {
         (Some(AnyQuantity::Whole(place)), Some(AnyAmount::Whole(amount))) => {
@@ -3293,7 +3293,11 @@ fn refused_at_one_place(
                 AmountArcDoes::Survey,
             ]
             .map(of_kind);
-            let said = (&*slot.name, &*on, slot.batch.map_or(1, Batch::least));
+            let said = (
+                &*slot.name,
+                &*on,
+                slot.batch.map_or(1, |batch| batch.at_least),
+            );
             found.extend(match quantity_at(places, place) {
                 Some(AnyQuantity::Whole(at)) => too_much(said, at, [taking, reading, surveying]),
                 Some(AnyQuantity::Real(at)) => too_much(said, at, [taking, reading, surveying]),

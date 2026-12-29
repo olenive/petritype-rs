@@ -235,8 +235,8 @@ macro_rules! story {
                 pump.amount_arc(vat.put(n(each.put)).named("put"));
             }
             if let Some((least, most)) = each.batch {
-                pump.batch_at_least(least as u32);
-                most.map(|most| pump.batch_at_most(most as u32));
+                pump.batch_at_least(least as u64);
+                most.map(|most| pump.batch_at_most(most as u64));
             }
             pump.id()
         }
@@ -344,7 +344,7 @@ fn at_rest(
         .transition_no_function("Pour")
         .amount_arc(vat.take(take).named("take"))
         .amount_arc(tank.put(put).named("put"))
-        .batch_at_least(least)
+        .batch_at_least(least.into())
         .id();
     let mut net = b.build().expect("its least could fit");
     // One part in a thousand million of the largest number that is compared, and
@@ -398,7 +398,7 @@ fn stirred(
         .inline()
         .waits_for_launch()
         .auto_concurrency(9)
-        .batch_at_least(least)
+        .batch_at_least(least.into())
         .id();
     let mut net = b.build().expect("its least could fit");
     net.record_events(true);

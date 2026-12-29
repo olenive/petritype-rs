@@ -22,9 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    AskFiring, BuildError, Clock, Event, Filter, FiringInfo, Guard, GuardRefusal, InhibitorArc,
-    Launch, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, OutputFault, PassOn,
-    PlaceId, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc, Timing, TokenId, TransitionId,
+    AskFiring, Batch, BuildError, Clock, Event, Filter, FiringInfo, Guard, GuardRefusal,
+    InhibitorArc, Launch, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, OutputFault,
+    PassOn, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc, Timing, TokenId,
+    TransitionId,
 };
 
 use support::gate::Gate;
@@ -1007,8 +1008,8 @@ fn refused(declare: impl FnOnce(&mut petritype::TransitionBuilder<'_>)) -> Build
     b.build().expect_err("refused")
 }
 
-/// Row 19. Refused when the net is built: a bound of 0, a least above the
-/// most, an arc that takes all, a reach, an arc that takes one token with
+/// Row 19. Refused when the net is built: a bound of 0 or above 2^63 - 1, a
+/// least above the most, an arc that takes all, a reach, an arc that takes one token with
 /// no list, no arc that takes a number, and a least that no marking could
 /// fit by the capacities: 6 times of 2 water into a `Water` of 10.
 #[test]
@@ -1039,6 +1040,29 @@ fn what_a_batch_transition_cannot_declare_is_refused_when_built() {
         above.to_string(),
         "transition \"React\" declares batch_at_least(5) above batch_at_most(3): no batch firing \
          can keep to both"
+    );
+    // Past the most times a firing may be, 2^63 - 1, the least first.
+    const PAST: u64 = 1 << 63;
+    let past = refused(|react| {
+        react.batch_at_least(PAST).batch_at_most(PAST);
+    });
+    assert_eq!(
+        past.to_string(),
+        "transition \"React\" declares batch_at_least(9223372036854775808): a bound of a batch is \
+         a whole number of 9223372036854775807 or less"
+    );
+    assert_eq!(bounds(past), (PAST, Some(PAST)));
+    let past = refused(|react| {
+        react.batch_at_least(PAST);
+    });
+    assert_eq!(bounds(past), (PAST, None));
+    let past = refused(|react| {
+        react.batch_at_least(2).batch_at_most(u64::MAX);
+    });
+    assert_eq!(
+        past.to_string(),
+        "transition \"React\" declares batch_at_most(18446744073709551615): a bound of a batch is \
+         a whole number of 9223372036854775807 or less"
     );
 
     // Rule 11, arc by arc.
@@ -1184,6 +1208,121 @@ fn what_a_batch_transition_cannot_declare_is_refused_when_built() {
         .expect("none of these is refused of a transition that does not fire in batches");
 }
 
+/// The bounds are whole numbers of 64 bits: at the last of 32, one past it
+/// and at the last a firing's times may be, a least is held to by a net of
+/// tokens, whose room and whose tokens are reckoned with it, and by one of
+/// amounts, which does it that many times.
+#[test]
+fn a_bound_of_a_batch_may_be_past_32_bits() {
+    const LAST: u64 = i64::MAX.unsigned_abs();
+    for times in [u64::from(u32::MAX), u64::from(u32::MAX) + 1, LAST] {
+        // A most, over tokens, is one the tokens do not reach.
+        let mut b = NetBuilder::new();
+        let places = lab_places(&mut b, 0, 0, 0);
+        react_in(&mut b, &places).batch_at_most(times);
+        let net = b.build().expect("it builds");
+        let (_, react) = net.transitions().next().expect("React");
+        assert_eq!(
+            react.batch,
+            Some(Batch {
+                at_least: 1,
+                at_most: Some(times)
+            })
+        );
+
+        // A least no place of 10 has room for, nor tokens.
+        let refused = refused(|react| {
+            react.batch_at_least(times);
+        });
+        let needs = u128::from(times) * 2;
+        assert!(
+            refused.to_string().contains(&format!(
+                "does it at least {times} times, so it needs room there for {needs}, and"
+            )),
+            "{refused}"
+        );
+
+        // Amounts, which are moved so often.
+        let amounts = |held: i64, least: u64, most: Option<u64>| {
+            let mut b = NetBuilder::new();
+            let vat = b.quantitative_place::<i64>("Vat");
+            b.seed_amount(vat, held);
+            let mut bottle = b.transition("Bottle", (AskFiring,), (), |firing: FiringInfo| {
+                assert!(firing.times().is_some());
+            });
+            bottle.inline().amount_arc(vat.take(1).named("syrup"));
+            bottle.batch_at_least(least);
+            most.map(|most| bottle.batch_at_most(most));
+            let mut net = b.build().expect("it builds");
+            net.record_events(true);
+            net.fire(None).unwrap();
+            net.drain_events().find_map(|event| match event {
+                Event::Launched { times, .. } => times,
+                _ => None,
+            })
+        };
+        let held = i64::try_from(times).unwrap();
+        assert_eq!(amounts(held, times, None), Some(times), "the least fits");
+        assert_eq!(amounts(held, times, Some(times)), Some(times));
+        assert_eq!(amounts(held - 1, times, None), None, "one short of it");
+        assert_eq!(amounts(i64::MAX, 1, Some(times)), Some(times), "no more");
+    }
+}
+
+/// What the least needs of a place, past 64 bits for 2^63 - 1 times 4, is
+/// told in full: the tokens an arc takes, and the room for a count and for as
+/// many as an arc took.
+#[test]
+fn what_a_large_least_needs_of_a_place_is_reckoned_in_full() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tight {
+        None,
+        Take,
+        Put,
+        AsMany,
+    }
+    let built = |tight: Tight| {
+        let mut b = NetBuilder::new();
+        let [vat, shelf] = ["Vat", "Shelf"].map(|name| b.place::<u32>(name));
+        if tight == Tight::Take {
+            b.capacity(vat, 10);
+        } else if tight != Tight::None {
+            b.capacity(shelf, 10);
+        }
+        let puts = shelf.named("w");
+        b.transition(
+            "Work",
+            (TakeArc::new(vat).list_of(4).named("h"),),
+            (match tight {
+                Tight::AsMany => puts.as_many_as("h"),
+                _ => puts.count(4),
+            },),
+            |h: Vec<Lent<u32>>| (vec![0u32; h.len()],),
+        )
+        .batch_at_least(i64::MAX.unsigned_abs());
+        b.build().map(drop).map_err(|refused| refused.to_string())
+    };
+    for (tight, says) in [
+        (
+            Tight::Take,
+            "so it takes 36893488147419103228 tokens from place \"Vat\"",
+        ),
+        (
+            Tight::Put,
+            "so it needs room there for 36893488147419103228, and",
+        ),
+        (
+            Tight::AsMany,
+            "h takes 4 a time; a batch firing of the transition does it at least \
+             9223372036854775807 times, so it needs room there for 36893488147419103228, and",
+        ),
+    ] {
+        let refused = built(tight).unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+    }
+    assert_eq!(built(Tight::None), Ok(()));
+}
+
 /// Row 19, the take arcs against a place's limits, the least times over:
 /// `H2` of capacity 10 keeping 2 gives 8, and 5 times of 2 take 10.
 #[test]
@@ -1228,7 +1367,7 @@ fn a_least_whose_takes_no_place_could_give_is_refused_when_built() {
 /// refused; 9 at a least of 3 build.
 #[test]
 fn a_least_whose_takes_together_no_place_could_give_is_refused_when_built() {
-    let built = |least: u32| {
+    let built = |least: u64| {
         let mut b = NetBuilder::new();
         let places = lab_places(&mut b, 0, 0, 0);
         b.capacity(places.h2, 10);

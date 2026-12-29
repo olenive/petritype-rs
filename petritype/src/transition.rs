@@ -999,9 +999,9 @@ impl Counts {
 pub struct Batch {
     /// The fewest times a firing does the transition: 1 unless declared.
     /// Where fewer fit, the transition is not enabled.
-    pub at_least: u32,
+    pub at_least: u64,
     /// The most times a firing does the transition, `None` for any number.
-    pub at_most: Option<u32>,
+    pub at_most: Option<u64>,
 }
 
 impl Batch {
@@ -1011,15 +1011,13 @@ impl Batch {
         at_most: None,
     };
 
-    /// The most times as a number: for any the largest whole number a place
-    /// may hold, so that the other libraries count no further either.
-    pub(crate) fn most(self) -> u64 {
-        self.at_most.map_or(i64::MAX.unsigned_abs(), u64::from)
-    }
+    /// The most times a firing may be, 2^63 - 1: the largest whole number a
+    /// place may hold, so that the other libraries count no further either.
+    pub(crate) const LARGEST: u64 = i64::MAX.unsigned_abs();
 
-    /// The fewest times as a number.
-    pub(crate) fn least(self) -> u64 {
-        u64::from(self.at_least)
+    /// The most times as a number: for any the most a firing may be.
+    pub(crate) fn most(self) -> u64 {
+        self.at_most.unwrap_or(Batch::LARGEST)
     }
 }
 
@@ -1853,7 +1851,7 @@ impl<F> TransitionBuilder<'_, F> {
     }
 
     /// Declares the fewest times each batch firing of this transition does
-    /// it, a whole number of 1 or more, which declares
+    /// it, a whole number from 1 to 2^63 - 1, which declares
     /// [batch firing](TransitionBuilder::batch) too: where fewer fit, the
     /// transition is not enabled, its delay does not run and it holds back
     /// nothing of lower priority. A second call replaces the first.
@@ -1861,8 +1859,9 @@ impl<F> TransitionBuilder<'_, F> {
     /// # Errors
     ///
     /// [`BuildError::InvalidBatch`](crate::BuildError::InvalidBatch) from
-    /// [`build`](crate::NetBuilder::build) for 0, or a least above the most.
-    pub fn batch_at_least(&mut self, times: u32) -> &mut Self {
+    /// [`build`](crate::NetBuilder::build) for 0, one above 2^63 - 1, or a least
+    /// above the most.
+    pub fn batch_at_least(&mut self, times: u64) -> &mut Self {
         let slot = self.builder.transition_slot(self.id);
         slot.batch = Some(Batch {
             at_least: times,
@@ -1872,15 +1871,16 @@ impl<F> TransitionBuilder<'_, F> {
     }
 
     /// Declares the most times each batch firing of this transition does
-    /// it, a whole number of 1 or more, which declares
+    /// it, a whole number from 1 to 2^63 - 1, which declares
     /// [batch firing](TransitionBuilder::batch) too: the search stops there
     /// whatever else would fit. A second call replaces the first.
     ///
     /// # Errors
     ///
     /// [`BuildError::InvalidBatch`](crate::BuildError::InvalidBatch) from
-    /// [`build`](crate::NetBuilder::build) for 0, or a most below the least.
-    pub fn batch_at_most(&mut self, times: u32) -> &mut Self {
+    /// [`build`](crate::NetBuilder::build) for 0, one above 2^63 - 1, or a most
+    /// below the least.
+    pub fn batch_at_most(&mut self, times: u64) -> &mut Self {
         let slot = self.builder.transition_slot(self.id);
         slot.batch = Some(Batch {
             at_most: Some(times),

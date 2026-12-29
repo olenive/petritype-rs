@@ -15,7 +15,7 @@ use crate::nested::forget_inner_events;
 use crate::net::Net;
 use crate::place::{PlaceSlot, Window};
 use crate::priority::PriorityInfo;
-use crate::transition::{Amount, ArgSource, TransitionSlot};
+use crate::transition::{Amount, ArgSource, Batch, TransitionSlot};
 
 use super::cycles::Node;
 use super::{DuplicateKey, GroupProblem, NetBuilder};
@@ -666,7 +666,7 @@ impl NetBuilder {
             // A batch firing needs the room of its least times, each
             // number multiplied by it.
             let least = slot.batch.map(|batch| batch.at_least);
-            let times = u64::from(least.unwrap_or(1));
+            let times = u128::from(least.unwrap_or(1));
             for ((at, resolved), place) in resolved.iter().enumerate().zip(&slot.outputs) {
                 let meta = &self.places[place.0 as usize].meta;
                 let Some(capacity) = meta.capacity else {
@@ -677,7 +677,7 @@ impl NetBuilder {
                         "a batch firing of the transition does it at least {} times, so it needs \
                          room there for {}, and the transition could never be enabled",
                         least.unwrap_or(1),
-                        u64::from(most) * times
+                        u128::from(most) * times
                     )
                 };
                 let remedy = match resolved.rule.at_most {
@@ -686,7 +686,7 @@ impl NetBuilder {
                          firing can reserve room there",
                     ),
                     Some(Amount::Number(most))
-                        if least.is_some() && u64::from(most) * times > u64::from(capacity) =>
+                        if least.is_some() && u128::from(most) * times > u128::from(capacity) =>
                     {
                         batch_needs(most)
                     }
@@ -698,7 +698,7 @@ impl NetBuilder {
                         match (slot.inputs[arc].1.count.weight(), slot.inputs[arc].1.count) {
                             (Some(most), _)
                                 if least.is_some()
-                                    && u64::from(most) * times > u64::from(capacity) =>
+                                    && u128::from(most) * times > u128::from(capacity) =>
                             {
                                 format!(
                                     "{} takes {most} a time; {}",
@@ -1691,10 +1691,9 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
     let Some(batch) = transition.batch else {
         return Ok(());
     };
-    if batch.at_least == 0
-        || batch
-            .at_most
-            .is_some_and(|most| most == 0 || most < batch.at_least)
+    let declared = 1..=Batch::LARGEST;
+    if !declared.contains(&batch.at_least)
+        || (batch.at_most).is_some_and(|most| !declared.contains(&most) || most < batch.at_least)
     {
         return Err(BuildError::InvalidBatch {
             transition: transition.name.clone(),
@@ -1853,8 +1852,8 @@ fn never_present(
     // A batch firing takes its arcs' numbers once for each time, at least
     // its least, with the take arcs before it on that place.
     if let (Some(batch), Does::Take, Some(n)) = (transition.batch, kind.does, kind.count.weight()) {
-        let together = (u64::from(n) + taken_before) * u64::from(batch.at_least);
-        if together <= u64::from(gives) {
+        let together = u128::from(u64::from(n) + taken_before) * u128::from(batch.at_least);
+        if together <= u128::from(gives) {
             return None;
         }
         let with = others(" a time")
@@ -1968,7 +1967,7 @@ fn never_room_together(
     places: &[PlaceSlot],
 ) -> Option<BuildError> {
     let least = transition.batch.map(|batch| batch.at_least);
-    let times = u64::from(least.unwrap_or(1));
+    let times = u128::from(least.unwrap_or(1));
     for (first, &place) in transition.outputs.iter().enumerate() {
         if transition.outputs[..first].contains(&place) {
             continue;
@@ -1984,15 +1983,15 @@ fn never_room_together(
             continue;
         }
         let most = |at: usize| match resolved[at].rule.at_most {
-            Some(Amount::Number(most)) => u64::from(most) * times,
+            Some(Amount::Number(most)) => u128::from(most) * times,
             Some(Amount::Took(arc)) => match transition.inputs[arc].1.count {
-                Count::All { at_least, .. } => u64::from(at_least),
-                count => u64::from(count.weight().unwrap_or(1)) * times,
+                Count::All { at_least, .. } => u128::from(at_least),
+                count => u128::from(count.weight().unwrap_or(1)) * times,
             },
             None => 0,
         };
-        let sum: u64 = into.iter().map(|&at| most(at)).sum();
-        if sum <= u64::from(capacity) {
+        let sum: u128 = into.iter().map(|&at| most(at)).sum();
+        if sum <= u128::from(capacity) {
             continue;
         }
         let parts: Vec<String> = into
@@ -2041,9 +2040,9 @@ fn never_present_together(
 ) -> Option<BuildError> {
     let (place, kind) = transition.inputs[at];
     let meta = &places[place.0 as usize].meta;
-    let capacity = u64::from(meta.capacity?);
-    let times = u64::from(transition.batch.map_or(1, |batch| batch.at_least));
-    let (mut takes, mut reads) = (0u64, 0u64);
+    let capacity = u128::from(meta.capacity?);
+    let times = u128::from(transition.batch.map_or(1, |batch| batch.at_least));
+    let (mut takes, mut reads) = (0u128, 0u128);
     let mut others: Vec<String> = Vec::new();
     for (arc, &(other, other_kind)) in transition.inputs[..=at].iter().enumerate() {
         if other != place || other_kind.inhibits() {
@@ -2055,7 +2054,7 @@ fn never_present_together(
         };
         let does = match other_kind.does {
             Does::Take => {
-                takes += u64::from(number)
+                takes += u128::from(number)
                     * if other_kind.count.weight().is_some() {
                         times
                     } else {
@@ -2064,7 +2063,7 @@ fn never_present_together(
                 "takes"
             }
             _ => {
-                reads += u64::from(number);
+                reads += u128::from(number);
                 "reads"
             }
         };
@@ -2075,7 +2074,7 @@ fn never_present_together(
             ));
         }
     }
-    let left = reads.max(u64::from(meta.minimum));
+    let left = reads.max(u128::from(meta.minimum));
     let need = takes + left;
     if need <= capacity {
         return None;
@@ -2097,7 +2096,7 @@ fn never_present_together(
         _ => format!(
             "takes {takes} from place {:?} and needs {left} left there {}",
             meta.name,
-            if reads >= u64::from(meta.minimum) {
+            if reads >= u128::from(meta.minimum) {
                 "to read"
             } else {
                 "to keep its minimum"

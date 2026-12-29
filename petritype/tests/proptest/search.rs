@@ -3229,9 +3229,9 @@ proptest! {
                 );
                 tb.inline()
                     .auto_concurrency(auto_concurrency)
-                    .batch_at_least(batch_min);
+                    .batch_at_least(batch_min.into());
                 if let Some(max) = batch_max {
-                    tb.batch_at_most(max);
+                    tb.batch_at_most(max.into());
                 }
                 if has_inh {
                     tb.inhibitor(inh.named("inh"));
@@ -3320,9 +3320,9 @@ proptest! {
                 );
                 tb.inline()
                     .auto_concurrency(auto_concurrency)
-                    .batch_at_least(batch_min);
+                    .batch_at_least(batch_min.into());
                 if let Some(max) = batch_max {
-                    tb.batch_at_most(max);
+                    tb.batch_at_most(max.into());
                 }
                 if has_inh {
                     tb.inhibitor(inh.named("inh"));
@@ -3410,9 +3410,9 @@ proptest! {
                 );
                 tb.inline()
                     .auto_concurrency(auto_concurrency)
-                    .batch_at_least(batch_min);
+                    .batch_at_least(batch_min.into());
                 if let Some(max) = batch_max {
-                    tb.batch_at_most(max);
+                    tb.batch_at_most(max.into());
                 }
                 if has_inh {
                     tb.inhibitor(inh.named("inh"));
@@ -3534,9 +3534,9 @@ proptest! {
                 let mut tb = b.transition("Batch", $arcs, (), $function);
                 tb.inline()
                     .auto_concurrency(auto_concurrency)
-                    .batch_at_least(batch_min);
+                    .batch_at_least(batch_min.into());
                 if let Some(delta) = batch_max_opt {
-                    tb.batch_at_most(batch_min + delta);
+                    tb.batch_at_most((batch_min + delta).into());
                 }
                 tb.id()
             }};

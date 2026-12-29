@@ -331,7 +331,7 @@ fn a_net_whose_batch_would_move_an_amount_past_the_range_is_refused_as_it_is_loa
         b.seed_amount(vat, 7);
         b.transition_no_function("Bottle")
             .amount_arc(vat.take(1 << 62).named("syrup"))
-            .batch_at_least(u32::try_from(least).expect("a small number"));
+            .batch_at_least(least);
         b.build()
     });
     let presses = templates.clone();

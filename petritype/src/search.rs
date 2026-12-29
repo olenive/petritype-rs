@@ -315,9 +315,9 @@ pub(crate) fn search_without_limits(
             if amounts.is_some_and(|amounts| !amounts.least_is_met(&net.places, batch)) {
                 return None;
             }
-            let (asked, within) = ((net, transition, busy), (false, batch.least()));
+            let (asked, within) = ((net, transition, busy), (false, batch.at_least));
             batch_binding(asked, &mut Aside::default(), within, notes)
-                .filter(|found| found.times >= batch.least())
+                .filter(|found| found.times >= batch.at_least)
         }
     }
 }
@@ -349,7 +349,7 @@ pub(crate) fn search_setting_aside(
             let asked = (net, transition, busy);
             let Some(amounts) = transition.amounts.as_deref() else {
                 return batch_binding(asked, aside, (true, batch.most()), notes)
-                    .filter(|found| found.times >= batch.least());
+                    .filter(|found| found.times >= batch.at_least);
             };
             batch_of_amounts(asked, amounts, batch, aside, notes)
         }
@@ -373,7 +373,7 @@ fn batch_of_amounts(
     let waits = !busy.passes_over_reads();
     let fit = |aside: &Aside, limit| {
         let counted = aside.amounts();
-        amounts.most_times(&net.places, counted, waits, (limit, batch.least()))
+        amounts.most_times(&net.places, counted, waits, (limit, batch.at_least))
     };
     let most = fit(aside, batch.most());
     if most == 0 {
@@ -396,7 +396,7 @@ fn batch_of_amounts(
             found = batch_binding(asked, aside, (true, times), notes)?;
         }
     }
-    if found.times < batch.least() {
+    if found.times < batch.at_least {
         return None;
     }
     if found.times > 1 {
@@ -2933,7 +2933,7 @@ mod tests {
         let mut t = b.transition("T", (arc.named("x"),), (), |_: Vec<Lent<u32>>| ());
         t.inline().batch();
         if let Some(most) = most {
-            t.batch_at_most(most).auto_concurrency(tokens);
+            t.batch_at_most(most.into()).auto_concurrency(tokens);
         }
         if let Some(guard) = guard {
             t.guard(guard);
@@ -2992,7 +2992,7 @@ mod tests {
         let mut t = b.transition("T", arcs, (), |_: Vec<Lent<u32>>, _: Vec<&u32>| ());
         t.inline().batch();
         if let Some(most) = most {
-            t.batch_at_most(most).auto_concurrency(tokens);
+            t.batch_at_most(most.into()).auto_concurrency(tokens);
         }
         b.build().expect("the net builds")
     }

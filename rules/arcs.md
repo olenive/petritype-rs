@@ -128,11 +128,12 @@ place; an inhibitor arc is neither named nor counted.
     transition's status says that it waits for work inside a token to
     end, and names the firing in flight in the first token refused. That
     is told only of an arc that takes or reads and needs a token, where
-    the search came to it, and of a transition that is switched on and
-    may have one more firing (`enabling.md` 6). It holds no net still
-    (`nets-inside-nets.md` 21): a net in which a function always runs
-    can keep its transition waiting. A net may wait otherwise too, by
-    its own places and arcs or by a guard on what the net inside holds.
+    the search came to it or every part of its filter is a standard one,
+    and of a transition that is switched on and may have one more firing
+    (`enabling.md` 6). It holds no net still (`nets-inside-nets.md`
+    21): a net in which a function always runs can keep its transition
+    waiting. A net may wait otherwise too, by its own places and arcs or
+    by a guard on what the net inside holds.
 13. A token that lacks a key passes "not equal" and "absent" on that
     key, and fails every other standard filter on it.
 14. Refused when the net is built:

@@ -25,8 +25,18 @@ What is not built yet, and what happens meanwhile, is rule 44.
    capacity less `amount`, less `out`, less `coming`, in that order;
    each 0 where that is below 0. `amount`, `minimum` and `capacity` may
    be below 0, no other figure. A figure past the range is handed as its
-   end. `absolute_tolerance` and `relative_tolerance` are the place's, none
-   at a place of whole numbers; no other figure is widened by them.
+   end, and only the figure is so cut: where a step of its reckoning, or
+   of a sum of what firings hold (rule 5), passes the range of a real
+   number, the same steps are made on halves of the numbers and the
+   result doubled, then cut. So no figure is told smaller for a step
+   that passed the range, and one whose steps all stay within it is
+   unchanged. Only where a place's tolerances allow a difference of the
+   size of the range itself may a figure or a landing at an end of the
+   range still be off, by no more than that difference, or a comparison
+   there answer otherwise than exact arithmetic would.
+   `absolute_tolerance` and `relative_tolerance` are the
+   place's, none at a place of whole numbers; no other figure is widened
+   by them.
 7. A real place has two tolerances, fixed in its definition and no net
    parameters. Its absolute tolerance is an amount in the place's own
    unit, 0 unless declared and never below 0. Its relative tolerance is
@@ -110,7 +120,10 @@ line among the place's limits where it is other than its default.
     both kinds of place, so a hand-made level is not held to what only
     a token place requires: a capacity of 1 or more, and no figure
     below 0. In reals what is present and out may add up to a step more
-    than the capacity. Minus zero is kept as zero.
+    than the capacity. Where what is out or coming is the upper end of
+    the range, the room may be less than the figures leave, and where
+    what is present at a real place is the lower end, more. Minus zero
+    is kept as zero.
 13. Read from outside, a level counts no transition's arcs. A port has
     one level, whichever net asks.
 14. An act on tokens at a quantitative place is refused,
@@ -121,7 +134,8 @@ line among the place's limits where it is other than its default.
     done whole or refused whole:
     - `place_full`, an amount more than the room, or a number that, plus
       what is out, plus what is coming, added in that order, passes the
-      capacity;
+      capacity; that sum is compared before it is cut (rule 6), so one
+      past the range never fits;
     - `below_minimum`, what would leave less than before and than the
       minimum;
     - `amount_being_read`, a removal that would leave less than a firing

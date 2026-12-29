@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use petritype::control::{Control, Value};
 use petritype::{
-    AmountArc, BindingFunction, BuildError, Clock, ExternalState, Filter, Guard, InhibitorArc,
-    Lent, Net, NetBuilder, NetError, Offered, Param, Parameter, PassOn, PlaceRef, Placement,
-    PlacementFunction, Priority, Reach, ReadArc, ResetArc, Selector, Stepping, SurveyArc,
-    SystemTime, TakeArc, Timing,
+    AmountArc, BindingFunction, BuildError, Candidates, Clock, ExternalState, Filter, Guard,
+    InhibitorArc, Lent, Net, NetBuilder, NetError, Offered, Param, Parameter, PassOn, PlaceRef,
+    Placement, PlacementFunction, Priority, Reach, ReadArc, ResetArc, Selector, Stepping,
+    SurveyArc, SystemTime, TakeArc, Timing,
 };
 
 use crate::support::Waiting;
@@ -511,6 +511,141 @@ fn a_fault_of_a_setting_and_an_arc_is_told_at_the_arc() {
     );
 }
 
+type Picked<'a> = Option<(Vec<&'a u32>,)>;
+
+fn all_of_it(all: Candidates<'_, u32>) -> Picked<'_> {
+    Some((all.to_vec(),))
+}
+
+fn all_beside<'a>(all: Candidates<'a, u32>, _: &[&u32]) -> Picked<'a> {
+    Some((all.to_vec(),))
+}
+
+fn another_type(_: Candidates<'_, u64>) -> Picked<'_> {
+    None
+}
+
+/// What a binding function may not ask of one arc for another is told at the later of
+/// the two, here after an arc that stands between them.
+#[test]
+fn a_binding_function_is_told_at_the_later_of_the_two_arcs_it_may_not_have() {
+    let none = "arc \"none\" of transition \"Work\" has a weight of 0";
+    let ends = |faults: Vec<String>, by: &str| {
+        assert_eq!(faults.len(), 2, "{faults:#?}");
+        assert!(faults[0].starts_with(none), "{faults:?}");
+        assert!(faults[1].contains(by), "{faults:?}");
+    };
+    ends(
+        told(|b| {
+            let (a, i) = (b.place::<u32>("A"), b.place::<i64>("In"));
+            let arcs = (
+                SurveyArc::new(a).named("rest"),
+                TakeArc::new(i).list_of(0).named("none"),
+                ResetArc::new(a).named("all"),
+            );
+            b.transition(
+                "Work",
+                arcs,
+                (),
+                |_: Vec<&u32>, _: Vec<Lent<i64>>, _: Vec<Lent<u32>>| (),
+            )
+            .binding_function(BindingFunction::function(
+                "pick",
+                ("all", "rest"),
+                ("all",),
+                all_beside,
+            ));
+        }),
+        "asks for \"rest\"",
+    );
+    ends(
+        told(|b| {
+            let (a, i) = (b.place::<u32>("A"), b.place::<i64>("In"));
+            let depot = b.place_nested::<Net>("Depot");
+            let reach = [Reach::new("Door").as_many_as("all")];
+            let arcs = (
+                ResetArc::new(a).named("all"),
+                TakeArc::new(i).list_of(0).named("none"),
+                TakeArc::new(depot).reaching(reach).named("bus"),
+            );
+            b.transition(
+                "Work",
+                arcs,
+                (),
+                |_: Vec<Lent<u32>>, _: Vec<Lent<i64>>, _: Lent<Net>| (),
+            )
+            .binding_function(BindingFunction::function(
+                "pick",
+                ("all",),
+                ("all",),
+                all_of_it,
+            ));
+        }),
+        "the reach of \"Door\"",
+    );
+}
+
+/// Nor is what a binding function gives along an arc judged where what it asks of the
+/// arc is refused, nor a key that is the empty string looked up.
+#[test]
+fn what_a_function_gives_and_a_key_with_no_name_are_told_once() {
+    alone(
+        "the binding function \"pick\" of transition \"Work\"",
+        |b| {
+            let a = b.place::<u32>("A");
+            let all = ResetArc::new(a).named("all");
+            b.transition("Work", (all,), (), |_: Vec<Lent<u32>>| ())
+                .binding_function(BindingFunction::function(
+                    "pick",
+                    ("all",),
+                    ("all",),
+                    another_type,
+                ));
+        },
+    );
+    alone("arc \"n\" of transition \"Work\"", |b| {
+        let n = numbers(b);
+        let arc = TakeArc::new(n).filter(Filter::equal("", 1_i64)).named("n");
+        b.transition("Work", (arc,), (), |_: Lent<i64>| ());
+    });
+}
+
+/// A reach whose number follows a later arc is told at that arc, and a control that
+/// launches what does not wait for its launch at the transition.
+#[test]
+fn a_reach_and_a_control_are_told_at_the_later_of_their_two_parts() {
+    let faults = told(|b| {
+        let depot = b.place_nested::<Net>("Depot");
+        let i = b.place::<i64>("In");
+        let reach = [Reach::new("Door").at_least(3).at_most_as_many_as("x")];
+        let arcs = (
+            TakeArc::new(depot).reaching(reach).named("bus"),
+            TakeArc::new(i).list_of(0).named("none"),
+            TakeArc::new(i).list_of(2).named("x"),
+        );
+        let work = b
+            .transition(
+                "Work",
+                arcs,
+                (),
+                |_: Lent<Net>, _: Vec<Lent<i64>>, _: Vec<Lent<i64>>| (),
+            )
+            .id();
+        b.control(Control::launch("go", "Go", work));
+        let small = b.place::<i64>("Small");
+        b.capacity(small, 0);
+    });
+    assert_eq!(
+        begin(&faults, 4),
+        [
+            "place \"Small\" declares a",
+            "control \"go\" launches transition",
+            "arc \"none\" of transition",
+            "arc \"bus\" of transition",
+        ]
+    );
+}
+
 #[test]
 fn a_cycle_comes_last() {
     let faults = told(|b| {
@@ -763,6 +898,39 @@ fn what_else_an_arc_refused_would_serve_is_left_out() {
         let cellar = b.subnet_place("Cellar", NetBuilder::new().build().expect("an empty net"));
         let keg = b.port_of::<i64>(cellar, "Keg");
         b.transition("Work", (), (keg.named("y"),), || (vec![1_i64],));
+    });
+}
+
+/// A parameter whose value no save keeps is told for that, and the limits and the
+/// amount that arcs read from it are not judged.
+#[cfg(feature = "serde")]
+#[test]
+fn nothing_is_judged_by_a_parameter_whose_value_is_refused() {
+    alone("parameter \"most\" cannot be saved", |b| {
+        b.param("most", f64::NAN);
+        let i = b.place::<i64>("In");
+        let vat = b.quantitative_place::<f64>("Vat");
+        let xs = ResetArc::new(i)
+            .at_most(Parameter::named("most"))
+            .named("xs");
+        b.transition("Work", (xs,), (), |_: Vec<Lent<i64>>| ())
+            .amount_arc(
+                vat.take_named("some")
+                    .at_most(Parameter::named("most"))
+                    .named("water"),
+            )
+            .binding_function(BindingFunction::as_much_as_fits("some"));
+    });
+}
+
+/// The limits given to a port that is not there are not judged either.
+#[test]
+fn a_quantitative_port_that_is_not_there_is_told_for_that_alone() {
+    alone("subnet place \"Cellar\" has no port \"Keg\"", |b| {
+        let cellar = b.subnet_place("Cellar", NetBuilder::new().build().expect("an empty net"));
+        let keg = b.quantitative_port_of::<i64>(cellar, "Keg");
+        b.capacity(keg, 5);
+        b.minimum(keg, 8);
     });
 }
 

@@ -137,6 +137,15 @@ fn what_follows_from_a_fault_told_is_left_out() {
     assert_eq!(faults.len(), 1, "{faults:?}");
     let faults = arc(json!({"place": "In", "direction": "out", "list_of": 2}));
     assert_eq!(faults.len(), 1, "{faults:?}");
+    // A least is not judged by a most of 0, of what an entry puts and of what it takes.
+    for entry in [
+        json!({"place": "Door", "at_least": 3, "at_most": 0}),
+        json!({"place": "Door", "removes_at_least": 3, "removes_at_most": 0}),
+    ] {
+        let faults = arc(json!({"place": "In", "reaches": [entry]}));
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("most of 0"), "{faults:?}");
+    }
     let mut topology = of_arcs(json!([]));
     topology["transitions"] = json!([
         {"name": "Work", "runs": "thread", "tries": 1, "auto_concurrency": 1, "per_thread": 1,

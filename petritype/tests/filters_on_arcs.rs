@@ -843,6 +843,34 @@ fn a_load_that_gives_none_to_a_parameter_a_filter_reads_is_refused() {
     );
 }
 
+/// So is one that gives beside it a parameter that the arc reads its limit from, one
+/// that it may hold.
+#[cfg(feature = "serde")]
+#[test]
+fn a_load_that_gives_none_beside_a_limit_that_fits_is_refused() {
+    let mut templates = petritype::Templates::new();
+    templates.register("Farm", |_: &petritype::Params| {
+        let mut b = NetBuilder::new();
+        let barn = b.place::<Animal>("Barn");
+        b.serializable(barn);
+        b.key(barn, "class", |a: &Animal| a.class.clone());
+        b.param("wanted", Some("Bird".to_owned()));
+        b.param("most", 3_u32);
+        let arc = petritype::ResetArc::new(barn)
+            .at_most(Parameter::named("most"))
+            .filter(Filter::equal("class", Parameter::named("wanted")))
+            .named("barn");
+        b.transition("Fetch", (arc,), (), |_: Vec<Lent<Animal>>| {});
+        b.build()
+    });
+    let net = templates.build("Farm", &petritype::Params::new()).unwrap();
+    let mut saved = serde_json::to_value(&net).unwrap();
+    saved["params"]["wanted"] = serde_json::Value::Null;
+    saved["built_with"] = serde_json::json!({"wanted": "Bird", "most": 3});
+    let error = templates.restore(saved).unwrap_err().to_string();
+    assert!(error.contains("\"wanted\", which is null"), "{error}");
+}
+
 /// A parameter is compared with a key only when its type is a key type, with
 /// the `serde` feature as without: one of a type of the
 /// designer's own is refused at build, on an arc, and in a query when it is

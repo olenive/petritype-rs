@@ -2403,6 +2403,77 @@ fn what_a_kept_loan_refuses_names_the_loan() {
     }
 }
 
+/// A loan that a function of a subnet was handed of a token at its port is listed and
+/// named in the net around, with the way down to the firing.
+#[test]
+fn a_loan_of_a_subnet_s_function_is_named_in_the_net_around() {
+    let (keep, kept) = channel();
+    let keep = Mutex::new(keep);
+    let mut yard = NetBuilder::new();
+    yard.exposed();
+    let bay = yard.place::<u32>("Bay");
+    yard.port(bay);
+    yard.seed(bay, [7]);
+    yard.transition_async(
+        "Assign",
+        (TakeArc::new(bay).named("unit"),),
+        (),
+        move |unit: Loan<u32>| {
+            keep.lock().unwrap().send(unit).unwrap();
+            async { Err::<(), _>(std::io::Error::other("no seat")) }
+        },
+    )
+    .switched_off_when_failed(true);
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let yard = b.subnet_place("Yard", yard.build().unwrap());
+    let bay = b.port_of::<u32>(yard, "Bay");
+    let take = TakeArc::new(bay).named("unit");
+    b.transition("Take", (take,), (), |_: Lent<u32>| ());
+    let mut net = b.build().unwrap();
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    net.subnet_scope(yard.id(), |yard| drop(fire(yard, "Assign")))
+        .unwrap();
+    returns.next();
+    net.catch_up().unwrap();
+    let loan = kept.recv().unwrap();
+
+    let (token, _) = net.tokens(bay.id()).next().unwrap();
+    let held_by = net.token_held_by(bay.id(), token);
+    let inside = net.subnet(yard.id()).unwrap();
+    assert_eq!(held_by, inside.token_held_by(place(inside, "Bay"), token));
+    assert_eq!(held_by.len(), 1, "{held_by:?}");
+    let take = net.transition_named("Take").unwrap();
+    let refused = net.fire(take).unwrap_err();
+    let NetError::TokensBeingRead {
+        reader: Some((reader, _)),
+        firing: Some(firing),
+        loan: true,
+        ref path,
+        ..
+    } = refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(
+        (reader, firing, path.len()),
+        (held_by[0].transition, held_by[0].firing, 1)
+    );
+    let Some(Waiting::FreeToken(waiting)) = net.waiting() else {
+        panic!("{:?}", net.waiting())
+    };
+    assert!(
+        waiting.words.contains("transition \"Assign\" of net \""),
+        "{waiting:?}"
+    );
+    drop(loan);
+    net.subnet_scope(yard.id(), |yard| drop(yard.catch_up()))
+        .unwrap();
+    assert!(net.token_held_by(bay.id(), token).is_empty());
+}
+
 /// A firing between tries still reads its token, whatever loan of an earlier try is
 /// kept: it is listed once, and named as what reads.
 #[test]

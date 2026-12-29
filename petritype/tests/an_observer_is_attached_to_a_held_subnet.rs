@@ -12,10 +12,12 @@ use petritype::{
 /// A house whose `Hall` is a port, with a subnet `Attic` whose `Trunk` is one.
 fn house() -> (Net, PlaceId, SubnetRef) {
     let mut b = NetBuilder::new();
+    b.exposed();
     let trunk = b.place::<u32>("Trunk");
     b.port(trunk);
     let attic = b.build().expect("an attic");
     let mut b = NetBuilder::new();
+    b.exposed();
     let hall = b.place::<u32>("Hall");
     b.port(hall);
     let attic = b.subnet_place("Attic", attic);
@@ -137,4 +139,39 @@ fn foreign() -> PlaceId {
     let mut b = NetBuilder::new();
     let places: Vec<_> = (0..9).map(|n| b.place::<u32>(format!("P{n}"))).collect();
     places[8].id()
+}
+
+/// How it is attached is kept: one that asks for no nets inside is told of none.
+#[test]
+fn an_observer_attached_for_its_own_net_is_not_told_of_the_nets_inside() {
+    let Street {
+        mut net,
+        house,
+        hall,
+        attic,
+        ..
+    } = street();
+    let [own, every] = [Told::default(), Told::default()];
+    let mut observers = net.subnet_observers(house.id()).unwrap();
+    for (told, inside) in [(&own, Inside::No), (&every, Inside::Yes)] {
+        let log = Arc::clone(told);
+        let tell = move |event: &Event, _: &[petritype::PathStep], _: &Net| {
+            log.lock().unwrap().push(event.clone());
+        };
+        observers.observe_with(tell, inside);
+    }
+    net.subnet_scope(house.id(), |house| {
+        house.put(house.place_ref::<u32>("Hall").unwrap(), 1);
+        let put = |attic: &mut Net| {
+            attic.put(attic.place_ref::<u32>("Trunk").unwrap(), 2);
+        };
+        house.subnet_scope(attic.id(), put).unwrap();
+    })
+    .unwrap();
+    let own = own.lock().unwrap().clone();
+    assert!(
+        matches!(own[..], [Event::Added { place, .. }] if place == hall),
+        "{own:?}"
+    );
+    assert_eq!(every.lock().unwrap().len(), 2);
 }

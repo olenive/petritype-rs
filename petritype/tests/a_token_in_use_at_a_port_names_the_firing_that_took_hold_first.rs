@@ -77,8 +77,13 @@ fn ensure_named(net: &mut Net, door: PlaceId, name: &str) {
         (holder.firing, holder.name.as_str()),
         (held_by[0].firing, name)
     );
+    // One of the subnet is said to be of that net.
+    let of = match name {
+        "Inside" => " of net \"",
+        _ => " reads ",
+    };
     assert!(
-        waiting.words.contains(&format!("transition {name:?}")),
+        waiting.words.contains(&format!("transition {name:?}{of}")),
         "{waiting:?}"
     );
 }

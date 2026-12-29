@@ -362,3 +362,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     function is handed for one is an `AmountArc`, with `arc_amount`,
     `level`, `at_least` and `at_most`, the last `None` for none; at a
     real place an `AmountArc[float]`.
+31. A place, an arc, a reach, a timing or a transition that is wrong by
+    itself is refused as it is made, telling every fault of its own,
+    since Python makes a net's parts before the net. So a net tells
+    together the faults that its sound parts have
+    (`nets-and-tokens.md` 2).

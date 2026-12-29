@@ -26,9 +26,9 @@
    reserved or in flight, the subnet fires nothing and nothing from
    outside changes it or a net inside it: a write, a setting, a fire, a
    step, a run, a launch, a cancel, a catch-up, a control's press and a
-   load there are refused until that firing ends. A firing in the subnet holds
-   nothing back in the net around; a transition with an arc on a port
-   waits only for a token it needs that is in use.
+   load there are refused until that firing ends. A firing in the
+   subnet holds nothing back in the net around; a transition with an
+   arc on a port waits only for a token it needs that is in use.
 6. A port keeps one set of tokens, with the subnet's ids, whichever net
    puts one there. A token passed on through a port into another net
    takes an id of that net.

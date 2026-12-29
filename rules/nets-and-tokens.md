@@ -13,6 +13,24 @@
    group, a template or a designer's function of a kind rule 13 lists.
    No name and no parameter's value holds half a character, which could
    not be written as UTF-8.
+
+   A net refused as it is built, or as its topology is read, tells
+   every fault it has in one refusal: the first as it is told alone,
+   and of its kind, then each other once. They come in the order
+   declared:
+   - the net's own settings, its parameters first;
+   - its places, each with its name, type, capacity, minimum, keys,
+     stepping rule and group, and then the tokens it is built with;
+   - its transitions, each with its settings in the order these rules
+     first name them, then its input arcs, then its output arcs, an
+     arc's own in the order `arcs.md` gives what an arc declares;
+   - a cycle, where the net is declared to have none.
+
+   A fault of two parts is told at the later: a name given twice at the
+   second. A fault refused for itself judges no other, and one that
+   follows from a fault told is left out. Of more than three tokens
+   that one place cannot hold for one reason, three are told and how
+   many more.
 3. A net may carry named parameters. Its guards, priorities, selector,
    timings, deadlines, waits between tries, binding functions and
    transition functions are handed the ones they name, and a standard

@@ -154,9 +154,9 @@ what; `in-python.md` is its twin.
     in that token's net ends once the loan is back. A run waits for no
     loan the program keeps, since nothing tells it when one is dropped:
     one that ends while such a loan keeps a token whose net has a firing
-    in flight is not at rest (`firing.md` 4), and where the net waits
-    for nothing else its summary names that token and the firing the
-    loan was handed in.
+    in flight or something enabled is not at rest (`firing.md` 4), and
+    where the net waits for nothing else it names that token and the
+    firing the loan was handed in.
 17. A stopped async transition function's future is dropped
     (`firing.md` 18): at once if it is waiting, else as soon as the step
     it is in returns, the function abandoned until then. None of its

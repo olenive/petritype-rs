@@ -1093,6 +1093,49 @@ fn figures(level: &Level<i64>) -> (i64, i64, i64, i64, Option<i64>, i64, Option<
     )
 }
 
+/// A token the engine picks for a read stays in the level's `amount`, and is
+/// no candidate (`rules/enabling.md` 17, 18).
+#[test]
+fn a_token_the_engine_picks_for_a_read_stays_in_the_amount_of_the_level() {
+    let handed: Arc<Mutex<Vec<(i64, i64, usize)>>> = Arc::default();
+    let record = Arc::clone(&handed);
+    let mut b = NetBuilder::new();
+    let stock = b.place::<u32>("Stock");
+    b.seed(stock, [1, 2, 3]);
+    fn shape<F>(f: F) -> F
+    where
+        F: for<'a> Fn(Candidates<'a, u32>) -> Option<(Vec<&'a u32>,)>,
+    {
+        f
+    }
+    let look = b
+        .transition(
+            "Look",
+            (
+                ReadArc::new(stock).named("sample"),
+                ResetArc::new(stock).named("xs"),
+            ),
+            (),
+            |_: &u32, _: Vec<Lent<u32>>| {},
+        )
+        .inline()
+        .binding_function(BindingFunction::function(
+            "chosen",
+            ("xs",),
+            ("xs",),
+            shape(move |xs| {
+                let level = xs.level();
+                let told = (level.amount, level.out, xs.iter().count());
+                record.lock().unwrap().push(told);
+                Some((first(&xs, 1),))
+            }),
+        ))
+        .id();
+    let net = b.build().expect("the net builds");
+    assert!(net.transition_status(look).unwrap().enabled);
+    assert_eq!(handed.lock().unwrap()[0], (3, 0, 2));
+}
+
 #[test]
 fn the_level_of_a_place_as_the_engine_s_picks_leave_it() {
     let handed: Arc<Mutex<Vec<[Level<i64>; 2]>>> = Arc::default();

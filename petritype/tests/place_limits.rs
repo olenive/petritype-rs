@@ -1065,6 +1065,77 @@ fn the_minimum_counts_every_token_whatever_the_filter_accepts() {
 
 // ----- an arc of every token -------------------------------------------------------
 
+/// A take of all with no least, at a place at or below its minimum, takes
+/// none and does not hold its transition back (`rules/places.md` 9).
+#[test]
+fn a_take_all_with_no_least_takes_none_at_or_below_the_minimum() {
+    for held in [0, 1, 2] {
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        b.minimum(shelf, 2);
+        b.seed(shelf, 0..held);
+        let sold = b.place::<usize>("Sold");
+        let sell = b
+            .transition(
+                "Sell",
+                (ResetArc::new(shelf).named("all"),),
+                (sold.named("sold"),),
+                |all: Vec<Lent<u32>>| (all.len(),),
+            )
+            .inline()
+            .id();
+        let mut net = b.build().unwrap();
+        assert!(net.transition_status(sell).unwrap().enabled, "{held}");
+        let firing = net.fire(sell).unwrap().expect("it fires");
+        assert!(firing.outcome().is_some_and(|outcome| outcome.landed()));
+        assert_eq!(net.count(shelf.id()), held as usize, "none taken");
+        let (_, taken) = net.tokens(sold.id()).next().unwrap();
+        assert_eq!(taken.downcast_ref(), Some(&0_usize));
+    }
+}
+
+/// An output arc back into the place a take of all is from bounds the take
+/// at nothing: where the firing would put back more than the room its take
+/// leaves, the transition is not enabled, and no shorter take is tried
+/// (`rules/places.md` 11).
+#[test]
+fn a_take_all_that_puts_back_more_than_the_room_is_not_cut_down() {
+    for (held, enabled) in [(2, true), (3, false)] {
+        let mut b = NetBuilder::new();
+        let ring = b.place::<u32>("Ring");
+        b.capacity(ring, 3);
+        b.seed(ring, 0..held);
+        let took = b.place::<usize>("Took");
+        let grow = b
+            .transition(
+                "Grow",
+                (ResetArc::new(ring).named("all"),),
+                (
+                    ring.named("back").passing_on("all"),
+                    ring.named("new"),
+                    took.named("took"),
+                ),
+                |all: Vec<Lent<u32>>| {
+                    let took = all.len();
+                    let back: Vec<_> = all.into_iter().map(Lent::pass_on).collect();
+                    (back, 9, took)
+                },
+            )
+            .inline()
+            .id();
+        let mut net = b.build().unwrap();
+        assert_eq!(net.transition_status(grow).unwrap().enabled, enabled);
+        if enabled {
+            net.fire(grow).unwrap().expect("it fires");
+            assert_eq!(net.count(ring.id()), 3);
+            let (_, took) = net.tokens(took.id()).next().unwrap();
+            assert_eq!(took.downcast_ref(), Some(&2_usize), "every token");
+        } else {
+            assert!(net.fire(grow).is_err());
+        }
+    }
+}
+
 /// An arc of every token that feeds a place with a capacity fills it, takes
 /// the oldest and leaves the rest, and the firing says so.
 #[test]

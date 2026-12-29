@@ -1830,3 +1830,46 @@ fn what_a_run_at_rest_waits_for_is_asked_by_the_runner_and_hidden_from_the_docum
         );
     }
 }
+
+/// What a net waits for leaves out what a passive place's net has enabled,
+/// since no run fires it (`rules/time.md` 20): while a firing reads the token
+/// that carries it, and a timed transition not yet due. Under another
+/// stepping rule both are told.
+#[test]
+fn what_a_passive_place_s_net_has_enabled_is_waited_for_by_nobody() {
+    for stepping in [Stepping::Passive, Stepping::InnerFirst] {
+        for timed in [false, true] {
+            let mut inner = NetBuilder::new();
+            let mut work = with_token(&mut inner, "Work");
+            if timed {
+                work.timing(Timing::after(secs(10)));
+            }
+            let gate = Gate::new();
+            let held = gate.clone();
+            let mut b = NetBuilder::new();
+            b.clock(Clock::simulated(nine()));
+            let shelf = b.place_nested::<Net>("Shelf");
+            b.stepping(shelf, stepping);
+            b.seed(shelf, [inner.build().unwrap()]);
+            let look = b
+                .transition(
+                    "Look",
+                    (ReadArc::new(shelf).named("net"),),
+                    (),
+                    move |_: &Net| held.pass(),
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            let looking = (!timed).then(|| net.fire(look).unwrap().expect("named"));
+            net.switch_off(look).unwrap();
+            let waiting = net.waiting();
+            match (stepping, timed) {
+                (Stepping::Passive, _) => assert!(waiting.is_none(), "{waiting:?}"),
+                (_, true) => assert!(matches!(waiting, Some(Waiting::Clock(_))), "{waiting:?}"),
+                (_, false) => assert!(matches!(waiting, Some(Waiting::Held(_))), "{waiting:?}"),
+            }
+            gate.open();
+            net.wait(looking.as_slice()).unwrap();
+        }
+    }
+}

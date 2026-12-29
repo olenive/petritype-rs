@@ -11,14 +11,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
+use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
     Clock, Event, InhibitorArc, Lent, ManualTime, Net, NetBuilder, PlaceId, Stepping, TakeArc,
     Timing, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
-use support::gate::{Gate, PATIENCE, patiently};
+use support::gate::{Deadline, Gate, PATIENCE, patiently};
 
 const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -614,6 +614,33 @@ fn a_later_group_launches_in_the_round_after_an_earlier_one_did() {
             "landed Outer first"
         ]
     );
+}
+
+/// A firing reserved in an inner-first net is no launch, and holds no later
+/// group back a round (`rules/firing.md` 4): `Own` launches in the round that
+/// reserves it.
+#[test]
+fn a_firing_reserved_in_an_inner_first_net_postpones_no_later_group() {
+    let gate = Gate::new();
+    let mut waits = NetBuilder::new();
+    waits.exposed();
+    does(&mut waits, "Waits", 1, || {}).waits_for_launch();
+    let inside = vec![(Stepping::InnerFirst, waits.build().unwrap())];
+    let mut net = around(&[Part("Own", 1, Does::Nothing)], inside, &gate);
+    let told = Told::by(&mut net);
+    let signal = RunSignal::new();
+    let _deadline = Deadline::on(&signal);
+    drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &signal, |_| {
+        let mut story = told.list();
+        if story.iter().any(|each| each == "landed Own") {
+            signal.stop();
+        }
+        story.push("a round begins".to_owned());
+    })
+    .unwrap();
+    let first = ["a round begins", "launched Own", "landed Own"];
+    assert_eq!(told.list()[..3], first);
+    assert_eq!(net.in_flight_summary().reserved, 1, "Waits is reserved");
 }
 
 /// Nor does an outer-first net wait for a slow function of the net around

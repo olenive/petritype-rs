@@ -911,3 +911,58 @@ fn a_carrier_busy_refusal_names_the_nets_and_the_place_for_a_firing_in_flight_to
     let peeked = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
     assert!(peeked.outcome().is_some_and(Outcome::landed));
 }
+
+/// So with a firing between its tries there (`rules/nets-inside-nets.md` 15).
+#[test]
+fn a_transition_function_s_removal_of_a_carrier_with_a_firing_between_tries_is_refused() {
+    let mut b = NetBuilder::new();
+    let jobs = b.place::<u32>("In");
+    b.seed(jobs, [1]);
+    b.transition(
+        "Work",
+        (TakeArc::new(jobs).named("x"),),
+        (),
+        |_: Lent<u32>| Err::<(), _>(std::fmt::Error),
+    )
+    .tries(2)
+    .wait_between_tries(petritype::Timing::after(std::time::Duration::from_secs(
+        3_600,
+    )))
+    .inline();
+    let carrier = holding(b.build().unwrap());
+    let Around {
+        mut net, dock, t, ..
+    } = around(vec![carrier], |b, dock, _, _| {
+        b.transition(
+            "Unseat",
+            (TakeArc::new(dock)
+                .reaching([Reach::new("Seats").removes_at_most_any()])
+                .named("m"),),
+            (dock.named("m").passing_on("m"),),
+            |m: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+                let seats = m.place_ref::<Net>("Seats").expect("seats");
+                let token = m.tokens(seats.id()).next().expect("a seat").0;
+                m.net().remove(seats, token)?;
+                Ok((m.pass_on(),))
+            },
+        )
+        .id()
+    });
+    let trying = in_worker(&mut net, dock.id(), 1, |worker| {
+        let work = worker.transition_named("Work").unwrap();
+        worker.fire(work).unwrap().expect("named")
+    })
+    .unwrap();
+    assert!(trying.is_between_tries());
+
+    let unseated = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
+    let Some(Outcome::Failed(failed)) = unseated.outcome() else {
+        panic!("{:?}", unseated.outcome());
+    };
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
+    let error = failed.error.downcast_ref::<NetError>();
+    let error = error.expect("the library's");
+    assert!(matches!(error, NetError::InFlight { .. }), "{error:?}");
+    assert!(error.to_string().contains("between tries"), "{error}");
+    assert!(trying.is_between_tries(), "it stands where it was");
+}

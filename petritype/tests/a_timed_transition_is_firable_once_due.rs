@@ -397,6 +397,56 @@ fn one_due_later_waits_behind_the_earliest_that_cannot_launch() {
     assert_eq!(fired, [early, later]);
 }
 
+/// So where the earliest waits for a thread: the only one is another
+/// function's. `Later`, which needs none, waits behind it.
+#[test]
+fn one_due_later_waits_behind_the_earliest_that_waits_for_a_thread() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let hand = ManualTime::new(nine());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    let slow = b.place::<u32>("Slow in");
+    b.seed(slow, [1]);
+    let mix = b
+        .transition(
+            "Mix",
+            (TakeArc::new(slow).named("n"),),
+            (),
+            move |_: Lent<u32>| held.pass(),
+        )
+        .id();
+    let early = b.place::<u32>("Early in");
+    b.seed(early, [1]);
+    let early = b
+        .transition(
+            "Early",
+            (TakeArc::new(early).named("n"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .timing(Timing::after(secs(10)))
+        .id();
+    let later = with_token(&mut b, "Later")
+        .timing(Timing::after(secs(20)))
+        .id();
+    let mut net = b.build().unwrap();
+    net.set_thread_limit(std::num::NonZeroUsize::MIN);
+    let mixing = net.fire(mix).unwrap().unwrap();
+    hand.move_on(secs(25));
+    let firable = [early, later].map(|t| net.transition_status(t).unwrap().firable);
+    assert_eq!(firable, [true, true]);
+    assert_eq!(net.fire(None).unwrap(), None, "Later waits behind Early");
+    assert!(net.step().unwrap().is_empty());
+    gate.open();
+    net.wait(&[mixing]).unwrap();
+    let first = net.fire(None).unwrap().expect("Early has its thread");
+    assert_eq!(first.transition(), early);
+    net.wait(&[first]).unwrap();
+    let second = net.fire(None).unwrap().expect("due");
+    assert_eq!(second.transition(), later);
+}
+
 /// A timed transition launches once in a step, though its timing answers
 /// its own start, so that it is due again as soon as it is chosen, and its
 /// auto-concurrency and its tokens allow more: a step launches it once, or

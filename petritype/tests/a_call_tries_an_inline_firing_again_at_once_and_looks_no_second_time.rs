@@ -298,6 +298,41 @@ fn a_step_lands_all_its_inline_firings_and_then_tries_the_failed_one_again() {
     }
 }
 
+/// Of two inline firings of a step that both fail, each ends its first try
+/// before either is tried again; then the first is tried until it ends, and
+/// then the second (`rules/firing.md` 27).
+#[test]
+fn a_step_of_two_inline_firings_that_fail_tries_each_until_it_ends() {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(nine()));
+    for name in ["One", "Two"] {
+        doing(&mut b, name, 1, |call| call > 2)
+            .tries(3)
+            .wait_between_tries(Timing::after(secs(0)));
+    }
+    let mut net = b.build().unwrap();
+    let told = listen(&mut net);
+    net.step().unwrap();
+    assert_eq!(
+        take(&told),
+        [
+            "One launched",
+            "Two launched",
+            "One failed try",
+            "Two failed try",
+            "One try",
+            "One failed try",
+            "One try",
+            "One landed",
+            "Two try",
+            "Two failed try",
+            "Two try",
+            "Two landed",
+        ]
+    );
+}
+
 /// `Mine`'s next try is due a second after its first failed.
 #[test]
 fn a_call_leaves_an_inline_firing_whose_next_try_is_not_due_at_once_between_its_tries() {

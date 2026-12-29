@@ -319,6 +319,56 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
     assert_eq!(numbers(&put_first, "Driver"), [1]);
 }
 
+/// A write over the capacity fails the try, and another may follow
+/// (`rules/places.md` 19): the second here puts one fewer, and lands.
+#[test]
+fn a_put_over_the_capacity_fails_a_try_and_the_next_may_land() {
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.stepping(yard, Stepping::Passive);
+    b.seed(yard, [truck(&[1], Some(2), false)]);
+    let reach = Reach::new("Driver").at_most(1).removes_at_most_any();
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let shift = b
+        .transition(
+            "Shift",
+            (TakeArc::new(yard).reaching([reach]).named("truck"),),
+            (yard.named("yard").passing_on("truck"),),
+            move |truck: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+                let driver = truck.place_ref::<u32>("Driver").unwrap();
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    truck.net().put(driver, 2)?;
+                    truck.net().put(driver, 3)?;
+                } else {
+                    truck.net().put(driver, 4)?;
+                }
+                Ok((truck.pass_on(),))
+            },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(petritype::Timing::after(std::time::Duration::ZERO))
+        .id();
+    let mut yard = Yard {
+        net: b.build().unwrap(),
+        yard,
+        shift,
+    };
+    yard.net.record_events(true);
+    let firing = yard.net.fire(shift).unwrap().expect("named");
+    assert!(landed(&firing), "{:?}", firing.outcome());
+    let failed: Vec<FailureKind> = yard
+        .net
+        .drain_events()
+        .filter_map(|event| match event {
+            petritype::Event::TryFailed { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [FailureKind::TransitionFunction]);
+    assert_eq!(numbers(&yard, "Driver"), [1, 4], "the second try's alone");
+}
+
 /// The swap at a place of exactly one, minimum 1 and capacity 1, full: the
 /// reach into a place with a capacity declares a most, the firing reserves
 /// room for it from its first moment, and a full place has none, so the

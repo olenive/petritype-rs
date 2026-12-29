@@ -371,6 +371,29 @@ fn a_transition_function_may_give_an_amount_too_small_as_it_may_give_none() {
     );
 }
 
+/// So at a least above 0 that the amount meets: it is judged by its arc's
+/// limits alone, never by whether it changes the number
+/// (`rules/quantitative-places.md` 8, 38). Below the least it fails.
+#[test]
+fn an_amount_too_small_to_change_the_number_lands_at_a_least_it_meets() {
+    for (least, lands) in [(HALF_A_STEP, true), (2.0 * HALF_A_STEP, false)] {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place::<f64>("Vat");
+        b.seed_amount(vat, 1000.0);
+        let left = vat.put_by_function().at_least(least).at_most(1.0);
+        let stir = b
+            .transition("Stir", (), (left.named("back"),), || (HALF_A_STEP,))
+            .inline()
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        net.fire(stir).unwrap();
+        let firing = net.launch(stir, Value::None).unwrap();
+        assert_eq!(landed(&firing), lands, "{least:e}");
+        assert_eq!(net.level(vat).amount, 1000.0);
+    }
+}
+
 // ----- a most of any ---------------------------------------------------------------
 
 /// `Stir` takes `take` of a `Vat` that holds all an `f64` can, and its function

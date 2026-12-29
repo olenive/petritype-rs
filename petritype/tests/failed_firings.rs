@@ -1192,3 +1192,34 @@ fn cancelled_is_the_word_on_the_wire() {
         petritype::serde_json::json!("cancelled")
     );
 }
+
+/// A change to what a token shares, a counter behind an `Arc` here, is not
+/// undone by the firing's failure (`rules/firing.md` 11): the token is back in
+/// its place with the change in it, and the next try or firing sees it.
+#[test]
+fn a_change_to_what_a_shared_value_holds_is_not_undone_by_a_failure() {
+    let mut b = NetBuilder::new();
+    let tallies = b.place::<Arc<AtomicUsize>>("Tallies");
+    b.seed(tallies, [Arc::new(AtomicUsize::new(3))]);
+    let count = b
+        .transition(
+            "Count",
+            (TakeArc::new(tallies).named("tally"),),
+            (),
+            |tally: Lent<Arc<AtomicUsize>>| -> Result<(), Refused> {
+                tally.fetch_add(1, Ordering::SeqCst);
+                Err(Refused)
+            },
+        )
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let (token, _) = net.tokens(tallies.id()).next().unwrap();
+    for held in [4, 5] {
+        let firing = net.fire(count).unwrap().expect("named");
+        assert!(matches!(firing.outcome(), Some(Outcome::Failed(_))));
+        let (back, tally) = net.tokens(tallies.id()).next().expect("it is back");
+        let tally: &Arc<AtomicUsize> = tally.downcast_ref().unwrap();
+        assert_eq!((back, tally.load(Ordering::SeqCst)), (token, held));
+    }
+}

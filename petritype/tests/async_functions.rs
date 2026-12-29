@@ -1605,6 +1605,82 @@ fn a_step_that_waits_is_refused_where_an_async_transition_is_firable() {
     k.net.wait(&launched).unwrap();
 }
 
+/// A wait or a step that is refused has by then landed what returned and
+/// launched the tries that were due (`rules/in-rust.md` 18): `Copy`'s
+/// function on a thread has returned, and `Again`'s second try is due.
+#[test]
+fn a_refused_wait_and_a_refused_step_have_first_landed_and_launched_the_tries_due() {
+    for steps in [false, true] {
+        let hand = ManualTime::new(start());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start()).rate(1.0).source(hand.clone()));
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        let jobs = b.place::<u32>("Jobs");
+        b.seed(inbox, [7]);
+        b.seed(jobs, [1, 2]);
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("n"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (*n,),
+            )
+            .id();
+        let more = b.place::<u32>("More");
+        b.seed(more, [3]);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let again = b
+            .transition(
+                "Again",
+                (TakeArc::new(more).named("n"),),
+                (),
+                move |_: Lent<u32>| match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => Err(std::io::Error::other("declined")),
+                    _ => Ok(()),
+                },
+            )
+            .inline()
+            .tries(2)
+            .wait_between_tries(petritype::Timing::after(Duration::from_secs(5)))
+            .id();
+        let fetch = b
+            .transition_async(
+                "Fetch",
+                (TakeArc::new(jobs).named("n"),),
+                (),
+                |_: Loan<u32>| async {},
+            )
+            .auto_concurrency(2)
+            .id();
+        let mut net = b.build().unwrap();
+        let by_hand = ByHand::new();
+        net.set_spawner(by_hand.spawner()).unwrap();
+        let retried = net.fire(again).unwrap().unwrap();
+        assert!(retried.is_between_tries());
+        let fetching = net.fire(fetch).unwrap().unwrap();
+        let returns = Returns::of(&mut net);
+        let copied = net.fire(copy).unwrap().unwrap();
+        returns.next();
+        hand.move_on(Duration::from_secs(5));
+        assert!(copied.outcome().is_none() && retried.outcome().is_none());
+
+        let refused = if steps {
+            net.step_with(Launch::WAIT).map(drop)
+        } else {
+            net.wait(&[fetching]).map(drop)
+        };
+        assert!(
+            matches!(refused, Err(NetError::WaitWouldBlock(_))),
+            "{refused:?}"
+        );
+        assert!(copied.outcome().is_some_and(Outcome::landed), "{steps}");
+        assert!(retried.outcome().is_some_and(Outcome::landed), "{steps}");
+        assert_eq!(values(&net, out), [7]);
+        assert_eq!(values(&net, jobs), [2], "nothing it was asked");
+    }
+}
+
 /// Firable takes in a transition that waits for a free token, which no
 /// step could launch: async `Fetch`, whose token `Look`, on a thread, is
 /// reading. A step that waits is refused all the same.

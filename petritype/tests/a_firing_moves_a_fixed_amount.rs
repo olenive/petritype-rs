@@ -461,6 +461,30 @@ fn a_set_while_firings_are_under_way_leaves_what_they_took_out_beside_it() {
     }
 }
 
+/// A put just as large as a take made before a set is added all the same,
+/// since that take is no longer in the number (`rules/quantitative-places.md`
+/// 24); with no set the two leave the number as it was.
+#[test]
+fn a_put_equal_to_a_take_made_before_a_set_is_added() {
+    for (sets, lands) in [(false, 6.0), (true, 6.5)] {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let tank = b.quantitative_place::<f64>("Tank");
+        b.seed_amount(tank, 6.0);
+        let stir = waits(&mut b, "Stir")
+            .amount_arc(tank.take(2.5).named("out"))
+            .amount_arc(tank.put(2.5).named("back"))
+            .id();
+        let mut net = b.build().unwrap();
+        fire(&mut net, stir);
+        if sets {
+            net.set_amount(tank, 4.0).unwrap();
+        }
+        launch(&mut net, stir);
+        assert_eq!(net.level(tank).amount, lands, "set {sets}");
+    }
+}
+
 /// A snapshot has what firings hold, as it has what is in flight; a marking
 /// has the number as if none were under way.
 #[test]

@@ -269,6 +269,9 @@ pub(crate) struct Observation {
     /// The changes since the net around last lifted: what it adds to its
     /// own count of changes, observed or not.
     unlifted: u64,
+    /// Whether tokens kept in use here, or in a net inside, came free since
+    /// the net around last lifted, which no event tells.
+    freed: bool,
     /// The nets around that were told of this net, one entry each: most
     /// nets have one at most.
     told: Vec<Told>,
@@ -289,14 +292,17 @@ pub(crate) struct Observation {
 #[derive(Default)]
 pub(crate) struct Lifted {
     count: u64,
+    /// Whether a token kept in use came free there with nothing told: no
+    /// change to count, but what can launch may be otherwise.
+    freed: bool,
     events: Vec<(Logged, bool)>,
     due: crate::one_call::Noted,
 }
 
 impl Lifted {
-    /// Whether the net inside changed at all.
+    /// Whether the net inside changed at all, a token come free included.
     pub(crate) fn changed(&self) -> bool {
-        self.count > 0
+        self.count > 0 || self.freed
     }
 
     /// The keys left to work out, taken.
@@ -308,6 +314,7 @@ impl Lifted {
     /// leading to it, each event handed to `tell` as this net's terms word it.
     pub(crate) fn wrap_in(&mut self, inner: Lifted, level: &Level, mut tell: impl FnMut(&Event)) {
         self.count += inner.count;
+        self.freed |= inner.freed;
         for ((event, said), told) in inner.events {
             let event = level.wrap(event);
             tell(&event);
@@ -596,6 +603,11 @@ impl Observation {
             }
         }
         first
+    }
+
+    /// Notes that tokens kept in use in this net came free, told by no event.
+    pub(crate) fn freed_untold(&mut self) {
+        self.freed = true;
     }
 
     /// Whether this net's own events wait to be told until they are lifted.
@@ -1112,6 +1124,7 @@ impl Net {
     pub(crate) fn take_lifted(&mut self) -> Lifted {
         Lifted {
             count: std::mem::take(&mut self.observation.unlifted),
+            freed: std::mem::take(&mut self.observation.freed),
             events: std::mem::take(&mut self.observation.pending),
             due: self.keys_due.take(),
         }
@@ -1126,6 +1139,7 @@ impl Net {
     /// every event is kept, or is kept while
     /// [`keeping_panics`](Net::keeping_panics) runs.
     pub(crate) fn lift_in(&mut self, mut lifted: Lifted, level: &Level) {
+        self.observation.freed |= lifted.freed;
         self.count_lifted(&mut lifted, level);
         let mut first = None;
         for ((event, said), told) in lifted.events {
@@ -1185,6 +1199,7 @@ impl Net {
         observation.said.clear();
         observation.pending.clear();
         observation.unlifted = 0;
+        observation.freed = false;
     }
 
     /// Tells the nets around, which lend this net what they observe it

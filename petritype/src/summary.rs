@@ -66,6 +66,10 @@ pub(crate) struct Summary {
     /// Each function abandoned here or inside, at rest or taken, in walk
     /// order, with the way to its net.
     pub(crate) abandoned: Vec<StillRunning>,
+    /// Each try here or inside, at rest or taken, that has ended and keeps
+    /// tokens in use until a call that lands finds them let go: by its
+    /// thread, or by the last loan its function was handed.
+    pub(crate) keeping: Vec<Keeping>,
     /// The earliest time a kept answer here, or in a net inside that a
     /// step enters, holds until, on the tree's clock.
     pub(crate) until: Option<SystemTime>,
@@ -193,7 +197,38 @@ pub(crate) struct StillRunning {
     pub(crate) kind: crate::FailureKind,
 }
 
+/// What keeps tokens in use once its try has ended, as a summary keeps it.
+#[derive(Debug, Clone)]
+pub(crate) enum Keeping {
+    /// The thread of a function that had not let go of the firing.
+    Thread(Arc<FunctionWatch>),
+    /// A loan the function was handed.
+    Loan(Arc<FunctionWatch>),
+}
+
+impl Keeping {
+    /// Whether it has let go of its tokens.
+    fn has_let_go(&self) -> bool {
+        match self {
+            Keeping::Thread(watch) => watch.released(),
+            Keeping::Loan(watch) => watch.loans_out() == 0,
+        }
+    }
+
+    fn watch(&self) -> &Arc<FunctionWatch> {
+        match self {
+            Keeping::Thread(watch) | Keeping::Loan(watch) => watch,
+        }
+    }
+}
+
 impl Summary {
+    /// Whether tokens kept in use here or inside by a try that has ended
+    /// have been let go of, which a call that lands is to find.
+    pub(crate) fn has_let_go(&self) -> bool {
+        self.keeping.iter().any(Keeping::has_let_go)
+    }
+
     /// How many firings in it run no function and hold no thread: reserved,
     /// or between tries.
     pub(crate) fn waiting(&self) -> usize {
@@ -202,7 +237,8 @@ impl Summary {
 
     /// Whether it has nothing to tell the net around of firings and
     /// functions: none in flight, reserved, between tries or abandoned,
-    /// and none that counts against the thread limit, here or inside. Only
+    /// none that counts against the thread limit and none that keeps a token
+    /// in use, here or inside. Only
     /// a change of the net, or of one inside it, gives it any.
     pub(crate) fn is_at_rest(&self) -> bool {
         !self.is_under_way()
@@ -210,6 +246,7 @@ impl Summary {
             && !self.in_flight_within
             && self.on_threads.is_empty()
             && self.abandoned.is_empty()
+            && self.keeping.is_empty()
     }
 
     /// Whether, as a readiness, it has nothing to tell the net around, and
@@ -321,6 +358,13 @@ impl Summary {
             if kept != fresh {
                 return Err(format!("{what} kept {kept}, worked out afresh {fresh}"));
             }
+        }
+        let keeping = |summary: &Summary| -> Vec<*const FunctionWatch> {
+            let kept = summary.keeping.iter();
+            kept.map(|each| Arc::as_ptr(each.watch())).collect()
+        };
+        if keeping(self) != keeping(other) {
+            return Err("what keeps tokens in use differs".into());
         }
         if watches(self) != watches(other) {
             return Err("the functions on threads differ".into());
@@ -511,6 +555,12 @@ impl Net {
                 waited_for: each.waited_for,
                 kind: each.kind,
             }));
+        let threads = self.unreleased.iter().map(|each| &each.watch);
+        let loans = self.loaned.iter().map(|each| &each.watch);
+        summary.keeping = threads
+            .map(|watch| Keeping::Thread(Arc::clone(watch)))
+            .chain(loans.map(|watch| Keeping::Loan(Arc::clone(watch))))
+            .collect();
         let look = (!fresh).then_some(Look::Summary);
         self.look_inside(look, &mut |inside| {
             let inner = if fresh {
@@ -541,6 +591,7 @@ impl Net {
                 });
             }
             summary.on_threads.extend(inner.on_threads.iter().cloned());
+            summary.keeping.extend(inner.keeping.iter().cloned());
             summary.abandoned.extend(inner.abandoned.iter().map(|each| {
                 StillRunning {
                     path: std::iter::once(inside.step.clone())
@@ -1166,8 +1217,8 @@ impl Net {
     }
 
     /// Calls `visit` with each net directly inside this one with a firing
-    /// under way or a function abandoned in it or in a net inside it, and
-    /// that net's summary, in the order of [`each_inside`](Net::each_inside):
+    /// under way, a function abandoned or a token a try that has ended keeps
+    /// in use, in it or in a net inside it, and that net's summary, in the order of [`each_inside`](Net::each_inside):
     /// the others, which their places know by, are not come to
     /// ([`Look::Summary`]).
     pub(crate) fn each_at_work(&self, visit: &mut dyn FnMut(Inside<'_>, &Summary)) {

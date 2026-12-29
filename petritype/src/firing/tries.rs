@@ -1238,6 +1238,7 @@ impl Net {
             if summary.flights > 0
                 || summary.between_tries > 0
                 || !summary.abandoned.is_empty()
+                || summary.has_let_go()
                 || (left && each.net.has_left())
             {
                 inside.push(crate::deep::Level {

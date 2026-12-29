@@ -5,6 +5,7 @@ mod support;
 mod a_concurrent_run_goes_through_nets_inside_by_rounds;
 mod a_filter_accepts_a_token_with_nothing_in_flight_inside;
 mod a_hold_ends_however_its_step_ends;
+mod a_loan_dropped_inside_a_subnet_frees_its_token;
 mod a_net_a_firing_holds_is_in_its_tree;
 mod a_net_a_firing_holds_says_which_one_holds_it;
 mod a_net_that_launched_has_had_its_turn_however_it_ends;

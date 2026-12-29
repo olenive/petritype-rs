@@ -743,8 +743,9 @@ impl Net {
     /// net, `way` the way down to it from the net asked: lands what has
     /// returned, tells the return of each abandoned function that has
     /// returned and fails what is out of time, here and then in each net
-    /// inside it with a firing in flight, reserved or between tries, or a
-    /// function listed as abandoned, there or below, in walk order, into
+    /// inside it with a firing in flight, reserved or between tries, a
+    /// function listed as abandoned, or a token let go of by a try that had
+    /// ended, there or below, in walk order, into
     /// `ended`, each net reached kept in `landed`.
     fn land_for_cancel(&mut self, way: &[Level], ended: &mut Vec<Firing>, landed: &mut Vec<NetId>) {
         landed.push(self.id);
@@ -754,7 +755,9 @@ impl Net {
                 .into_iter()
                 .map(|firing| along(way, firing)),
         );
-        for level in self.nets_inside(|has| has.is_under_way() || !has.abandoned.is_empty()) {
+        for level in self
+            .nets_inside(|has| has.is_under_way() || !has.abandoned.is_empty() || has.has_let_go())
+        {
             let deeper: Way = way.iter().cloned().chain([level.clone()]).collect();
             // A net no longer where it was listed, or one a firing reads,
             // is passed over.
@@ -1462,6 +1465,7 @@ impl Net {
                 held: reading,
                 shares,
             });
+            self.kept.forget_summary();
             return HeldBy::Thread;
         }
         drop(shares);
@@ -1481,6 +1485,7 @@ impl Net {
             .into_iter()
             .partition(|each| each.watch.released());
         self.unreleased = waiting;
+        self.observation.freed_untold();
         for Unreleased { held, shares, .. } in done {
             drop(shares);
             self.touch_all(&held);
@@ -1525,6 +1530,7 @@ impl Net {
             held,
             shares,
         });
+        self.kept.forget_summary();
     }
 
     /// Lets go of what the net kept for each try whose loans are now all
@@ -1537,6 +1543,7 @@ impl Net {
             .into_iter()
             .partition(|each| each.watch.loans_out() == 0);
         self.loaned = out;
+        self.observation.freed_untold();
         for crate::transition::Loaned { held, shares, .. } in back {
             drop(shares);
             self.touch_all(&held);
@@ -3625,6 +3632,62 @@ mod tests {
                 assert_eq!(values(&net, inbox.id()), [7], "{case}: its token is back");
             }
         }
+    }
+
+    /// A thread not done with a firing that failed keeps the token the firing
+    /// took in use, in a subnet too, until a call that lands, of the net
+    /// around, finds the thread done; then what takes the token is enabled.
+    #[test]
+    fn a_thread_done_with_a_failed_firing_of_a_subnet_frees_its_token_at_a_call_outside() {
+        let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+        let (yard, work, inbox, _tasks) = late_pen(&hand, true, false);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(crate::Clock::real().source(hand.clone()));
+        let yard = b.subnet_place("Yard", yard).id();
+        let mut net = b.build().unwrap();
+        let (tell, way) = mpsc::channel();
+        let (came, landed) = mpsc::channel();
+        let held = Gate::default();
+        let on_its_way = held.clone();
+        net.subnet_scope(yard, |yard| {
+            let launched = yard.launch_by_hand(work).expect("enabled");
+            let end = launched.end();
+            end.mind();
+            launched.start(move |completed| {
+                tell.send(()).unwrap();
+                on_its_way.pass();
+                end.home(completed);
+                came.send(()).unwrap();
+            });
+        })
+        .unwrap();
+        way.recv_timeout(Duration::from_secs(20))
+            .expect("the function returns");
+        assert_eq!(net.catch_up_deep().unwrap().len(), 1, "it failed late");
+        let in_use = |net: &Net| {
+            let status = net.subnet(yard).unwrap().transition_status(work).unwrap();
+            status.waiting_for_free_token
+        };
+        assert!(in_use(&net), "its thread holds a share");
+        net.catch_up().unwrap();
+        assert!(in_use(&net), "still");
+
+        let done = net.subnet(yard).unwrap().unreleased[0].watch.clone();
+        held.open();
+        landed
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the result comes");
+        let (tell, heard) = mpsc::channel();
+        if !done.arm_return(&tell) {
+            heard
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the thread is done");
+        }
+        assert!(in_use(&net), "nothing has looked");
+        net.catch_up().unwrap();
+        assert!(!in_use(&net));
+        assert_eq!(values(net.subnet(yard).unwrap(), inbox.id()), [7]);
     }
 
     /// What ends a firing of [`placing_pen`] from outside it.

@@ -242,9 +242,9 @@ pub struct HeldWaiting {
     /// something enabled and is held by firing 1 of transition "Move" of net
     /// "city", until it lands`, or, with nothing enabled there, `the net has
     /// a firing reserved and is held by ...`. As a run ends, `a net of token 4
-    /// of place "Shelf" has a firing in flight and is held still: ...`, with,
-    /// for a loan, `a loan that firing 3 of transition "Move" was handed keeps
-    /// the token that carries it, until it is dropped`.
+    /// of place "Shelf" has a firing in flight and is held still: ...`. For a
+    /// loan, `...held still: a loan that firing 3 of transition "Move" was
+    /// handed keeps the token that carries it, until it is dropped`.
     pub words: String,
     /// The way down from the net asked to the net the token rests in,
     /// empty for that net, and for the net asked itself held.
@@ -541,8 +541,9 @@ impl Net {
     /// - a transition enabled whose every binding fits a token in use, here
     ///   or else in a net a deep step enters, as a named `fire` of it is
     ///   refused ([`FreeTokenWaiting`]);
-    /// - a net in a token a firing of its net holds, which takes no turn
-    ///   while it is held, has something enabled ([`HeldWaiting`]). That a
+    /// - a net in a token a firing of its net holds, or a loan not yet dropped
+    ///   keeps, which takes no turn while it is held, has something enabled
+    ///   ([`HeldWaiting`]). That a
     ///   firing of a net around this one holds this one is not seen from here.
     ///
     /// It is one piece of work: what reads external state, here and inside,
@@ -1186,7 +1187,8 @@ impl Net {
         if let Some(free) = self.tokens_within(self, &mut Vec::new()) {
             return Some(Waiting::FreeToken(free));
         }
-        self.held_within(self, &mut Vec::new()).map(Waiting::Held)
+        self.held_within(None, self, &mut Vec::new())
+            .map(Waiting::Held)
     }
 
     /// This net held, looked at from `seen`, by a firing around it, with
@@ -1755,12 +1757,17 @@ impl Net {
     }
 
     /// The first net held still with something enabled, at any depth
-    /// ([`enabled_deep`](Net::enabled_deep)), in a token a firing of this
-    /// net, at `path` from `top`, holds, or of a net its deep step enters,
-    /// in walk order: a firing that reads it, or whose abandoned function
-    /// keeps it. A passive place's nets are not looked at, nor a subnet a
-    /// firing holds at a port.
-    fn held_within(&self, top: &Net, path: &mut Vec<PathStep>) -> Option<HeldWaiting> {
+    /// ([`enabled_deep`](Net::enabled_deep)), in a token of this net, inside
+    /// `above` and at `path` from `top`, or of a net its deep step enters,
+    /// in walk order: one that a firing reads, or that an abandoned function
+    /// or a loan not yet dropped keeps. A passive place's nets are not looked
+    /// at, nor a subnet a firing holds at a port.
+    fn held_within(
+        &self,
+        above: Option<&Above<'_>>,
+        top: &Net,
+        path: &mut Vec<PathStep>,
+    ) -> Option<HeldWaiting> {
         for member in self.members() {
             let Some(inner) = self.member(member) else {
                 continue;
@@ -1771,30 +1778,24 @@ impl Net {
             }
             match member.at {
                 At::Token { token, .. } if self.held(&member) => {
-                    let place = PlaceId(member.place as u32);
                     if !inner.enabled_deep() {
                         continue;
                     }
-                    let Some(found) = self.token_holder(place, token) else {
-                        continue;
-                    };
-                    let who = found.said("the token that carries it");
-                    return Some(HeldWaiting {
-                        words: format!(
-                            "a net of token {token} of place {:?} has something enabled and is \
-                             held still: {who}{}",
-                            self.place_name(place),
-                            top.where_said(path)
-                        ),
-                        path: path.clone(),
-                        token: Some(self.waiting_token(place, token)),
-                        holder: found.under(path),
-                    });
+                    let at = (PlaceId(member.place as u32), token);
+                    if let Some(kept) = self.kept_by(above, at.0, token) {
+                        return Some(self.held_there(at, "something enabled", kept, top, path));
+                    }
                 }
                 _ if self.held(&member) => continue,
                 _ => {
-                    path.push(self.member_step(&member));
-                    let found = inner.held_within(top, path);
+                    let step = self.member_step(&member);
+                    path.push(step.clone());
+                    let around = Above {
+                        net: self,
+                        step: &step,
+                        above,
+                    };
+                    let found = inner.held_within(Some(&around), top, path);
                     path.pop();
                     if found.is_some() {
                         return found;
@@ -1820,40 +1821,50 @@ impl Net {
             if first.is_some() || summary.flights == 0 {
                 return;
             }
-            let kept = match inside.step {
-                PathStep::Token { place, token, .. } if inside.held => self
-                    .kept_by(above, place, token)
-                    .map(|kept| (place, token, kept)),
-                _ => None,
-            };
-            let Some((place, token, (up, holder, who))) = kept else {
-                path.push(inside.step.clone());
-                let around = Above {
-                    net: self,
-                    step: &inside.step,
-                    above,
-                };
-                first = inside.net.held_in_flight(Some(&around), top, path);
-                path.pop();
+            if let PathStep::Token { place, token, .. } = inside.step
+                && inside.held
+                && let Some(kept) = self.kept_by(above, place, token)
+            {
+                let at = (place, token);
+                first = Some(self.held_there(at, "a firing in flight", kept, top, path));
                 return;
+            }
+            path.push(inside.step.clone());
+            let around = Above {
+                net: self,
+                step: &inside.step,
+                above,
             };
-            let way = &path[..path.len() - up];
-            first = Some(HeldWaiting {
-                words: format!(
-                    "a net of token {token} of place {:?} has a firing in flight and is held \
-                     still: {who}{}",
-                    self.place_name(place),
-                    top.where_said(path)
-                ),
-                path: path.clone(),
-                token: Some(self.waiting_token(place, token)),
-                holder: WaitingHolder {
-                    path: holder.path.as_deref().map(|inner| below(way, inner)),
-                    ..holder
-                },
-            });
+            first = inside.net.held_in_flight(Some(&around), top, path);
+            path.pop();
         });
         first
+    }
+
+    /// A net of the token at `at` of this net, at `path` from `top`, that has
+    /// `what` in it and is held still by what [`kept_by`](Net::kept_by) found.
+    fn held_there(
+        &self,
+        (place, token): (PlaceId, TokenId),
+        what: &str,
+        (up, holder, who): (usize, WaitingHolder, String),
+        top: &Net,
+        path: &[PathStep],
+    ) -> HeldWaiting {
+        let way = &path[..path.len() - up];
+        HeldWaiting {
+            words: format!(
+                "a net of token {token} of place {:?} has {what} and is held still: {who}{}",
+                self.place_name(place),
+                top.where_said(path)
+            ),
+            path: path.to_vec(),
+            token: Some(self.waiting_token(place, token)),
+            holder: WaitingHolder {
+                path: holder.path.as_deref().map(|inner| below(way, inner)),
+                ..holder
+            },
+        }
     }
 
     /// What keeps the token `token` of `place`, this net being inside `above`:

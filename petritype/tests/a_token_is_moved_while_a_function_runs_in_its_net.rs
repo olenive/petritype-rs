@@ -18,8 +18,8 @@ use std::time::Duration;
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
     Clock, DeadlinePassed, Event, FailureKind, Firing, HolderState, Lent, Loan, ManualTime, Net,
-    NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping,
-    SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder, TransitionId, Waiting,
+    NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach, ReadArc, ReadLoan, ResetArc,
+    Stepping, SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 use crate::support;
@@ -2132,5 +2132,158 @@ fn a_run_names_the_loan_that_holds_work_in_flight_wherever_that_is() {
         gate.open();
         run_to(&mut net, Mode::Concurrent, "at rest");
         assert!(landed(&loading));
+    }
+}
+
+/// A hall whose player, at a place its step enters, has `Load` enabled.
+fn hall_stepping(gate: &Gate, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let places = Places {
+        waiting: b.place_nested::<Net>("Waiting"),
+        lobby: b.place_nested::<Net>("Lobby"),
+        out: b.place::<u32>("Out"),
+    };
+    b.seed(places.waiting, [player(gate)]);
+    declare(&mut b, places);
+    b.build().unwrap()
+}
+
+/// With something enabled in the player's net and nothing in flight, the net
+/// that holds the player waits for what keeps it: the loan, as it does for an
+/// abandoned function (`rules/time.md` 20). It is so asked at any time, and
+/// as a run ends.
+#[test]
+fn a_loan_kept_holds_what_is_enabled_in_the_token_s_net_and_is_named() {
+    for mode in MODES {
+        for end in ENDS {
+            let (gate, hand) = (Gate::opened(), ManualTime::new(nine()));
+            let (keep, kept) = channel();
+            let mut net = hall_stepping(&gate, |b, places| {
+                b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+                keeps_its_loan(b, (places.waiting, places.lobby), keep);
+            });
+            let pool = Pool::new(1);
+            net.set_spawner(pool.spawner()).unwrap();
+            let returns = Returns::of(&mut net);
+            let assigning = fire(&mut net, "Assign");
+            returns.next();
+            net.catch_up().unwrap();
+            assert_eq!(kind(&assigning), Some(FailureKind::TransitionFunction));
+            let loan = kept.recv().unwrap();
+            let token = net.tokens(place(&net, "Waiting")).next().unwrap().0;
+            let summary = run_to(&mut net, mode, end);
+            let words = format!(
+                "a net of token {token} of place \"Waiting\" has something enabled and is held \
+                 still: a loan that firing {} of transition \"Assign\" was handed keeps the token \
+                 that carries it, until it is dropped",
+                assigning.id()
+            );
+            let holder = (words.as_str(), 0, "Waiting", "Assign", Some(0));
+            assert_eq!(held_by(&summary), holder, "{mode:?}, {end}");
+            assert_eq!(net.waiting(), summary.waiting, "{mode:?}, {end}");
+            assert_eq!(summary.counts.launched, 0);
+            drop(loan);
+            let summary = run_to(&mut net, mode, "at rest");
+            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+            assert_eq!(data(&mut net, &["Waiting"]), [1], "{mode:?}, {end}");
+        }
+    }
+}
+
+/// So too of a loan of a token read, kept once its firing has landed.
+#[test]
+fn a_read_loan_kept_past_its_firing_s_landing_is_named() {
+    let (keep, kept) = channel();
+    let keep = Mutex::new(keep);
+    let mut net = hall_stepping(&Gate::opened(), |b, places| {
+        let bell = b.place::<u32>("Bell");
+        b.seed(bell, [1]);
+        b.transition_async(
+            "Look",
+            (
+                ReadArc::new(places.waiting).named("player"),
+                TakeArc::new(bell).named("bell"),
+            ),
+            (),
+            move |player: ReadLoan<Net>, _: Loan<u32>| {
+                keep.lock().unwrap().send(player).unwrap();
+                async {}
+            },
+        );
+    });
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    let looking = fire(&mut net, "Look");
+    returns.next();
+    net.catch_up().unwrap();
+    assert!(landed(&looking));
+    let summary = run_to(&mut net, Mode::Concurrent, "at rest");
+    let (words, .., holder, _) = held_by(&summary);
+    assert_eq!(holder, "Look");
+    assert!(
+        words.contains("has something enabled and is held still: a loan that firing 1 of"),
+        "{words}"
+    );
+    drop(kept);
+    let summary = run_to(&mut net, Mode::Concurrent, "at rest");
+    assert!(summary.quiesced, "{summary:?}");
+}
+
+/// The player stands at the port of a subnet, and a firing of the net around
+/// had taken it: the way to each is told, for a loan and for an abandoned
+/// function.
+#[test]
+fn what_keeps_a_token_at_a_port_from_the_net_around_is_named_with_something_enabled_in_it() {
+    for loan in [true, false] {
+        let (moves, hand) = (Gate::new(), ManualTime::new(nine()));
+        let (keep, kept) = channel();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let door = b.place_nested::<Net>("Door");
+        b.port(door);
+        b.seed(door, [player(&Gate::opened())]);
+        let room = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        let lobby = b.place_nested::<Net>("Lobby");
+        let out = b.place::<u32>("Out");
+        let room = b.subnet_place("Room", room);
+        let waiting = b.port_of::<Net>(room, "Door");
+        if loan {
+            keeps_its_loan(&mut b, (waiting, lobby), keep);
+        } else {
+            let places = Places {
+                waiting,
+                lobby,
+                out,
+            };
+            assign(&mut b, places, &moves)
+                .real_time_limit(secs(10))
+                .switched_off_when_failed(true);
+        }
+        let mut net = b.build().unwrap();
+        let pool = Pool::new(1);
+        net.set_spawner(pool.spawner()).unwrap();
+        let returns = Returns::of(&mut net);
+        fire(&mut net, "Assign");
+        if loan {
+            returns.next();
+        } else {
+            moves.arrivals(1);
+            hand.move_on(secs(10));
+        }
+        net.catch_up().unwrap();
+        let summary = run_to(&mut net, Mode::Concurrent, "its instant");
+        let (words, path, at, holder, way) = held_by(&summary);
+        assert_eq!((path, at, holder, way), (1, "Door", "Assign", Some(0)));
+        assert!(
+            words.contains("has something enabled and is held still: "),
+            "{words}"
+        );
+        drop(kept);
+        moves.open();
     }
 }

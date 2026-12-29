@@ -293,8 +293,7 @@ fn a_catch_up_in_a_net_a_firing_holds_is_refused() {
         .id();
         let mut net = b.build().expect("a yard");
         let token = net.tokens(yard.id()).next().expect("a level").0;
-        let mut there =
-            |net: &mut Net| net.nested_scope(yard.id(), token, |nets| catch_up(nets[0].1));
+        let there = |net: &mut Net| net.nested_scope(yard.id(), token, |nets| catch_up(nets[0].1));
         net.fire(hold).unwrap().expect("reserved");
         let refused = there(&mut net);
         match takes {

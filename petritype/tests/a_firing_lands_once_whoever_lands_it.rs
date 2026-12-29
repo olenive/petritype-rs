@@ -2,17 +2,22 @@
 //! lands what has come back anywhere in its tree (`firing.md` 2), so a
 //! firing a run keeps in flight in a net inside may be landed by a call of
 //! the program's `each_round` on the net around it: the run then accounts
-//! for it as landed, places nothing again and tells no second `Landed`.
+//! for it as landed, places nothing again and tells no second `Landed`. So a
+//! firing out of time fails once, whichever call finds it so.
 //!
 //! A function a test needs held waits at a [`Gate`]; a return is heard
 //! through `wake_on_return`. Nothing sleeps or polls.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
-use petritype::drivers::{self, Mode, RunSignal};
-use petritype::{Event, Launch, Lent, Net, NetBuilder, TakeArc};
+use petritype::drivers::{self, DriverError, Mode, RunSignal};
+use petritype::{
+    Clock, Event, FailureKind, Launch, Lent, Loan, ManualTime, Net, NetBuilder, SystemTime, TakeArc,
+};
 
 use crate::support;
+use support::executors::{Pool, Signal};
 use support::gate::{Deadline, Gate, Returns};
 
 /// The call of `each_round` that lands the firing inside.
@@ -139,6 +144,79 @@ fn a_firing_a_run_keeps_inside_lands_once_when_a_call_around_lands_it() {
                 summary.counts.landed, 2,
                 "{mode:?} {lander:?}: Work and Other, each once: {summary:?}"
             );
+        }
+    }
+}
+
+/// How a firing of the run's, out of time, comes to be failed by another
+/// call than the run's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Finder {
+    CatchUp,
+    Cancel,
+}
+
+/// An async function is past its real-time limit as `each_round` looks: the
+/// call it makes there fails the firing by the limit, and the run, which
+/// kept it in flight, fails it no second time, told and counted once, its
+/// token back once.
+#[test]
+fn a_firing_out_of_time_fails_once_whichever_call_finds_it() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        for finder in [Finder::CatchUp, Finder::Cancel] {
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let signal = Signal::new();
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(hand.clone()));
+            let inbox = b.place::<u32>("Inbox");
+            b.seed(inbox, [1]);
+            let gives = signal.clone();
+            let work = b
+                .transition_async(
+                    "Work",
+                    (TakeArc::new(inbox).named("n"),),
+                    (),
+                    move |_: Loan<u32>| {
+                        let gives = gives.clone();
+                        async move { gives.wait().await }
+                    },
+                )
+                .real_time_limit(Duration::from_secs(5))
+                .id();
+            let mut net = b.build().unwrap();
+            let pool = Pool::new(1);
+            net.set_spawner(pool.spawner()).unwrap();
+            let firing = net.fire(work).unwrap().expect("named");
+            signal.arrivals(1);
+            pool.steps_end();
+            net.record_events(true);
+
+            let stop = RunSignal::new();
+            let _deadline = Deadline::on(&stop);
+            let ended = drivers::run_indefinitely(&mut net, mode, None, &stop, |net| {
+                if firing.outcome().is_some() {
+                    return;
+                }
+                hand.move_on(Duration::from_secs(6));
+                let ended = match finder {
+                    Finder::CatchUp => net.catch_up().unwrap(),
+                    Finder::Cancel => net.cancel_in_flight(),
+                };
+                assert_eq!(ended, std::slice::from_ref(&firing));
+            });
+            let case = format!("{mode:?}, {finder:?}");
+            let Err(DriverError::FiringFailed { error, summary }) = ended else {
+                panic!("{case}: {ended:?}");
+            };
+            assert_eq!(error.kind, FailureKind::TimedOut, "{case}");
+            assert_eq!(summary.counts.failed, 1, "{case}");
+            assert_eq!(net.counts().failed, 1, "{case}");
+            assert_eq!(net.count(inbox.id()), 1, "{case}: its token is back once");
+            let told = net
+                .drain_events()
+                .filter(|event| matches!(event, Event::Failed { .. }))
+                .count();
+            assert_eq!(told, 1, "{case}");
         }
     }
 }

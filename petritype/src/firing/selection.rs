@@ -1331,6 +1331,7 @@ impl Net {
                 let slot = &self.transitions[transition.0 as usize];
                 let waits = Some((transition, name.into()));
                 let reads = self.reads_most(held.place);
+                let between_tries = reads.as_ref().is_some_and(|reads| reads.between_tries);
                 let read_by = reads.map(|reads| reads.for_a_refusal(waits));
                 NetError::AmountBeingRead {
                     place: held.place,
@@ -1339,7 +1340,8 @@ impl Net {
                     present: held.present,
                     reading: held.reading,
                     read_by: Box::new(read_by.unwrap_or_default()),
-                    why: held.words(slot).into(),
+                    between_tries,
+                    why: held.words(slot, between_tries).into(),
                     also: Box::default(),
                 }
             }

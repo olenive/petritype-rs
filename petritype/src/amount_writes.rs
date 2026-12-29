@@ -540,6 +540,7 @@ impl Net {
                 };
                 let reading = standing.reading.expect("a refusal of what is read");
                 let read_by = self.reads_most(place);
+                let between_tries = read_by.as_ref().is_some_and(|reads| reads.between_tries);
                 let read_by = read_by.map(|reads| reads.for_a_refusal(None));
                 NetError::AmountBeingRead {
                     place,
@@ -548,6 +549,7 @@ impl Net {
                     present: present.any(),
                     reading: reading.any(),
                     read_by: Box::new(read_by.unwrap_or_default()),
+                    between_tries,
                     why: rest.into(),
                     also: Box::default(),
                 }

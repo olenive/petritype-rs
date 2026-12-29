@@ -1659,14 +1659,16 @@ pub(crate) struct AmountHeld {
 }
 
 impl AmountHeld {
-    /// What follows the place in the words that `transition` waits for it.
-    pub(crate) fn words(&self, transition: &TransitionSlot) -> String {
+    /// What follows the place in the words that `transition` waits for it, by
+    /// whether the firing that reads it is `between_tries`.
+    pub(crate) fn words(&self, transition: &TransitionSlot, between_tries: bool) -> String {
         let amounts = transition.amounts.iter().flat_map(|amounts| &amounts.arcs);
         let arc = amounts.map(|arc| &arc.name).nth(self.arc);
         let arc = arc.expect("it is an arc of that transition");
+        let (_, until) = crate::error::reads_until(between_tries);
+        let ended = if between_tries { "ended" } else { "landed" };
         format!(
-            " holds, until it lands, {} of input arc {arc:?}. Fire it again once that firing \
-             has landed",
+            " holds, {until}, {} of input arc {arc:?}. Fire it again once that firing has {ended}",
             self.may
         )
     }
@@ -2474,6 +2476,7 @@ pub(crate) struct ReadsMost {
     /// firing any more.
     pub(crate) transition: Option<(TransitionId, String)>,
     pub(crate) cancel_asked: bool,
+    pub(crate) between_tries: bool,
     /// The way down to its net from the one asked, empty for its own.
     pub(crate) path: Vec<PathStep>,
     /// The way's place and net by name.
@@ -2503,9 +2506,19 @@ pub(crate) fn waiting_words(transition: &str, reader: Option<(FiringId, &str)>) 
     format!("transition {transition:?} waits for a read to end: {who}")
 }
 
-/// What a firing reads, up to the place's name.
-pub(crate) fn reads_words(reading: AnyAmount, present: AnyAmount) -> String {
-    format!(" reads {reading} of the {present} that ")
+/// What a firing reads, up to the place's name, by whether it is
+/// `between_tries`. `way` says that the way to its net was said before.
+pub(crate) fn reads_words(
+    reading: AnyAmount,
+    present: AnyAmount,
+    (between_tries, way): (bool, bool),
+) -> String {
+    let stage = match crate::error::reads_until(between_tries) {
+        // The way to its net ends in a clause of its own.
+        ("", _) if way => ",",
+        (stage, _) => stage,
+    };
+    format!("{stage} reads {reading} of the {present} that ")
 }
 
 impl Net {
@@ -2537,6 +2550,7 @@ impl Net {
                 (transition, slot.name.clone())
             }),
             cancel_asked: found.is_some_and(|(.., flight)| flight.cancel_asked()),
+            between_tries: found.is_some_and(|(.., flight)| flight.is_between_tries()),
             names: self.way_names(&path),
             path,
         })

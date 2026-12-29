@@ -1708,6 +1708,7 @@ impl Net {
     ) -> FreeTokenWaiting {
         let slot = &self.transitions[index];
         let reads = self.reads_most(held.place);
+        let between_tries = reads.as_ref().is_some_and(|reads| reads.between_tries);
         let reader = reads.as_ref().and_then(|reads| {
             let (_, name) = reads.transition.as_ref()?;
             Some((reads.firing, &**name))
@@ -1721,9 +1722,9 @@ impl Net {
             words: format!(
                 "{}{of}{}{}{}{}",
                 waiting_words(&slot.name, reader),
-                reads_words(held.reading, held.present),
+                reads_words(held.reading, held.present, (between_tries, false)),
                 self.place_said(held.place),
-                held.words(slot),
+                held.words(slot, between_tries),
                 top.where_said(path)
             ),
             transition: TransitionId::of(self.family(), index),

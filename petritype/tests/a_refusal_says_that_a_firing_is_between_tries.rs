@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use petritype::control::Value;
 use petritype::{
-    Clock, FiringId, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, ReadArc, ResetArc,
-    Stepping, SubnetRef, TakeArc, Timing, TokenId, Waiting,
+    Clock, FiringId, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, QuantityRef, ReadArc,
+    ResetArc, Stepping, SubnetRef, TakeArc, Timing, TokenId, Waiting,
 };
 
 use crate::support;
@@ -586,6 +586,114 @@ fn a_fire_that_waits_for_a_token_such_a_firing_reads_says_so() {
                 };
                 assert_eq!(waiting.words, words);
             }
+        }
+    }
+}
+
+// ----- an amount that a firing between tries reads -------------------------------
+
+/// `Look` reads 5 of the 6 at `Vat`, its firing as `state` says; `Pour` would
+/// take 3. `Vat` is the net's own, or, where `inside`, a port of a subnet, whose
+/// `Look` it then is. `Stew` is as in [`dock`].
+fn vat(state: State, inside: bool) -> (Net, Option<SubnetRef>, QuantityRef<i64>, Gate) {
+    let look = |b: &mut NetBuilder, vat: QuantityRef<i64>| {
+        let mut look = b.transition("Look", (), (), || {
+            Err::<(), _>(std::io::Error::other("declined"))
+        });
+        look.amount_arc(vat.read(5).named("gauge")).inline();
+        match state {
+            Reserved => look.waits_for_launch(),
+            BetweenTries => look
+                .tries(2)
+                .wait_between_tries(Timing::after(Duration::from_secs(60))),
+        };
+    };
+    let mut b = exposed();
+    b.clock(still());
+    let (cellar, vat) = if inside {
+        let mut cellar = exposed();
+        let vat = cellar.quantitative_place::<i64>("Vat");
+        cellar.seed_amount(vat, 6);
+        cellar.port(vat);
+        look(&mut cellar, vat);
+        let cellar = b.subnet_place("Cellar", cellar.build().unwrap());
+        (Some(cellar), b.quantitative_port_of::<i64>(cellar, "Vat"))
+    } else {
+        let vat = b.quantitative_place::<i64>("Vat");
+        b.seed_amount(vat, 6);
+        look(&mut b, vat);
+        (None, vat)
+    };
+    b.transition("Pour", (), (), || {})
+        .amount_arc(vat.take(3).named("x"))
+        .inline();
+    let pots = b.place::<u32>("Pots");
+    b.seed(pots, [1]);
+    let gate = Gate::new();
+    let held = gate.clone();
+    let take = (TakeArc::new(pots).named("x"),);
+    b.transition("Stew", take, (), move |_: Lent<u32>| held.pass());
+    (b.build().unwrap(), cellar, vat, gate)
+}
+
+/// A take that waits for the read of an amount says that the firing that reads
+/// it is between tries, and so does what the net waits for.
+#[test]
+fn a_take_that_waits_for_an_amount_such_a_firing_reads_says_so() {
+    for (state, inside) in STATES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let (mut net, cellar, vat, _gate) = vat(state, inside);
+        let look = match cellar {
+            None => fire(&mut net, "Look"),
+            Some(cellar) => net
+                .subnet_scope(cellar.id(), |inner| fire(inner, "Look"))
+                .unwrap(),
+        };
+        fire(&mut net, "Stew");
+        let pour = net.transition_named("Pour").unwrap();
+        let refused = net.fire(pour).expect_err("the amount is read");
+        let NetError::AmountBeingRead { between_tries, .. } = &refused else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(*between_tries, state == BetweenTries);
+        let (way, of, port) = match cellar {
+            None => (String::new(), String::new(), "place \"Vat\""),
+            Some(cellar) => {
+                let asked = net.subnet(cellar.id()).unwrap();
+                let named = format!("\"{:?}\"", asked.id());
+                (
+                    format!(" in net {named}, the subnet of place \"Cellar\""),
+                    format!(" of net {named}"),
+                    "port \"Vat\" of subnet place \"Cellar\"",
+                )
+            }
+        };
+        let said = |of: &str, after: &str, vat: &str| {
+            let (stage, ends, ended) = match state {
+                Reserved => (after, "until it lands", "landed"),
+                BetweenTries => (", between tries,", ENDS, "ended"),
+            };
+            format!(
+                "transition \"Pour\" waits for a read to end: firing {look} of transition \
+                 \"Look\"{of}{stage} reads 5 of the 6 that {vat} holds, {ends}, so 1 may be taken \
+                 and not the 3 of input arc \"x\". Fire it again once that firing has {ended}"
+            )
+        };
+        let after = if inside { "," } else { "" };
+        assert_eq!(
+            refused.message_naming(None, None),
+            said(&way, after, "place \"Vat\"")
+        );
+        let refused = net.remove_amount(vat, 3).expect_err("the amount is read");
+        assert!(
+            matches!(&refused, NetError::AmountBeingRead { between_tries, read_by, .. }
+                if *between_tries == (state == BetweenTries) && read_by.firing == Some(look)),
+            "{refused:?}"
+        );
+        if state == BetweenTries {
+            let Some(Waiting::FreeToken(waiting)) = net.waiting() else {
+                panic!("{:?}", net.waiting());
+            };
+            assert_eq!(waiting.words, said(&of, "", port));
         }
     }
 }

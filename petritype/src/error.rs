@@ -3633,6 +3633,9 @@ pub enum NetError {
         /// The firing that reads the most, and the transition asked to fire,
         /// boxed to keep the error small.
         read_by: Box<AmountReadBy>,
+        /// Whether that firing waits between its tries, and so reads it until
+        /// it lands, fails for good or is cancelled.
+        between_tries: bool,
         /// How the message ends.
         why: Box<str>,
         /// The other reasons a write is refused for, in their order: see
@@ -9803,6 +9806,7 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             present,
             reading,
             read_by,
+            between_tries,
             why,
             ..
         } => {
@@ -9823,10 +9827,9 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
                     let says = crate::amount_arcs::waiting_words(waits, reader);
                     let mut pieces = vec![Piece::text(says)];
                     pieces.extend(way_pieces(path, names.as_deref()));
-                    // The way to the reader's net ends in a clause of its own.
-                    let after_way = if path.is_empty() { "" } else { "," };
-                    let reads = crate::amount_arcs::reads_words(*reading, *present);
-                    pieces.push(Piece::text(format!("{after_way}{reads}")));
+                    let said = (*between_tries, !path.is_empty());
+                    let reads = crate::amount_arcs::reads_words(*reading, *present, said);
+                    pieces.push(Piece::text(reads));
                     (pieces, why.to_string())
                 }
             };

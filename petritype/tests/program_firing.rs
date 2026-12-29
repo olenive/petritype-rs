@@ -16,6 +16,7 @@ mod a_cancel_says_what_became_of_the_async_function_it_stopped;
 mod a_cancel_waits_for_the_net_an_abandoned_function_keeps;
 mod a_due_try_that_gets_no_thread_holds_back_none_that_needs_none;
 mod a_figure_is_right_where_a_step_passes_the_range;
+mod a_firing_keeps_the_limits_it_began_with;
 mod a_firing_lands_once_whoever_lands_it;
 mod a_firing_moves_a_fixed_amount;
 mod a_firing_reads_an_amount;

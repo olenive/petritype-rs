@@ -9,10 +9,11 @@
 //!
 //! The most it declares counts as the arc's put from the firing's first moment
 //! until it lands: room is kept for it, none where it is any. A limit may be a
-//! net parameter, read as it stands. As the firing
-//! lands, before any of its tokens is judged, each amount given is compared
-//! with its arc's limits, in the order the arcs are declared, and one at fault
-//! fails the firing, whatever tries remain ([`FailureKind::Unplaced`]).
+//! net parameter, read as it stands at that moment: one set meanwhile applies
+//! from the next firing. As the firing lands, before any of its tokens is judged,
+//! each amount given is compared with its arc's limits, in the order the arcs are
+//! declared, and one at fault fails the firing, whatever tries remain
+//! ([`FailureKind::Unplaced`]).
 //!
 //! [`FailureKind::Unplaced`]: crate::FailureKind::Unplaced
 
@@ -82,12 +83,12 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// or an `Option` of one, where `None` puts nothing. In a struct of outputs
     /// that `#[derive(Outputs)]` generated the field names it.
     ///
-    /// Room for the most is kept from the firing's first moment, as it stands
-    /// then, and what the function does not use is free as the firing lands. What
-    /// it gives is judged by the limits as they stand as the firing lands, and is
-    /// never more than the room kept. An amount that is not
-    /// finite, below 0 or outside the limits fails the firing as it lands,
-    /// whatever tries remain, and nothing of it lands.
+    /// A firing goes by both limits as they stand at its first moment, and a
+    /// parameter set while it is under way applies from the next firing. Room for
+    /// the most is kept from that moment, and what the function does not use is
+    /// free as the firing lands. An amount that is not finite, below 0 or outside
+    /// the limits fails the firing as it lands, whatever tries remain, and nothing
+    /// of it lands.
     ///
     /// ```
     /// use petritype::{Amount, AmountArc, NetBuilder};
@@ -338,12 +339,14 @@ pub struct AmountFault {
     /// The quantitative place, and its name for the message.
     pub place: PlaceId,
     pub place_name: String,
-    /// The least and the most the arc declares, the most `None` for any.
+    /// The least and the most of the arc as its firing began, the most `None` for
+    /// any.
     pub at_least: AnyAmount,
     pub at_most: Option<AnyAmount>,
     /// What the function gave, `None` for nothing.
     pub gave: Option<AnyAmount>,
-    /// Why that is not put there, in words.
+    /// Why that is not put there, in words that follow the arc's name and its
+    /// place's.
     pub why: String,
 }
 
@@ -358,19 +361,13 @@ impl Eq for AmountFault {}
 
 impl fmt::Display for AmountFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let most = self.at_most.as_ref().map(ToString::to_string);
-        let gave = self.gave.as_ref().map(ToString::to_string);
-        write!(
-            f,
-            "output arc {:?} to place {:?} declares {}..{} for each firing, and this firing gave \
-             {} along it: {}",
-            self.arc,
-            self.place_name,
-            self.at_least,
-            most.as_deref().unwrap_or("any"),
-            gave.as_deref().unwrap_or("nothing"),
-            self.why
-        )
+        let AmountFault {
+            arc,
+            place_name,
+            why,
+            ..
+        } = self;
+        write!(f, "output arc {arc:?} to place {place_name:?} {why}")
     }
 }
 
@@ -390,9 +387,9 @@ impl Net {
     /// `produced`, the result of the firing `by` of `transition`, parted: the
     /// tokens, addressed by the index of their arc among those of tokens, and
     /// the amounts given along the arcs that left theirs to the function, each
-    /// judged in the order declared; and every such arc at fault, by its position
-    /// among the transition's outputs. `moves` is what the firing has done since
-    /// its first moment.
+    /// judged in the order declared by the limits the firing began with; and every
+    /// such arc at fault, by its position among the transition's outputs. `moves` is
+    /// what the firing has done since its first moment.
     pub(crate) fn part_given(
         &self,
         transition: TransitionId,
@@ -423,7 +420,7 @@ impl Net {
             let Some(chosen) = left.filter(|chosen| chosen.named.is_none()) else {
                 continue;
             };
-            let (at_least, at_most) = chosen.stand;
+            let (at_least, at_most) = kept.began_with(arc);
             let gave = gave.iter().find(|(at, _)| *at == arc);
             let gave = gave.map(|&(_, amount)| amount);
             match kept.given(&self.places, arc, chosen.stand, gave, by) {

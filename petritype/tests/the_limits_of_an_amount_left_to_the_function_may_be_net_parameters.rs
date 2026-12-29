@@ -1,12 +1,13 @@
 //! The `at_least` and `at_most` of an output arc that leaves its amount to
-//! the transition function may each be a net parameter: read as it stands from
-//! the firing's first moment, for the room kept, and as the firing lands, for
-//! what the function gave (`rules/quantitative-places.md` 36 to 38).
+//! the transition function may each be a net parameter, read as it stands at the
+//! firing's first moment (`rules/quantitative-places.md` 36 to 38). What a firing
+//! goes by whose limits are set meanwhile is in
+//! `a_firing_keeps_the_limits_it_began_with.rs`.
 
 use petritype::control::Value;
 use petritype::{
-    AnyAmount, BuildError, Event, Firing, Net, NetBuilder, NetError, Outcome, Parameter,
-    QuantityRef, TransitionId,
+    AnyAmount, BuildError, Event, Firing, Net, NetBuilder, NetError, Parameter, QuantityRef,
+    TransitionId,
 };
 #[cfg(feature = "serde")]
 use petritype::{AnyLevel, Params, PlaceId, Templates};
@@ -66,14 +67,6 @@ fn fire(net: &mut Net, transition: TransitionId) {
 fn launch(net: &mut Net, transition: TransitionId) -> Firing {
     net.launch(transition, Value::None)
         .expect("one is reserved")
-}
-
-/// What the firing failed with; `None` where it landed.
-fn wrong(firing: &Firing) -> Option<String> {
-    match firing.outcome().expect("it ended") {
-        Outcome::Landed { .. } => None,
-        failed => Some(failed.failure().expect("it failed").error.to_string()),
-    }
 }
 
 fn coming(net: &Net, water: QuantityRef<f64>) -> f64 {
@@ -226,7 +219,7 @@ fn a_duplicate_reads_its_limits_from_its_own_parameters() {
     assert_eq!(level.coming, 1.5);
 }
 
-// ----- the room kept, and the judging ---------------------------------------------
+// ----- the room kept --------------------------------------------------------------
 
 #[test]
 fn room_is_kept_for_the_most_as_it_stands_at_the_first_moment() {
@@ -265,57 +258,6 @@ fn whether_it_fits_follows_the_parameter() {
     assert!(!enabled(&net));
     net.set_param("load", 1.5).unwrap();
     assert!(enabled(&net));
-}
-
-#[test]
-fn what_the_function_gave_is_judged_by_the_limits_as_it_lands() {
-    let more = "0.0..1.0 for each firing, and this firing gave 1.5 along it: to let it put more, \
-                declare a higher at_most on the arc";
-    let less = "1.0..2.0 for each firing, and this firing gave 0.5 along it: to let it put less, \
-                declare a lower at_least on the arc, 0 for nothing";
-    for (name, then, gives, why) in [
-        ("load", 1.0, 1.5, Some(more)),
-        ("few", 1.0, 0.5, Some(less)),
-        ("load", 1.0, 1.0, None),
-        ("few", 1.0, 1.0, None),
-    ] {
-        let built = dissolving!(
-            f64, Some(gives), .at_least(few()).at_most(load()), {load: 2.0, few: 0.0}, capacity: 3.0
-        );
-        let (mut net, water, dissolve) = built.unwrap();
-        fire(&mut net, dissolve);
-        net.set_param(name, then).unwrap();
-        let said = wrong(&launch(&mut net, dissolve));
-        let before =
-            "transition \"Dissolve\": output arc \"dissolved\" to place \"Water\" declares ";
-        assert_eq!(said, why.map(|why| format!("{before}{why}")));
-        let lands = if why.is_none() { gives } else { 0.0 };
-        assert_eq!((net.level(water).amount, coming(&net, water)), (lands, 0.0));
-    }
-}
-
-/// A firing is judged by the limits as
-/// it lands, and by the room it kept.
-#[test]
-fn a_most_set_higher_meanwhile_gives_a_firing_under_way_no_more_room_than_it_kept() {
-    let built = dissolving!(f64, Some(2.5), .at_most(load()), {load: 2.0}, capacity: 3.0);
-    let (mut net, water, dissolve) = built.unwrap();
-    fire(&mut net, dissolve);
-    net.set_param("load", 3.0).unwrap();
-    assert_eq!(
-        wrong(&launch(&mut net, dissolve)).as_deref(),
-        Some(
-            "transition \"Dissolve\": output arc \"dissolved\" to place \"Water\" declares \
-             0.0..3.0 for each firing, and this firing gave 2.5 along it: it keeps room for 2.0, \
-             the at_most as its first moment had it"
-        )
-    );
-    assert_eq!((net.level(water).amount, coming(&net, water)), (0.0, 0.0));
-    // The next one keeps room for the most as it stands, and lands.
-    fire(&mut net, dissolve);
-    assert_eq!(coming(&net, water), 3.0);
-    assert_eq!(wrong(&launch(&mut net, dissolve)), None);
-    assert_eq!(net.level(water).amount, 2.5);
 }
 
 /// A firing fails with what it kept told, whatever the parameter is by then.

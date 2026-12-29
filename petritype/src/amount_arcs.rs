@@ -50,10 +50,10 @@ use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
     AmountMoved, AnyBatchAmounts, BatchAmountsAt, ChosenBy, LeavesTooLittle, LimitRead,
-    NamedAmountAt, Quantity, QuantityBound, QuantityHeldBack, QuantityHold, QuantityLimits,
-    QuantityStanding, QuantityTotals, as_much_as_fits, beyond, declared_amount, declared_inhibitor,
-    declared_least, declared_limits, declared_read, each_time_and_at_the_least, larger,
-    leaves_too_little, most_times, moves_nothing, passed_limit, settled_number, too_small,
+    NamedAmountAt, PassedLimit, Quantity, QuantityBound, QuantityHeldBack, QuantityHold,
+    QuantityLimits, QuantityStanding, QuantityTotals, as_much_as_fits, beyond, declared_amount,
+    declared_inhibitor, declared_least, declared_limits, declared_read, each_time_and_at_the_least,
+    larger, leaves_too_little, most_times, moves_nothing, passed_limit, settled_number, too_small,
     too_small_words, waits_for_a_read,
 };
 use crate::quantity_place::{
@@ -743,7 +743,7 @@ pub(crate) struct ChosenAmount {
 }
 
 /// The least and the most of an arc whose amount is chosen at each firing.
-type Limits = (AnyAmount, Option<AnyAmount>);
+pub(crate) type Limits = (AnyAmount, Option<AnyAmount>);
 
 /// A limit of an arc of an amount: a number of its place's type, or the net
 /// parameter of this name.
@@ -842,8 +842,8 @@ struct AmountAt<Q> {
     /// its amount to the transition function, and `None` where the most is any,
     /// for which no room is kept.
     put: Option<(Q, usize)>,
-    /// The arc that leaves its amount to the transition function.
-    left: Option<usize>,
+    /// The arc that leaves its amount to the transition function, with its limits.
+    left: Option<Left<Q>>,
     /// The amount its arc that takes there names, by its index in
     /// [`Amounts::named`], and that arc: `take` has the number once the binding
     /// function has given it.
@@ -858,6 +858,51 @@ struct AmountAt<Q> {
     /// What each firing holds there until it ends; `None` where it only
     /// surveys the place or is inhibited by it.
     hold: Option<QuantityHold<Q>>,
+}
+
+/// An arc that leaves its amount to the transition function, by its index in
+/// [`Amounts::arcs`], with its limits: as they stood at a firing's first moment,
+/// where a firing keeps them.
+#[derive(Debug, Clone, Copy)]
+struct Left<Q> {
+    arc: usize,
+    limits: LeftLimits<Q>,
+}
+
+/// The least and the most of such an arc, the most `None` for any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LeftLimits<Q> {
+    least: Q,
+    most: Option<Q>,
+}
+
+impl<Q: Quantity> LeftLimits<Q> {
+    /// `0.0..2.0`, as the arc is drawn.
+    fn text(&self) -> String {
+        let most = self.most.map_or_else(|| "any".to_owned(), Q::text);
+        format!("{}..{most}", self.least.text())
+    }
+}
+
+impl<Q: Quantity> PassedLimit<Q> {
+    /// `above the at_most 2.0`, as a message tells the limit passed.
+    fn words(&self) -> String {
+        let limit = if self.least {
+            "below the at_least"
+        } else {
+            "above the at_most"
+        };
+        format!("{limit} {}", self.limit.text())
+    }
+
+    /// What to declare for such an amount to be put.
+    fn advice(&self) -> &'static str {
+        if self.least {
+            "to let it put less, declare a lower at_least on the arc, 0 for nothing"
+        } else {
+            "to let it put more, declare a higher at_most on the arc"
+        }
+    }
 }
 
 /// An [`AmountAt`] of either type.
@@ -1101,6 +1146,9 @@ fn kept<Q: Quantity>(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> &Quan
 /// Why the place of an arc of an amount holds a number of its type.
 const HOLDS_A_NUMBER: &str =
     "the handle an arc is made from names a quantitative place of its own type";
+
+/// Why an arc whose given amount is judged has its limits beside its place.
+const LEFT_TO_THE_FUNCTION: &str = "the arc leaves its amount to the transition function";
 
 // ----- judging a firing -----------------------------------------------------------
 
@@ -1366,62 +1414,88 @@ impl<Q: AmountSealed> AmountAt<Q> {
         })
     }
 
-    /// [`Amounts::given`], at this place.
+    /// [`Moving::given`], at this place.
     fn given(
         &self,
         places: &[PlaceSlot],
-        (least, most): (AnyAmount, Option<AnyAmount>),
+        (least, most): Limits,
         gave: Option<AnyAmount>,
         by: FiringId,
     ) -> Result<AnyAmount, String> {
-        let place = kept::<Q>(places, self.place);
-        let least = Q::of_any(least).expect(HOLDS_A_NUMBER);
-        let most = most.and_then(Q::of_any);
-        let gave = gave.and_then(Q::of_any).unwrap_or(Q::ZERO);
-        let amount = settled_number(gave, "the amount").map_err(|unfit| unfit.to_string())?;
-        if amount < Q::ZERO {
-            return Err("an arc puts 0 or more".to_owned());
-        }
-        if let Some(passed) = passed_limit(place.limits(), amount, least, most) {
-            let how = if passed.least {
-                "to let it put less, declare a lower at_least on the arc, 0 for nothing"
-            } else {
-                "to let it put more, declare a higher at_most on the arc"
-            };
-            return Err(how.to_owned());
-        }
-        // A most that is a net parameter may have been set higher since the
-        // firing's first moment, which is what it keeps room for.
-        let passes_the_room = |&(kept, _): &(Q, usize)| {
-            let passed = passed_limit(place.limits(), amount, Q::ZERO, Some(kept));
-            passed.is_some()
+        let limits = kept::<Q>(places, self.place).limits();
+        let began = self.left.expect(LEFT_TO_THE_FUNCTION).limits;
+        let now = LeftLimits {
+            least: Q::of_any(least).expect(HOLDS_A_NUMBER),
+            most: most.and_then(Q::of_any),
         };
-        if let Some((kept, _)) = self.put.filter(passes_the_room) {
-            return Err(format!(
-                "it keeps room for {}, the at_most as its first moment had it",
-                kept.text()
-            ));
-        }
-        // Room was kept for a most that is a number. For any none was, and what
-        // the firing took there is taken off the put, asked only where it matters.
-        if most.is_none() && amount > place.standing().room() {
-            let by = (held_from(places, self.place), by.get());
-            let (standing, took) = place.as_it_lands(by);
-            if let Some(held_back) = standing.judge_given_put(amount, Some(took)) {
-                let (most, ends) = most_words(*place.limits());
-                let beside = if took == Q::ZERO {
-                    String::new()
-                } else {
-                    format!(" beyond the {} the firing took there", took.text())
-                };
-                return Err(format!(
-                    "place {:?} {most}{ends} and has room for {}{beside}",
-                    places[self.place.0 as usize].meta.name,
-                    held_back.had.text()
-                ));
+        let gives = gave.map_or_else(|| "nothing".to_owned(), |gave| gave.to_string());
+        let gives = format!("this firing gave {gives} along it");
+        let refused = |why: String| {
+            if now == began {
+                format!(
+                    "declares {} for each firing, and {gives}: {why}",
+                    began.text()
+                )
+            } else {
+                format!(
+                    "declared {} as this firing began, and {gives}: {why}",
+                    began.text()
+                )
             }
+        };
+        let gave = gave.and_then(Q::of_any).unwrap_or(Q::ZERO);
+        let amount =
+            settled_number(gave, "the amount").map_err(|unfit| refused(unfit.to_string()))?;
+        if amount < Q::ZERO {
+            return Err(refused("an arc puts 0 or more".to_owned()));
         }
-        Ok(amount.any())
+        if let Some(passed) = passed_limit(limits, amount, began.least, began.most) {
+            return Err(if now == began {
+                refused(passed.advice().to_owned())
+            } else {
+                format!(
+                    "declared {} as this firing began, and {gives}, {}: a limit set meanwhile \
+                     applies from the next firing, which may put {}",
+                    began.text(),
+                    passed.words(),
+                    now.text()
+                )
+            });
+        }
+        match self.past_the_room(places, (amount, began.most), by) {
+            Some(why) => Err(refused(why)),
+            None => Ok(amount.any()),
+        }
+    }
+
+    /// Why `amount`, which the firing `by` puts along an arc whose `most` is any,
+    /// and so with no room kept for it, does not fit, in words; `None` where it
+    /// does, or where room was kept.
+    fn past_the_room(
+        &self,
+        places: &[PlaceSlot],
+        (amount, most): (Q, Option<Q>),
+        by: FiringId,
+    ) -> Option<String> {
+        let place = kept::<Q>(places, self.place);
+        // What the firing took there is taken off the put, asked only where it matters.
+        if most.is_some() || amount <= place.standing().room() {
+            return None;
+        }
+        let by = (held_from(places, self.place), by.get());
+        let (standing, took) = place.as_it_lands(by);
+        let held_back = standing.judge_given_put(amount, Some(took))?;
+        let (most, ends) = most_words(*place.limits());
+        let beside = if took == Q::ZERO {
+            String::new()
+        } else {
+            format!(" beyond the {} the firing took there", took.text())
+        };
+        Some(format!(
+            "place {:?} {most}{ends} and has room for {}{beside}",
+            places[self.place.0 as usize].meta.name,
+            held_back.had.text()
+        ))
     }
 
     fn place_mut<'p>(&self, places: &'p mut [PlaceSlot]) -> &'p mut QuantityPlace<Q> {
@@ -1438,7 +1512,7 @@ impl<Q: AmountSealed> AmountAt<Q> {
     fn let_go(&self, place: &mut QuantityPlace<Q>, by: (HeldFrom, u64), landed: Option<&Given>) {
         let put = landed.map(|given| match self.left {
             None => self.put.map(|(put, _)| put),
-            Some(arc) => given.along(arc).and_then(Q::of_any),
+            Some(left) => given.along(left.arc).and_then(Q::of_any),
         });
         place.let_go(by, put);
     }
@@ -2012,17 +2086,28 @@ impl Moving<'_> {
 
     /// The amount the function of the firing `by` `gave` along the arc at
     /// `arc`, which leaves it to the function, as the place keeps it, `None`
-    /// for nothing given; or why it is not put there, in words. `limits` are the
-    /// arc's least and most as they stand now.
+    /// for nothing given; or why it is not put there, in words that follow the
+    /// arc's name. It is judged by the limits this firing began with. `now` are the
+    /// arc's least and most as they stand, for the words.
     pub(crate) fn given(
         &self,
         places: &[PlaceSlot],
         arc: usize,
-        limits: (AnyAmount, Option<AnyAmount>),
+        now: Limits,
         gave: Option<AnyAmount>,
         by: FiringId,
     ) -> Result<AnyAmount, String> {
-        of_its_type!(&self.at[self.index_at(arc)], at => at.given(places, limits, gave, by))
+        of_its_type!(&self.at[self.index_at(arc)], at => at.given(places, now, gave, by))
+    }
+
+    /// The least and the most, as this firing began, of the arc at `arc`, which
+    /// leaves its amount to the function.
+    pub(crate) fn began_with(&self, arc: usize) -> Limits {
+        fn of<Q: Quantity>(at: &AmountAt<Q>) -> Limits {
+            let LeftLimits { least, most } = at.left.expect(LEFT_TO_THE_FUNCTION).limits;
+            (least.any(), most.map(Q::any))
+        }
+        of_its_type!(&self.at[self.index_at(arc)], at => of(at))
     }
 
     /// Whether a firing's amounts fit their places, beside those `counted`;
@@ -3485,6 +3570,13 @@ fn places_of(
         let left = arcs
             .iter()
             .position(|arc| arc.place == place && arc.is_left());
+        let left = left.and_then(|arc| {
+            let (least, most) = arcs[arc].chosen.as_ref()?.stand;
+            let least = Q::of_any(least)?;
+            let most = most.and_then(Q::of_any);
+            let limits = LeftLimits { least, most };
+            Some(Left { arc, limits })
+        });
         let names = |does| {
             let on_it = |arc: &DeclaredAmount| arc.place == place && arc.does == does;
             let arc = arcs.iter().position(on_it)?;

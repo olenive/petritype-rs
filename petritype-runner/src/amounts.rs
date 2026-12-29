@@ -859,7 +859,7 @@ mod tests {
             (
                 "water",
                 json!({"amount": true}),
-                "an amount is a number, not true",
+                "carries an amount that is no number: true, which the protocol refuses there",
             ),
             (
                 "water",
@@ -887,7 +887,7 @@ mod tests {
             (
                 "bran",
                 json!({"at_least": {"parameter": "few"}}),
-                "a survey's at_least is a number",
+                "carries a survey's at_least that is no number: {\"parameter\":\"few\"}",
             ),
             (
                 "in",

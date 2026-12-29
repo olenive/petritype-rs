@@ -370,7 +370,7 @@ impl ArcAmount {
                 if most.is_some() {
                     return Err("an `amount` of \"all\", a survey, and `at_most`".to_owned());
                 }
-                let least = least.map(|least| number_in(least, "a survey's at_least"));
+                let least = least.map(|least| carried_in(least, "a survey's at_least"));
                 ArcAmount::All {
                     at_least: least.transpose()?,
                 }
@@ -390,7 +390,7 @@ impl ArcAmount {
                 if let Some((name, _)) = limits.into_iter().find(|(_, limit)| limit.is_some()) {
                     return Err(format!("a fixed `amount` and `{name}`"));
                 }
-                ArcAmount::Fixed(number_in(number, "an amount")?)
+                ArcAmount::Fixed(carried_in(number, "an amount")?)
             }
         };
         read.fault().map_or(Ok(Some(read)), Err)
@@ -515,6 +515,12 @@ fn compared(first: Amount, second: Amount) -> Option<Ordering> {
 /// A member of an object, `null` being absent.
 pub(super) fn given<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     object.get(name).filter(|value| !value.is_null())
+}
+
+/// `value` as a number, `what` naming what an arc carries, in a refusal that
+/// says `carries` before it.
+fn carried_in(value: &Value, what: &str) -> Result<Amount, String> {
+    Amount::deserialize(value).map_err(|_| format!("{what} that is no number: {value}"))
 }
 
 /// `value` as a number, `what` naming it in a refusal.

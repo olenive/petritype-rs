@@ -1122,13 +1122,23 @@ pub(crate) fn json_of(
     })
 }
 
-/// `from_json_of::<T>` parses a token from JSON, strictly, erasing it again.
+/// `from_json_of::<T>` parses a token from JSON, strictly, erasing it again. One
+/// of an enum in the form of none of its variants is refused in words that name
+/// them ([`enum_form`](crate::enum_form)).
 #[cfg(feature = "serde")]
 pub(crate) fn from_json_of<T>(value: serde_json::Value) -> Result<BoxedToken, serde_json::Error>
 where
     T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
 {
-    crate::strict::token_from_value::<T>(value).map(|value| Box::new(value) as BoxedToken)
+    use serde::de::Error as _;
+    let kept = crate::enum_form::may_be_in_no_form::<T>(&value);
+    match crate::strict::token_from_value::<T>(value) {
+        Ok(token) => Ok(Box::new(token)),
+        Err(refused) => {
+            let words = kept.and_then(|given| crate::enum_form::in_no_form::<T>(&given));
+            Err(words.map_or(refused, serde_json::Error::custom))
+        }
+    }
 }
 
 /// `from_finite_json_of::<T>` parses a parameter, which is finite, so.

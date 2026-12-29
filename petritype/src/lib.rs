@@ -591,6 +591,8 @@ pub mod drivers;
 #[cfg(feature = "serde")]
 mod duplicate;
 mod encapsulated;
+#[cfg(feature = "serde")]
+mod enum_form;
 mod erased;
 mod error;
 mod event;

@@ -22,6 +22,7 @@ mod a_saved_form_gives_every_parameter_and_switch;
 mod a_saved_form_is_loaded_into_a_net_that_lives;
 mod a_saved_token_comes_back_as_it_was;
 mod a_token_may_be_a_real_that_is_not_a_number;
+mod a_token_of_an_enum_in_another_form_says_which_it_takes;
 mod a_token_that_does_not_decode_tells_the_other_reasons;
 mod import_in_flight;
 mod json_form;

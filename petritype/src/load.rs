@@ -103,12 +103,12 @@ impl<'a> Marked<'a> {
         })
     }
 
-    /// Whether it is a marking, one that names what it leaves out: not one a
-    /// saved form leaves out itself or that is malformed.
+    /// Whether it is a marking, one that names what it leaves out, or one a saved
+    /// form leaves out itself, and so all of it: not one that is malformed.
     fn is_one(self) -> bool {
         match self {
             Marked::LeftOut | Marked::Whole(_) => true,
-            Marked::Json(marking) => marking.is_some_and(Value::is_object),
+            Marked::Json(marking) => marking.is_none_or(Value::is_object),
         }
     }
 
@@ -1262,6 +1262,52 @@ mod tests {
         assert_eq!((part, missing), ("numbers", vec!["Takings".to_owned()]));
     }
 
+    /// A form without its `marking` leaves its numbers out too, as it is loaded
+    /// and as a net is restored from it, and so does a subnet's entry. One that is
+    /// no object is malformed, which is told alone.
+    #[test]
+    fn a_form_that_leaves_its_marking_out_names_the_numbers_too() {
+        let mut net = of("a tavern");
+        let without = |form: &Value| {
+            let mut form = form.clone();
+            form.as_object_mut().expect("a form").remove("marking");
+            form
+        };
+        let (keys, takings) = (
+            "the saved net leaves out \"marking\"",
+            "the saved net gives no number for quantitative place \"Takings\"",
+        );
+        let form = without(&net.to_json().expect("a form"));
+        let whole = [
+            keys,
+            "the saved net gives no entry for subnet place \"Cellar\"",
+            takings,
+        ];
+        let said = refused(&mut net, |net| load(net, &form)).message_naming(None, None);
+        assert_eq!(said, whole.join("; also, "));
+        let restored = templates()
+            .restore(form)
+            .expect_err("it is refused")
+            .to_string();
+        assert!(restored.contains(takings), "{restored}");
+
+        let cellar = net.subnet(PlaceId(1)).expect("the cellar");
+        let inner = without(&cellar.to_json().expect("a form"));
+        let form = with_marking(&net, &[("Cellar", Some(json!([inner])))]);
+        let within = [
+            keys,
+            "the saved net gives no number for quantitative place \"Keg\", \"Till\"",
+        ]
+        .map(|why| format!("in subnet place \"Cellar\": {why}"));
+        let said = refused(&mut net, |net| load(net, &form)).message_naming(None, None);
+        assert_eq!(said, within.join("; also, "));
+
+        let mut form = net.to_json().expect("a form");
+        form["marking"] = json!([]);
+        let said = refused(&mut net, |net| load(net, &form)).message_naming(None, None);
+        assert!(!said.contains("gives no number"), "{said}");
+    }
+
     #[test]
     fn a_marking_alone_gives_the_numbers_of_a_subnet_it_would_empty_too() {
         let mut net = of("a tavern");
@@ -1375,11 +1421,6 @@ mod tests {
             };
             assert_eq!((&*what, also.len()), ("marking", 0));
         }
-        let mut net = of("a cellar");
-        let mut form = net.saved_value().expect("a form");
-        form.as_object_mut().expect("a form").remove("marking");
-        let told = refused(&mut net, |net| load(net, &form));
-        assert_eq!(told.to_string(), "the saved net leaves out \"marking\"");
     }
 
     #[test]

@@ -389,6 +389,7 @@ fn names_that_are_not_there_and_what_is_left_out_are_told_alone_all_at_once() {
             "the saved net gives no switch for transition \"Welcome\"",
             "the saved net gives no stepping rule for place \"Tower\"",
             "the saved net gives no entry for subnet place \"Tower\"",
+            "the saved net gives no number for quantitative place \"Oil\"",
         ],
         "a net that lives needs no template named"
     );

@@ -822,7 +822,7 @@ impl Owner {
         // What the net has in use from the start: a function abandoned in
         // the net it replaces, taken on, until its return is told.
         let room = Room::of(&net);
-        let last_enabled = enablings(&net, &names, &room);
+        let last_enabled = enablings((&net, &[]), &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
         let mut running = self.running();

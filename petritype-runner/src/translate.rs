@@ -670,6 +670,7 @@ pub(crate) fn filter_to_wire(filter: &Filter) -> protocol::Filter {
         },
         Filter::Absent { key } => protocol::Filter::Absent { key: key.clone() },
         Filter::Present { key } => protocol::Filter::Present { key: key.clone() },
+        Filter::NothingInFlightInside => protocol::Filter::NothingInFlightInside,
         Filter::OverAll(over_all) => protocol::Filter::Function {
             name: over_all.name().to_owned(),
             over_all: true,
@@ -799,8 +800,9 @@ pub(crate) fn check_hold_tokens(net: &Net, places: &[PlaceId]) -> Result<(), Fil
 }
 
 /// A request's filter as the core's: the standard functions only. A
-/// designer's function is one the runner does not have, and a filter over
-/// all has no meaning in a query: each [`FilterError::Shape`] (§13.2).
+/// designer's function is one the runner does not have, a filter over
+/// all has no meaning in a query, and nothing in flight inside is asked by an
+/// arc alone: each [`FilterError::Shape`] (§13.2).
 pub(crate) fn filter_from_wire(wire: &protocol::Filter) -> Result<Filter, FilterError> {
     Ok(match wire {
         protocol::Filter::Compare {
@@ -821,6 +823,12 @@ pub(crate) fn filter_from_wire(wire: &protocol::Filter) -> Result<Filter, Filter
         ),
         protocol::Filter::Absent { key } => Filter::absent(key.clone()),
         protocol::Filter::Present { key } => Filter::present(key.clone()),
+        protocol::Filter::NothingInFlightInside => {
+            return Err(FilterError::Shape(format!(
+                "{:?} is an arc's filter; a query and a connection's filter do not take it",
+                wire.function()
+            )));
+        }
         protocol::Filter::Function {
             name,
             over_all: true,

@@ -13,7 +13,7 @@ use petritype::{
 
 use crate::amounts;
 use crate::projection::{Lens, Seen, SubnetLens};
-use crate::protocol::{self, EnabledTransitions, Enabling, HiddenKind, Notification};
+use crate::protocol::{self, EnabledTransitions, Enabling, HiddenKind, Notification, PathStep};
 use crate::time::iso8601;
 use crate::translate::{self, AsPlaced, Names};
 
@@ -165,20 +165,21 @@ impl AfterLaunch {
                 let record = records
                     .get(&id)
                     .filter(|record| record.topology.is_some())?;
-                let (_, net) = locate(outer, id, Some(&record.last_path))?;
-                Some((id, enablings(net, &record.names, room)))
+                let (found, net) = locate(outer, id, Some(&record.last_path))?;
+                Some((id, enablings((net, &found.path), &record.names, room)))
             })
             .collect();
         for (id, net) in held {
             if let Some(record) = records.get(&id).filter(|record| record.topology.is_some())
                 && !inner.iter().any(|(each, _)| *each == id)
             {
-                inner.push((id, enablings(net, &record.names, room)));
+                let asked = (net, &record.last_path[..]);
+                inner.push((id, enablings(asked, &record.names, room)));
             }
         }
         AfterLaunch {
             room: room.clone(),
-            outer: enablings(outer, names, room),
+            outer: enablings((outer, &[]), names, room),
             inner,
         }
     }
@@ -280,13 +281,17 @@ pub(super) fn is_state_event(event: &Event) -> bool {
 /// Every transition of a net by name, in declaration order, with its
 /// entry ([`enabling`]), whether it waits for a thread judged against
 /// `room`, the loaded net's thread limit and threads in use as the library
-/// counts them.
-pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, Enabling)> {
+/// counts them. With the net, the path to it from the loaded net.
+pub(super) fn enablings(
+    (net, path): (&Net, &[PathStep]),
+    names: &Names,
+    room: &Room,
+) -> Vec<(String, Enabling)> {
     let statuses = net.transition_statuses();
     net.transitions()
         .zip(statuses)
         .map(|((transition, info), status)| {
-            let mut entry = enabling(names, transition, &status);
+            let mut entry = enabling((net, path), names, transition, &status);
             // A firing that waits for its launch is reserved, which takes
             // no thread (PROTOCOL.md §6.3).
             entry.waiting_for_thread = room.waits(
@@ -306,13 +311,15 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
 /// function failed, whether its priority function failed, a timed one's
 /// wait, and what a place's limit alone holds it back by, told only of a
 /// transition an arc of which touches a limit, and of any limit an amount meets, its
-/// place's minimum of 0 included (PROTOCOL.md §5.2); not yet
+/// place's minimum of 0 included (PROTOCOL.md §5.2); and the work inside a
+/// token it waits for, as the net at `path` from the loaded net names it; not yet
 /// whether it waits for a thread. A guard that panics leaves its transition
 /// `enabling_failed`, a binding function that fails `binding_failed`, not
 /// enabled, or where it stopped the count of the enabling degree enabled
 /// for the binding found, and the runner goes on, so that a guard which
 /// panics is met as a refused step, never as a lost runner.
 pub(super) fn enabling(
+    (net, path): (&Net, &[PathStep]),
     names: &Names,
     transition: TransitionId,
     status: &TransitionStatus,
@@ -340,6 +347,10 @@ pub(super) fn enabling(
                 of_an_amount => of_an_amount,
             }
         }),
+        waiting_for_work_inside: status
+            .waiting_for_work_inside
+            .as_ref()
+            .map(|work| super::waiting::work_inside(net, path, work)),
     }
 }
 
@@ -1249,7 +1260,7 @@ impl Loaded {
         };
         let now = match after {
             Some(after) => after.outer.clone(),
-            None => enablings(&self.net, &self.names, &room),
+            None => enablings((&self.net, &[]), &self.names, &room),
         };
         let changed = changed_since(&self.last_enabled, &now);
         self.last_enabled = now;
@@ -1332,7 +1343,7 @@ impl Loaded {
             inner.last_path.clone_from(&at.path);
             let now = match after.and_then(|after| after.inner_of(id)) {
                 Some(enabled) => enabled.to_vec(),
-                None => enablings(net, &inner.names, &room),
+                None => enablings((net, &at.path), &inner.names, &room),
             };
             let changed = changed_since(&inner.last_enabled, &now);
             inner.last_enabled = now;

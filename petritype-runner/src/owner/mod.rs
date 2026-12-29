@@ -549,7 +549,8 @@ impl Inner {
         if let Some(net) = net {
             inner.see(net);
             if let Some(room) = silent {
-                inner.last_enabled = enablings(net, &inner.names, room);
+                let asked = (net, &inner.last_path[..]);
+                inner.last_enabled = enablings(asked, &inner.names, room);
             }
         }
         inner

@@ -58,6 +58,7 @@ pub use state::{
     InnerNet, LeftBehind, Limit, Marking, PlaceEntry, PlaceMarking, PortEntry, Progress, Rate,
     ReservedFiring, RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState,
     Waiting, WaitingDue, WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
+    WorkInside,
 };
 pub use timing::{Timing, TimingArgument};
 pub use topology::{

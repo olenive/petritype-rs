@@ -131,7 +131,8 @@ pub struct TransitionStatus {
     /// firings. Only tokens free now count: a token a firing in flight
     /// reads, or an abandoned function still holds, is passed over by an
     /// arc that takes, and one whose carried net has a firing in flight by
-    /// an arc that takes or reads. A guard, filter, key or binding function
+    /// an arc that takes or reads, but one that only passes its tokens on, of
+    /// a transition of one try that does not wait for its launch. A guard, filter, key or binding function
     /// that panics as a later firing is searched for stops the count there:
     /// the firings counted before it, 1 or more, told
     /// [`enabling_failed`](TransitionStatus::enabling_failed) or
@@ -151,6 +152,13 @@ pub struct TransitionStatus {
     /// auto-concurrency or a shortage of tokens, which
     /// [`Net::why_held_back`] gives too.
     pub held_back: Option<NotEnabledReason>,
+    /// The firing in flight inside a token that it waits for, where it has no
+    /// binding and an arc of it that needs a token has the filter
+    /// [`nothing_in_flight_inside`](crate::Filter::nothing_in_flight_inside),
+    /// which has accepted none and refused one for the work inside it alone.
+    /// `None` where another part of the filter is a designer's and the search
+    /// for a binding did not come to the arc.
+    pub waiting_for_work_inside: Option<crate::WorkInside>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
     /// tokens in use; `None` for a transition with no binding, and for one
@@ -212,6 +220,7 @@ impl TransitionStatus {
             enabling_degree: 0,
             waiting_for_free_token: false,
             held_back: None,
+            waiting_for_work_inside: None,
             priority: None,
             firable: false,
             outranked_by: None,
@@ -226,10 +235,15 @@ impl TransitionStatus {
 }
 
 /// Whether a transition is enabled, its enabling degree, what a place's
-/// limit holds it back by, and, where a designer's function stopped the
-/// count of its enabling degree, whether it was its binding function, as
-/// its status tells them.
-type Described = (bool, u32, Option<NotEnabledReason>, Option<bool>);
+/// limit holds it back by, the work inside a token it waits for, and, where a
+/// designer's function stopped the count of its enabling degree, whether it
+/// was its binding function, as its status tells them.
+type Described = (
+    bool,
+    u32,
+    (Option<NotEnabledReason>, Option<crate::WorkInside>),
+    Option<bool>,
+);
 
 /// One transition as the choice sees it.
 #[derive(Debug, Clone, Copy)]
@@ -644,7 +658,8 @@ impl Net {
             .enumerate()
             .map(
                 |(index, ((_, priority, priority_failed, timing_failed), described))| {
-                    let (Some((enabled, enabling_degree, held_back, stopped)), wait) = described
+                    let (Some((enabled, enabling_degree, (held_back, work), stopped)), wait) =
+                        described
                     else {
                         return TransitionStatus::failed_enabling(self.binding_failed(index));
                     };
@@ -660,6 +675,7 @@ impl Net {
                         enabling_degree,
                         waiting_for_free_token: enabled && enabling_degree == 0,
                         held_back,
+                        waiting_for_work_inside: work,
                         priority,
                         firable: ranking.is_firable(index),
                         outranked_by: outranker.filter(|_| outranked),
@@ -718,7 +734,8 @@ impl Net {
         let _work = self.begin_need();
         let now = self.timed_now();
         let (ranked, priority, priority_failed, timing_failed) = self.stands(index, now, true);
-        let Some((enabled, enabling_degree, held_back, stopped)) = self.described(index) else {
+        let Some((enabled, enabling_degree, (held_back, work), stopped)) = self.described(index)
+        else {
             // Noted as any reading notes it, though no wait is told.
             self.wait_alone(index);
             return Some(TransitionStatus::failed_enabling(
@@ -750,6 +767,7 @@ impl Net {
             enabling_degree,
             waiting_for_free_token: enabled && enabling_degree == 0,
             held_back,
+            waiting_for_work_inside: work,
             priority,
             firable,
             outranked_by,
@@ -842,8 +860,8 @@ impl Net {
     }
 
     /// Whether the transition at `index` is enabled, its enabling degree,
-    /// what a place's limit holds it back by, and whether a designer's
-    /// function stopped the count of its degree, from what the net keeps,
+    /// what a place's limit holds it back by, the work inside a token it waits
+    /// for, and whether a designer's function stopped the count of its degree, from what the net keeps,
     /// each worked out here if not yet; `None` where a guard, filter, key or
     /// binding function panicked as its bindings or what a place's limit
     /// holds it back by were worked out, now or earlier in the piece of
@@ -852,15 +870,17 @@ impl Net {
         catch_unwind(AssertUnwindSafe(|| {
             let enabled = self.kept_enabled(index);
             let (degree, stopped) = self.kept_degree(index);
-            let held_back = if enabled {
-                None
+            let why = if enabled {
+                (None, None)
             } else {
-                self.answer(index, Part::HeldBack, |answer| {
-                    answer.held_back.clone().flatten().map(|reason| *reason)
-                })
-                .expect("what holds it back asks no priority")
+                let held_back = self
+                    .answer(index, Part::HeldBack, |answer| {
+                        answer.held_back.clone().flatten().map(|reason| *reason)
+                    })
+                    .expect("what holds it back asks no priority");
+                (held_back, self.work_inside(index).map(|(work, _)| work))
             };
-            (enabled, degree, held_back, stopped)
+            (enabled, degree, why, stopped)
         }))
         .ok()
     }
@@ -1495,8 +1515,8 @@ impl Net {
     }
 
     /// The refusal of `transition`, which is not enabled, with why: the
-    /// first of switched off, its auto-concurrency reached, no binding, and
-    /// a place's limit.
+    /// first of switched off, its auto-concurrency reached, a place's limit,
+    /// the work inside a token it waits for, and no binding.
     pub(crate) fn not_enabled(&self, transition: TransitionId) -> NetError {
         let slot = &self.transitions[transition.0 as usize];
         let reason = if !slot.switched_on {
@@ -1510,6 +1530,13 @@ impl Net {
                 answer.held_back.clone().flatten().map(|reason| *reason)
             })
             .expect("what holds it back asks no priority")
+            .or_else(|| {
+                let (work, why) = self.work_inside(transition.0 as usize)?;
+                Some(NotEnabledReason::WorkInside {
+                    work: Box::new(work),
+                    why: why.into(),
+                })
+            })
             .unwrap_or(NotEnabledReason::NoBinding)
         };
         NetError::NotEnabled {

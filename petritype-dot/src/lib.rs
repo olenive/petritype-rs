@@ -37,7 +37,7 @@
 //! | highlighted node | `color=magenta` (`color=red` for a failure), `penwidth=2` on a place and `3` on a transition; an in-flight transition keeps its gold, as in Python |
 //! | input arc, the head at the transition: what it does | an arc that takes or reads keeps Graphviz's arrowhead; an [`InhibitorArc`](petritype::InhibitorArc), the literature's small circle, `arrowhead=odot`; an arc of a kind this version does not know, `arrowhead=none, headlabel="?"` |
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
-//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it, or, for one with a [most](petritype::ResetArc::at_most), both limits, `taillabel="0..5"`, a net parameter in angle brackets, `taillabel="2..<load>"`; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
+//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it, or, for one with a [most](petritype::ResetArc::at_most), both limits, `taillabel="0..5"`, a net parameter in angle brackets, `taillabel="2..<load>"`; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"`; for an arc whose filter, or one it joins, is [nothing in flight inside](petritype::Filter::nothing_in_flight_inside), `nothing in flight inside` on a line of its own below those and above any number |
 //! | an arc that moves a fixed [amount](petritype::TransitionBuilder::amount_arc) at a quantitative place | as an arc of tokens that takes or produces: `color=black, penwidth=1`, and at the place the amount where it is not 1, `taillabel="0.5"` where it is taken and `headlabel="0.5"` where it is put |
 //! | an arc that [leaves its amount](petritype::QuantityRef::put_by_function) to the transition function | as an arc of tokens that is produced: `color=black, penwidth=1`, and at the place its least and its most as the place keeps them, `headlabel="0..2"`, `headlabel="0.0..2.0"`, the least also where it declares none, and `headlabel="0..any"`; a limit that is a net parameter in angle brackets, `headlabel="0..<load>"` |
 //! | an arc whose amount a [binding function gives](petritype::QuantityRef::take_named) | as an arc of tokens that takes or produces, and at the place the amount's name, with the arc's least and its most where it declares a least above 0 or a most: `taillabel="extent"`, `taillabel="extent 0..5"`, `headlabel="extent 2..any"`, a limit that is a net parameter in angle brackets, `extent <few>..<load>` |
@@ -1561,9 +1561,10 @@ fn transition_tooltip(rows: &[(String, String)]) -> String {
 /// The attributes of a place → transition arc, as the definition's
 /// drawing has it: no words on the arc; the head says what it does, the
 /// line whether its tokens stay and whether it has a filter, the tail how
-/// many, under `cancels reserved` for an arc that declares it and `chosen`
-/// for one its transition's binding function decides (`chosen`), the
-/// latter with a tooltip line saying so. `limits` are the words of the limits
+/// many, under `cancels reserved` for an arc that declares it, `chosen`
+/// for one its transition's binding function decides (`chosen`), with a
+/// tooltip line saying so, and `nothing in flight inside` for one whose
+/// filter, or one it joins, asks for that. `limits` are the words of the limits
 /// of an arc of every token ([`limits_words`]).
 fn input_attrs(
     kind: ArcKind,
@@ -1600,7 +1601,8 @@ fn input_attrs(
     // The tail: the number of a take or a read arc's list, 1 included, and
     // an inhibitor arc's count above 1; above it, each on a line of its
     // own, `cancels reserved` for an arc that declares it, then `chosen`
-    // for one its binding function decides.
+    // for one its binding function decides, then `nothing in flight inside`
+    // for one whose filter asks for that.
     let number = match kind.count {
         Count::One => None,
         Count::Number(1) if kind.does == Does::Inhibit => None,
@@ -1621,6 +1623,9 @@ fn input_attrs(
     let tail: Vec<String> = [
         cancels_reserved.then(|| String::from("cancels reserved")),
         chosen.then(|| String::from("chosen")),
+        filter
+            .is_some_and(Filter::asks_inside)
+            .then(|| String::from("nothing in flight inside")),
         number,
     ]
     .into_iter()

@@ -389,8 +389,8 @@ pub(super) fn wire_of(
 /// found no thread or executor, or to each abandoned function the refusal
 /// names; those of the way down from `outer` to a transition due; the
 /// net around `asked` whose transition holds it still; and the carried net
-/// with too little room for a reach. None for a refusal whose words name no
-/// net.
+/// with too little room for a reach, or with the work inside a token that is
+/// waited for. None for a refusal whose words name no net.
 pub(super) fn said_nets<'a>(
     outer: &'a Net,
     asked: &'a Net,
@@ -412,6 +412,7 @@ pub(super) fn said_nets<'a>(
                     .map(|(_, inner)| vec![("of ", inner)])
                     .unwrap_or_default()
             }
+            NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
             _ => Vec::new(),
         },
         NetError::BeingRead { path, .. } => way_nets(asked, path),

@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     Amount, Does, FiringAmount, HeldBack, Holder, LeftBehind, Level, PathStep, RoomReserved,
-    to_line,
+    WorkInside, to_line,
 };
 
 /// A notification line: `{"method": ..., "params": {...}}`.
@@ -1019,7 +1019,8 @@ pub struct Enabling {
     pub enabling_degree: u32,
     /// Whether it is enabled with degree 0: its arcs are satisfied only by
     /// tokens in use, read by a firing in flight, held by an abandoned
-    /// function, or carrying a net with a firing in flight.
+    /// function, or carrying a net with a firing in flight that the arc does
+    /// not move (PROTOCOL.md §5.2).
     pub waiting_for_free_token: bool,
     /// Whether it is firable: enabled, and no transition of higher priority
     /// in its net firable or with a firing in flight. A transition whose
@@ -1062,6 +1063,12 @@ pub struct Enabling {
     /// alone is a change of the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<HeldBack>,
+    /// The work inside a token it waits for to end, where it has no binding
+    /// and an arc's filter asks for nothing in flight inside
+    /// ([`WorkInside`]); absent otherwise. A change of it alone is a change of
+    /// the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_work_inside: Option<WorkInside>,
 }
 
 /// The loaded net's thread limit and threads in use, as the state and an
@@ -2002,6 +2009,7 @@ mod tests {
                 binding_failed: false,
                 priority_failed: false,
                 held_back: None,
+                waiting_for_work_inside: None,
             };
         let n = Notification::Enabled {
             transitions: EnabledTransitions(vec![

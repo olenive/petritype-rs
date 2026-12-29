@@ -1561,7 +1561,14 @@ impl NetBuilder {
 
 /// The standard functions' names beside the comparisons', which no
 /// designer's function may take.
-const STANDARD: [&str; 5] = ["one_of", "all_of", "absent", "present", "same_key"];
+const STANDARD: [&str; 6] = [
+    "one_of",
+    "all_of",
+    "absent",
+    "present",
+    "nothing_in_flight_inside",
+    "same_key",
+];
 
 /// The standard timings' names, which no designer's timing may take; a
 /// designer's function of another kind may.

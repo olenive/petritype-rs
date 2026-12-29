@@ -325,7 +325,7 @@ impl ArcKind {
     /// Whether this arc takes every token of its place that its filter
     /// accepts: a [`ResetArc`]. Its transition cannot launch while any
     /// token it would take is being read or has a firing in flight inside
-    /// it, or, unless every token it takes is passed on or it cancels what
+    /// it, unless the arc only passes its tokens on, or, unless every token it takes is passed on or it cancels what
     /// is reserved, a firing reserved inside it; while it waits for such a token's nets in flight, a step,
     /// an unnamed fire or a run holds them still: they launch nothing new
     /// until it has had its turn.

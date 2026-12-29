@@ -9,15 +9,18 @@
 use std::fmt;
 
 use crate::amount_arcs::{AmountHeld, reads_words, waiting_words};
+use crate::arc::Count;
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::deep::Level;
 use crate::error::{PathStep, SelectionFailed, TokenUse, carrier_said, token_use_words};
 use crate::event::FailureKind;
+use crate::filter::Filter;
 use crate::firing::{Held, held_by_switch};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 use crate::quantity_place::AnyAmount;
+use crate::search::waits_inside;
 use crate::summary::InFlight;
 use crate::thread_limit::{InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
@@ -262,6 +265,23 @@ pub struct WaitingToken {
     pub subnet: Option<String>,
     /// The token's id there.
     pub id: TokenId,
+}
+
+/// What a transition with no binding waits for along an arc whose filter
+/// accepts only a token with
+/// [nothing in flight inside](crate::Filter::nothing_in_flight_inside), and
+/// has accepted none
+/// ([`TransitionStatus::waiting_for_work_inside`](crate::TransitionStatus::waiting_for_work_inside)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkInside {
+    /// The arc, by name.
+    pub arc: String,
+    /// The first token the filter refused for the work inside it alone.
+    pub token: WaitingToken,
+    /// The firing in flight in a net that token carries, at any depth, its
+    /// [`path`](WaitingHolder::path) the way down from the transition's net.
+    pub holder: WaitingHolder,
 }
 
 /// The amount a transition that waits for a read to end would take, at a
@@ -1833,6 +1853,71 @@ impl Net {
         found.of = format!(" of net {:?}", subnet.display_name());
         found.holder = found.under(&seat);
         Some(found)
+    }
+
+    /// What the transition at `index` waits for along the first of its arcs,
+    /// in declaration order, that needs a token and whose filter accepts only
+    /// one with nothing in flight inside, where that has accepted none and
+    /// refused one for the work inside it alone ([`waits_inside`]), with the
+    /// words a refusal to fire it gives. `None` for a transition with a
+    /// binding, one switched off or with no room for another firing, which was
+    /// asked nothing. Read from the notes of its answer: no designer's
+    /// function is asked again.
+    pub(crate) fn work_inside(&self, index: usize) -> Option<(WorkInside, String)> {
+        let slot = &self.transitions[index];
+        let asks = |arc: usize| slot.filters[arc].as_ref().is_some_and(Filter::asks_inside);
+        if !(0..slot.inputs.len()).any(asks)
+            || !slot.switched_on
+            || slot.room() == 0
+            || self.kept_enabled(index)
+        {
+            return None;
+        }
+        (0..slot.inputs.len()).find_map(|arc| {
+            let (place, kind) = slot.inputs[arc];
+            // An arc that needs no token keeps its transition waiting for
+            // nothing.
+            let needs = !matches!(kind.count, Count::All { at_least: 0, .. });
+            if !asks(arc) || kind.inhibits() || !needs {
+                return None;
+            }
+            let at = self.with_notes(index, |notes| waits_inside(self, slot, arc, notes))?;
+            let holder = crate::net::slot_of(&self.places, place)?;
+            let (token, value) = holder.tokens.get(at)?;
+            let (name, carrier, inside) = (holder.meta.nested?.nets)(&**value)
+                .into_iter()
+                .find_map(|(name, net)| Some((name, net, net.first_in_flight_deep()?)))?;
+            let within = match inside.path.is_empty() {
+                true => String::new(),
+                false => format!(", a net inside net {:?}", carrier.display_name()),
+            };
+            let words = format!(
+                "it waits for work inside a token to end: a firing of transition {:?} is in flight \
+                 in net {:?}{within}, which token {token} at {} carries, until it lands",
+                inside.name,
+                inside.net_name,
+                self.place_said(place),
+            );
+            let step = PathStep::Token {
+                place,
+                token: *token,
+                net: name.to_owned(),
+            };
+            let way = std::iter::once(step).chain(inside.path).collect();
+            let work = WorkInside {
+                arc: slot.input_names[arc].clone(),
+                token: self.waiting_token(place, *token),
+                holder: WaitingHolder {
+                    firing: inside.firing,
+                    transition: inside.transition,
+                    name: inside.name,
+                    path: Some(self.way_by_ports(way)),
+                    state: HolderState::InFlight,
+                    cancel_asked: inside.cancel_asked,
+                },
+            };
+            Some((work, words))
+        })
     }
 
     /// The token `id` of this net's `place`, as a [`Waiting`] names it.

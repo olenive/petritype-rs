@@ -955,6 +955,10 @@ pub(crate) fn check_query(
     };
     filter
         .refusal(false)
+        .and_then(|()| match filter.asks_inside() {
+            true => Err(crate::FilterRefusal::NothingInFlightInsideInAQuery),
+            false => Ok(()),
+        })
         .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
     for (index, slot) in places.iter().enumerate() {
         let meta = &slot.borrow().meta;
@@ -1043,7 +1047,7 @@ fn scan(
         };
         for (at, (token, value)) in slot.tokens.iter().enumerate() {
             let keys = keys_at(slot, at);
-            if resolved.accepts(&keys, &**value) {
+            if resolved.accepts(&keys, &**value, None) {
                 found(slot, place, *token, &**value, keys);
             }
         }
@@ -1130,7 +1134,7 @@ pub(crate) fn matches_in(
         // A place without keys, or a token that rests without them.
         (_, None, _) => Keys::default(),
     };
-    filter.resolve_in(params).accepts(&keys, value)
+    filter.resolve_in(params).accepts(&keys, value, None)
 }
 
 #[cfg(test)]

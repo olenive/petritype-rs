@@ -401,7 +401,7 @@ impl Loaded {
     /// launch, as a reader reads it (PROTOCOL.md §12.3).
     fn refresh_enabled(&mut self) {
         let room = Room::of(&self.net);
-        self.last_enabled = enablings(&self.net, &self.names, &room);
+        self.last_enabled = enablings((&self.net, &[]), &self.names, &room);
         self.last_in_use = room.in_use();
         self.last_refused = room.refused();
         let records = &mut self.inner;
@@ -410,7 +410,8 @@ impl Loaded {
             if let Some(record) = records.get_mut(&net.id()) {
                 record.see(net);
                 record.last_path = path_of(way);
-                record.last_enabled = enablings(net, &record.names, &room);
+                let asked = (net, &record.last_path[..]);
+                record.last_enabled = enablings(asked, &record.names, &room);
                 refreshed.insert(net.id());
             }
             None::<()>

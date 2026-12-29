@@ -11,6 +11,11 @@
 //! | [`one_of`](Filter::one_of) | is one of a set of fixed values |
 //! | [`absent`](Filter::absent), [`present`](Filter::present) | is missing, or there |
 //!
+//! One standard filter asks of no key:
+//! [`nothing_in_flight_inside`](Filter::nothing_in_flight_inside) accepts a
+//! token none of whose nets has a firing in flight, for an arc whose
+//! transition waits for the work inside to end.
+//!
 //! [`all_of`](Filter::all_of) joins several filters, all of which must
 //! accept. A **designer's filter** is a named function handed one token,
 //! [`Filter::function`]; a **filter over all** the tokens of an arc whose
@@ -68,6 +73,7 @@ use std::sync::Arc;
 use crate::error::FilterRefusal;
 use crate::ids::PlaceId;
 use crate::keys::{KeyKind, KeyValue, Keys, compare_whole};
+use crate::nested::NestedVtable;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceMeta;
 
@@ -392,7 +398,8 @@ impl FilterOverAll {
 ///
 /// Made by its constructors: [`Filter::equal`] and the five other
 /// comparisons, [`one_of`](Filter::one_of), [`all_of`](Filter::all_of),
-/// [`absent`](Filter::absent), [`present`](Filter::present) and
+/// [`absent`](Filter::absent), [`present`](Filter::present),
+/// [`nothing_in_flight_inside`](Filter::nothing_in_flight_inside) and
 /// [`function`](Filter::function). A filter over all is made
 /// on its arc ([`ResetArc::filter_all`](crate::ResetArc::filter_all)).
 ///
@@ -402,7 +409,8 @@ impl FilterOverAll {
 /// object with `"function"` first: `{"function": "greater_than", "key":
 /// "weight", "value": 20.0}`, with `"parameter": name` in place of `value`,
 /// `"values"` for `one_of`, `"filters"` for `all_of`, the key alone for
-/// `absent` and `present`, and a designer's by its name alone,
+/// `absent` and `present`, `nothing_in_flight_inside` by its name alone, and
+/// a designer's by its name alone,
 /// `{"function": "even_zone"}`, with `"over": "all"` for a filter over all.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -439,6 +447,10 @@ pub enum Filter {
         /// The key's name.
         key: String,
     },
+    /// `nothing_in_flight_inside`: no net the token carries has a firing in
+    /// flight, at any depth
+    /// ([`Filter::nothing_in_flight_inside`]).
+    NothingInFlightInside,
     /// A designer's filter of one token: [`Filter::function`].
     Function(FilterFunction),
     /// A designer's filter over all the tokens of an arc whose count is
@@ -525,6 +537,54 @@ impl Filter {
         Filter::Present { key: key.into() }
     }
 
+    /// `nothing_in_flight_inside`: no net the token carries has a firing in
+    /// flight, at any depth. For an arc whose transition waits for the work
+    /// inside to end, as one that only passes its tokens on otherwise does
+    /// not. A firing reserved or between tries is not counted.
+    ///
+    /// A token refused is passed over, and one accepted behind it is taken.
+    /// While it has accepted none and its transition has no binding,
+    /// [`TransitionStatus::waiting_for_work_inside`](crate::TransitionStatus::waiting_for_work_inside)
+    /// names the firing in flight in the first token refused. In an
+    /// [`all_of`](Filter::all_of) it is asked last. It holds no net still, so
+    /// a net in which a function always runs can keep the transition waiting.
+    /// On an arc at a place that holds nets alone: refused when the net is
+    /// built at any other ([`BuildError::FilterRefused`](crate::BuildError::FilterRefused)),
+    /// and in a query.
+    ///
+    /// ```
+    /// use petritype::{Filter, Lent, Net, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let waiting = b.place_nested::<Net>("Waiting");
+    /// let lobby = b.place_nested::<Net>("Lobby");
+    /// b.transition(
+    ///     "Assign",
+    ///     (TakeArc::new(waiting).filter(Filter::nothing_in_flight_inside()).named("player"),),
+    ///     (lobby.named("player").passing_on("player"),),
+    ///     |player: Lent<Net>| (player.pass_on(),),
+    /// );
+    /// b.build()?;
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    pub fn nothing_in_flight_inside() -> Filter {
+        Filter::NothingInFlightInside
+    }
+
+    /// Whether this filter, or one it joins, accepts only a token none of
+    /// whose nets has a firing in flight
+    /// ([`nothing_in_flight_inside`](Filter::nothing_in_flight_inside)).
+    ///
+    /// Hidden: for the crates that draw and serve a net.
+    #[doc(hidden)]
+    pub fn asks_inside(&self) -> bool {
+        match self {
+            Filter::NothingInFlightInside => true,
+            Filter::AllOf { filters } => filters.iter().any(Filter::asks_inside),
+            _ => false,
+        }
+    }
+
     /// A designer's filter: `accepts`, named `name`, handed one token of
     /// type `T` and nothing else, answering yes or no. It needs no key.
     ///
@@ -586,6 +646,7 @@ impl Filter {
             Filter::AllOf { .. } => "all_of",
             Filter::Absent { .. } => "absent",
             Filter::Present { .. } => "present",
+            Filter::NothingInFlightInside => "nothing_in_flight_inside",
             Filter::Function(function) => function.name(),
             Filter::OverAll(over_all) => over_all.name(),
         }
@@ -750,7 +811,8 @@ impl Filter {
     /// equality on a key with a fraction, order on a key that is true or
     /// false, a value of another kind than its key, a parameter the net
     /// does not have, one of another type than a key type and one of
-    /// another kind, and a designer's filter of another type of token.
+    /// another kind, a designer's filter of another type of token, and
+    /// nothing in flight inside where the place holds no nets.
     ///
     /// A query asks it only of a place that takes part in it
     /// ([`takes_part`](Filter::takes_part)): any other contributes nothing,
@@ -785,6 +847,9 @@ impl Filter {
                         expected,
                         found: meta.type_name,
                     });
+                }
+                if matches!(filter, Filter::NothingInFlightInside) && meta.nested.is_none() {
+                    return Err(FilterRefusal::HoldsNoNets { place: place() });
                 }
                 let key = match filter {
                     Filter::Compare { key, .. }
@@ -886,7 +951,8 @@ impl Filter {
     /// asked of tokens in.
     pub(crate) fn resolve_in<'f>(&'f self, params: &[ParamSlot]) -> Resolved<'f> {
         Resolved {
-            node: Some(Node::of(self, params)),
+            node: Node::of(self, params),
+            asks_inside: self.asks_inside(),
         }
     }
 }
@@ -896,7 +962,10 @@ impl Filter {
 pub(crate) fn resolve<'f>(filter: Option<&'f Filter>, params: &[ParamSlot]) -> Resolved<'f> {
     match filter {
         Some(filter) => filter.resolve_in(params),
-        None => Resolved { node: None },
+        None => Resolved {
+            node: None,
+            asks_inside: false,
+        },
     }
 }
 
@@ -920,6 +989,7 @@ impl fmt::Debug for Filter {
             Filter::AllOf { filters } => f.debug_tuple("all_of").field(filters).finish(),
             Filter::Absent { key } => f.debug_struct("absent").field("key", key).finish(),
             Filter::Present { key } => f.debug_struct("present").field("key", key).finish(),
+            Filter::NothingInFlightInside => f.write_str(self.name()),
             Filter::Function(function) => fmt::Debug::fmt(function, f),
             Filter::OverAll(over_all) => fmt::Debug::fmt(over_all, f),
         }
@@ -995,6 +1065,7 @@ impl PartialEq for Filter {
             (Filter::AllOf { filters }, Filter::AllOf { filters: f }) => filters == f,
             (Filter::Absent { key }, Filter::Absent { key: k })
             | (Filter::Present { key }, Filter::Present { key: k }) => key == k,
+            (Filter::NothingInFlightInside, Filter::NothingInFlightInside) => true,
             (Filter::Function(a), Filter::Function(b)) => a == b,
             (Filter::OverAll(a), Filter::OverAll(b)) => a == b,
             _ => false,
@@ -1016,6 +1087,7 @@ impl std::hash::Hash for Filter {
             Filter::OneOf { key, values } => (key, values).hash(state),
             Filter::AllOf { filters } => filters.hash(state),
             Filter::Absent { key } | Filter::Present { key } => key.hash(state),
+            Filter::NothingInFlightInside => {}
             Filter::Function(function) => function.hash(state),
             Filter::OverAll(over_all) => over_all.hash(state),
         }
@@ -1042,7 +1114,7 @@ impl serde::Serialize for Filter {
             }
             Filter::AllOf { filters } => map.serialize_entry("filters", filters)?,
             Filter::Absent { key } | Filter::Present { key } => map.serialize_entry("key", key)?,
-            Filter::Function(_) => {}
+            Filter::NothingInFlightInside | Filter::Function(_) => {}
             Filter::OverAll(_) => map.serialize_entry("over", "all")?,
         }
         map.end()
@@ -1124,11 +1196,26 @@ impl From<Filter> for Query {
 
 // ----- asking a filter of tokens -------------------------------------------------
 
+/// Whether a net the token `value` carries, at a place whose tokens carry nets
+/// as `nested` says, has a firing in flight, at any depth: what
+/// [`Filter::nothing_in_flight_inside`] refuses.
+pub(crate) fn in_flight_inside(nested: Option<NestedVtable>, value: &dyn Any) -> bool {
+    nested.is_some_and(|nested| {
+        (nested.nets)(value)
+            .iter()
+            .any(|(_, net)| net.is_busy_carried(false))
+    })
+}
+
 /// A filter with every parameter read: what is asked of one token at a
-/// time, by an arc, a query and a `same_key` pairing alike. `None` accepts everything.
+/// time, by an arc, a query and a `same_key` pairing alike.
 #[derive(Debug)]
 pub(crate) struct Resolved<'f> {
+    /// What it asks of a token's keys and value; `None` accepts everything.
     node: Option<Node<'f>>,
+    /// Whether it then asks, last, that none of the token's nets has a firing
+    /// in flight ([`Filter::nothing_in_flight_inside`]).
+    asks_inside: bool,
 }
 
 #[derive(Debug)]
@@ -1161,8 +1248,9 @@ enum Node<'f> {
 }
 
 impl<'f> Node<'f> {
-    fn of(filter: &'f Filter, params: &[ParamSlot]) -> Node<'f> {
-        match filter {
+    /// `None` where it asks nothing of the token's keys and value.
+    fn of(filter: &'f Filter, params: &[ParamSlot]) -> Option<Node<'f>> {
+        Some(match filter {
             Filter::Compare {
                 key,
                 comparison,
@@ -1181,14 +1269,15 @@ impl<'f> Node<'f> {
             Filter::AllOf { filters } => Node::AllOf(
                 filters
                     .iter()
-                    .map(|filter| Node::of(filter, params))
+                    .filter_map(|filter| Node::of(filter, params))
                     .collect(),
             ),
             Filter::Absent { key } => Node::Absent(key),
             Filter::Present { key } => Node::Present(key),
+            Filter::NothingInFlightInside => return None,
             Filter::Function(function) => Node::Function(function),
             Filter::OverAll(_) => Node::OverAll,
-        }
+        })
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
@@ -1269,18 +1358,25 @@ fn order(have: &KeyValue, against: &KeyValue) -> Option<Ordering> {
 impl<'f> Resolved<'f> {
     /// Whether it accepts every token: an arc or a query with no filter.
     pub(crate) fn is_everything(&self) -> bool {
-        self.node.is_none()
+        self.node.is_none() && !self.asks_inside
     }
 
-    /// Whether a token with these keys and this value passes, each
-    /// designer's filter asked.
-    pub(crate) fn accepts(&self, keys: &Keys, value: &dyn Any) -> bool {
+    /// Whether a token with these keys and this value, at a place that holds
+    /// nets where `nested` is given, passes, each designer's filter asked.
+    pub(crate) fn accepts(
+        &self,
+        keys: &Keys,
+        value: &dyn Any,
+        nested: Option<NestedVtable>,
+    ) -> bool {
         self.accepts_by(keys, &mut |function| function.accepts(value))
+            && !(self.asks_inside && in_flight_inside(nested, value))
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
     /// designer's filter, in the order an arc asks them, none asked once one
-    /// part refuses.
+    /// part refuses: but for whether its nets have a firing in flight, which
+    /// is asked last ([`asks_inside`](Resolved::asks_inside)).
     pub(crate) fn accepts_by(
         &self,
         keys: &Keys,
@@ -1291,10 +1387,16 @@ impl<'f> Resolved<'f> {
             .is_none_or(|node| node.accepts(keys, ask))
     }
 
+    /// Whether it accepts only a token none of whose nets has a firing in
+    /// flight ([`in_flight_inside`]).
+    pub(crate) fn asks_inside(&self) -> bool {
+        self.asks_inside
+    }
+
     /// Whether the index alone decides: every part of the filter asks a
     /// key for equality.
     pub(crate) fn by_index(&self) -> bool {
-        self.node.as_ref().is_some_and(Node::by_index)
+        !self.asks_inside && self.node.as_ref().is_some_and(Node::by_index)
     }
 
     /// The equalities a token must meet, for the index; empty when there
@@ -1347,7 +1449,7 @@ mod tests {
     }
 
     fn accepts(filter: &Filter, keys: &Keys) -> bool {
-        filter.resolve_in(&[]).accepts(keys, &())
+        filter.resolve_in(&[]).accepts(keys, &(), None)
     }
 
     /// The six comparisons, a whole number standing for a number with a
@@ -1448,10 +1550,10 @@ mod tests {
     fn a_designer_s_filter_is_handed_the_token() {
         let even = Filter::function("even", |n: &u32| n.is_multiple_of(2));
         let none = Keys::default();
-        assert!(even.resolve_in(&[]).accepts(&none, &4_u32));
-        assert!(!even.resolve_in(&[]).accepts(&none, &3_u32));
+        assert!(even.resolve_in(&[]).accepts(&none, &4_u32, None));
+        assert!(!even.resolve_in(&[]).accepts(&none, &3_u32, None));
         assert!(
-            !even.resolve_in(&[]).accepts(&none, &"four"),
+            !even.resolve_in(&[]).accepts(&none, &"four", None),
             "a token of another type is not accepted"
         );
         assert_eq!(even.name(), "even");

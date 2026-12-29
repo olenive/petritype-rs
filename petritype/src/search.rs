@@ -91,7 +91,9 @@ use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
 use crate::deep::Busy;
-use crate::filter::{Filter, FilterFunction, FilterOverAll, FunctionId, Resolved, resolve};
+use crate::filter::{
+    Filter, FilterFunction, FilterOverAll, FunctionId, Resolved, in_flight_inside, resolve,
+};
 use crate::filter_answers::{Asking, FilterAnswers};
 use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId};
@@ -218,6 +220,10 @@ pub(crate) struct Notes {
     /// Per input arc, per position in its place (its port's, for a
     /// window): what its filter said of the token there.
     filtered: Vec<Vec<Option<bool>>>,
+    /// Per input arc, the first position in its place of a token its filter
+    /// refused for a firing in flight in a net the token carries alone
+    /// ([`Filter::nothing_in_flight_inside`]).
+    inside: Vec<Option<usize>>,
     /// Where one designer's filter stands twice among those of the arcs on
     /// one place ([`TransitionSlot::repeats_a_filter`]), what each said, by
     /// its place and the token's position there.
@@ -294,6 +300,36 @@ pub(crate) fn moves_nothing<'c>(
         .as_deref()
         .is_some_and(Amounts::leaves_any);
     !takes_a_token && !left && transition.outputs.is_empty() && amounts.moves_nothing(places)
+}
+
+/// The position of the token whose work inside the input arc at `arc` of
+/// `transition` waits for, as the searches `notes` keep asked its filter, which
+/// accepts only a token with nothing in flight inside: the first refused for
+/// that alone, where it has accepted none. Where no search came to the arc, a
+/// filter that asks no designer's function is asked now, up to the first
+/// token it accepts; one that does tells nothing.
+pub(crate) fn waits_inside(
+    net: &Net,
+    transition: &TransitionSlot,
+    arc: usize,
+    notes: &RefCell<Notes>,
+) -> Option<usize> {
+    let asked = |notes: &Notes| {
+        let said = notes.filtered.get(arc);
+        said.is_some_and(|said| said.iter().any(Option::is_some))
+    };
+    if !asked(&notes.borrow()) {
+        if !transition.filters[arc].as_ref()?.is_standard() {
+            return None;
+        }
+        let aside = Aside::default();
+        let search = Search::new(net, transition, Busy::enabling(), &aside, false, notes);
+        let (place, _) = transition.inputs[arc];
+        search.tokens(arc, place, search.plain(arc)).next();
+    }
+    let notes = notes.borrow();
+    let accepted = notes.filtered.get(arc)?.contains(&Some(true));
+    notes.inside.get(arc).copied()?.filter(|_| !accepted)
 }
 
 /// [`search_setting_aside`] with nothing set aside and no place's limits
@@ -892,12 +928,22 @@ impl<'s> Search<'s> {
         if let Some(kept) = noted {
             return kept;
         }
-        let kept = self
-            .plain(arc)
-            .accepts_by(&keys_at(slot, at), &mut |function| {
-                self.accepted_by(function, arc, slot, at)
-            });
+        let plain = self.plain(arc);
+        let accepted = plain.accepts_by(&keys_at(slot, at), &mut |function| {
+            self.accepted_by(function, arc, slot, at)
+        });
+        let busy = accepted
+            && plain.asks_inside()
+            && in_flight_inside(slot.meta.nested, &*slot.tokens[at].1);
+        let kept = accepted && !busy;
         let mut notes = self.notes.borrow_mut();
+        if busy {
+            if notes.inside.len() <= arc {
+                notes.inside.resize(arc + 1, None);
+            }
+            let first = notes.inside[arc].get_or_insert(at);
+            *first = at.min(*first);
+        }
         if notes.filtered.len() <= arc {
             notes
                 .filtered

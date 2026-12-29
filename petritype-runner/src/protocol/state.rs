@@ -184,6 +184,20 @@ pub struct WaitingToken {
     pub id: String,
 }
 
+/// What a transition with no binding waits for along an arc whose filter
+/// accepts only a token with nothing in flight inside, and has accepted none
+/// (PROTOCOL.md §5.2): `{arc, token, holder}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkInside {
+    /// The arc, by name.
+    pub arc: String,
+    /// The first token the filter refused for the work inside it alone.
+    pub token: WaitingToken,
+    /// The firing in flight in a net that token carries, as a [`Waiting`]
+    /// names a holder, its `state` `"in_flight"`.
+    pub holder: WaitingHolder,
+}
+
 /// The firing that holds a token a [`Waiting`] names, has the thread one
 /// waits for, or holds the net something one of kind `clock` names is due
 /// in.
@@ -346,7 +360,8 @@ pub struct TransitionState {
     pub enabling_degree: u32,
     /// Whether it is enabled with degree 0, its arcs satisfied only by
     /// tokens in use: read by a firing in flight, held by an abandoned
-    /// function, or carrying a net with a firing in flight.
+    /// function, or carrying a net with a firing in flight that the arc does
+    /// not move (PROTOCOL.md §5.2).
     pub waiting_for_free_token: bool,
     /// Its firings reserved and not yet launched, oldest first, each with
     /// its reservation and its tokens; empty when none is.
@@ -407,6 +422,11 @@ pub struct TransitionState {
     /// tokens for a firing; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<HeldBack>,
+    /// The work inside a token it waits for to end, where it has no binding
+    /// and an arc's filter asks for nothing in flight inside
+    /// ([`WorkInside`]); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_work_inside: Option<WorkInside>,
 }
 
 /// Why a transition that has the tokens for a firing is not enabled, when
@@ -1230,6 +1250,7 @@ mod tests {
             binding_failed: false,
             priority_failed: false,
             held_back: None,
+            waiting_for_work_inside: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(

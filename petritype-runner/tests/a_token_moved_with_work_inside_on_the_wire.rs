@@ -3,13 +3,15 @@
 //! told at the old place and its landing at the new, under one nested id, by
 //! a request and by a started net alike; a limit passed meanwhile is told as
 //! the net is let go, and no timer runs for it before; and a reset ends both
-//! firings. No test sleeps: functions wait at gates, and real time is moved
+//! firings. Where the arc has the standard filter `nothing_in_flight_inside`,
+//! the transition's entry tells the work it waits for (PROTOCOL.md §5.2,
+//! §13.2). No test sleeps: functions wait at gates, and real time is moved
 //! by hand.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype::{Clock, Filter, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -62,6 +64,12 @@ impl H {
     /// The hall loaded: `Assign`, which passes a gate, moves the player from
     /// `Waiting` to `Lobby`.
     fn new() -> H {
+        H::with(None, 0)
+    }
+
+    /// [`new`](H::new), the arc that takes the player with `filter`, and the
+    /// player in `depth` teams, one inside another.
+    fn with(filter: Option<Filter>, depth: usize) -> H {
         let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
         let (load, assign, source) = (Gate::new(), Gate::new(), hand.clone());
         let (loads, assigns) = (load.clone(), assign.clone());
@@ -70,11 +78,23 @@ impl H {
             b.clock(Clock::real().source(source.clone()));
             let waiting = b.place_nested::<Net>("Waiting");
             let lobby = b.place_nested::<Net>("Lobby");
-            b.seed(waiting, [player(&loads)?]);
+            let mut carried = player(&loads)?;
+            for _ in 0..depth {
+                let mut team = NetBuilder::new();
+                let seats = team.place_nested::<Net>("Seats");
+                team.seed(seats, [carried]);
+                team.exposed();
+                carried = team.build()?;
+            }
+            b.seed(waiting, [carried]);
             let held = assigns.clone();
             b.transition(
                 "Assign",
-                (TakeArc::new(waiting).named("p"),),
+                (match filter.clone() {
+                    Some(filter) => TakeArc::new(waiting).filter(filter),
+                    None => TakeArc::new(waiting),
+                }
+                .named("p"),),
                 (lobby.named("q").passing_on("p"),),
                 move |p: Lent<Net>| {
                     held.pass();
@@ -283,4 +303,90 @@ fn a_reset_during_a_move_ends_both_firings_and_the_net_fires_again_once_their_fu
     h.send("fire", json!({"transition": "Assign"}));
     let landed = h.returned();
     assert_eq!(story(&landed, &player), ["landed Assign"]);
+}
+
+/// The `Assign` entry of the last `enabled` of the loaded net in `lines`.
+fn entry(lines: &[Value]) -> Value {
+    let enabled = lines.iter().rfind(|line| {
+        line["method"] == "enabled" && !line["params"]["transitions"]["Assign"].is_null()
+    });
+    enabled.expect("Assign is told")["params"]["transitions"]["Assign"].clone()
+}
+
+#[test]
+fn the_wire_tells_the_filter_and_the_work_its_transition_waits_for() {
+    for depth in [0, 1] {
+        let mut h = H::with(Some(Filter::nothing_in_flight_inside()), depth);
+        let state = h.state(json!({}));
+        let arcs = state["topology"]["arcs"].as_array().unwrap();
+        let arc = arcs.iter().find(|arc| arc["name"] == "p").unwrap();
+        assert_eq!(
+            arc["filter"],
+            json!({"function": "nothing_in_flight_inside"})
+        );
+        let token = &state["marking"]["places"]["Waiting"]["tokens"][0];
+        let carrier = token["nets"][0]["nested_id"].clone();
+        let mut path = vec![json!({"place": "Waiting", "token": token["id"], "net": ""})];
+        let mut nested_id = carrier.clone();
+        if depth == 1 {
+            let team = h.state(json!({"nested_id": carrier}));
+            let seat = &team["marking"]["places"]["Seats"]["tokens"][0];
+            path.push(json!({"place": "Seats", "token": seat["id"], "net": ""}));
+            nested_id = seat["nets"][0]["nested_id"].clone();
+        }
+        let lines = h.load();
+        let waited = json!({
+            "arc": "p", "token": {"place": "Waiting", "id": token["id"]},
+            "holder": {"firing": 1, "transition": "Load", "path": path, "nested_id": nested_id,
+                       "state": "in_flight"},
+        });
+        let told = entry(&lines);
+        assert_eq!(told["waiting_for_work_inside"], waited, "{lines:#?}");
+        assert_eq!(told["enabling_degree"], 0);
+        let state = h.state(json!({}));
+        assert_eq!(
+            state["transitions"]["Assign"]["waiting_for_work_inside"],
+            waited
+        );
+        let refused = h.send("fire", json!({"transition": "Assign"}));
+        let error = &refused.last().unwrap()["error"];
+        assert_eq!(error["code"], "not_enabled");
+        let named = |id: &Value| format!("the net with nested_id {}", id.as_str().unwrap());
+        let inside = match depth {
+            0 => String::new(),
+            _ => format!(", a net inside {}", named(&carrier)),
+        };
+        let words = format!(
+            "it waits for work inside a token to end: a firing of transition \"Load\" is in \
+             flight in {}{inside}, which token {} at place \"Waiting\" carries, until it lands",
+            named(&nested_id),
+            token["id"].as_str().unwrap()
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&words), "{message}\n{words}");
+        h.loads.open();
+        let told = entry(&h.returned());
+        assert_eq!(told["enabling_degree"], 1);
+        assert!(told.get("waiting_for_work_inside").is_none(), "{told}");
+    }
+}
+
+#[test]
+fn a_query_and_a_connection_s_filter_do_not_take_it() {
+    let mut h = H::new();
+    let alone = json!({"function": "nothing_in_flight_inside"});
+    let joined = json!({"function": "all_of", "filters": [alone]});
+    for method in ["query", "set_filter"] {
+        for filter in [&alone, &joined] {
+            let refused = h.send(method, json!({"filter": filter}));
+            let error = &refused.last().unwrap()["error"];
+            assert_eq!(error["code"], "invalid_params", "{method}");
+            assert_eq!(
+                error["message"],
+                "\"nothing_in_flight_inside\" is an arc's filter; a query and a connection's \
+                 filter do not take it",
+                "{method}"
+            );
+        }
+    }
 }

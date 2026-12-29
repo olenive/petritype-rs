@@ -3,7 +3,8 @@
 //! guard, names it, `binding heaviest_two` for a designer's, `binding
 //! declaration order`, `binding even shares`, `binding parcels as much as
 //! fits`, or `binding heaviest_two cut to limits`; and each arc it decides writes `chosen` at its
-//! place end, on a line above any number and below `cancels reserved`. The
+//! place end, on a line above any number and below `cancels reserved`, with
+//! `nothing in flight inside`, where its filter asks for that, below both. The
 //! row and the mark each have a tooltip line, in the Python renderer's
 //! words.
 
@@ -377,6 +378,64 @@ fn chosen_is_below_cancels_reserved_where_the_arc_declares_both() {
              tooltip=\"{MARK}\""
         )
     );
+}
+
+/// An arc whose filter, or one it joins, asks for nothing in flight inside
+/// writes those words below `cancels reserved` and `chosen` and above its
+/// number, on a line dashed as any filter's; one with another filter writes
+/// nothing of it.
+#[test]
+fn an_arc_that_waits_for_the_work_inside_says_so_below_the_other_marks() {
+    let nothing = Filter::nothing_in_flight_inside;
+    let mut b = NetBuilder::new();
+    let sea = b.place_nested::<Net>("Sea");
+    let dock = b.place_nested::<Net>("Dock");
+    b.key(dock, "berth", |net: &Net| {
+        net.count(petritype::PlaceId::new(0)) as i64
+    });
+    b.transition(
+        "Scrap",
+        (
+            TakeArc::new(sea)
+                .list_of(2)
+                .cancels_reserved()
+                .filter(nothing())
+                .named("ships"),
+            TakeArc::new(dock)
+                .filter(Filter::all_of([Filter::equal("berth", 7), nothing()]))
+                .named("tug"),
+        ),
+        (),
+        |_: Vec<Lent<Net>>, _: Lent<Net>| (),
+    )
+    .binding_function(BindingFunction::function(
+        "two_nets",
+        ("ships",),
+        ("ships",),
+        two_nets,
+    ));
+    let plain = Filter::equal("berth", 7);
+    b.transition(
+        "Tow",
+        (TakeArc::new(dock).filter(plain).named("tug"),),
+        (),
+        |_: Lent<Net>| (),
+    );
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    for line in [
+        format!(
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, taillabel=\"cancels \
+             reserved\\nchosen\\nnothing in flight inside\\n2\", tooltip=\"{MARK}\"];\n"
+        ),
+        String::from(
+            "  p1 -> t0 [style=dashed, color=black, penwidth=1, taillabel=\"nothing in flight \
+             inside\"];\n",
+        ),
+        String::from("  p1 -> t1 [style=dashed, color=black, penwidth=1];\n"),
+    ] {
+        assert!(text.contains(&line), "{line}\n{text}");
+    }
 }
 
 /// A highlight recolours a marked arc and keeps its mark, and a drawing

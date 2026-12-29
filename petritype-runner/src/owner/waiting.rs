@@ -244,6 +244,21 @@ pub(super) fn with_thread_holder(
     said
 }
 
+/// `work`, what a transition of `asked` waits for along an arc whose filter
+/// asks for nothing in flight inside, as the wire carries it, `prefix` the
+/// path from the loaded net to `asked` (PROTOCOL.md §5.2).
+pub(super) fn work_inside(
+    asked: &Net,
+    prefix: &[PathStep],
+    work: &petritype::WorkInside,
+) -> protocol::WorkInside {
+    protocol::WorkInside {
+        arc: work.arc.clone(),
+        token: token(&work.token),
+        holder: holder(&work.holder, &|steps| way(asked, prefix, steps)),
+    }
+}
+
 /// The net `path` leads down to from `asked`, that net for an empty one, as
 /// the library and the wire name it.
 fn named_at(
@@ -462,21 +477,43 @@ fn holder_nets<'a>(
     match holder.state {
         petritype::HolderState::InFlight
         | petritype::HolderState::Reserved
-        | petritype::HolderState::BetweenTries => {
-            let busy = nets[nets.len() - 1];
-            // The net the token carries is the one its token's step leads
-            // to, after a step into a subnet where the token is at a port.
-            let carrier = path[here..]
-                .iter()
-                .position(|step| matches!(step, petritype::PathStep::Token { .. }))
-                .map(|at| nets[here + at])
-                .filter(|carrier| carrier.id() != busy.id());
-            std::iter::once(("in ", busy))
-                .chain(carrier.map(|carrier| ("inside ", carrier)))
-                .collect()
-        }
+        | petritype::HolderState::BetweenTries => inside_nets(&path[here..], &nets[here..]),
         _ => vec![("of ", nets[here])],
     }
+}
+
+/// The nets the library's words name of a firing in a net a token carries,
+/// `path` the way down to it from the net the token is asked of and `nets`
+/// those on the way: its own, and where it is deeper, the net the token
+/// carries.
+fn inside_nets<'a>(path: &[petritype::PathStep], nets: &[&'a Net]) -> Vec<(&'static str, &'a Net)> {
+    let Some(&busy) = nets.last() else {
+        return Vec::new();
+    };
+    // The net the token carries is the one its token's step leads
+    // to, after a step into a subnet where the token is at a port.
+    let carrier = path
+        .iter()
+        .position(|step| matches!(step, petritype::PathStep::Token { .. }))
+        .map(|at| nets[at])
+        .filter(|carrier| carrier.id() != busy.id());
+    std::iter::once(("in ", busy))
+        .chain(carrier.map(|carrier| ("inside ", carrier)))
+        .collect()
+}
+
+/// [`inside_nets`] of the firing a transition of `asked` waits for, the work
+/// inside a token. None where its path leads to no net.
+pub(super) fn work_nets<'a>(
+    asked: &'a Net,
+    work: &petritype::WorkInside,
+) -> Vec<(&'static str, &'a Net)> {
+    let path = work.holder.path.as_deref().unwrap_or_default();
+    let nets = along(asked, path);
+    if nets.len() != path.len() {
+        return Vec::new();
+    }
+    inside_nets(path, &nets)
 }
 
 /// `words`, the library's for a free token at a port of a subnet that

@@ -519,7 +519,10 @@ pub(crate) fn all_resolved<'a>(
     if resolved.is_everything() {
         return Box::new(every);
     }
-    let accepts = move |at: usize| resolved.accepts(&keys_at(slot, at), &*slot.tokens[at].1);
+    let accepts = move |at: usize| {
+        let value: &dyn std::any::Any = &*slot.tokens[at].1;
+        resolved.accepts(&keys_at(slot, at), value, slot.meta.nested)
+    };
     let equalities = resolved.equalities();
     if equalities.is_empty() || slot.meta.keys.is_none() {
         return Box::new(every.filter(move |&(at, _)| accepts(at)));
@@ -611,7 +614,7 @@ pub(crate) fn first_match_scan(
     };
     slot.tokens
         .iter()
-        .position(|(_, value)| resolved.accepts(&fresh(&**value), &**value))
+        .position(|(_, value)| resolved.accepts(&fresh(&**value), &**value, slot.meta.nested))
         .map(|at| (at, slot.tokens[at].0))
 }
 

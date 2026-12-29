@@ -172,8 +172,9 @@ impl Net {
     /// enabled again when its places say so.
     ///
     /// Every arc that takes passes over the tokens firings in flight are
-    /// reading, and every arc that takes or reads passes over a token whose
-    /// carried net has a firing in flight, as the check whether it can
+    /// reading, and every arc that takes or reads, but one that only passes
+    /// its tokens on ([`moves`](TransitionSlot::moves)), passes over a token
+    /// whose carried net has a firing in flight, as the check whether it can
     /// launch did, which let a reset arc go only with none of the tokens it
     /// takes so held.
     ///
@@ -332,8 +333,9 @@ impl Net {
     /// enabled again when its places say so.
     ///
     /// Every arc that takes passes over the tokens firings in flight are
-    /// reading, and every arc that takes or reads passes over a token whose
-    /// carried net has a firing in flight, as the check whether it can
+    /// reading, and every arc that takes or reads, but one that only passes
+    /// its tokens on ([`moves`](TransitionSlot::moves)), passes over a token
+    /// whose carried net has a firing in flight, as the check whether it can
     /// launch did, which let a reset arc go only with none of the tokens it
     /// takes so held.
     ///
@@ -988,8 +990,8 @@ enum Bound {
 ///
 /// That binding passes over the tokens in use ([`Busy`](crate::deep::Busy)):
 /// a take arc chose the first token that is neither being read nor
-/// carrying a net with a firing in flight, and a read arc the first that is
-/// not carrying one. A reset arc takes every token its filter accepts,
+/// carrying a net with a firing in flight, unless it only passes its tokens
+/// on, and a read arc the first that is not carrying one. A reset arc takes every token its filter accepts,
 /// since its transition could launch only with none of them so held.
 ///
 /// A [`Param<T>`](crate::Param) argument is a clone of the net's current

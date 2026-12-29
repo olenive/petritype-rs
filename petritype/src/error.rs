@@ -2769,6 +2769,26 @@ pub enum FilterRefusal {
         /// The filter's function.
         function: String,
     },
+    /// [`nothing_in_flight_inside`](crate::Filter::nothing_in_flight_inside)
+    /// on an arc at a place whose tokens carry no nets. Hidden: its name is
+    /// not settled.
+    #[doc(hidden)]
+    #[error(
+        "filter \"nothing_in_flight_inside\" asks of the nets a token carries, and {place:?} \
+         holds no nets"
+    )]
+    HoldsNoNets {
+        /// The place.
+        place: String,
+    },
+    /// [`nothing_in_flight_inside`](crate::Filter::nothing_in_flight_inside)
+    /// in a query, where nothing waits. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error(
+        "the filter \"nothing_in_flight_inside\" is for an arc, whose transition waits for work \
+         inside a token to end; it has no meaning in a query"
+    )]
+    NothingInFlightInsideInAQuery,
     /// `one_of` with no values, which would accept nothing.
     #[error("one_of on key {key:?} has no values")]
     EmptyOneOf {
@@ -4942,6 +4962,17 @@ pub enum NotEnabledReason {
     /// It has no binding: an input place holds too few tokens, an
     /// inhibitor arc's place too many, or a filter or its guard says no.
     NoBinding,
+    /// It has no binding, and an arc of it whose filter accepts only a token
+    /// with [nothing in flight inside](crate::Filter::nothing_in_flight_inside)
+    /// has accepted none: it waits for the work inside a token to end. Told
+    /// after any place's limit. Hidden: its name is not settled.
+    #[doc(hidden)]
+    WorkInside {
+        /// What it waits for.
+        work: Box<crate::WorkInside>,
+        /// The sentence that says so.
+        why: Box<str>,
+    },
     /// Its [binding function](crate::binding_function) answered more tokens
     /// for an arc than the arc's own
     /// [`at_most`](crate::ResetArc::at_most), which no change of the places
@@ -5184,6 +5215,7 @@ impl std::fmt::Display for NotEnabledReason {
                 also.iter()
                     .try_for_each(|reason| write!(f, "; also, {reason}"))
             }
+            NotEnabledReason::WorkInside { why, .. } => f.write_str(why),
             NotEnabledReason::NoRoomForAmount { why, .. }
             | NotEnabledReason::AmountAtMost { why, .. }
             | NotEnabledReason::AmountOwnRead { why, .. }

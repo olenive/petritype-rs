@@ -7,8 +7,9 @@ use serde_json::{Map, Value};
 /// A filter on the wire (PROTOCOL.md §13.2): one object with `"function"`
 /// first. The standard ones, `{"function": "greater_than", "key": "weight",
 /// "value": 20.0}` with `"parameter": name` in place of `value`, `one_of`
-/// with `"values"`, `all_of` with `"filters"`, and `absent` and `present`
-/// with the key alone; a designer's filter by its name alone, with
+/// with `"values"`, `all_of` with `"filters"`, `absent` and `present`
+/// with the key alone, and `nothing_in_flight_inside`, an arc's alone, with
+/// nothing beside it; a designer's filter by its name alone, with
 /// `"over": "all"` for a filter over all.
 ///
 /// Read with [`Filter::parse`], which a topology's arcs are read with too
@@ -49,6 +50,8 @@ pub enum Filter {
         /// The key's name.
         key: String,
     },
+    /// `nothing_in_flight_inside`.
+    NothingInFlightInside,
     /// A designer's filter, by its name: of one token, or over all the
     /// tokens of an arc whose count is all.
     Function {
@@ -65,6 +68,7 @@ fn members(function: &str) -> Option<&'static [&'static str]> {
         "one_of" => &["key", "values"],
         "all_of" => &["filters"],
         "absent" | "present" => &["key"],
+        "nothing_in_flight_inside" => &[],
         _ if Comparison::named(function).is_some() => &["key", "value", "parameter"],
         _ => return None,
     })
@@ -78,7 +82,8 @@ impl Filter {
     /// a whole number, true or false, or a finite number with a fraction,
     /// and `parameter`, a string; `one_of` a `key` and a non-empty list
     /// `values` of such values; `all_of` a non-empty list `filters` of
-    /// filters; `absent` and `present` a `key`. Any other
+    /// filters; `absent` and `present` a `key`; `nothing_in_flight_inside`
+    /// none. Any other
     /// function is a designer's, with nothing beside its name but, for a
     /// filter over all, `"over": "all"`.
     ///
@@ -178,6 +183,7 @@ impl Filter {
             }
             "absent" => Ok(Filter::Absent { key: key()? }),
             "present" => Ok(Filter::Present { key: key()? }),
+            "nothing_in_flight_inside" => Ok(Filter::NothingInFlightInside),
             name => {
                 let over_all = match object.get("over") {
                     None => false,
@@ -200,6 +206,7 @@ impl Filter {
             Filter::AllOf { .. } => "all_of",
             Filter::Absent { .. } => "absent",
             Filter::Present { .. } => "present",
+            Filter::NothingInFlightInside => "nothing_in_flight_inside",
             Filter::Function { name, .. } => name,
         }
     }
@@ -224,6 +231,7 @@ impl Serialize for Filter {
             }
             Filter::AllOf { filters } => map.serialize_entry("filters", filters)?,
             Filter::Absent { key } | Filter::Present { key } => map.serialize_entry("key", key)?,
+            Filter::NothingInFlightInside => {}
             Filter::Function { over_all, .. } => {
                 if *over_all {
                     map.serialize_entry("over", "all")?;
@@ -280,6 +288,7 @@ mod tests {
                 {"function": "present", "key": "courier"},
                 {"function": "at_most", "key": "weight", "parameter": "limit"}]}),
             json!({"function": "absent", "key": "courier"}),
+            json!({"function": "nothing_in_flight_inside"}),
             json!({"function": "two_heaviest", "over": "all"}),
             json!({"function": "even_zone"}),
         ];
@@ -335,6 +344,8 @@ mod tests {
             json!({"function": "equal_to_input", "key": "name", "input": "Orders",
                    "input_key": "courier"}),
             json!({"function": "even_zone", "key": "zone"}),
+            json!({"function": "nothing_in_flight_inside", "key": "zone"}),
+            json!({"function": "nothing_in_flight_inside", "over": "all"}),
             json!({"function": "two_heaviest", "over": "some"}),
         ] {
             assert!(Filter::parse(&bad).is_err(), "{bad}");

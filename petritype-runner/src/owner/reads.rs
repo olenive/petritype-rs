@@ -568,7 +568,7 @@ impl Owner {
             .iter()
             .map(|t| {
                 let status = &statuses[t.id.index() as usize];
-                let enabling = enabling(view.names, t.id, status);
+                let enabling = enabling((net, &view.path), view.names, t.id, status);
                 // A firing that waits for its launch is reserved, which
                 // takes no thread (PROTOCOL.md §6.3).
                 let waiting_for_thread = room.waits(
@@ -611,6 +611,7 @@ impl Owner {
                         due: enabling.due,
                         timing_failed: enabling.timing_failed,
                         held_back: enabling.held_back,
+                        waiting_for_work_inside: enabling.waiting_for_work_inside,
                     },
                 )
             })

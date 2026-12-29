@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use petritype::{Event, FiringId, Net, NetId, PlaceId, Query, TokenId};
 
+use crate::projection;
 use crate::translate::{self, AsPlaced};
 
 /// A token as an observer read it at a `Landed`, `Added` or `Mutated`: as
@@ -148,7 +149,7 @@ impl Placed {
             None => (net, place),
         };
         let query = self.queries.get(&net.id())?;
-        Some(net.matches(query, place, token).unwrap_or(false))
+        Some(projection::keeps(query, net, place, token))
     }
 
     /// The token `token` of `place` in the net `net` as the oldest event

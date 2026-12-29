@@ -2761,6 +2761,27 @@ pub enum FilterRefusal {
         /// The parameter's kind, its type's.
         parameter_kind: KeyKind,
     },
+    /// A viewer's filter compares a key with a net parameter that holds
+    /// `None` now, which no key can be compared with
+    /// ([`Net::check_viewer_filter`](crate::Net::check_viewer_filter)).
+    /// Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error(
+        "filter {function:?} compares key {key:?} of place {place:?}, {kind}, with parameter \
+         {parameter:?}, which is null"
+    )]
+    ParameterHoldsNone {
+        /// The place whose key it is.
+        place: String,
+        /// The key.
+        key: String,
+        /// The key's kind.
+        kind: KeyKind,
+        /// The filter's function.
+        function: String,
+        /// The parameter.
+        parameter: String,
+    },
     /// A standard filter names its key by the empty string, which no key has:
     /// a name has at least one character. Hidden: its name is not settled.
     #[doc(hidden)]

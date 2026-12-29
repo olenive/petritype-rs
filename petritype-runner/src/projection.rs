@@ -57,6 +57,22 @@ pub(crate) enum Seen {
     Hidden,
 }
 
+/// Whether a connection's `query` keeps `token` of `place` where it stands now:
+/// none while a parameter its filter names holds `None`, which no key can be
+/// compared with (PROTOCOL.md §13.4).
+pub(crate) fn keeps(query: &Query, net: &Net, place: PlaceId, token: TokenId) -> bool {
+    net.check_viewer_filter(query).is_ok() && net.matches(query, place, token).unwrap_or(false)
+}
+
+/// The tokens a connection's `query` keeps now, in place order then token
+/// order; none where [`keeps`] says so of each.
+fn all_kept(query: &Query, net: &Net) -> Pairs {
+    match net.check_viewer_filter(query) {
+        Ok(()) => net.query_ids(query).unwrap_or_default(),
+        Err(_) => Pairs::new(),
+    }
+}
+
 impl Projection {
     /// The projection of `net` through `query`, the connection shown what
     /// the query keeps now. `set_filter` announces nothing: the client
@@ -77,10 +93,10 @@ impl Projection {
     /// Every token the query keeps now, in place order then token order,
     /// from the net's key index. The query was checked when it was set,
     /// against this net, whose places and parameters' types never change,
-    /// so it is answered as an arc's filter is, a parameter that holds
-    /// `None` equal to nothing. Were it refused, it would keep nothing.
+    /// so only a parameter that has come to hold `None` keeps it from being
+    /// asked. Were it refused, it would keep nothing.
     pub(crate) fn kept(&self, net: &Net) -> Pairs {
-        net.query_ids(&self.query).unwrap_or_default()
+        all_kept(&self.query, net)
     }
 
     /// The tokens of one place the filter keeps now, oldest first.
@@ -97,8 +113,7 @@ impl Projection {
             places: Some(vec![place]),
             ..self.query.clone()
         };
-        net.query_ids(&within)
-            .unwrap_or_default()
+        all_kept(&within, net)
             .into_iter()
             .map(|(_, token)| token)
             .collect()
@@ -108,7 +123,7 @@ impl Projection {
     /// the net cannot be read (an inner net whose token a transition
     /// function holds).
     pub(crate) fn keeps(&self, net: Option<&Net>, place: PlaceId, token: TokenId) -> bool {
-        net.is_some_and(|net| net.matches(&self.query, place, token).unwrap_or(false))
+        net.is_some_and(|net| keeps(&self.query, net, place, token))
     }
 
     /// Whether the filter names a net parameter, so that a change of one

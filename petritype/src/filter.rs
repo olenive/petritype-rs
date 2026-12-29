@@ -694,6 +694,29 @@ impl Filter {
         }
     }
 
+    /// The first part, at any depth, that compares a key with a parameter that
+    /// holds `None` in `params`.
+    pub(crate) fn compared_with_none(&self, params: &[ParamSlot]) -> Option<ComparedWithNone<'_>> {
+        let mut found = None;
+        self.visit(&mut |filter| {
+            if let Filter::Compare {
+                key,
+                operand: Operand::Parameter(name),
+                ..
+            } = filter
+                && found.is_none()
+                && param_slot(params, name).is_some_and(|slot| slot.key().is_none())
+            {
+                found = Some(ComparedWithNone {
+                    function: filter.name(),
+                    key,
+                    parameter: name,
+                });
+            }
+        });
+        found
+    }
+
     /// The names of the parameters this filter compares a key with, at any
     /// depth.
     pub(crate) fn parameters(&self) -> Vec<&str> {
@@ -955,6 +978,17 @@ impl Filter {
             asks_inside: self.asks_inside(),
         }
     }
+}
+
+/// A standard filter whose parameter holds `None`
+/// ([`Filter::compared_with_none`]).
+pub(crate) struct ComparedWithNone<'f> {
+    /// Its function.
+    pub(crate) function: &'f str,
+    /// The key it compares.
+    pub(crate) key: &'f str,
+    /// The parameter.
+    pub(crate) parameter: &'f str,
 }
 
 /// [`Filter::resolve_in`] for an arc that may have no filter, which

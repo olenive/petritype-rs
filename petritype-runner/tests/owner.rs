@@ -4782,67 +4782,102 @@ fn moved(lines: &[Value]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// A parameter that is null, an `Option` that holds `None`, is equal to
-/// nothing in a connection's filter, as on an arc: `not_equal` keeps every
-/// token, and `equal` none. A `set_param` to a value and back to null
-/// brings tokens into view and out of it as any change of a parameter the
-/// filter names does, and a token that arrives is asked the same.
+/// A connection's filter whose parameter a `set_param` has since set to null,
+/// an `Option` that holds `None`, which no key can be compared with, shows no
+/// token until the value serves, `not_equal` too (PROTOCOL.md §13.4): every
+/// reading says so, the tokens go and come back as `removed` and `added`, and
+/// a token that arrives meanwhile is hidden. The set is answered.
 #[test]
-fn a_parameter_set_to_null_is_equal_to_nothing_in_a_connection_s_filter() {
+fn a_connection_s_filter_shows_no_token_while_its_parameter_is_null() {
+    let of = |function: &str| json!({"filter": {"function": function, "key": "class", "parameter": "sighted"}});
+    let set = |h: &mut H, value: Value| {
+        let lines = h.send("set_param", json!({"param": "sighted", "value": value}));
+        assert_eq!(tags(&lines)[0], "param_changed");
+        lines
+    };
+    for (function, shown) in [("not_equal", ["1", "3"]), ("equal", ["0", "2"])] {
+        let mut h = zoo_with(&[]);
+        set(&mut h, json!("Bird"));
+        h.result("set_filter", of(function));
+        let lines = set(&mut h, json!(null));
+        assert_eq!(moved(&lines), shown.map(|id| ("removed", id)), "{function}");
+
+        let state = h.result("get_state", json!({}));
+        assert!(ids(&state, "Pen").is_empty(), "{function}");
+        let pen = &state["marking"]["places"]["Pen"];
+        assert_eq!((&pen["count"], &pen["matching"]), (&json!(4), &json!(0)));
+        let page = h.result("get_place_tokens", json!({"place": "Pen"}));
+        assert_eq!(
+            (&page["tokens"], &page["matching"]),
+            (&json!([]), &json!(0))
+        );
+        assert_eq!(h.result("query", json!({}))["count"], 0, "{function}");
+        for id in ["0", "1"] {
+            assert_eq!(h.error("get_token", json!({"id": id})), "unknown_token");
+        }
+
+        // The net goes on as ever.
+        let lines = h.send(
+            "inject",
+            json!({"place": "Pen", "token": {"name": "Wren", "class": "Bird", "legs": 2}}),
+        );
+        assert_eq!(tags(&lines)[0], "hidden", "{function}");
+        assert!(moved(&lines).is_empty(), "{function}");
+        h.send("switch_on", json!({"transition": "Move"}));
+        let lines = h.send("fire", json!({"transition": "Move"}));
+        assert!(tags(&lines).contains(&"landed".to_owned()), "{function}");
+
+        let state = h.result("get_state", json!({}));
+        assert_eq!(state["marking"]["places"]["Yard"]["count"], 1);
+        let lines = set(&mut h, json!("Mammal"));
+        let mut back: Vec<&str> = moved(&lines)
+            .into_iter()
+            .map(|(method, id)| {
+                assert_eq!(method, "added", "{function}");
+                id
+            })
+            .collect();
+        back.sort_unstable();
+        let expected: &[&str] = match function {
+            "not_equal" => &["0", "2", "5"],
+            _ => &["1", "3"],
+        };
+        assert_eq!(back, expected, "{function}");
+    }
+}
+
+/// A new `set_filter` or `query` that names a parameter that is null is
+/// refused, as one whose parameter holds a value of another kind is, and the
+/// filter set before stands; where no place declares the key it compares,
+/// it is asked of none and refused by none (PROTOCOL.md §13.3, §13.4).
+#[test]
+fn a_new_filter_on_a_parameter_that_is_null_is_refused() {
     let mut h = zoo_with(&[]);
-    h.result(
-        "set_filter",
-        json!({"filter": {"function": "not_equal", "key": "class", "parameter": "sighted"}}),
-    );
-    let state = h.result("get_state", json!({}));
-    assert_eq!(ids(&state, "Pen"), ["0", "1", "2", "3"]);
-    assert_eq!(state["marking"]["places"]["Pen"]["matching"], 4);
-
-    let lines = h.send("set_param", json!({"param": "sighted", "value": "Bird"}));
-    assert_eq!(tags(&lines)[0], "param_changed");
-    assert_eq!(moved(&lines), [("removed", "0"), ("removed", "2")]);
-    let lines = h.send("set_param", json!({"param": "sighted", "value": null}));
-    assert_eq!(tags(&lines)[0], "param_changed");
-    assert_eq!(moved(&lines), [("added", "0"), ("added", "2")]);
-    assert_eq!(
-        ids(&h.result("get_state", json!({})), "Pen"),
-        ["0", "1", "2", "3"]
-    );
-    let lines = h.send(
-        "inject",
-        json!({"place": "Pen", "token": {"name": "Wren", "class": "Bird", "legs": 2}}),
-    );
-    assert_eq!(
-        moved(&lines),
-        [("added", "5")],
-        "a bird is not equal to null"
-    );
-
-    h.result(
-        "set_filter",
-        json!({"filter": {"function": "equal", "key": "class", "parameter": "sighted"}}),
-    );
-    let state = h.result("get_state", json!({}));
-    assert!(ids(&state, "Pen").is_empty());
-    assert_eq!(state["marking"]["places"]["Pen"]["matching"], 0);
-    assert_eq!(h.result("query", json!({}))["count"], 0);
-    assert_eq!(
-        h.result(
-            "query",
-            json!({"filter": {"function": "not_equal", "key": "class", "parameter": "sighted"}})
-        )["count"],
-        5,
-        "a query of its own, answered the same: every token of a place with the key"
-    );
-    let lines = h.send("set_param", json!({"param": "sighted", "value": "Mammal"}));
-    assert_eq!(moved(&lines), [("added", "1"), ("added", "3")]);
-    let lines = h.send("set_param", json!({"param": "sighted", "value": null}));
-    assert_eq!(moved(&lines), [("removed", "1"), ("removed", "3")]);
-    let lines = h.send(
-        "inject",
-        json!({"place": "Pen", "token": {"name": "Stoat", "class": "Mammal", "legs": 4}}),
-    );
-    assert!(moved(&lines).is_empty(), "a mammal is not equal to null");
+    h.result("set_filter", json!({"filter": birds()}));
+    for function in ["not_equal", "equal", "less_than"] {
+        let asked = json!({"filter": {"function": "all_of", "filters": [
+            {"function": "present", "key": "class"},
+            {"function": function, "key": "class", "parameter": "sighted"},
+        ]}});
+        for method in ["set_filter", "query"] {
+            let lines = h.send(method, asked.clone());
+            let refused = &lines[0]["error"];
+            assert_eq!(
+                (&refused["code"], &refused["message"]),
+                (
+                    &json!("invalid_params"),
+                    &json!(format!(
+                        "filter {function:?} compares key \"class\" of place \"Pen\", a \
+                         string, with parameter \"sighted\", which is null"
+                    ))
+                ),
+                "{method}"
+            );
+        }
+    }
+    assert_eq!(ids(&h.result("get_state", json!({})), "Pen"), ["0", "2"]);
+    let nowhere = json!({"filter": {"function": "equal", "key": "colour", "parameter": "sighted"}});
+    assert_eq!(h.result("query", nowhere)["count"], 0);
 }
 
 #[test]

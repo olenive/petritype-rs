@@ -400,7 +400,7 @@ use crate::firing::{Done, Firing, FunctionWatch, Job, Outcome, Ping, Seat, Seats
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::{Member, RingCursor};
 use crate::net::Net;
-use crate::observe::{FailureListener, Heard};
+use crate::observe::{FailureListener, Heard, resume};
 use crate::thread_limit::ThreadLimit;
 use crate::transition::{Counts, FlightMark};
 
@@ -2382,7 +2382,8 @@ impl Pass<'_> {
     /// 2. The ring, from where its cursor says: this net's own step and
     ///    every net in a take-turns place, each in turn and every one in
     ///    every pass, so that none waits on another. The cursor moves to
-    ///    each member that launched anything, this net included.
+    ///    each member that launched anything, this net included, a turn
+    ///    that a panic ended too.
     /// 3. Every net in an outer-first place.
     ///
     /// The nets this net holds still ([`NetHeld`](crate::NetHeld)) take no
@@ -2408,18 +2409,20 @@ impl Pass<'_> {
             }
             match turn {
                 Turn::Own => {
-                    let own = self.own(net, way);
+                    let (own, ended) = self.turn(|pass| pass.own(net, way));
                     began += own;
                     if own > 0 {
                         net.took_own_turn();
                     }
+                    resume(ended);
                 }
                 Turn::Member(member) => {
-                    let inside = self.member(net, member, way);
+                    let (inside, ended) = self.turn(|pass| pass.member(net, member, way));
                     began += inside;
                     if inside > 0 {
                         net.ring_cursor = Some(RingCursor::of(member));
                     }
+                    resume(ended);
                 }
             }
         }
@@ -2436,6 +2439,17 @@ impl Pass<'_> {
             began += self.member(net, member, way);
         }
         began
+    }
+
+    /// Takes `turn`, and hands back how many firings it launched or
+    /// reserved, with the panic that ended it, if one did, to go on once the
+    /// turn is counted.
+    fn turn(&mut self, turn: impl FnOnce(&mut Self) -> u64) -> (u64, Option<Panic>) {
+        let before = self.tally.reserved;
+        match catch_unwind(AssertUnwindSafe(|| turn(self))) {
+            Ok(began) => (began, None),
+            Err(panic) => (self.tally.reserved - before, Some(panic)),
+        }
     }
 
     /// Notes that `group` of `net` launched in this round where the run has

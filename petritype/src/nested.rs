@@ -642,6 +642,11 @@ impl Watch {
         }
     }
 
+    /// Whether the step has launched or reserved a firing down there.
+    fn has_fired(&self) -> bool {
+        self.launched.is_some() || self.reserved.is_some()
+    }
+
     /// Launches `chosen` of `net`, the net this watch is down at, its
     /// transition function on `seat`, and keeps the firing for the step to
     /// run and land at the top.
@@ -1933,7 +1938,8 @@ impl Net {
     /// One firing among the turns of one part of this net's round, among
     /// `members`, this net's [`members`](Net::members) as they stand, tried
     /// in order: the first member whose deep step fires, or fails, is the
-    /// step, and a member of the ring that does becomes the cursor. A
+    /// step, and a member of the ring that does becomes the cursor, an
+    /// observer's panic as it is told of the launch notwithstanding. A
     /// member that could not choose is the step too, its
     /// [`StepError::SelectionFailed`] the result, and the cursor stays: it
     /// fired nothing. `None` when none of them has anything to fire. The
@@ -1948,7 +1954,15 @@ impl Net {
             if self.idle_member(member) {
                 continue;
             }
-            let Some(result) = self.member_turn(member, watch) else {
+            let turned = catch_unwind(AssertUnwindSafe(|| self.member_turn(member, watch)));
+            let Some(result) = turned.unwrap_or_else(|panic| {
+                // An observer's, told of the firing the turn launched: it was
+                // the member's turn all the same.
+                if member.stepping == Stepping::TakeTurns && watch.has_fired() {
+                    self.ring_cursor = Some(RingCursor::of(&member));
+                }
+                resume_unwind(panic)
+            }) else {
                 // A fuse a choice down there blew ends the step.
                 if watch.blown.is_some() {
                     return Ok(None);

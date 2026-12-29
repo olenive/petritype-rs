@@ -286,7 +286,7 @@ impl Net {
                     }
                     Some(FiringInFlight {
                         firing: flight.id,
-                        transition: TransitionId::of(self.id, index),
+                        transition: TransitionId::of(self.family(), index),
                         launched_at: flight.launched_at()?,
                         due_at: flight.due_at,
                         deadline_at: flight.watch.deadline_at(),
@@ -348,7 +348,7 @@ impl Net {
                     .filter(|flight| flight.is_reserved())
                     .map(move |flight| FiringReserved {
                         firing: flight.id,
-                        transition: TransitionId::of(self.id, index),
+                        transition: TransitionId::of(self.family(), index),
                         reserved_at: flight.reserved_at,
                         due_at: flight.due_at,
                         tokens: tokens_of(flight),
@@ -477,7 +477,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
-                    .map(move |flight| (TransitionId::of(self.id, index), flight))
+                    .map(move |flight| (TransitionId::of(self.family(), index), flight))
             })
             .filter(|(_, flight)| flight.reading.contains(&wanted))
             .map(|(transition, flight)| {
@@ -554,7 +554,7 @@ impl Net {
                 if carries(&flight.consumed) || carries(&flight.reading) {
                     let holder = Holder {
                         firing: flight.id,
-                        transition: TransitionId::of(self.id, index),
+                        transition: TransitionId::of(self.family(), index),
                         net: self.id,
                         reserved: flight.is_reserved(),
                         between_tries: flight.is_between_tries(),
@@ -662,7 +662,7 @@ impl Net {
                 Some(what) => ("has", what),
                 None => ("reads", carried(&flight.reading)?),
             };
-            let who = who(TransitionId::of(self.id, index));
+            let who = who(TransitionId::of(self.family(), index));
             return Some(format!("{who} of {of} {does} {what}, until it lands"));
         }
         self.abandoned

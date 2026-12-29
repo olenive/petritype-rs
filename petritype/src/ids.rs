@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// uses the index, so a handle from another net is caught instead of silently
 /// addressing whatever place happens to sit at that index. This matters as
 /// soon as two nets are in scope at once, as in composition, where one net is
-/// the transition function of a transition in another.
+/// the transition function of a transition in another. A duplicate of a net
+/// has an id of its own and the places of its original, so it takes the
+/// original's handles, each as a place of its own, and hands out such ones.
 ///
 /// The id is unique within one process run only. It is not stable across
 /// runs and means nothing outside the process that minted it.
@@ -55,6 +57,68 @@ impl NetId {
     }
 }
 
+/// The net in which a shape was first declared, by its id: what a handle
+/// records, and what a net and every duplicate of it have in
+/// common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Family(pub(crate) NetId);
+
+/// The handles one net takes, each as its own place, transition or arc: those
+/// that record a net of its family.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Takes {
+    /// The net itself.
+    own: NetId,
+    /// What the handles it hands out record.
+    pub(crate) family: Family,
+    /// The net whose builder handed out the handles that its functions
+    /// hold: of a net that a template built again, another than its family.
+    built: NetId,
+}
+
+impl Takes {
+    /// Of the net `own`, which its builder made: a family of its own.
+    pub(crate) fn of_built(own: NetId) -> Takes {
+        Takes {
+            own,
+            family: Family(own),
+            built: own,
+        }
+    }
+
+    /// Of a copy of the net whose this is, which has its functions, under an id
+    /// of its own.
+    #[cfg(feature = "serde")]
+    pub(crate) fn of_a_copy(self) -> Takes {
+        Takes {
+            own: NetId::mint(),
+            ..self
+        }
+    }
+
+    /// The net itself.
+    #[cfg(feature = "serde")]
+    pub(crate) fn own(&self) -> NetId {
+        self.own
+    }
+
+    /// Takes the handles of `family` too, and hands out such ones: of a net
+    /// that declares the same as the nets of that family do.
+    #[cfg(feature = "serde")]
+    pub(crate) fn join(&mut self, family: Family) {
+        self.family = family;
+    }
+
+    fn nets(&self) -> impl Iterator<Item = NetId> {
+        [self.own, self.family.0, self.built].into_iter()
+    }
+
+    /// Whether a handle that records the net `of` is one of them.
+    pub(crate) fn has(&self, of: NetId) -> bool {
+        self.nets().any(|net| net == of)
+    }
+}
+
 /// Identifies a place within one [`Net`](crate::Net).
 ///
 /// The id is an index into the net's place list. Ids are never reused, so an
@@ -81,8 +145,8 @@ pub struct PlaceId(pub(crate) u32);
 /// reused. An id the builder hands out, and one a net gives in its reads
 /// and its events, records the net it is of, as a [`PlaceRef`] does: a
 /// fire, a launch, a cancel, a switch or a command given a transition of
-/// another net is refused with
-/// [`NetError::UnknownTransition`](crate::NetError::UnknownTransition), as a
+/// another net, one that is no duplicate of this one nor it of that, is
+/// refused with [`NetError::UnknownTransition`](crate::NetError::UnknownTransition), as a
 /// place of another net is with
 /// [`NetError::NoSuchPlace`](crate::NetError::NoSuchPlace), rather than act
 /// on this net's transition of the same index. One made by
@@ -316,15 +380,17 @@ impl TransitionId {
         self.0
     }
 
-    /// The id of the transition at `index` of the net `net`, recording it.
-    pub(crate) const fn of(net: NetId, index: usize) -> TransitionId {
-        TransitionId(index as u32, std::num::NonZeroU32::new(stamp(net)))
+    /// The id of the transition at `index` of a net of `family`, recording
+    /// it.
+    pub(crate) const fn of(family: Family, index: usize) -> TransitionId {
+        TransitionId(index as u32, std::num::NonZeroU32::new(stamp(family.0)))
     }
 
-    /// Whether this id may name a transition of the net `net`: it records
-    /// that net, or none.
-    pub(crate) fn is_of(self, net: NetId) -> bool {
-        self.1.is_none_or(|of| of.get() == stamp(net))
+    /// Whether this id may name a transition of the net that `takes` says
+    /// which handles of: it records one of them, or none.
+    pub(crate) fn is_of(self, takes: &Takes) -> bool {
+        self.1
+            .is_none_or(|of| takes.nets().any(|net| of.get() == stamp(net)))
     }
 }
 
@@ -356,8 +422,10 @@ impl TokenId {
 ///
 /// `PlaceRef<T>` is what makes wiring mistakes compile errors: the token type
 /// travels with the handle, while the net stores tokens erased. It also
-/// carries the [`NetId`] of the net that handed it out, so using it on
-/// another net is caught rather than misread.
+/// carries the [`NetId`] of the net whose builder handed it out, so using it
+/// on another net is caught rather than misread. A duplicate of that net takes
+/// it too, as its own place: a handle means the place of whichever net it is
+/// given to.
 ///
 /// The phantom is `fn() -> T` rather than `T` on purpose. `PhantomData<T>`
 /// would make the handle behave, for auto traits and drop checking, as if it
@@ -377,11 +445,11 @@ pub struct PlaceRef<T> {
 
 impl<T> PlaceRef<T> {
     /// Wraps a raw id. Only the builder knows that `place` really is a place
-    /// of type `T` in the net `net`.
-    pub(crate) fn new(net: NetId, place: PlaceId) -> Self {
+    /// of type `T` in the nets of `family`.
+    pub(crate) fn new(family: Family, place: PlaceId) -> Self {
         PlaceRef {
             place,
-            net,
+            net: family.0,
             marker: PhantomData,
         }
     }
@@ -392,7 +460,9 @@ impl<T> PlaceRef<T> {
         self.place
     }
 
-    /// The net this handle belongs to, as in [`Net::id`](crate::Net::id).
+    /// The net whose builder handed the handle out, as in
+    /// [`Net::id`](crate::Net::id); of a handle that a duplicate gives, the net
+    /// first built with that shape.
     pub fn net(self) -> NetId {
         self.net
     }
@@ -431,7 +501,9 @@ impl<Q> QuantityRef<Q> {
         self.place
     }
 
-    /// The net this handle belongs to, as in [`Net::id`](crate::Net::id).
+    /// The net whose builder handed the handle out, as in
+    /// [`Net::id`](crate::Net::id); of a handle that a duplicate gives, the net
+    /// first built with that shape.
     pub fn net(self) -> NetId {
         self.net
     }
@@ -674,7 +746,7 @@ mod tests {
     #[test]
     fn place_ref_is_copy_in_use() {
         let net = NetId(7);
-        let a = PlaceRef::<String>::new(net, PlaceId(3));
+        let a = PlaceRef::<String>::new(Family(net), PlaceId(3));
         let b = a;
         assert_eq!(a, b);
         assert_eq!(a.id(), PlaceId(3));
@@ -683,8 +755,8 @@ mod tests {
 
     #[test]
     fn the_same_index_in_two_nets_is_two_handles() {
-        let here = PlaceRef::<String>::new(NetId(1), PlaceId(3));
-        let there = PlaceRef::<String>::new(NetId(2), PlaceId(3));
+        let here = PlaceRef::<String>::new(Family(NetId(1)), PlaceId(3));
+        let there = PlaceRef::<String>::new(Family(NetId(2)), PlaceId(3));
         assert_ne!(here, there);
         assert_ne!(hash_of(&here), hash_of(&there));
     }

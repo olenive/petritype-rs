@@ -491,7 +491,7 @@ impl Net {
         // reads the net as the firing left it.
         let amounts = self.amounts_told(transition, moves.as_ref(), None);
         if reserve {
-            let told = TransitionId::of(self.id, index);
+            let told = TransitionId::of(self.family(), index);
             self.emit(|| Event::Reserved {
                 firing: id,
                 transition: told,
@@ -504,7 +504,7 @@ impl Net {
                 amounts,
             });
         } else {
-            let told = TransitionId::of(self.id, index);
+            let told = TransitionId::of(self.family(), index);
             self.emit(|| Event::Launched {
                 firing: id,
                 transition: told,
@@ -571,7 +571,7 @@ impl Net {
         self.transitions[index].counts.launched += 1;
         // Its priority holds lower transitions back from now.
         self.mark_transition(transition);
-        let told = TransitionId::of(self.id, index);
+        let told = TransitionId::of(self.family(), index);
         self.emit(|| Event::Launched {
             firing: id,
             transition: told,
@@ -679,7 +679,7 @@ impl Net {
         launched.end.tried();
         // Its priority holds lower transitions back from now.
         self.mark_transition(transition);
-        let told = TransitionId::of(self.id, index);
+        let told = TransitionId::of(self.family(), index);
         self.emit(|| Event::TryLaunched {
             firing: id,
             transition: told,
@@ -722,7 +722,7 @@ impl Net {
     pub(crate) fn start(&self, launched: Launched) -> Firing {
         let end = Arc::clone(&launched.end);
         let firing = Firing::own(
-            self.id,
+            (self.id, self.family()),
             launched.id(),
             launched.transition(),
             Arc::clone(&end),
@@ -766,7 +766,7 @@ impl Net {
         // §6.9). A panic before the firing is packed drops it, and every
         // net it marked is held by nothing again.
         let mut hold = None;
-        let net_id = self.id;
+        let family = self.family();
         // Field by field, so that the input places can be emptied while the
         // arc list and the parameter values are read out of the net beside
         // them.
@@ -805,7 +805,7 @@ impl Net {
             .collect();
         room_reserved.extend(mark_taken(
             places,
-            (transition, TransitionId::of(net_id, index)),
+            (transition, TransitionId::of(family, index)),
             &bound,
             &mut hold,
             watch,

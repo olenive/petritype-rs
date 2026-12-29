@@ -424,7 +424,7 @@ impl Net {
                 path: Vec::new(),
                 net: self.id,
                 net_name: self.display_name(),
-                transition: TransitionId::of(self.id, index),
+                transition: TransitionId::of(self.family(), index),
                 name: self.transitions[index].name.clone(),
                 firing: flight.id,
                 under_way: flight.under_way(),

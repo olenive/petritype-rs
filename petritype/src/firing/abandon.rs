@@ -639,7 +639,7 @@ impl Net {
         self.watch_loans((id, transition), &loan_watch, loaned);
         self.tell_listeners(&failed);
         self.switch_off_for(transition, &failed);
-        Firing::own(self.id, id, transition, end)
+        Firing::own((self.id, self.family()), id, transition, end)
     }
 
     /// Cancels every firing in flight, in this net and in every net inside
@@ -865,7 +865,7 @@ impl Net {
             .iter()
             .enumerate()
             .flat_map(|(index, slot)| {
-                let transition = TransitionId::of(self.id, index);
+                let transition = TransitionId::of(self.family(), index);
                 slot.flights.iter().map(move |flight| (transition, flight))
             })
             .filter(|(_, flight)| matches!(over(flight), None | Some(Ending::Cancelled)))
@@ -877,7 +877,12 @@ impl Net {
             if !flight.is_waiting() && flight.watch.is_async() {
                 flight.watch.abandon(true);
             }
-            let asked = Firing::own(self.id, flight.id, transition, Arc::clone(&flight.end));
+            let asked = Firing::own(
+                (self.id, self.family()),
+                flight.id,
+                transition,
+                Arc::clone(&flight.end),
+            );
             ended.push(along(way, asked));
         }
         self.each_net_within(&mut |step, inner| {
@@ -973,7 +978,7 @@ impl Net {
                     .told_as_failed(&self.places, flight.id, &mut quantities)
             });
             let failed = self.failed_where_it_is(index, flight, (ending, running));
-            let transition = TransitionId::of(self.id, index);
+            let transition = TransitionId::of(self.family(), index);
             let said = crate::said::Said::of_failure(
                 (&*failed.error, None),
                 failed.later.as_deref().map(|later| (later, None)),
@@ -1168,7 +1173,12 @@ impl Net {
     /// ([`take_own_change`](Net::take_own_change)).
     fn cancel_named(&mut self, id: FiringId, transition: TransitionId) -> Firing {
         if let Some(flight) = self.transitions[transition.0 as usize].flight(id) {
-            let named = Firing::own(self.id, id, transition, Arc::clone(&flight.end));
+            let named = Firing::own(
+                (self.id, self.family()),
+                id,
+                transition,
+                Arc::clone(&flight.end),
+            );
             self.own_change.cancels(named);
         }
         self.keys_due.is_at(Some(Part::Own));
@@ -1378,7 +1388,7 @@ impl Net {
                 (
                     Event::FunctionReturned {
                         firing,
-                        transition: TransitionId::of(net, transition.0 as usize),
+                        transition,
                         net,
                         error: watch.late_error(),
                     },
@@ -1429,7 +1439,7 @@ impl Net {
         let counted = self.count_call(transition, firing, true);
         self.abandoned.push(AbandonedFunction {
             firing,
-            transition,
+            transition: TransitionId::of(self.family(), transition.0 as usize),
             net: self.id,
             waited_for,
             counted,
@@ -1675,7 +1685,7 @@ impl Net {
                     }
                     Some(AbandonedFunction {
                         firing: flight.id,
-                        transition: TransitionId::of(before.id, index),
+                        transition: TransitionId::of(before.family(), index),
                         net: before.id,
                         waited_for: slot.switches_off_when_failed(),
                         counted: None,
@@ -1755,7 +1765,7 @@ impl Net {
                 {
                     out.push(Elsewhere {
                         firing: flight.id,
-                        transition: TransitionId::of(inner.id, index),
+                        transition: TransitionId::of(inner.family(), index),
                         name: slot.name.clone(),
                         watch: Arc::clone(&flight.watch),
                         waited_for: slot.switches_off_when_failed(),
@@ -3036,7 +3046,12 @@ mod tests {
         .unwrap();
         net.record_events(true);
         let launched = net.launch_by_hand(work).expect("enabled");
-        let firing = Firing::own(net.id(), launched.id(), work, launched.end());
+        let firing = Firing::own(
+            (net.id(), net.family()),
+            launched.id(),
+            work,
+            launched.end(),
+        );
         let (done, results) = mpsc::channel();
         launched.start(move |completed| done.send(completed).expect("the test listens"));
         let task = tasks.lock().unwrap().pop();
@@ -3426,7 +3441,12 @@ mod tests {
             let launched = net.launch_by_hand(work).expect("enabled");
             let end = launched.end();
             end.mind();
-            let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+            let firing = Firing::own(
+                (net.id(), net.family()),
+                launched.id(),
+                work,
+                Arc::clone(&end),
+            );
             let held = Gate::default();
             let on_its_way = held.clone();
             let (tell, way) = mpsc::channel();
@@ -3564,7 +3584,12 @@ mod tests {
                 let launched = net.launch_by_hand(work).expect("enabled");
                 let end = launched.end();
                 end.mind();
-                let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+                let firing = Firing::own(
+                    (net.id(), net.family()),
+                    launched.id(),
+                    work,
+                    Arc::clone(&end),
+                );
                 let held = Gate::default();
                 let on_its_way = held.clone();
                 let (tell, way) = mpsc::channel();
@@ -3815,7 +3840,12 @@ mod tests {
                     let launched = net.launch_by_hand(work).expect("enabled");
                     let end = launched.end();
                     end.mind();
-                    let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+                    let firing = Firing::own(
+                        (net.id(), net.family()),
+                        launched.id(),
+                        work,
+                        Arc::clone(&end),
+                    );
                     let held = Gate::default();
                     let on_its_way = held.clone();
                     let (tell, way) = mpsc::channel();

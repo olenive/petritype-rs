@@ -165,7 +165,9 @@ by its place's `style`, is its fill.
   phantom is `fn() -> T` on purpose), and is stamped with its net's
   `NetId`. Every method that takes one compares the stamp first, because
   composition (§6.6) puts two nets' handles in one scope: an infallible
-  method panics with both ids, a fallible one returns `NoSuchPlace`.
+  method panics with both ids, a fallible one returns `NoSuchPlace`. The
+  stamp names the net's *family*: a duplicate (§6.6) takes the handles of
+  the net it was copied from, each as its own place, and gives out the same.
 - The erased ids have public constructors and `FromStr`, for a mirror of
   a remote net that reads ids off the wire. An id the net never issued is
   answered with `None` or `false`; it cannot become a `PlaceRef`.
@@ -213,7 +215,7 @@ sockets, handles). Every arc works on such a place; it makes
 `Net::snapshot()` return `Err`. `place_nested::<T>()` is the second:
 `T: Nested`, no `Clone`, because a `Net` cannot be cloned; with the
 `serde` feature a snapshot copies its tokens with `Nested::duplicate`,
-which rebuilds their nets from their templates (§6.6).
+which copies their nets (§6.6).
 
 Big data idiom: put heavy fields in `Arc`. Moves are free (a `Vec` is 24
 bytes to move); `Arc::clone` is a counter bump; `Arc::make_mut` is
@@ -775,6 +777,8 @@ stepping rule of every place that holds nets, the landed and failed counts,
 and the highest number the net has given a firing. A template is a factory
 of the runner's shape registered by name; a net built through it is stamped with its name, its `Params` and
 an `Arc` of the factory, so that saving and `duplicate` need no registry.
+A duplicate of a net that no template built is made from the definition,
+whose functions both nets share.
 A net that no template built is saved without a name, and loaded into one
 built by the same code (`Net::load_saved`); one inside a token or a subnet
 place is not saved, an error and not a quiet loss, since no restore could
@@ -795,7 +799,15 @@ build it. Decisions that differ from the first proposal, and why:
    (§4.3), so every arc works on it.
 4. An import emits one `Event::Resynced`, Python's event for a change not
    told as events, rather than a `Removed` and an `Added` per token.
-5. `Deserialize` for a type with a `Net` field finds its registry in a
+5. A net takes the handles of every net of its family, and a handle means
+   the place, transition or arc of the net it is given to: the controls and
+   the placement functions a duplicate shares hold handles of the original,
+   and so does the program. The factory of a template builds a duplicate
+   with handles of its own, so its net joins the family where it declares
+   the same names, types and arcs in the same order, compared once as the
+   duplicate is made. Where it does not, the duplicate takes its own
+   handles alone, so none is read as another place.
+6. `Deserialize` for a type with a `Net` field finds its registry in a
    scope kept per thread (`Templates::scope`), the one way a derived
    `Deserialize` can be given context; the net opens it itself wherever it
    decodes.
@@ -839,8 +851,8 @@ by its `Lobby` and leaving by its `Exit Hall`.
 - **Saving.** A subnet built through a template is saved, restored and
   duplicated with the outer net, written in the marking as a list of one
   under its place; a port's tokens are written once, in the subnet's
-  marking. A subnet built without a template runs, and the outer net then
-  has no saved form (`CannotSaveSubnet`).
+  marking. A subnet built without a template runs and is duplicated, and
+  the outer net then has no saved form (`CannotSaveSubnet`).
 - **Drawing.** A subnet place is one box holding a circle or cell per
   port, in `petritype-layout` and `petritype-dot` alike, drawn as the
   Python renderer draws it; a net with no subnet places lays out and draws

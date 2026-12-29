@@ -835,7 +835,7 @@ impl crate::net::Net {
     ) -> crate::error::WaitWouldBlock {
         crate::error::WaitWouldBlock {
             firing,
-            transition: crate::ids::TransitionId::of(self.id, transition.0 as usize),
+            transition: crate::ids::TransitionId::of(self.family(), transition.0 as usize),
             name: self.transition_name(transition),
             path: Vec::new(),
             names: None,

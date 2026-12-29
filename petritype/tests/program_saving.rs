@@ -7,6 +7,8 @@ mod a_duplicate_is_refused_where_a_key_cannot_be_read;
 mod a_load_is_whole_before_anyone_is_told;
 mod a_net_comes_back_with_the_shape_it_was_built_with;
 #[cfg(feature = "serde")]
+mod a_net_no_template_built_is_duplicated;
+#[cfg(feature = "serde")]
 mod a_net_no_template_built_is_saved;
 #[cfg(feature = "serde")]
 mod a_net_with_a_quantitative_place_is_loaded;

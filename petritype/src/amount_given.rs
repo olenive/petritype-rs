@@ -27,7 +27,7 @@ use crate::arc::{NamedArc, OutputArcRef, OutputSpec};
 use crate::binding_function::BindingBound;
 use crate::erased::{ErasedOutput, OutputTarget, Produced};
 use crate::error::{ALSO, ResultRefusal, beside};
-use crate::ids::{FiringId, PlaceId, PlaceRef, QuantityRef, TransitionId};
+use crate::ids::{Family, FiringId, PlaceId, PlaceRef, QuantityRef, TransitionId};
 use crate::lent::Out;
 use crate::net::Net;
 use crate::quantity::Quantity;
@@ -305,7 +305,10 @@ impl<Q: Quantity, V: IntoTokens<GivenAmount<Q>>> AcceptsSealed<V> for PutByFunct
     }
 
     fn arc_ref(&self, name: &str) -> OutputArcRef<GivenAmount<Q>> {
-        OutputArcRef::new(PlaceRef::new(self.place.net(), self.place.id()), name)
+        OutputArcRef::new(
+            PlaceRef::new(Family(self.place.net()), self.place.id()),
+            name,
+        )
     }
 
     fn token_type() -> (TypeId, &'static str) {

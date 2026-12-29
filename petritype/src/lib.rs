@@ -588,6 +588,8 @@ mod command;
 pub mod control;
 mod deep;
 pub mod drivers;
+#[cfg(feature = "serde")]
+mod duplicate;
 mod encapsulated;
 mod erased;
 mod error;

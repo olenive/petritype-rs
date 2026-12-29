@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{Map, Value};
 
+use crate::duplicate::{Copied, CopiedPlace, CopiedToken, join_carried};
 use crate::encapsulated::{IMPORT, LOAD};
 use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
@@ -24,7 +25,7 @@ use crate::nested::{Stepping, forget_inner_events};
 use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
 use crate::param::ParamSlot;
-use crate::place::{ErasedToken, PlaceSlot, count_u32};
+use crate::place::{ErasedToken, PlaceMeta, PlaceSlot, count_u32};
 use crate::quantity_place::AnyAmount;
 use crate::read_back::Order;
 use crate::template::landed_counts;
@@ -317,6 +318,17 @@ fn in_subnet(
     })
 }
 
+/// The refusal of a token for `place` that does not read back.
+fn unread_token(place: PlaceId, meta: &PlaceMeta, source: serde_json::Error) -> CommandError {
+    CommandError::Net(NetError::InvalidToken {
+        place,
+        name: meta.name.clone(),
+        expected: meta.type_name,
+        source,
+        also: Box::default(),
+    })
+}
+
 /// A part of a saved form that is not of its shape.
 fn malformed(what: &str, why: String) -> CommandError {
     CommandError::Net(NetError::MalformedSave {
@@ -462,17 +474,40 @@ impl Net {
         }
         let mut found = Found::default();
         let decoded = self.decode_form(form, &mut found);
+        let act = if form.template.is_some() {
+            LOAD
+        } else {
+            IMPORT
+        };
+        self.judged(decoded, found, act)
+    }
+
+    /// The marking `copied` from the net this one is just made a copy of,
+    /// decoded for this one, or every reason it is refused for, in the order of
+    /// a load's.
+    pub(crate) fn judge_copied(
+        &self,
+        copied: Copied<'_>,
+    ) -> Result<DecodedForm, Vec<CommandError>> {
+        let mut found = Found::default();
+        let decoded = self.decode_copied(copied, &mut found);
+        self.judged(decoded, found, LOAD)
+    }
+
+    /// `decoded`, or the reasons `found` that refuse it, with those of where
+    /// this net stands and of the firings under way in it.
+    fn judged(
+        &self,
+        decoded: DecodedForm,
+        found: Found,
+        act: &'static str,
+    ) -> Result<DecodedForm, Vec<CommandError>> {
         let mut reasons = found.tokens;
         reasons.extend(found.keys);
         reasons.extend(found.nets);
         reasons.extend(found.params);
         reasons.extend(found.counts);
         reasons.extend(found.definition);
-        let act = if form.template.is_some() {
-            LOAD
-        } else {
-            IMPORT
-        };
         reasons.extend(self.encapsulated_around(act));
         reasons.extend(found.limits);
         reasons.extend(self.under_a_load().into_iter().map(CommandError::Net));
@@ -993,15 +1028,14 @@ impl Net {
         Some(decoded)
     }
 
-    /// The tokens `given` to `place`, each with its key values.
+    /// The tokens `given` to `place` as JSON, each with its key values.
     fn decode_tokens(
         &self,
         place: PlaceId,
         given: &[Value],
         found: &mut Found,
     ) -> Vec<CheckedToken> {
-        let slot = &self.places[place.0 as usize];
-        let meta = &slot.meta;
+        let meta = &self.places[place.0 as usize].meta;
         let Some(from_json) = meta.from_json else {
             return Vec::new();
         };
@@ -1017,15 +1051,96 @@ impl Net {
                     }
                     tokens.push(token);
                 }
-                Err(source) => found.tokens.push(CommandError::Net(NetError::InvalidToken {
-                    place,
-                    name: meta.name.clone(),
-                    expected: meta.type_name,
-                    source,
-                    also: Box::default(),
-                })),
+                Err(source) => found.tokens.push(unread_token(place, meta, source)),
             }
         }
+        self.checked_tokens(place, tokens, given.len(), found)
+    }
+
+    /// What `copied` gives this net, of the shape of the net it was copied
+    /// from, place by place.
+    fn decode_copied(&self, copied: Copied<'_>, found: &mut Found) -> DecodedForm {
+        // As a load's: a token's nets find their templates in this net's
+        // registry, and in those of the nets around it.
+        let marking = self.templates.scope(|| {
+            let mut decoded = Decoded::default();
+            for (index, given) in copied.0.into_iter().enumerate() {
+                let place = PlaceId(index as u32);
+                let slot = &self.places[index];
+                let mut tokens = Vec::new();
+                match given {
+                    CopiedPlace::Window => {}
+                    CopiedPlace::Number(number) => decoded.numbers.push((index, number)),
+                    CopiedPlace::Subnet(given) => {
+                        let subnet = slot.subnet.as_deref().expect("of the same shape");
+                        let mut inner = Found::default();
+                        let form = subnet.net.decode_copied(given, &mut inner);
+                        found.within(place, &slot.meta.name, inner);
+                        decoded.subnets.push((index, form));
+                    }
+                    CopiedPlace::Tokens(given) => {
+                        tokens = self.decode_copied_tokens(place, given, found);
+                    }
+                }
+                decoded.tokens.push(tokens);
+            }
+            decoded
+        });
+        DecodedForm {
+            marking,
+            params: Vec::new(),
+            switched_on: Vec::new(),
+            stepping: Vec::new(),
+            fired: None,
+        }
+    }
+
+    /// The tokens `given` to `place` of a copy, each with its key values.
+    fn decode_copied_tokens(
+        &self,
+        place: PlaceId,
+        given: Vec<CopiedToken<'_>>,
+        found: &mut Found,
+    ) -> Vec<CheckedToken> {
+        let meta = &self.places[place.0 as usize].meta;
+        let count = given.len();
+        let mut tokens = Vec::with_capacity(count);
+        for token in given {
+            let (mut token, saved_of) = match token {
+                CopiedToken::Copied(token) => (token, None),
+                CopiedToken::Saved(form, of) => {
+                    let from_json = meta.from_json.expect("it wrote the form");
+                    match from_json(form) {
+                        Ok(token) => (ErasedToken::from(token), Some(of)),
+                        Err(source) => {
+                            found.tokens.push(unread_token(place, meta, source));
+                            continue;
+                        }
+                    }
+                }
+            };
+            if let Some(nested) = meta.nested {
+                forget_inner_events(nested, &mut token);
+            }
+            if let Some(original) = saved_of {
+                join_carried(meta.nested, &mut token, original);
+            }
+            tokens.push(token);
+        }
+        self.checked_tokens(place, tokens, count, found)
+    }
+
+    /// `tokens`, decoded for `place` of the `given` it is to hold, each with
+    /// its key values; what refuses one is added to `found`.
+    fn checked_tokens(
+        &self,
+        place: PlaceId,
+        tokens: Vec<ErasedToken>,
+        given: usize,
+        found: &mut Found,
+    ) -> Vec<CheckedToken> {
+        let slot = &self.places[place.0 as usize];
+        let meta = &slot.meta;
         // Every key and every net's reach asked here, once, as a write asks
         // them, and kept to go in with the token.
         let mut refused = Vec::new();
@@ -1047,7 +1162,7 @@ impl Net {
         // firings hold there is refused for each of them. A load restores a
         // place below its minimum.
         if let Some(capacity) = meta.capacity
-            && given.len() > capacity as usize
+            && given > capacity as usize
         {
             let present = count_u32(slot.tokens.len());
             found.limits.push(CommandError::Net(NetError::PlaceFull {
@@ -1056,7 +1171,7 @@ impl Net {
                 capacity,
                 held: present,
                 present,
-                adding: count_u32(given.len()).saturating_sub(present),
+                adding: count_u32(given).saturating_sub(present),
                 also: Box::default(),
             }));
         }

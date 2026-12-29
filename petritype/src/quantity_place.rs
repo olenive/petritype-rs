@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use crate::amount_writes::AmountAct;
 use crate::binding_function::Level;
 use crate::error::{BuildError, NetError};
-use crate::ids::{NetId, PlaceId, QuantityRef, foreign_place};
+use crate::ids::{NetId, PlaceId, QuantityRef, Takes, foreign_place};
 use crate::net::{Net, slot_of};
 use crate::place::{PlaceMeta, PlaceSlot};
 use crate::quantity::{
@@ -578,6 +578,22 @@ impl AnyQuantity {
         (present, level)
     }
 
+    /// The place as a copy of its net has it, its limits as they stand and
+    /// nothing held; its number is loaded.
+    #[cfg(feature = "serde")]
+    pub(crate) fn of_a_copy(&self) -> AnyQuantity {
+        fn of<Q: Quantity>(place: &QuantityPlace<Q>) -> QuantityPlace<Q> {
+            QuantityPlace {
+                limits: place.limits,
+                ..QuantityPlace::new()
+            }
+        }
+        match self {
+            AnyQuantity::Whole(place) => AnyQuantity::Whole(of(place)),
+            AnyQuantity::Real(place) => AnyQuantity::Real(of(place)),
+        }
+    }
+
     /// [`QuantityPlace::saved`].
     #[cfg(feature = "serde")]
     pub(crate) fn saved(&self) -> AnyAmount {
@@ -816,7 +832,7 @@ impl Net {
     /// If `place` does not belong to this net, with a message naming both
     /// nets.
     pub fn level<Q: Quantity>(&self, place: QuantityRef<Q>) -> Level<Q> {
-        level_in(&self.places, self.id, place)
+        level_in(&self.places, (self.id, &self.takes), place)
     }
 
     /// The level of the place with this id, a port's its subnet's, where it
@@ -856,14 +872,15 @@ impl Net {
     }
 }
 
-/// [`Net::level`] of `place`, over the places of the net `net` alone.
+/// [`Net::level`] of `place`, over the places of the net `net` alone, which `takes`
+/// the handles of its family.
 pub(crate) fn level_in<Q: Quantity>(
     places: &[impl Borrow<PlaceSlot>],
-    net: NetId,
+    (net, takes): (NetId, &Takes),
     place: QuantityRef<Q>,
 ) -> Level<Q> {
     assert!(
-        place.net() == net,
+        takes.has(place.net()),
         "{}",
         foreign_place("level", place.id(), place.net(), net)
     );

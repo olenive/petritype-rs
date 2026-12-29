@@ -2621,7 +2621,7 @@ impl Seats for CrewSeats<'_> {
         {
             self.ending.fuse = Some(Fuse {
                 limit,
-                transition: TransitionId::of(net.id(), chosen.0 as usize),
+                transition: TransitionId::of(net.family(), chosen.0 as usize),
                 name: net.transition_name(chosen),
                 path: self.way.iter().map(|level| level.step.clone()).collect(),
             });

@@ -633,7 +633,12 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
     // written to, the encapsulated net around, and the net a function's
     // writes land in are known by the ids the firing's hold or its landing
     // recorded.
-    if let Some((pieces, named)) = refusal_pieces(error) {
+    // One token that cannot be duplicated quotes its cause, told below.
+    #[cfg(feature = "serde")]
+    let alone = matches!(error, NetError::CannotDuplicate { also, .. } if also.is_empty());
+    #[cfg(not(feature = "serde"))]
+    let alone = false;
+    if !alone && let Some((pieces, named)) = refusal_pieces(error) {
         return refused_write(pieces, named, nets);
     }
     match error {
@@ -1620,6 +1625,7 @@ mod tests {
                         name: shelf(),
                         token: one,
                         source: Box::new(NetError::NoSuchPlace { place }),
+                        also: Box::default(),
                     }),
                     "place \"Shelf\": token 7 cannot be duplicated: no such place: no place of \
                      this net has the id given",

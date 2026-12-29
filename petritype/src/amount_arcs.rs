@@ -44,7 +44,7 @@ use crate::builder::faults::{OfTransition, Part};
 use crate::erased::ErasedCursor;
 use crate::error::{AmountReadBy, CarrierNames, NotEnabledReason, PathStep};
 use crate::guard::AskedInput;
-use crate::ids::{FiringId, NetId, PlaceId, QuantityRef, TransitionId};
+use crate::ids::{Family, FiringId, PlaceId, QuantityRef, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
@@ -2533,7 +2533,7 @@ impl Net {
         Some(ReadsMost {
             firing,
             transition: found.map(|(index, slot, _)| {
-                let transition = TransitionId::of(net.id, index);
+                let transition = TransitionId::of(net.family(), index);
                 (transition, slot.name.clone())
             }),
             cancel_asked: found.is_some_and(|(.., flight)| flight.cancel_asked()),
@@ -2546,7 +2546,7 @@ impl Net {
     /// [`AmountArcInfo`].
     #[doc(hidden)]
     pub fn amount_arcs(&self) -> impl Iterator<Item = AmountArcInfo> + '_ {
-        amount_arcs_of(self.id, &self.transitions)
+        amount_arcs_of(self.family(), &self.transitions)
     }
 
     /// The firing `by` of `transition` holds what its amounts take, the room
@@ -2645,9 +2645,9 @@ impl Net {
     }
 }
 
-/// [`Net::amount_arcs`], over the transitions of the net `net` alone.
+/// [`Net::amount_arcs`], over the `transitions` of a net of `family` alone.
 pub(crate) fn amount_arcs_of(
-    net: NetId,
+    family: Family,
     transitions: &[TransitionSlot],
 ) -> impl Iterator<Item = AmountArcInfo> + '_ {
     transitions
@@ -2660,7 +2660,7 @@ pub(crate) fn amount_arcs_of(
                 let (at_least, at_most) = limits.unzip();
                 AmountArcInfo {
                     name: arc.name.clone(),
-                    transition: TransitionId::of(net, index),
+                    transition: TransitionId::of(family, index),
                     place: arc.place,
                     does: arc.does,
                     amount: arc.amount,

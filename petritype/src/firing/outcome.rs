@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use crate::clock::SystemTime;
 use crate::error::{FiringFailed, PathStep};
 use crate::event::PlacedToken;
-use crate::ids::{FiringId, NetId, TransitionId};
+use crate::ids::{Family, FiringId, NetId, TransitionId};
 
 use super::Completed;
 
@@ -132,7 +132,7 @@ impl Firing {
 
     /// Its transition, by its id in the net it is in, which it records.
     pub fn transition(&self) -> TransitionId {
-        TransitionId::of(self.net, self.transition.0 as usize)
+        self.transition
     }
 
     /// The id of the net it is in.
@@ -214,13 +214,18 @@ impl Firing {
         self.end.cancel_asked()
     }
 
-    /// The handle of firing `id` of `transition` in the net `net`, whose
-    /// end is `end`, of the net's own.
-    pub(crate) fn own(net: NetId, id: FiringId, transition: TransitionId, end: Arc<End>) -> Firing {
+    /// The handle of firing `id` of `transition` in the net `net`, one of
+    /// `family`, whose end is `end`, of the net's own.
+    pub(crate) fn own(
+        (net, family): (NetId, Family),
+        id: FiringId,
+        transition: TransitionId,
+        end: Arc<End>,
+    ) -> Firing {
         Firing {
             net,
             id,
-            transition,
+            transition: TransitionId::of(family, transition.0 as usize),
             path: Vec::new(),
             nested_ids: Vec::new(),
             end,

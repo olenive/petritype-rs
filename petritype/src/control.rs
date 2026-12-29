@@ -624,7 +624,7 @@ impl Control {
             Node::Place(place.id()),
             Action::Inject,
             move |value, net| {
-                if place.net() != net.id() {
+                if !net.takes.has(place.net()) {
                     return Err(PressError::Refused(foreign_place(
                         "inject",
                         place.id(),

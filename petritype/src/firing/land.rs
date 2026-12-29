@@ -878,7 +878,7 @@ impl Net {
             produced: landed,
             note: note.clone(),
         });
-        let told = TransitionId::of(self.id, transition.0 as usize);
+        let told = TransitionId::of(self.family(), transition.0 as usize);
         let amounts = self.amounts_told(transition, moves.as_ref(), Some(&given));
         self.emit(|| Event::Landed {
             firing: id,
@@ -971,7 +971,7 @@ impl Net {
         moves.extend(reaches.map(ResultRefusal::Reach));
         let slot = &self.transitions[firing.transition.0 as usize];
         let of_amounts = |faults| AmountsRefused {
-            transition: TransitionId::of(self.id, firing.transition.0 as usize),
+            transition: TransitionId::of(self.family(), firing.transition.0 as usize),
             name: slot.name.clone(),
             faults,
             also: Vec::new(),
@@ -1973,7 +1973,7 @@ impl Net {
         let abandoned = held_by == HeldBy::Function;
         self.transitions[transition.0 as usize].counts.failed += 1;
         // The text and the list are made only for a net something observes.
-        let told = TransitionId::of(self.id, transition.0 as usize);
+        let told = TransitionId::of(self.family(), transition.0 as usize);
         let amounts = self.amounts_told(transition, moves, None);
         self.emit_said(|| {
             let event = Event::Failed {
@@ -1994,9 +1994,9 @@ impl Net {
     ///
     /// Three things are asked, in the order they can go wrong:
     ///
-    /// - the handle was stamped with *this* net, so that an arc into a place
-    ///   of another net is caught rather than read as an index into this
-    ///   one;
+    /// - the handle was stamped with a net of this one's family, so that an
+    ///   arc into a place of another net is caught rather than read as an
+    ///   index into this one;
     /// - an output arc of this transition has the handle's name and goes
     ///   into its place, because the outputs are what a diagram draws and a
     ///   firing may not write outside them;
@@ -2011,7 +2011,7 @@ impl Net {
         token: &ErasedToken,
     ) -> Result<usize, PlacementError> {
         let slot = &self.transitions[transition.0 as usize];
-        if arc.net != self.id {
+        if !self.takes.has(arc.net) {
             return Err(PlacementError::ForeignArc {
                 transition,
                 transition_name: slot.name.clone(),
@@ -2053,7 +2053,7 @@ impl Net {
         let slot = &self.transitions[transition.0 as usize];
         let mut arcs = slot.output_names.iter().zip(&slot.outputs);
         let named = |(name, &place): (&String, &PlaceId)| **name == *arc.name && place == arc.place;
-        arcs.position(named).filter(|_| arc.net == self.id)
+        arcs.position(named).filter(|_| self.takes.has(arc.net))
     }
 }
 

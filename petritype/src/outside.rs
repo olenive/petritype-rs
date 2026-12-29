@@ -498,7 +498,7 @@ impl Net {
             .iter()
             .enumerate()
             .filter(|(_, slot)| !slot.flights.is_empty())
-            .map(|(index, slot)| (TransitionId::of(self.id, index), slot))
+            .map(|(index, slot)| (TransitionId::of(self.family(), index), slot))
             .filter(|(transition, _)| of(*transition))
             .flat_map(|(transition, slot)| {
                 slot.flights.iter().map(move |flight| Found {

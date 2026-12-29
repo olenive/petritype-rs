@@ -63,7 +63,7 @@ use crate::erased::RoutingProblem;
 use crate::error::{BuildError, Named};
 use crate::firing::TieBreak;
 use crate::ids::{
-    GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TransitionId,
+    Family, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TransitionId,
     foreign_group, foreign_place,
 };
 use crate::nested::{Nested, NestedVtable, Stepping};
@@ -383,8 +383,8 @@ impl NetBuilder {
     /// The place is a [no-clone](NetBuilder::place_no_clone) place: without
     /// the `serde` feature there is no [`Net::snapshot`] of the net; with
     /// it, a snapshot
-    /// copies the place's tokens with `Nested::duplicate`, which rebuilds their
-    /// inner nets from templates. A [`TakeArc`](crate::TakeArc) that
+    /// copies the place's tokens with `Nested::duplicate`, which copies their
+    /// inner nets. A [`TakeArc`](crate::TakeArc) that
     /// [reaches](crate::TakeArc::reaching) an inner net's ports is the way an
     /// outer transition function writes into it
     /// ([`Lent::nets`](crate::Lent::nets)), its writes landing with its
@@ -645,7 +645,7 @@ impl NetBuilder {
     {
         let holds = |meta: &PlaceMeta| meta.type_id == TypeId::of::<T>();
         match self.window_on((subnet, "port_of"), name, holds, type_name::<T>()) {
-            Some(window) => PlaceRef::new(self.net, window),
+            Some(window) => PlaceRef::new(Family(self.net), window),
             // A stand-in of the asked-for type, so that the typed options work
             // on the handle until the build refuses the net.
             None => {
@@ -1956,7 +1956,7 @@ impl NetBuilder {
             output_names.push(name);
             declared.push(declares);
         }
-        let id = TransitionId::of(self.net, self.transitions.len());
+        let id = TransitionId::of(Family(self.net), self.transitions.len());
         self.routing.push(problems);
         self.declared.push(declared);
         // The shape of an amount says nothing of tokens.
@@ -2583,7 +2583,7 @@ impl NetBuilder {
         };
         self.places.push(PlaceSlot::new(meta, None));
         self.seeds.push(Vec::new());
-        PlaceRef::new(self.net, id)
+        PlaceRef::new(Family(self.net), id)
     }
 
     /// The index of a handle in this builder, rejecting a handle from

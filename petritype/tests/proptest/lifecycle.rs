@@ -2873,6 +2873,15 @@ mod serde_roundtrip {
                 landed: orig.counts().landed,
                 failed: orig.counts().failed,
             };
+            // A net the same code built, with no template, given the same state
+            // and duplicated.
+            let mut by_code = build_template_net(&Params::new()).unwrap();
+            by_code.load_saved(&saved).unwrap();
+            let mut by_code = by_code.duplicate().unwrap();
+            by_code.check_kept_answers(true);
+            by_code.record_events(true);
+            assert_nets_agree(&orig, &by_code, "after a copy with no template")?;
+            prop_assert_eq!(by_code.counts(), expected_counts);
             for (kind, copy) in [("restored", &restored), ("duplicated", &duplicated)] {
                 assert_nets_agree(&orig, copy, &format!("after {kind}"))?;
                 prop_assert_eq!(copy.counts(), expected_counts, "{}: counts mismatch", kind);
@@ -2887,11 +2896,13 @@ mod serde_roundtrip {
             // Phase 2: run suffix in lockstep on original, restored, and duplicated.
             let mut audit_restored = Audit::new(&restored);
             let mut audit_dup = Audit::new(&duplicated);
+            let mut audit_code = Audit::new(&by_code);
 
             for (i, op) in suffix.into_iter().enumerate() {
                 let r_orig = apply_serde_op(&mut orig, op);
                 let r_rest = apply_serde_op(&mut restored, op);
                 let r_dup = apply_serde_op(&mut duplicated, op);
+                let r_code = apply_serde_op(&mut by_code, op);
 
                 let label = format!("serde suffix {i} ({op:?})");
                 prop_assert_eq!(r_orig, r_rest, "{}: orig vs restored ok-status mismatch", label);
@@ -2899,6 +2910,9 @@ mod serde_roundtrip {
 
                 audit.check(&mut orig, None, None, &format!("{label} orig"))?;
                 audit_restored.check(&mut restored, None, None, &format!("{label} restored"))?;
+                prop_assert_eq!(r_orig, r_code, "{}: orig vs by code ok-status mismatch", label);
+                audit_code.check(&mut by_code, None, None, &format!("{label} by code"))?;
+                assert_nets_agree(&orig, &by_code, &format!("{label} orig vs by code"))?;
                 audit_dup.check(&mut duplicated, None, None, &format!("{label} dup"))?;
 
                 assert_nets_agree(&orig, &restored, &format!("{label} orig vs restored"))?;

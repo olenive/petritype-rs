@@ -192,7 +192,7 @@ impl Net {
         act: AmountAct,
         amount: Q,
     ) -> Result<(), NetError> {
-        if place.net() != self.id {
+        if !self.takes.has(place.net()) {
             return Err(NetError::NoSuchPlace { place: place.id() });
         }
         self.write_amount(place.id(), act, Ok(amount))

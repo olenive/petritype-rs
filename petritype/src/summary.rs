@@ -523,7 +523,7 @@ impl Net {
                 if earlier {
                     summary.longest = Some(LongestFiring {
                         firing: flight.id,
-                        transition: TransitionId::of(self.id, index),
+                        transition: TransitionId::of(self.family(), index),
                         launched_at,
                         path: Vec::new(),
                         nested_ids: Vec::new(),
@@ -984,7 +984,7 @@ impl Net {
     fn own_due_at(&self, (at, index, kind): (SystemTime, usize, DueKind)) -> Due {
         Due {
             at,
-            transition: TransitionId::of(self.id, index),
+            transition: TransitionId::of(self.family(), index),
             name: self.transitions[index].name.clone(),
             net: self.id,
             path: Vec::new(),
@@ -1153,7 +1153,7 @@ impl Net {
                     })
                     .expect("it has a firing");
                 Err(NetError::InFlight {
-                    transition: TransitionId::of(self.id, index),
+                    transition: TransitionId::of(self.family(), index),
                     name: slot.name.clone(),
                     firing: first.id,
                     path: Vec::new(),

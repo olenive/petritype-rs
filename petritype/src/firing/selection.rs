@@ -392,7 +392,7 @@ impl Net {
         let _work = self.begin_need();
         (0..self.transitions.len())
             .filter(|&index| self.kept_enabled(index))
-            .map(|index| TransitionId::of(self.id, index))
+            .map(|index| TransitionId::of(self.family(), index))
             .collect()
     }
 
@@ -454,7 +454,7 @@ impl Net {
             .iter()
             .enumerate()
             .filter(|(_, slot)| slot.in_flight())
-            .map(|(index, _)| TransitionId::of(self.id, index))
+            .map(|(index, _)| TransitionId::of(self.family(), index))
             .collect()
     }
 
@@ -541,7 +541,7 @@ impl Net {
     pub(crate) fn launchable(&self) -> Vec<TransitionId> {
         (0..self.transitions.len())
             .filter(|&index| self.kept_can_launch(index))
-            .map(|index| TransitionId::of(self.id, index))
+            .map(|index| TransitionId::of(self.family(), index))
             .collect()
     }
 
@@ -609,7 +609,7 @@ impl Net {
             .ranking()?
             .firable()
             .into_iter()
-            .map(|transition| TransitionId::of(self.id, transition.0 as usize))
+            .map(|transition| TransitionId::of(self.family(), transition.0 as usize))
             .collect())
     }
 
@@ -1147,7 +1147,7 @@ impl Net {
         let firable = (0..self.transitions.len()).find(|&index| ranking.is_firable(index));
         if let Some(index) = firable {
             return Some(Outranker {
-                transition: TransitionId::of(self.id, index),
+                transition: TransitionId::of(self.family(), index),
                 priority: top,
                 firing: None,
             });
@@ -1163,7 +1163,7 @@ impl Net {
             })
             .min_by_key(|&(id, _)| id.0)
             .map(|(firing, index)| Outranker {
-                transition: TransitionId::of(self.id, index),
+                transition: TransitionId::of(self.family(), index),
                 priority: top,
                 firing: Some(firing),
             })
@@ -1200,7 +1200,7 @@ impl Net {
             return holding;
         };
         for (index, slot) in self.transitions.iter().enumerate() {
-            let transition = TransitionId::of(self.id, index);
+            let transition = TransitionId::of(self.family(), index);
             if !ranking.is_firable(index) {
                 continue;
             }

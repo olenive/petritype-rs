@@ -643,7 +643,7 @@ impl Net {
 
 /// A place's tokens as a save writes them, in order of arrival: those in
 /// its queue, and those firings in flight took, where they were.
-fn landed(slot: &PlaceSlot) -> impl Iterator<Item = (TokenId, &ErasedToken)> {
+pub(crate) fn landed(slot: &PlaceSlot) -> impl Iterator<Item = (TokenId, &ErasedToken)> {
     // A place keeps what was taken in id order, to find it by id.
     let mut out: Vec<&Taken> = slot.taken.iter().collect();
     out.sort_unstable_by_key(|taken| taken.arrival);

@@ -352,7 +352,7 @@ impl Net {
         };
         let mut refused = Vec::new();
         for (index, slot) in self.transitions.iter().enumerate() {
-            let transition = TransitionId::of(self.id, index);
+            let transition = TransitionId::of(self.family(), index);
             let filters = slot.filters.iter().enumerate();
             let filters = filters.filter_map(|(arc, filter)| Some((arc, filter.as_ref()?)));
             let of_filters = filters.flat_map(|(arc, filter)| {

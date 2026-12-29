@@ -130,10 +130,11 @@ use crate::transition::UnderWay;
 /// A `Net` cannot be cloned (its transition functions are closures), so
 /// neither can a token that owns one. With the `serde` feature the trait
 /// has a third method, `duplicate`, a fallible copy: the plain fields
-/// cloned, each inner net through `Net::duplicate`, which rebuilds it from
-/// the template that built it. It is what [`Net::snapshot`] copies the
-/// tokens of a nested place with. The default refuses
-/// (`NetError::NotDuplicable`), so a type that never needs a snapshot
+/// cloned, each inner net through `Net::duplicate`. It is what
+/// [`Net::snapshot`] copies the tokens of a nested place with, and
+/// `Net::duplicate` too where no template built a net of theirs or the net
+/// itself. The default refuses
+/// (`NetError::NotDuplicable`), so a type that never needs either
 /// writes nothing; one that does writes three lines:
 ///
 /// ```
@@ -165,9 +166,9 @@ pub trait Nested: Send + Sync + 'static {
     /// [`nets`](Nested::nets).
     fn nets_mut(&mut self) -> Vec<(&str, &mut Net)>;
 
-    /// A copy of this token, its inner nets rebuilt from their templates
-    /// with [`Net::duplicate`]: what [`Net::snapshot`] copies a nested place's
-    /// tokens with.
+    /// A copy of this token, its inner nets copied with [`Net::duplicate`]:
+    /// what [`Net::snapshot`] copies a nested place's tokens with, and a
+    /// duplicate of the net around where a template is missing.
     ///
     /// # Errors
     ///
@@ -224,7 +225,7 @@ pub(crate) struct NestedVtable {
     /// `nets_mut_of::<T>`.
     pub(crate) nets_mut: NetsMutFn,
     /// `duplicate_of::<T>`: the cloner a nested place has instead of `clone`,
-    /// fallible because a duplicate rebuilds nets from templates.
+    /// fallible because a type may say nothing of how it is copied.
     #[cfg(feature = "serde")]
     pub(crate) duplicate: DuplicateFn,
 }
@@ -1799,7 +1800,7 @@ impl Net {
             if watch.fuse && !self.needs_no_seat(chosen.transition) {
                 (self.last_pick, self.ring_cursor) = before;
                 watch.blown = Some(Blown {
-                    transition: TransitionId::of(self.id, chosen.transition.0 as usize),
+                    transition: TransitionId::of(self.family(), chosen.transition.0 as usize),
                     name: self.transition_name(chosen.transition),
                     path: watch.path.clone(),
                 });
@@ -2268,7 +2269,7 @@ impl Net {
     pub fn subnet_held_by(&self, place: PlaceId) -> Option<TransitionId> {
         let subnet = self.places.get(place.0 as usize)?.subnet.as_deref()?;
         self.reached_in_flight(subnet)
-            .map(|transition| TransitionId::of(self.id, transition.0 as usize))
+            .map(|transition| TransitionId::of(self.family(), transition.0 as usize))
     }
 
     /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by

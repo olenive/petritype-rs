@@ -1039,13 +1039,15 @@ impl Net {
     fn refuse_value_for_no_function(&self, reserved: Reservation) -> Result<(), NetError> {
         let mut slots = self.transitions.iter().enumerate();
         let found = slots.find(|(index, slot)| match reserved {
-            Reservation::Oldest(transition) => TransitionId::of(self.id, *index) == transition,
+            Reservation::Oldest(transition) => {
+                TransitionId::of(self.family(), *index) == transition
+            }
             Reservation::Firing(firing) => slot.flight(firing).is_some(),
         });
         match found {
             Some((index, slot)) if slot.function.is_none() => {
                 Err(NetError::LaunchValueForNoFunction {
-                    transition: TransitionId::of(self.id, index),
+                    transition: TransitionId::of(self.family(), index),
                     name: slot.name.clone(),
                     firing: match reserved {
                         Reservation::Oldest(_) => None,
@@ -1151,7 +1153,7 @@ impl Net {
                 .find_map(|(index, slot)| {
                     slot.flight(firing)
                         .filter(|flight| flight.is_reserved())
-                        .map(|_| (TransitionId::of(self.id, index), firing))
+                        .map(|_| (TransitionId::of(self.family(), index), firing))
                 })
                 .ok_or_else(|| NotReserved {
                     net: self.id,
@@ -2036,7 +2038,7 @@ impl Net {
             let call = Call {
                 per_thread: slot.share(),
                 firing,
-                transition: TransitionId::of(self.id, transition.0 as usize),
+                transition: TransitionId::of(self.family(), transition.0 as usize),
                 name: slot.name.clone(),
                 net: self.display_name(),
                 stands: self.clock.stands(),
@@ -2492,7 +2494,7 @@ impl Net {
         // chosen, its start is set again, and a timing that answers its own
         // start, such as a delay of 0, is due again at once.
         let mut had_turn: Vec<bool> = (0..self.transitions.len())
-            .map(|index| seats.timed_launched_earlier(self, TransitionId::of(self.id, index)))
+            .map(|index| seats.timed_launched_earlier(self, TransitionId::of(self.family(), index)))
             .collect();
         // Those offered to the selector in this step, chosen or not.
         let mut offered_now = vec![false; self.transitions.len()];
@@ -2651,9 +2653,9 @@ impl Net {
             .find_map(|(index, slot)| {
                 slot.flight(firing).map(|flight| {
                     Firing::own(
-                        self.id,
+                        (self.id, self.family()),
                         firing,
-                        TransitionId::of(self.id, index),
+                        TransitionId::of(self.family(), index),
                         std::sync::Arc::clone(&flight.end),
                     )
                 })

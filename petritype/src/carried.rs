@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 use crate::encapsulated::{Hold, PUT, REMOVE};
 use crate::error::{EncapsulatedRefusal, NetError};
-use crate::ids::{NetId, PlaceId, PlaceRef, TokenId};
+use crate::ids::{PlaceId, PlaceRef, TokenId};
 use crate::index::KeyValues;
 use crate::lent::{Lent, Ticket};
 use crate::net::Net;
@@ -154,7 +154,8 @@ impl<'a> CarriedNet<'a> {
     ) -> Result<(), NetError> {
         // The net that holds the place's tokens, and the place there: a
         // window's are its subnet's.
-        let held_in = this_or_inside(self.net, place.net()).map(|net| net.holder_of(place.id()));
+        let held_in = this_or_inside(self.net, &|net| net.takes.has(place.net()))
+            .map(|net| net.holder_of(place.id()));
         // A transition function the engine abandoned writes nothing, the
         // place it names looked up only to name it.
         let at = held_in.map_or(place.id(), |(_, at)| at);
@@ -343,34 +344,30 @@ impl std::fmt::Debug for CarriedNet<'_> {
     }
 }
 
-/// The net whose id is `id` inside `net`, at any depth: a subnet, or a net
+/// The first net that `is` it inside `net`, at any depth: a subnet, or a net
 /// a token carries.
-fn inside(net: &Net, id: NetId) -> Option<&Net> {
+fn inside<'n>(net: &'n Net, is: &impl Fn(&Net) -> bool) -> Option<&'n Net> {
     net.places.iter().find_map(|slot| {
         // A window's tokens are its subnet's, and found there.
         if slot.meta.window.is_some() {
             return None;
         }
         if let Some(subnet) = &slot.subnet {
-            return this_or_inside(&subnet.net, id);
+            return this_or_inside(&subnet.net, is);
         }
         let nested = slot.meta.nested?;
         slot.tokens.iter().find_map(|(_, value)| {
             let value: &dyn Any = &**value;
             (nested.nets)(value)
                 .into_iter()
-                .find_map(|(_, inner)| this_or_inside(inner, id))
+                .find_map(|(_, inner)| this_or_inside(inner, is))
         })
     })
 }
 
-/// `net` itself if its id is `id`, or the net with that id [`inside`] it.
-fn this_or_inside(net: &Net, id: NetId) -> Option<&Net> {
-    if net.id == id {
-        Some(net)
-    } else {
-        inside(net, id)
-    }
+/// `net` itself where it `is` it, or the first that is [`inside`] it.
+fn this_or_inside<'n>(net: &'n Net, is: &impl Fn(&Net) -> bool) -> Option<&'n Net> {
+    if is(net) { Some(net) } else { inside(net, is) }
 }
 
 #[cfg(test)]

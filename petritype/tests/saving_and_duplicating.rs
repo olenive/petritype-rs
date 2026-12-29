@@ -989,14 +989,12 @@ fn a_duplicate_is_a_new_net_with_the_same_state() {
         "every parameter"
     );
     let work_copy = duplicate.transition_named("Work").unwrap();
-    assert!(
-        matches!(
-            duplicate.switch_on(work),
-            Err(NetError::UnknownTransition { .. })
-        ),
-        "the original's handle is of another net, as its place handles are"
-    );
     assert!(!duplicate.is_switched_on(work_copy));
+    duplicate
+        .switch_off(work)
+        .expect("the original's handle is the copy's own too");
+    assert_eq!(duplicate.count(todo.id()), 2);
+    assert_eq!(duplicate.place_ref::<u64>("Todo"), Some(todo));
     assert_eq!(duplicate.label_limit(), net.label_limit());
     assert_eq!(
         duplicate.tie_break(),
@@ -1038,14 +1036,11 @@ fn a_duplicate_is_a_new_net_with_the_same_state() {
     assert_eq!(net.count(todo.id()), 2, "the original is untouched");
 }
 
-/// A duplicate needs a template. A firing in flight is copied as not yet
+/// A firing in flight is copied as not yet
 /// launched: the token it took is written where it was, in the copy and in
 /// a save, and the original goes on to land it.
 #[test]
-fn a_duplicate_needs_a_template_and_copies_a_firing_in_flight_as_not_launched() {
-    let plain = NetBuilder::new().build().unwrap();
-    assert!(matches!(plain.duplicate(), Err(NetError::NoTemplate)));
-
+fn a_duplicate_copies_a_firing_in_flight_as_not_launched() {
     let mut net = queues().build("Queue", &Params::new()).unwrap();
     let todo = net.place_ref::<u64>("Todo").unwrap();
     net.put(todo, 1);
@@ -1129,6 +1124,7 @@ fn a_snapshot_names_the_place_and_the_token_it_could_not_duplicate() {
         name,
         token: which,
         source,
+        also,
     } = &error
     else {
         panic!("{error:?}");
@@ -1137,6 +1133,7 @@ fn a_snapshot_names_the_place_and_the_token_it_could_not_duplicate() {
         (*place, name.as_str(), *which),
         (crates.id(), "Crates", token)
     );
+    assert!(also.is_empty(), "a snapshot stops at the first");
     assert!(
         matches!(**source, NetError::NotDuplicable { type_name } if type_name.ends_with("Crate"))
     );
@@ -1150,7 +1147,7 @@ fn a_snapshot_names_the_place_and_the_token_it_could_not_duplicate() {
         )
     );
 
-    // A token whose inner net no template built cannot be duplicated either.
+    // A token whose inner net no template built is duplicated.
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Bus>("Yard");
     b.seed(
@@ -1161,10 +1158,9 @@ fn a_snapshot_names_the_place_and_the_token_it_could_not_duplicate() {
         }],
     );
     let net = b.build().unwrap();
-    assert!(matches!(
-        net.snapshot(),
-        Err(NetError::CannotDuplicate { source, .. }) if matches!(*source, NetError::NoTemplate)
-    ));
+    let (token, _) = net.tokens(yard.id()).next().unwrap();
+    let snapshot = net.snapshot().expect("Bus duplicates");
+    assert_eq!(snapshot.nested(yard.id(), token).unwrap().len(), 1);
 }
 
 /// A nested place records no cloner, and its arcs need none: a take moves

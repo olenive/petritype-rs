@@ -220,7 +220,7 @@ impl Net {
     /// that met [`Gate::Failed`] tells it.
     pub(crate) fn timing_failed(&self, index: usize) -> SelectionFailed {
         let fault = SelectionFault::TimingFailed {
-            transition: TransitionId::of(self.id, index),
+            transition: TransitionId::of(self.family(), index),
             name: self.transitions[index].name.clone(),
         };
         SelectionFailed::of_timing(fault, self.kept.waits().panics[index].clone())

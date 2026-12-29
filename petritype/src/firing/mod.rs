@@ -175,7 +175,7 @@ impl Net {
         }
         slot.switched_on = switched_on;
         self.mark_transition(transition);
-        let told = TransitionId::of(self.id, transition.0 as usize);
+        let told = TransitionId::of(self.family(), transition.0 as usize);
         self.emit(|| Event::Switched {
             transition: told,
             switched_on,
@@ -230,7 +230,7 @@ impl Net {
     /// ([`TransitionId`]), so that one of another net's transitions acts on
     /// nothing here.
     pub(crate) fn knows(&self, transition: TransitionId) -> bool {
-        transition.is_of(self.id) && (transition.0 as usize) < self.transitions.len()
+        transition.is_of(&self.takes) && (transition.0 as usize) < self.transitions.len()
     }
 
     /// Whether a launched firing, not one reserved, reads `token` of

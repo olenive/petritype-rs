@@ -66,8 +66,9 @@ pub(crate) const ERASED: &str = "<erased>";
 /// public too, for a sender that genuinely has no type to offer (a script,
 /// or a decoder) and pays the runtime check instead.
 ///
-/// A command made from a `PlaceRef` carries the [`NetId`] of the net that
-/// handed the handle out, and any other net refuses it as
+/// A command made from a `PlaceRef` carries the [`NetId`] the handle does
+/// ([`PlaceRef::net`]): that net and its duplicates apply it, each at its own
+/// place, and any other net refuses it as
 /// [`NoSuchPlace`](crate::NetError::NoSuchPlace), as
 /// [`Net::try_put`] refuses a foreign handle: it never lands on whatever
 /// place has that index there. A variant made by hand with `net: None` is
@@ -180,8 +181,8 @@ pub enum Command {
         /// The tokens, each of which must be of the place's type. Either all
         /// of them are added or none is.
         tokens: Vec<Box<dyn Any + Send + Sync>>,
-        /// The net the place's handle came from, which alone applies the
-        /// command; `None` to judge the place by its index alone.
+        /// The net the place's handle records ([`PlaceRef::net`]): it and its
+        /// duplicates apply the command; `None` to judge the place by its index alone.
         net: Option<NetId>,
     },
     /// Replace everything in a place; an empty `tokens` clears it:
@@ -717,7 +718,7 @@ impl Net {
     /// handle with, or whose place this net does not have.
     fn own_place(&self, place: PlaceId, net: Option<NetId>) -> Result<(), NetError> {
         match net {
-            Some(net) if net != self.id() => Err(NetError::NoSuchPlace { place }),
+            Some(net) if !self.takes.has(net) => Err(NetError::NoSuchPlace { place }),
             _ if place.0 as usize >= self.places.len() => Err(NetError::NoSuchPlace { place }),
             _ => Ok(()),
         }
@@ -887,7 +888,7 @@ impl Command {
     /// [`from_json`](Command::from_json), a write some token of which does
     /// not parse kept for the net to judge.
     fn read(net: &Net, command: JsonCommand) -> Result<Command, Unread> {
-        let made_for = Some(net.id());
+        let made_for = Some(net.family().0);
         match command {
             JsonCommand::Extend { place, tokens } => {
                 let place = place_of_tokens(net, &place, "an Extend at")?;

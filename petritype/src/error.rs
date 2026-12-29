@@ -3712,8 +3712,8 @@ pub enum NetError {
     ///
     /// `source` says why, as it would for the subnet saved on its own. Most
     /// often the subnet was built without a template
-    /// ([`NoTemplate`](NetError::NoTemplate)): such a subnet runs, but
-    /// nothing knows how to build it again. A subnet of the subnet that
+    /// ([`NoTemplate`](NetError::NoTemplate)): such a subnet runs and is
+    /// duplicated, but nothing knows how to build it again from a save. A subnet of the subnet that
     /// cannot be saved is this error again in `source`, so the message
     /// names every level. The reasons `source` tells beside its own are the
     /// subnet's.
@@ -3960,9 +3960,8 @@ pub enum NetError {
         /// [`Net::export_marking`](crate::Net::export_marking).
         also: Box<Vec<NetError>>,
     },
-    /// [`Net::duplicate`](crate::Net::duplicate) was asked of a net that no template
-    /// built, or a save met one in a token or a subnet place: there is no
-    /// factory to build it again with. Build the net
+    /// A save met a net that no template built in a token or a subnet place:
+    /// there is no factory to build it again with. Build the net
     /// through [`Templates::build`](crate::Templates::build) to give it one.
     #[cfg(feature = "serde")]
     #[error("the net was not built from a template, so it cannot be rebuilt")]
@@ -4021,12 +4020,13 @@ pub enum NetError {
         /// The token type, `std::any::type_name::<T>()`.
         type_name: &'static str,
     },
-    /// [`Net::snapshot`](crate::Net::snapshot) could not duplicate one token of a
-    /// nested place; `source` says why. The first such token, in place
-    /// order and then token order; nothing is returned, as with
+    /// [`Net::snapshot`](crate::Net::snapshot) or
+    /// [`Net::duplicate`](crate::Net::duplicate) could not duplicate one token of
+    /// a nested place; `source` says why. A snapshot tells the first such token,
+    /// in place order and then token order; nothing is returned, as with
     /// [`NoClonePlace`](NetError::NoClonePlace).
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}): token {token:?} cannot be duplicated: {source}")]
+    #[error("{}", refusal_words(self))]
     CannotDuplicate {
         /// The nested place holding the token.
         place: PlaceId,
@@ -4034,11 +4034,14 @@ pub enum NetError {
         name: String,
         /// The token whose duplicate failed.
         token: TokenId,
-        /// Why: [`NotDuplicable`](NetError::NotDuplicable),
-        /// [`NoTemplate`](NetError::NoTemplate) or whatever else the token's
-        /// duplicate returned.
+        /// Why: [`NotDuplicable`](NetError::NotDuplicable) or whatever else
+        /// the token's duplicate returned.
         #[source]
         source: Box<NetError>,
+        /// The other reasons a [`Net::duplicate`](crate::Net::duplicate) is
+        /// refused for, in their order; none of a snapshot, which stops at
+        /// the first.
+        also: Box<Vec<NetError>>,
     },
     /// [`Net::duplicate`](crate::Net::duplicate) built a fresh net from the template
     /// and could not make it a copy: the factory failed this time or built it
@@ -9946,6 +9949,26 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             at_place(name, *place, " is not marked serializable".to_owned())
         }
         #[cfg(feature = "serde")]
+        NetError::CannotDuplicate {
+            place,
+            name,
+            token,
+            source,
+            ..
+        } => {
+            let mut pieces = at_place(name, *place, ": token ".to_owned());
+            pieces.extend([
+                Piece::ids(format!("{token:?}"), token.to_string()),
+                Piece::text(" cannot be duplicated: "),
+            ]);
+            // Its net's own refusal, with every other it tells.
+            match refusal_pieces(source) {
+                Some((own, nets)) if nets.is_empty() => pieces.extend(own),
+                _ => pieces.push(Piece::text(source.to_string())),
+            }
+            pieces
+        }
+        #[cfg(feature = "serde")]
         NetError::CannotSerialize {
             place,
             name,
@@ -10240,8 +10263,22 @@ impl NetError {
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
+            | NetError::CannotDuplicate { also, .. }
             | NetError::CannotSerialize { also, .. } => Some(also),
             _ => None,
+        }
+    }
+
+    /// [`CommandError::first_of_a_load`] of the marking of a copy, each of
+    /// whose reasons is one of the net's.
+    #[cfg(feature = "serde")]
+    pub(crate) fn first_of_a_copy(reasons: Vec<CommandError>) -> NetError {
+        match CommandError::first_of_a_load(reasons) {
+            CommandError::Net(reason) => reason,
+            source => NetError::CannotLoadPart {
+                source: Box::new(source),
+                also: Box::default(),
+            },
         }
     }
 
@@ -10289,6 +10326,7 @@ impl NetError {
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
+            | NetError::CannotDuplicate { also, .. }
             | NetError::CannotSerialize { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),

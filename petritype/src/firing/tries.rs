@@ -315,7 +315,7 @@ impl Net {
         let at = slot.flights.partition_point(|each| each.id.0 < id.0);
         slot.flights.insert(at, flight);
         self.mark_transition(transition);
-        let told = TransitionId::of(self.id, index);
+        let told = TransitionId::of(self.family(), index);
         self.emit_said(|| {
             let said = crate::said::Said::of_failure(
                 (&*error, nets),
@@ -879,7 +879,7 @@ impl Net {
                     };
                     Some(FiringBetweenTries {
                         firing: flight.id,
-                        transition: TransitionId::of(self.id, index),
+                        transition: TransitionId::of(self.family(), index),
                         launched_at: between.launched_at,
                         due_at: flight.due_at,
                         deadline_at: flight.watch.deadline_at(),
@@ -965,9 +965,9 @@ impl Net {
                     .filter(|flight| flight.is_between_tries())
                     .map(|flight| {
                         Firing::own(
-                            self.id,
+                            (self.id, self.family()),
                             firing,
-                            TransitionId::of(self.id, index),
+                            TransitionId::of(self.family(), index),
                             Arc::clone(&flight.end),
                         )
                     })

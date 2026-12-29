@@ -61,9 +61,9 @@ impl Net {
     /// A [nested](crate::NetBuilder::place_nested) place has no cloner (a
     /// token that owns a [`Net`] cannot be cloned), so without the `serde`
     /// feature it is refused like any no-clone place. With it, each of its
-    /// tokens is copied with `Nested::duplicate`, which rebuilds the token's
-    /// inner nets from their templates and gives them their markings,
-    /// parameters and switches, under this net's `templates` in scope. The
+    /// tokens is copied with `Nested::duplicate`, which copies the token's
+    /// inner nets with their markings, parameters and switches, under this
+    /// net's `templates` in scope. The
     /// copies keep the live token ids, and [`Snapshot::nested`] reads their
     /// inner nets.
     ///
@@ -84,8 +84,8 @@ impl Net {
     /// `serde`, with `place_nested`), since its tokens cannot be copied, and
     /// half a state is no state. With `serde`, `NetError::CannotDuplicate` naming
     /// the place and the first token whose duplicate failed, and why: a token
-    /// type that keeps the default `duplicate`, an inner net that no template
-    /// built. A subnet's own refusal is either of these, naming the
+    /// type that keeps the default `duplicate`, an inner net with a place that is
+    /// not serializable. A subnet's own refusal is either of these, naming the
     /// subnet's place.
     ///
     /// Every place of this net is checked before anything is cloned, so a
@@ -164,6 +164,7 @@ impl Net {
 
         Ok(Snapshot {
             id: self.id,
+            takes: self.takes,
             places,
             subnets,
             transitions,
@@ -271,6 +272,7 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
                     name: name.to_owned(),
                     token: *token,
                     source: Box::new(source),
+                    also: Box::default(),
                 })
         })
         .collect()
@@ -392,6 +394,8 @@ struct SnapshotTransition {
 /// no `Debug` bound at all.
 pub struct Snapshot {
     id: NetId,
+    /// Which handles it takes, as its net does.
+    takes: crate::ids::Takes,
     /// Each place in an `Arc`: a nested place's tokens were duplicated once,
     /// fallibly, and a clone of the snapshot shares them rather than duplicate
     /// again. Nothing reads a snapshot mutably, so sharing is copying. A
@@ -470,7 +474,7 @@ impl Snapshot {
     pub fn transitions(&self) -> impl Iterator<Item = (TransitionId, TransitionInfo<'_>)> {
         self.transitions.iter().enumerate().map(|(index, slot)| {
             // The index is where the id came from in the first place.
-            let id = TransitionId::of(self.id, index);
+            let id = TransitionId::of(self.takes.family, index);
             let info = TransitionInfo {
                 name: &slot.name,
                 inputs: &slot.inputs,
@@ -542,7 +546,7 @@ impl Snapshot {
         self.transitions
             .iter()
             .position(|slot| slot.name == name)
-            .map(|index| TransitionId::of(self.id, index))
+            .map(|index| TransitionId::of(self.takes.family, index))
     }
 
     /// The level of a quantitative place as it stood when the snapshot was
@@ -554,7 +558,7 @@ impl Snapshot {
     /// If `place` does not belong to the net the snapshot is of, as
     /// [`Net::level`] does.
     pub fn level<Q: Quantity>(&self, place: QuantityRef<Q>) -> Level<Q> {
-        level_in(&self.places, self.id, place)
+        level_in(&self.places, (self.id, &self.takes), place)
     }
 
     /// The level of the place with this id, where it is a quantitative one.
@@ -726,7 +730,7 @@ impl Snapshot {
             .iter()
             .enumerate()
             .filter(|(_, slot)| slot.in_flight)
-            .map(|(index, _)| TransitionId::of(self.id, index))
+            .map(|(index, _)| TransitionId::of(self.takes.family, index))
             .collect()
     }
 
@@ -778,6 +782,7 @@ impl Clone for Snapshot {
     fn clone(&self) -> Self {
         Snapshot {
             id: self.id,
+            takes: self.takes,
             places: self
                 .places
                 .iter()

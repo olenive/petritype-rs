@@ -1733,6 +1733,7 @@ impl NetBuilder {
         let mut net = Net {
             holds_nets,
             id: self.net,
+            takes: crate::ids::Takes::of_built(self.net),
             exposed: self.exposed,
             held: None,
             shield: None,
@@ -2588,7 +2589,7 @@ mod tests {
             let mut b = NetBuilder::new();
             let inbox = b.place::<u32>("Inbox");
             let level = b.subnet_place("Level 3", NetBuilder::new().build().unwrap());
-            let forged = PlaceRef::<u32>::new(b.id(), level.id());
+            let forged = PlaceRef::<u32>::new(crate::ids::Family(b.id()), level.id());
             if output {
                 b.transition(
                     "Stuff",
@@ -2736,7 +2737,7 @@ mod tests {
         let water = b.quantitative_place::<f64>("Water");
         let cellar = b.subnet_place("Cellar", cellar);
         let mixed = b.place::<f64>("Mixed");
-        let forged = |place| PlaceRef::<f64>::new(b.id(), place);
+        let forged = |place| PlaceRef::<f64>::new(crate::ids::Family(b.id()), place);
         let (water, keg) = (forged(water.id()), forged(PlaceId(cellar.id().0 + 1)));
         b.transition(
             "Mix",

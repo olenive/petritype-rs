@@ -1283,7 +1283,7 @@ mod tests {
     use super::*;
     use crate::arc::InputArcs;
     use crate::erased::ErasedInput;
-    use crate::ids::{NetId, PlaceId};
+    use crate::ids::{Family, NetId, PlaceId};
     use crate::place::ErasedToken;
     use crate::{Lent, ReadArc, ResetArc, TakeArc};
 
@@ -1320,7 +1320,7 @@ mod tests {
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {
-        PlaceRef::new(NetId(0), PlaceId(index))
+        PlaceRef::new(Family(NetId(0)), PlaceId(index))
     }
 
     #[test]
@@ -1541,7 +1541,7 @@ mod several_arcs_per_position {
     use super::*;
     use crate::arc::{InputArcs, InputSpec};
     use crate::erased::{ErasedCursor, ErasedInput};
-    use crate::ids::{NetId, PlaceId};
+    use crate::ids::{Family, NetId, PlaceId};
     use crate::place::ErasedToken;
     use crate::sealed::ArcTupleSealed;
     use crate::test_support::Waiting;
@@ -1605,7 +1605,7 @@ mod several_arcs_per_position {
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {
-        PlaceRef::new(NetId(0), PlaceId(index))
+        PlaceRef::new(Family(NetId(0)), PlaceId(index))
     }
 
     /// The position describes its two arcs where it stands, so the tuple's

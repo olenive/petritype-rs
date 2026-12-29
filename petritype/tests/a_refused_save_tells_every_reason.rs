@@ -140,8 +140,16 @@ fn a_refused_save_tells_every_reason() {
              place \"Shed\" (PlaceId(3)) holds a subnet that cannot be saved: {NO_TEMPLATE}"
         )
     );
+    // A copy needs no template: it is refused for the rest alone.
     let duplicate = net.duplicate().expect_err("nor duplicated");
-    assert_eq!(reasons(&duplicate), told);
+    assert_eq!(
+        reasons(&duplicate),
+        [
+            "not marked Plain",
+            "Shed: token 0 of Seats",
+            "token 3 of Speed"
+        ]
+    );
     let save = serde_json::to_value(&net).expect_err("nor saved");
     assert_eq!(save.to_string(), said);
 }

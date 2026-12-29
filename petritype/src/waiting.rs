@@ -1126,7 +1126,7 @@ impl Net {
     ) -> KeptBack {
         KeptBack {
             path: way.iter().map(|level| level.step.clone()).collect(),
-            transition: TransitionId::of(self.id, transition.0 as usize),
+            transition: TransitionId::of(self.family(), transition.0 as usize),
             name: self.transitions[transition.0 as usize].name.clone(),
             due,
         }
@@ -1236,7 +1236,7 @@ impl Net {
             })
             .min_by_key(|(id, _)| id.0);
         if let Some((firing, index)) = own {
-            let transition = TransitionId::of(self.id, index);
+            let transition = TransitionId::of(self.family(), index);
             let name = self.transitions[index].name.clone();
             return Some((Vec::new(), (firing, transition, name)));
         }
@@ -1498,7 +1498,7 @@ impl Net {
             net: side.id,
             holder: WaitingHolder {
                 firing,
-                transition: TransitionId::of(side.id, index),
+                transition: TransitionId::of(side.family(), index),
                 name: slot.name.clone(),
                 path: None,
                 state,
@@ -1527,7 +1527,7 @@ impl Net {
         DueHere {
             at,
             what,
-            transition: TransitionId::of(self.id, index),
+            transition: TransitionId::of(self.family(), index),
             name: slot.name.clone(),
             switched_off,
             words: self.own_due_words(index, at, what),
@@ -1560,7 +1560,7 @@ impl Net {
         let (path, (firing, transition, name)) = self.between_within(&|net| {
             let (firing, index) = net.switched_off_between_tries()?;
             let name = net.transitions[index].name.clone();
-            Some((firing, TransitionId::of(net.id, index), name))
+            Some((firing, TransitionId::of(net.family(), index), name))
         })?;
         Some(SwitchWaiting {
             words: format!(
@@ -1584,7 +1584,7 @@ impl Net {
             if !self.kept_enabled(index) || self.kept_can_launch(index) {
                 continue;
             }
-            let transition = TransitionId::of(self.id, index);
+            let transition = TransitionId::of(self.family(), index);
             if let Some(held) = self.token_in_use(transition) {
                 return Some(self.free_token(top, path, index, held));
             }
@@ -1694,7 +1694,7 @@ impl Net {
                 "transition {name:?} waits for a free token: {who}{why}{}",
                 top.where_said(path)
             ),
-            transition: TransitionId::of(self.id, index),
+            transition: TransitionId::of(self.family(), index),
             name,
             path: path.to_vec(),
             token: Some(self.waiting_token(place, id)),
@@ -1733,7 +1733,7 @@ impl Net {
                 held.words(slot),
                 top.where_said(path)
             ),
-            transition: TransitionId::of(self.id, index),
+            transition: TransitionId::of(self.family(), index),
             name: slot.name.clone(),
             path: path.to_vec(),
             token: None,
@@ -2000,7 +2000,7 @@ impl Net {
         TokenHolder {
             holder: WaitingHolder {
                 firing,
-                transition: TransitionId::of(self.id, index),
+                transition: TransitionId::of(self.family(), index),
                 name: self.transitions[index].name.clone(),
                 path: Some(Vec::new()),
                 state: if abandoned.is_some() || loan {

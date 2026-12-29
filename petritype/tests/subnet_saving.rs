@@ -508,7 +508,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
 }
 
 #[test]
-fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_duplicated() {
+fn a_subnet_no_template_built_runs_and_is_duplicated_and_its_net_cannot_be_saved() {
     let mut templates = Templates::new();
     templates.register("Plain World", |_: &Params| -> Result<Net, BoxedError> {
         let mut b = NetBuilder::new();
@@ -549,10 +549,13 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_duplicated() {
             .to_string()
             .contains("\"Level 3\"")
     );
-    assert!(matches!(
-        net.duplicate(),
-        Err(NetError::CannotSaveSubnet { place, .. }) if place == level_3
-    ));
+    let duplicate = net.duplicate().expect("copied with its subnet");
+    let copied = subnet(&duplicate, "Level 3");
+    assert_eq!(heroes(copied, PlaceId::new(2)).len(), 1);
+    assert_eq!(
+        copied.to_json().unwrap(),
+        subnet(&net, "Level 3").to_json().unwrap()
+    );
     assert!(matches!(
         net.import_marking(&Marking::new()),
         Err(CommandError::Net(NetError::SubnetNotSaved { place, name, also }))

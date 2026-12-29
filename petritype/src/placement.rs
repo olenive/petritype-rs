@@ -377,7 +377,8 @@ impl<F, G> fmt::Debug for WithPlacementFunction<F, G> {
 pub enum PlacementError {
     /// A token was sent along an arc into a place of another net: its
     /// handle was taken from an arc declared on a place another builder
-    /// handed out, whose [`NetId`] it carries.
+    /// handed out, whose [`NetId`] it carries, and this net is no duplicate
+    /// of that one.
     ///
     /// This net's place at the same index is a different place entirely, so
     /// it is not named.
@@ -466,11 +467,11 @@ pub enum PlacementError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::PlaceRef;
+    use crate::ids::{Family, PlaceRef};
 
     /// The arc named `name` into place `index` of net 0.
     fn arc<T>(index: u32, name: &str) -> OutputArcRef<T> {
-        PlaceRef::new(NetId(0), PlaceId(index))
+        PlaceRef::new(Family(NetId(0)), PlaceId(index))
             .named(name)
             .arc_ref()
     }
@@ -537,10 +538,10 @@ mod tests {
 
     #[test]
     fn a_handle_carries_the_net_it_came_from() {
-        let mine = PlaceRef::<u32>::new(NetId(1), PlaceId(0))
+        let mine = PlaceRef::<u32>::new(Family(NetId(1)), PlaceId(0))
             .named("out")
             .arc_ref();
-        let theirs = PlaceRef::<u32>::new(NetId(2), PlaceId(0))
+        let theirs = PlaceRef::<u32>::new(Family(NetId(2)), PlaceId(0))
             .named("out")
             .arc_ref();
         assert_ne!(

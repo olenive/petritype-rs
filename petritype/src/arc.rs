@@ -96,7 +96,7 @@ use crate::binding_function::BindingBound;
 use crate::erased::{ArcAddress, TakenToken};
 use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
-use crate::ids::{NetId, PlaceId, PlaceRef, TransitionId};
+use crate::ids::{Family, NetId, PlaceId, PlaceRef, TransitionId};
 use crate::lent::Lent;
 use crate::loan::{Loan, ReadLoan};
 use crate::place::into_value;
@@ -1446,7 +1446,8 @@ impl<T, Name> OutputArc<T, Name> {
 /// It names its arc by the arc's name and place, and carries the place's
 /// token type, so that a token of another type does not compile. As a firing
 /// lands, the arc is found among its transition's output arcs; a handle that
-/// names none of them, or a place of another net, fails the firing with a
+/// names none of them, or a place of another net that this one is no
+/// duplicate of, fails the firing with a
 /// [`PlacementError`](crate::PlacementError).
 ///
 /// A placement function is called for every firing, so a handle is used by
@@ -1481,7 +1482,7 @@ impl<T> OutputArcRef<T> {
 
     /// The place it writes to.
     pub fn place(&self) -> PlaceRef<T> {
-        PlaceRef::new(self.arc.net, self.arc.place)
+        PlaceRef::new(Family(self.arc.net), self.arc.place)
     }
 
     /// The arc, as a token sent along it is addressed.
@@ -2811,7 +2812,7 @@ impl<T, Name: fmt::Debug> fmt::Debug for OutputArc<T, Name> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::NetId;
+    use crate::ids::{Family, NetId};
     use std::rc::Rc;
 
     #[test]
@@ -2833,8 +2834,8 @@ mod tests {
     /// handles of one arc are equal however each was taken.
     #[test]
     fn an_output_arc_s_handle_names_it_by_name_and_place() {
-        let red = PlaceRef::<u32>::new(NetId(4), PlaceId(2));
-        let blue = PlaceRef::<u32>::new(NetId(4), PlaceId(3));
+        let red = PlaceRef::<u32>::new(Family(NetId(4)), PlaceId(2));
+        let blue = PlaceRef::<u32>::new(Family(NetId(4)), PlaceId(3));
         let arc = red.named("red").at_most(1);
         let handle = arc.arc_ref();
         assert_eq!(handle.name(), "red");
@@ -2847,7 +2848,7 @@ mod tests {
         assert_eq!(handle.clone(), handle);
         assert_ne!(handle, red.named("crimson").arc_ref());
         assert_ne!(handle, blue.named("red").arc_ref());
-        let elsewhere = PlaceRef::<u32>::new(NetId(5), PlaceId(2));
+        let elsewhere = PlaceRef::<u32>::new(Family(NetId(5)), PlaceId(2));
         assert_ne!(handle, elsewhere.named("red").arc_ref());
         assert_eq!(
             format!("{handle:?}"),
@@ -3003,8 +3004,8 @@ mod tests {
     #[test]
     fn a_tuple_of_arcs_describes_itself_in_order_with_names() {
         let net = NetId(3);
-        let a = PlaceRef::<u32>::new(net, PlaceId(0));
-        let b = PlaceRef::<String>::new(net, PlaceId(1));
+        let a = PlaceRef::<u32>::new(Family(net), PlaceId(0));
+        let b = PlaceRef::<String>::new(Family(net), PlaceId(1));
         let mut out = Vec::new();
         ArcTupleSealed::describe(
             &(
@@ -3071,8 +3072,8 @@ mod tests {
     #[test]
     fn an_arc_describes_itself_with_its_filter() {
         let net = NetId(5);
-        let a = PlaceRef::<u32>::new(net, PlaceId(0));
-        let b = PlaceRef::<u32>::new(net, PlaceId(1));
+        let a = PlaceRef::<u32>::new(Family(net), PlaceId(0));
+        let b = PlaceRef::<u32>::new(Family(net), PlaceId(1));
         let birds = Filter::equal("class", "Bird");
         let any = Filter::present("class");
         let inputs = (
@@ -3126,7 +3127,7 @@ mod tests {
         struct Config;
 
         let net = NetId(4);
-        let a = PlaceRef::<u32>::new(net, PlaceId(0));
+        let a = PlaceRef::<u32>::new(Family(net), PlaceId(0));
         let mut out = Vec::new();
         ArcTupleSealed::describe(
             &(

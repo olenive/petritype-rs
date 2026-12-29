@@ -55,9 +55,11 @@ fn failure_error(event: &mut Event) -> Option<&mut String> {
 /// record it asked the net to keep ([`record_events`](Net::record_events)),
 /// which [`drain_events`](Net::drain_events) reads.
 pub struct Net {
-    /// Stamped into every [`PlaceRef`] this net's builder handed out, and
-    /// compared before any of them is used as an index.
+    /// This net's own, which no other net has.
     pub(crate) id: NetId,
+    /// Which handles this net takes, as places, transitions and arcs of its
+    /// own: those of its family.
+    pub(crate) takes: crate::ids::Takes,
     /// Indexed by [`PlaceId`]; ids are never reused, so this vector only grows.
     pub(crate) places: Vec<PlaceSlot>,
     /// Indexed by [`TransitionId`], in declaration order.
@@ -373,9 +375,17 @@ impl Net {
         self.stand_in
     }
 
+    /// What the handles this net hands out record: the net in which its shape
+    /// was first declared.
+    pub(crate) fn family(&self) -> crate::ids::Family {
+        self.takes.family
+    }
+
     // ----- read API -------------------------------------------------------
 
-    /// This net's id, the one every [`PlaceRef`] it handed out carries.
+    /// This net's id, the one every [`PlaceRef`] its builder handed out
+    /// carries. A duplicate has an id of its own, and its handles carry that
+    /// of the net it comes from.
     ///
     /// Two nets built from two builders never share an id, so a handle can
     /// always say which net it means. That is what makes composition, where
@@ -449,7 +459,7 @@ impl Net {
     pub fn transitions(&self) -> impl Iterator<Item = (TransitionId, TransitionInfo<'_>)> {
         self.transitions.iter().enumerate().map(|(index, slot)| {
             // The index is where the id came from in the first place.
-            let id = TransitionId::of(self.id, index);
+            let id = TransitionId::of(self.family(), index);
             let info = TransitionInfo {
                 name: &slot.name,
                 inputs: &slot.inputs,
@@ -595,7 +605,7 @@ impl Net {
         self.transitions
             .iter()
             .position(|slot| slot.name == name)
-            .map(|index| TransitionId::of(self.id, index))
+            .map(|index| TransitionId::of(self.family(), index))
     }
 
     /// The id of the place with this name, if the net has one. Names are
@@ -631,7 +641,7 @@ impl Net {
     pub fn place_ref<T: 'static>(&self, name: &str) -> Option<PlaceRef<T>> {
         let place = self.place_named(name)?;
         (self.places[place.0 as usize].meta.type_id == TypeId::of::<T>())
-            .then(|| PlaceRef::new(self.id, place))
+            .then(|| PlaceRef::new(self.family(), place))
     }
 
     /// A typed handle to the port called `name` of the subnet place
@@ -674,7 +684,7 @@ impl Net {
                 && slot.meta.name == name
         })?;
         (self.places[index].meta.type_id == TypeId::of::<T>())
-            .then(|| PlaceRef::new(self.id, PlaceId(index as u32)))
+            .then(|| PlaceRef::new(self.family(), PlaceId(index as u32)))
     }
 
     /// How many tokens a place holds. An unknown place counts zero.
@@ -1069,7 +1079,7 @@ impl Net {
     ///
     /// If `place` does not belong to this net, with a message naming both
     /// nets: a `PlaceRef` is only valid for the net built from the builder
-    /// that handed it out. Otherwise on every refusal
+    /// that handed it out, and for the duplicates of that net. Otherwise on every refusal
     /// [`try_extend`](Net::try_extend) returns, with its message, nothing
     /// written; a function that meets one fails its firing with it. A write
     /// the rule of [encapsulated nets](Net::is_encapsulated) refuses
@@ -2099,7 +2109,7 @@ impl Net {
     /// fallible half's answer to what [`checked_index`](Net::checked_index)
     /// panics on.
     fn own<T>(&self, place: PlaceRef<T>) -> Result<(), NetError> {
-        if place.net() == self.id {
+        if self.takes.has(place.net()) {
             Ok(())
         } else {
             Err(NetError::NoSuchPlace { place: place.id() })
@@ -2116,7 +2126,7 @@ impl Net {
     /// [`NetError::NoSuchPlace`] instead.
     fn checked_index<T>(&self, place: PlaceRef<T>, method: &str) -> usize {
         assert!(
-            place.net() == self.id,
+            self.takes.has(place.net()),
             "{}",
             foreign_place(method, place.id(), place.net(), self.id)
         );

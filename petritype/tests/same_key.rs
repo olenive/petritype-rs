@@ -713,48 +713,6 @@ fn a_parameter_stands_beside_same_key() {
     assert_eq!(ids(&net, unit_place), [unit_ids[1]]);
 }
 
-/// A parameter that holds `None` stands beside it as a missing key does:
-/// with `equal` the later arc pairs with nothing, and with `not_equal` the
-/// pairing alone decides.
-#[test]
-fn a_parameter_holding_none_stands_beside_same_key() {
-    let sent = |filter: Filter| {
-        let mut d = depot(
-            &[order("Lamp", "Ben")],
-            &[unit("Ana", "Van"), unit("Ben", "Bike")],
-        );
-        d.b.param("kind", None::<String>);
-        let send =
-            d.b.transition(
-                "Send",
-                (
-                    TakeArc::new(d.orders).named("orders"),
-                    TakeArc::new(d.units).filter(filter).named("units"),
-                ),
-                (d.out.named("out").passing_on("units"),),
-                |_: Lent<Order>, unit: Lent<Unit>| (unit.pass_on(),),
-            )
-            .guard(named_by("orders", "units"))
-            .id();
-        let Depot { b, out, .. } = d;
-        let mut net = b.build().unwrap();
-        if net.transition_status(send).unwrap().enabled {
-            net.fire_and_wait(send).unwrap();
-        }
-        units(&net, out)
-    };
-    let kind = || petritype::Parameter::named("kind");
-    assert!(
-        sent(Filter::equal("kind", kind())).is_empty(),
-        "no unit is equal to None"
-    );
-    assert_eq!(
-        sent(Filter::not_equal("kind", kind())),
-        [("Ben".into(), 0)],
-        "the unit the order names, and no other"
-    );
-}
-
 /// A designer's guard beside `same_key` is handed only the pair; the net's
 /// choice is the transition, as it would be any other, and its launch
 /// takes the pair that the enabling check found.

@@ -715,200 +715,131 @@ fn a_filter_on_a_parameter_of_another_type_or_kind_is_refused() {
         ["Hen"],
         "an Option of a key type holding Some"
     );
-    let (built, fetch, yard) = fetch_by(stride(), Some(|b| b.param("wanted", None::<i64>)));
-    let mut net = built.expect("a whole number fits a key with a fraction, holding None too");
-    assert!(
-        !net.transition_status(fetch).unwrap().enabled,
-        "None has no order"
-    );
-    net.set_param("wanted", Some(1_i64)).unwrap();
+    let (built, fetch, yard) = fetch_by(stride(), Some(|b| b.param("wanted", Some(1_i64))));
+    let mut net = built.expect("a whole number fits a key with a fraction");
     net.fire_and_wait(fetch).unwrap();
     assert_eq!(names(&net, yard), ["Hen"], "a stride of 1.0 is at most 1");
 }
 
-/// A barn of Cow, Hen and Pig, of which Hen alone has the key `nest`, with
-/// the parameters `wanted`, a string, and `most`, a whole number, each
-/// `None`, and `Fetch`, which takes from the barn with `filter` into the
-/// yard; built.
-fn nothing_wanted(filter: Filter) -> (Net, PlaceRef<Animal>, PlaceRef<Animal>, TransitionId) {
-    let Farm { mut b, barn, yard } = farm(&[
-        ("Cow", "Mammal", 4),
-        ("Hen", "Bird", 2),
-        ("Pig", "Mammal", 4),
-    ]);
-    b.key(barn, "nest", |a: &Animal| {
-        (a.class == "Bird").then(|| "Coop".to_owned())
-    });
-    b.param("wanted", None::<String>);
-    b.param("most", None::<i64>);
-    let fetch = b
-        .transition(
-            "Fetch",
-            (TakeArc::new(barn).filter(filter).named("barn"),),
-            (yard.named("yard").passing_on("barn"),),
-            |a: Lent<Animal>| (a.pass_on(),),
-        )
-        .id();
-    let net = b.build().expect("a parameter holding None may be named");
-    (net, barn, yard, fetch)
-}
-
-/// The names of what `filter` keeps of the barn now, asked every way a
-/// query is (`query`, `query_ids`, `matches` token by token and a
-/// snapshot's scan, which must agree, and `first_match`, the first of
-/// them), which must be what `fetch`, an arc with the filter, takes when
-/// fired until it is not enabled.
-fn kept_and_taken(
-    net: &mut Net,
-    barn: PlaceRef<Animal>,
-    yard: PlaceRef<Animal>,
-    fetch: TransitionId,
-    filter: &Filter,
-) -> Vec<String> {
-    let query = Query::from(filter.clone()).in_places([barn.id()]);
-    let found: Vec<TokenId> = net.query(&query).unwrap().iter().map(|m| m.token).collect();
-    let pairs: Vec<_> = found.iter().map(|&token| (barn.id(), token)).collect();
-    assert_eq!(net.query_ids(&query).unwrap(), pairs, "{filter:?}");
-    let matching: Vec<TokenId> = ids(net, barn)
-        .into_iter()
-        .filter(|&token| net.matches(&query, barn.id(), token).unwrap())
-        .collect();
-    assert_eq!(matching, found, "{filter:?}");
-    let snapshot = net.snapshot().expect("every place clones");
-    assert_eq!(
-        snapshot.query(&query).unwrap(),
-        net.query(&query).unwrap(),
-        "{filter:?}"
-    );
-    assert_eq!(
-        net.first_match(barn.id(), filter).unwrap(),
-        found.first().copied(),
-        "{filter:?}"
-    );
-    let kept: Vec<String> = found
-        .iter()
-        .map(|&token| net.token::<Animal>(barn.id(), token).unwrap().name.clone())
-        .collect();
-    let before = net.count(yard.id());
-    while net.transition_status(fetch).unwrap().enabled {
-        net.fire_and_wait(fetch).unwrap();
-    }
-    let taken = names(net, yard)[before..].to_vec();
-    assert_eq!(
-        taken, kept,
-        "the arc takes what the query keeps: {filter:?}"
-    );
-    taken
-}
-
-/// A parameter of an `Option` of a key type may be named in a filter, and
-/// the net builds while it holds `None`. While it does it is equal to
-/// nothing and has no order, as a missing key is, on an arc and in a query
-/// alike: `equal` takes nothing, a token that lacks the key included;
-/// `not_equal` takes every token, those that have the key and those that
-/// lack it; an order comparison takes nothing. Set to `Some`, it filters as
-/// that value does.
+/// A parameter of an `Option` of a key type that holds `None` is of no key's kind, so
+/// a standard filter that compares a key with it is refused as the net is built, at a
+/// set, which changes nothing, and in every query (`rules/arcs.md` 14).
 #[test]
-fn a_parameter_holding_none_is_equal_to_nothing_on_an_arc_and_in_a_query() {
+fn a_filter_on_a_parameter_that_holds_none_is_refused() {
     let wanted = || Parameter::named("wanted");
-    let most = || Parameter::named("most");
-    let all = ["Cow", "Hen", "Pig"].as_slice();
-    let none: &[&str] = &[];
-    // Each filter, with what it takes while the parameters hold `None`, and
-    // while they hold "Bird" and 2.
-    let cases: Vec<(Filter, &[&str], &[&str])> = vec![
-        (Filter::equal("class", wanted()), none, &["Hen"]),
-        (Filter::equal("nest", wanted()), none, none),
-        (Filter::not_equal("class", wanted()), all, &["Cow", "Pig"]),
-        (Filter::not_equal("nest", wanted()), all, all),
-        (Filter::less_than("legs", most()), none, none),
-        (Filter::at_most("legs", most()), none, &["Hen"]),
-        (Filter::greater_than("legs", most()), none, &["Cow", "Pig"]),
-        (Filter::at_least("legs", most()), none, all),
-        // Answered from the key index's candidates, and not by it alone.
-        (
-            Filter::all_of([
-                Filter::equal("class", wanted()),
-                Filter::at_least("legs", 0),
-            ]),
-            none,
-            &["Hen"],
-        ),
-        (
-            Filter::all_of([
-                Filter::not_equal("class", wanted()),
-                Filter::equal("legs", 4),
-            ]),
-            &["Cow", "Pig"],
-            &["Cow", "Pig"],
-        ),
-    ];
-    for (filter, while_none, while_some) in cases {
-        let (mut net, barn, yard, fetch) = nothing_wanted(filter.clone());
-        assert_eq!(
-            kept_and_taken(&mut net, barn, yard, fetch, &filter),
-            while_none,
-            "holding None: {filter:?}"
-        );
-
-        let (mut net, barn, yard, fetch) = nothing_wanted(filter.clone());
-        net.set_param("wanted", Some("Bird".to_owned())).unwrap();
-        net.set_param("most", Some(2_i64)).unwrap();
-        assert_eq!(
-            kept_and_taken(&mut net, barn, yard, fetch, &filter),
-            while_some,
-            "holding Some: {filter:?}"
-        );
-    }
-
-    // Set to `Some` and back to `None`, without a token moving.
-    let by_class = Filter::equal("class", wanted());
-    let (mut net, barn, _, fetch) = nothing_wanted(by_class.clone());
-    let query = Query::from(by_class);
-    assert!(!net.transition_status(fetch).unwrap().enabled);
-    net.set_param("wanted", Some("Bird".to_owned())).unwrap();
-    assert!(net.transition_status(fetch).unwrap().enabled);
-    assert_eq!(net.query_ids(&query).unwrap().len(), 1);
-    net.set_param("wanted", None::<String>).unwrap();
-    assert!(!net.transition_status(fetch).unwrap().enabled);
-    assert!(net.query_ids(&query).unwrap().is_empty());
-    let hen = id_of(&net, barn, "Hen");
-    assert!(!net.matches(&query, barn.id(), hen).unwrap());
-}
-
-/// An inhibitor arc counts the tokens its filter accepts, so one whose
-/// filter names a parameter holding `None` counts none for `equal`, and
-/// every token for `not_equal`.
-#[test]
-fn an_inhibitor_arc_counts_by_a_parameter_holding_none() {
-    let ring = |filter: Filter| {
-        let Farm { mut b, barn, .. } = farm(&[("Cow", "Mammal", 4), ("Hen", "Bird", 2)]);
-        let bell = b.place::<u32>("RunSignal");
-        b.seed(bell, [1]);
-        b.param("wanted", None::<String>);
-        let ring = b
-            .transition(
-                "Ring",
-                (TakeArc::new(bell).named("bell"),),
-                (),
-                |_: Lent<u32>| {},
-            )
-            .inhibitor(InhibitorArc::new(barn).filter(filter).named("quiet"))
-            .id();
-        let mut net = b.build().unwrap();
-        let enabled = net.transition_status(ring).unwrap().enabled;
-        net.set_param("wanted", Some("Fish".to_owned())).unwrap();
-        (enabled, net.transition_status(ring).unwrap().enabled)
+    let refused = |function: &str| {
+        format!(
+            "filter {function:?} compares key \"class\" of place \"Barn\", a string, with \
+             parameter \"wanted\", which is null"
+        )
     };
+    let fetching = |filter: Filter, value: Option<&str>| {
+        let Farm { mut b, barn, yard } = farm(&[("Cow", "Mammal", 4), ("Hen", "Bird", 2)]);
+        b.param("wanted", value.map(str::to_owned));
+        let fetch = TakeArc::new(barn).filter(filter).named("barn");
+        let out = yard.named("yard").passing_on("barn");
+        b.transition("Fetch", (fetch,), (out,), |a: Lent<Animal>| (a.pass_on(),));
+        let quiet = InhibitorArc::new(barn)
+            .filter(Filter::not_equal("class", wanted()))
+            .named("quiet");
+        b.transition("Ring", (), (), || {}).inhibitor(quiet);
+        (b.build(), barn)
+    };
+
+    // As the net is built, on an arc that takes and on an inhibitor arc.
+    let both = || {
+        let parts = [
+            Filter::equal("class", wanted()),
+            Filter::at_least("legs", 0),
+        ];
+        Filter::all_of(parts)
+    };
+    let error = fetching(both(), None).0.expect_err("it holds None");
     assert_eq!(
-        ring(Filter::equal("class", Parameter::named("wanted"))),
-        (true, true),
-        "no token is equal to None, nor a fish"
+        error.to_string(),
+        format!(
+            "arc \"barn\" of transition \"Fetch\": {}; also, arc \"quiet\" of transition \
+             \"Ring\": {}",
+            refused("equal"),
+            refused("not_equal")
+        )
+    );
+
+    // At a set, each arc told, and the parameter keeps its value.
+    let (built, barn) = fetching(both(), Some("Bird"));
+    let mut net = built.expect("it holds a string");
+    let error = net.set_param("wanted", None::<String>).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "parameter \"wanted\" is refused: arc \"barn\" of transition \"Fetch\": {}; also, \
+             parameter \"wanted\" is refused: arc \"quiet\" of transition \"Ring\": {}",
+            refused("equal"),
+            refused("not_equal")
+        )
     );
     assert_eq!(
-        ring(Filter::not_equal("class", Parameter::named("wanted"))),
-        (false, false),
-        "every token is not equal to None, nor a fish"
+        net.param::<Option<String>>("wanted"),
+        Some(&Some("Bird".to_owned()))
+    );
+    net.set_param("wanted", Some("Fish".to_owned())).unwrap();
+
+    // In every query, where no arc reads the parameter.
+    let Farm {
+        mut b, barn: hall, ..
+    } = farm(&[("Cow", "Mammal", 4)]);
+    b.param("wanted", Some("Bird".to_owned()));
+    let mut net_2 = b.build().unwrap();
+    let query = Query::from(Filter::not_equal("class", wanted()));
+    assert_eq!(net_2.query_ids(&query).unwrap().len(), 1);
+    net_2.set_param("wanted", None::<String>).unwrap();
+    let cow = id_of(&net_2, hall, "Cow");
+    let snapshot = net_2.snapshot().unwrap();
+    let refusals = [
+        net_2.check_query(&query).unwrap_err(),
+        net_2.query(&query).unwrap_err(),
+        net_2.query_ids(&query).unwrap_err(),
+        net_2.matches(&query, hall.id(), cow).unwrap_err(),
+        net_2
+            .first_match(hall.id(), &Filter::not_equal("class", wanted()))
+            .unwrap_err(),
+        snapshot.query(&query).unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.to_string(), refused("not_equal"));
+    }
+    let _ = barn;
+}
+
+/// So is a load that would give the parameter `None`, with every arc.
+#[cfg(feature = "serde")]
+#[test]
+fn a_load_that_gives_none_to_a_parameter_a_filter_reads_is_refused() {
+    let mut templates = petritype::Templates::new();
+    templates.register("Farm", |_: &petritype::Params| {
+        let mut b = NetBuilder::new();
+        let barn = b.place::<Animal>("Barn");
+        b.serializable(barn);
+        b.key(barn, "class", |a: &Animal| a.class.clone());
+        b.param("wanted", Some("Bird".to_owned()));
+        let arc = TakeArc::new(barn)
+            .filter(Filter::equal("class", Parameter::named("wanted")))
+            .named("barn");
+        b.transition("Fetch", (arc,), (), |_: Lent<Animal>| {});
+        b.build()
+    });
+    let net = templates.build("Farm", &petritype::Params::new()).unwrap();
+    let mut saved = serde_json::to_value(&net).unwrap();
+    saved["params"]["wanted"] = serde_json::Value::Null;
+    saved["built_with"] = serde_json::json!({"wanted": "Bird"});
+    let error = templates.restore(saved).unwrap_err().to_string();
+    assert!(
+        error.contains(
+            "parameter \"wanted\" is refused: arc \"barn\" of transition \"Fetch\": filter \
+             \"equal\" compares key \"class\" of place \"Barn\", a string, with parameter \
+             \"wanted\", which is null"
+        ),
+        "{error}"
     );
 }
 

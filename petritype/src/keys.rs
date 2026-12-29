@@ -775,39 +775,6 @@ impl Net {
         check_query(&self.places, &self.params, query)
     }
 
-    /// Whether a viewer's filter can be compared with every parameter it names
-    /// as they stand: refused for the first that holds `None`, at the first
-    /// place `query` covers whose keys it asks. A runner refuses such a filter
-    /// as it is given, and while a parameter of one given before holds `None`
-    /// shows its viewer no token (PROTOCOL.md §13.4). [`query`](Net::query)
-    /// and an arc's filter take `None` as equal to nothing instead. Hidden:
-    /// for `petritype-runner`.
-    #[doc(hidden)]
-    pub fn check_viewer_filter(&self, query: &Query) -> Result<(), NetError> {
-        let Some((filter, compared)) = query
-            .filter
-            .as_ref()
-            .and_then(|filter| Some((filter, filter.compared_with_none(&self.params)?)))
-        else {
-            return Ok(());
-        };
-        let refusal = self.places.iter().enumerate().find_map(|(at, slot)| {
-            let meta = &slot.meta;
-            let asked = query.covers(PlaceId(at as u32), &meta.name) && filter.takes_part(meta);
-            let kind = meta.keys.as_ref()?.info(compared.key)?.kind;
-            asked.then(|| crate::FilterRefusal::ParameterHoldsNone {
-                place: meta.name.clone(),
-                key: compared.key.to_owned(),
-                kind,
-                function: compared.function.to_owned(),
-                parameter: compared.parameter.to_owned(),
-            })
-        });
-        refusal.map_or(Ok(()), |refusal| {
-            Err(NetError::FilterRefused(Box::new(refusal)))
-        })
-    }
-
     /// The distinct values of `key` over the tokens of the net, or of
     /// `places`, in order of first appearance: place order, then token
     /// order. Empty for a key no place declares. A key that is a number

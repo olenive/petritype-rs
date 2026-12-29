@@ -1768,6 +1768,12 @@ fn check_against_oracle(
 
 // ----- proptest strategies ---------------------------------------------------
 
+/// A zone for a net parameter that a filter reads, which holds one: `None` is
+/// refused there (`rules/arcs.md` 14).
+fn arb_zone_param() -> impl Strategy<Value = Option<&'static str>> {
+    arb_zone_opt().prop_map(|zone| zone.or(Some("nowhere")))
+}
+
 fn arb_zone_opt() -> impl Strategy<Value = Option<&'static str>> {
     prop_oneof![
         1 => Just(None),
@@ -1798,7 +1804,7 @@ fn arb_params() -> impl Strategy<Value = ParamState> {
     (
         prop_oneof![3 => Just(true), 1 => Just(false)],
         0i64..6,
-        arb_zone_opt(),
+        arb_zone_param(),
         2i64..15,
     )
         .prop_map(|(gate, min_weight, target_zone, threshold)| ParamState {
@@ -2075,7 +2081,7 @@ proptest! {
         auto_concurrency in 1u32..=4,
         new_gate in any::<bool>(),
         new_min_weight in 0i64..6,
-        new_target_zone in arb_zone_opt(),
+        new_target_zone in arb_zone_param(),
         new_threshold in 2i64..15,
     ) {
         // Any arcs may share a place, the arcs of a `same_key` among them.
@@ -3881,8 +3887,19 @@ proptest! {
                     net.set_param("min_weight", w).unwrap();
                 }
                 MutationOp::SetTargetZone(z) => {
-                    params.target_zone = z;
-                    net.set_param("target_zone", z.map(str::to_owned)).unwrap();
+                    // `None` is refused where an arc's filter reads it, and the
+                    // parameter keeps its value.
+                    match net.set_param("target_zone", z.map(str::to_owned)) {
+                        Ok(()) => params.target_zone = z,
+                        Err(refused) => {
+                            prop_assert!(z.is_none(), "{:?}", refused);
+                            prop_assert!(
+                                matches!(refused, NetError::ParamBreaksLimits { .. }),
+                                "{:?}",
+                                refused
+                            );
+                        }
+                    }
                 }
                 MutationOp::SetThreshold(th) => {
                     params.threshold = th;

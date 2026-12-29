@@ -2064,7 +2064,7 @@ impl Net {
         if let Some(not_kept) = (slot.form.not_kept)(&*value) {
             return Err(self.param_not_kept(name, not_kept));
         }
-        NetError::first_of(self.limits_broken_by(&[(index, &value)]))?;
+        NetError::first_of(self.unfit_for_arcs(&[(index, &value)]))?;
         self.params[index].set(value);
         self.settle_limits();
         self.kept.mark_param(index);

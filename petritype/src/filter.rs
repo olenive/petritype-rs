@@ -26,9 +26,11 @@
 //! A key that may be absent ([`KeyInfo::optional`](crate::KeyInfo::optional)) is equal to nothing and
 //! has no order where a token lacks it: `equal` and `one_of` reject such a
 //! token, `not_equal` accepts it, the four order comparisons reject it,
-//! `absent` accepts it and `present` rejects it. So is a net parameter of
-//! an `Option` of a key type while it holds `None`: `not_equal` accepts
-//! every token, and the other comparisons none.
+//! `absent` accepts it and `present` rejects it. A net parameter of an `Option`
+//! of a key type is compared as the value it holds, and holding `None` it can be
+//! compared with no key (`rules/arcs.md` 14): a net whose arc's filter reads it is
+//! refused as it is built, as is a set or a load that would give it `None`, and a
+//! query that names it is refused.
 //!
 //! ```
 //! use petritype::{Filter, Lent, NetBuilder, Parameter, Query, TakeArc};
@@ -166,8 +168,8 @@ pub enum Operand {
     /// The current value of the net parameter of this name
     /// ([`NetBuilder::param`](crate::NetBuilder::param)), of a
     /// [key type](crate::KeyType) or an `Option` of one, its kind, read off
-    /// its type, checked as a fixed value's is. While it holds `None` it is
-    /// equal to nothing and has no order, as a missing key is.
+    /// its type, checked as a fixed value's is. No key can be compared with one that
+    /// holds `None`, which is refused.
     Parameter(String),
 }
 
@@ -474,8 +476,7 @@ impl Filter {
     }
 
     /// `not_equal`: the token's `key` is not `operand`, or the token lacks
-    /// the key, or `operand` is a parameter that holds `None`. Refused on a
-    /// key that is a number with a fraction.
+    /// the key. Refused on a key that is a number with a fraction.
     pub fn not_equal(key: impl Into<String>, operand: impl Into<Operand>) -> Filter {
         compare(key, Comparison::NotEqual, operand)
     }
@@ -694,23 +695,29 @@ impl Filter {
         }
     }
 
-    /// The first part, at any depth, that compares a key with a parameter that
-    /// holds `None` in `params`.
-    pub(crate) fn compared_with_none(&self, params: &[ParamSlot]) -> Option<ComparedWithNone<'_>> {
-        let mut found = None;
+    /// Each part, at any depth, that would compare a key of the place `meta` describes
+    /// with a parameter of which `holds_none` is so, as the refusal of it.
+    pub(crate) fn refusals_of_none(
+        &self,
+        meta: &PlaceMeta,
+        holds_none: impl Fn(&str) -> bool,
+    ) -> Vec<FilterRefusal> {
+        let mut found = Vec::new();
         self.visit(&mut |filter| {
             if let Filter::Compare {
                 key,
                 operand: Operand::Parameter(name),
                 ..
             } = filter
-                && found.is_none()
-                && param_slot(params, name).is_some_and(|slot| slot.key().is_none())
+                && holds_none(name)
+                && let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(key))
             {
-                found = Some(ComparedWithNone {
-                    function: filter.name(),
-                    key,
-                    parameter: name,
+                found.push(FilterRefusal::ParameterHoldsNone {
+                    place: meta.name.clone(),
+                    key: key.clone(),
+                    kind: info.kind,
+                    function: filter.name().to_owned(),
+                    parameter: name.clone(),
                 });
             }
         });
@@ -953,8 +960,7 @@ impl Filter {
                         let Some(slot) = param_slot(params, name) else {
                             return Err(FilterRefusal::NoSuchParameter { name: name.clone() });
                         };
-                        // Its kind is its type's, so one that holds `None`
-                        // is checked as one that holds a value is.
+                        // Its kind is its type's, whatever it holds.
                         let Some(parameter_kind) = slot.key_kind() else {
                             return Err(FilterRefusal::ParameterOfAnotherType {
                                 name: name.clone(),
@@ -969,6 +975,9 @@ impl Filter {
                                 parameter: name.clone(),
                                 parameter_kind,
                             });
+                        }
+                        if slot.key().is_none() {
+                            refused.extend(filter.refusals_of_none(meta, |_| true));
                         }
                     }
                     _ => {}
@@ -988,17 +997,6 @@ impl Filter {
             asks_inside: self.asks_inside(),
         }
     }
-}
-
-/// A standard filter whose parameter holds `None`
-/// ([`Filter::compared_with_none`]).
-pub(crate) struct ComparedWithNone<'f> {
-    /// Its function.
-    pub(crate) function: &'f str,
-    /// The key it compares.
-    pub(crate) key: &'f str,
-    /// The parameter.
-    pub(crate) parameter: &'f str,
 }
 
 /// [`Filter::resolve_in`] for an arc that may have no filter, which

@@ -288,11 +288,18 @@ impl ParamSlot {
         self.key_type.map(|key_type| key_type.kind)
     }
 
+    /// Whether `value`, one of its type, which is a [key type](crate::KeyType) or
+    /// an `Option` of one, is `None`, which no key can be compared with. False for
+    /// a parameter of any other type.
+    pub(crate) fn is_none(&self, value: &(dyn std::any::Any + Send + Sync)) -> bool {
+        self.key_type
+            .is_some_and(|key_type| key_type.read(value).is_none())
+    }
+
     /// The value as a key value, what a standard filter compares a key
     /// with: the value itself for a parameter whose type is a key type.
-    /// `None` for an `Option` of one that holds `None`, which, as a
-    /// missing key is, is equal to nothing and has no order, and for a
-    /// parameter of any other type. Read once per value.
+    /// `None` for an `Option` of one that holds `None`, which can be compared with
+    /// no key, and for a parameter of any other type. Read once per value.
     pub(crate) fn key(&self) -> Option<&KeyValue> {
         self.key
             .get_or_init(|| {

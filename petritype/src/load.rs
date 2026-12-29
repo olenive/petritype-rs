@@ -676,7 +676,7 @@ impl Net {
         // would be told of an arc that reads it too.
         if found.params.len() == refused {
             let values: Vec<_> = (params.iter().map(|(index, value)| (*index, value))).collect();
-            let broken = self.limits_broken_by(&values);
+            let broken = self.unfit_for_arcs(&values);
             found
                 .params
                 .extend(broken.into_iter().map(CommandError::from));

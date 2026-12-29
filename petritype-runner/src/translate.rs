@@ -776,8 +776,6 @@ pub(crate) fn query(
         prefix,
     };
     check_query(net, &query)?;
-    net.check_viewer_filter(&query)
-        .map_err(|refused| FilterError::Refused(refused.to_string()))?;
     Ok(Some(query))
 }
 

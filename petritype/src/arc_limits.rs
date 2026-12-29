@@ -17,9 +17,9 @@ use std::any::Any;
 use crate::arc::{Count, OutputCount};
 use crate::binding_function::BindingBound;
 use crate::builder::faults::Part;
-use crate::error::NetError;
+use crate::error::{BuildError, FilterRefusal, NetError};
 use crate::ids::TransitionId;
-use crate::net::Net;
+use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::ErasedToken;
 use crate::transition::TransitionSlot;
@@ -266,15 +266,51 @@ pub(crate) fn as_it_stands<'v>(
 impl Net {
     /// Why the parameters may not hold `values`, given together by index: each
     /// arc of this net that would then have no such limits as it declares, by
-    /// the first of them to blame.
-    pub(crate) fn limits_broken_by(&self, values: &[(usize, &ErasedToken)]) -> Vec<NetError> {
+    /// the first of them to blame, or whose standard filter could compare a key
+    /// with no such value.
+    pub(crate) fn unfit_for_arcs(&self, values: &[(usize, &ErasedToken)]) -> Vec<NetError> {
         let given = |name: &str| {
             let mut given = values.iter();
             given.find(|&&(index, _)| self.params[index].name == name)
         };
         let mut refused = Vec::new();
         for (index, slot) in self.transitions.iter().enumerate() {
+            let transition = TransitionId::of(self.id, index);
+            let filters = slot.filters.iter().enumerate();
+            let filters = filters.filter_map(|(arc, filter)| Some((arc, filter.as_ref()?)));
+            let of_filters = filters.flat_map(|(arc, filter)| {
+                let holds_none = |name: &str| {
+                    given(name).is_some_and(|&(at, value)| self.params[at].is_none(&**value))
+                };
+                let place = slot_of(&self.places, slot.inputs[arc].0);
+                let unfit = place.map(|place| filter.refusals_of_none(&place.meta, holds_none));
+                unfit
+                    .into_iter()
+                    .flatten()
+                    .map(move |refusal| (arc, refusal))
+            });
+            let of_filters: Vec<NetError> = of_filters
+                .filter_map(|(arc, refusal)| {
+                    let FilterRefusal::ParameterHoldsNone { parameter, .. } = &refusal else {
+                        return None;
+                    };
+                    let (name, arc) = (parameter.clone(), slot.input_names[arc].clone());
+                    let refused = BuildError::FilterRefused {
+                        transition: slot.name.clone(),
+                        arc,
+                        refusal: Box::new(refusal),
+                        also: Box::default(),
+                    };
+                    Some(NetError::ParamBreaksLimits {
+                        name,
+                        transition,
+                        why: refused.to_string(),
+                        also: Box::default(),
+                    })
+                })
+                .collect();
             if !parameters(slot).any(|name| given(name).is_some()) {
+                refused.extend(of_filters);
                 continue;
             }
             let value = |name: &str| match given(name) {
@@ -290,12 +326,13 @@ impl Net {
                         let name = broken.parameters.into_iter().find(to_blame)?;
                         Some(NetError::ParamBreaksLimits {
                             name,
-                            transition: TransitionId::of(self.id, index),
+                            transition,
                             why: broken.why,
                             also: Box::default(),
                         })
                     }),
             );
+            refused.extend(of_filters);
         }
         refused
     }

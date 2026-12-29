@@ -59,18 +59,15 @@ pub(crate) enum Seen {
 
 /// Whether a connection's `query` keeps `token` of `place` where it stands now:
 /// none while a parameter its filter names holds `None`, which no key can be
-/// compared with (PROTOCOL.md §13.4).
+/// compared with, so that the net refuses the query (PROTOCOL.md §13.4).
 pub(crate) fn keeps(query: &Query, net: &Net, place: PlaceId, token: TokenId) -> bool {
-    net.check_viewer_filter(query).is_ok() && net.matches(query, place, token).unwrap_or(false)
+    net.matches(query, place, token).unwrap_or(false)
 }
 
 /// The tokens a connection's `query` keeps now, in place order then token
 /// order; none where [`keeps`] says so of each.
 fn all_kept(query: &Query, net: &Net) -> Pairs {
-    match net.check_viewer_filter(query) {
-        Ok(()) => net.query_ids(query).unwrap_or_default(),
-        Err(_) => Pairs::new(),
-    }
+    net.query_ids(query).unwrap_or_default()
 }
 
 impl Projection {

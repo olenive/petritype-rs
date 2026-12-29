@@ -3077,10 +3077,9 @@ pub enum FilterRefusal {
         /// The parameter's kind, its type's.
         parameter_kind: KeyKind,
     },
-    /// A viewer's filter compares a key with a net parameter that holds
-    /// `None` now, which no key can be compared with
-    /// ([`Net::check_viewer_filter`](crate::Net::check_viewer_filter)).
-    /// Hidden: its name is not settled.
+    /// A standard filter compares a key with a net parameter that holds
+    /// `None`, or would by the set or the load refused, which no key can be
+    /// compared with. Hidden: its name is not settled.
     #[doc(hidden)]
     #[error(
         "filter {function:?} compares key {key:?} of place {place:?}, {kind}, with parameter \
@@ -3496,7 +3495,8 @@ pub enum NetError {
     /// parameter a value with which an arc that reads its
     /// [`at_least`](crate::ResetArc::at_least) or
     /// [`at_most`](crate::ResetArc::at_most) from it would have no such limit,
-    /// or a least above its most. The parameter keeps its value. Hidden: its
+    /// or a least above its most, or `None` where an arc's standard filter
+    /// compares a key with it. The parameter keeps its value. Hidden: its
     /// name is not settled.
     #[doc(hidden)]
     #[error("{}", refusal_words(self))]

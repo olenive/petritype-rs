@@ -1214,8 +1214,9 @@ fn filing_with(
 fn strays(net: &Net, file: TransitionId) -> String {
     let elsewhere = net.place_named("Elsewhere").expect("Elsewhere");
     format!(
-        "transition \"File\" ({file:?}) placed a token along arc \"stray\" into place \
-         \"Elsewhere\" ({elsewhere:?}), which is not one of its output arcs; also, output arc \"receipt\" of transition \"File\" carries exactly 1 token, and the \
+        "transition \"File\" ({file:?}): pair 1 of its placement names \"stray\" into place \
+         \"Elsewhere\" ({elsewhere:?}), which is not an output arc of the transition; its output \
+         arcs are \"field\", \"receipt\"; also, output arc \"receipt\" of transition \"File\" carries exactly 1 token, and the \
              firing produced 0: declare the number it produces on the arc, a count, as_many_as, or \
              a range from at_least to at_most, at_most_any or at_most_as_many_as"
     )

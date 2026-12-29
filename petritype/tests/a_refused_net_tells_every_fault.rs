@@ -1372,8 +1372,13 @@ fn a_result_tells_every_fault() {
         assert_eq!((net.count(i.id()), net.count(o.id())), (1, 0));
         failed.error.to_string()
     };
-    let of_no_arc = "transition \"T\" (TransitionId(1)) placed a token along arc \"z\" into place \
-                     \"Out\" (PlaceId(1)), which is not one of its output arcs";
+    let of_no_arc = |pair: usize| {
+        format!(
+            "transition \"T\" (TransitionId(1)): pair {pair} of its placement names \"z\" into place \
+             \"Out\" (PlaceId(1)), which is not an output arc of the transition; its output arcs are \
+             \"y\", \"w\""
+        )
+    };
     let count = |arc: &str, declares: &str, produced: usize| {
         format!(
             "output arc {arc:?} of transition \"T\" carries {declares}, and the firing produced \
@@ -1389,12 +1394,12 @@ fn a_result_tells_every_fault() {
     };
     let y_0 = count("y", "exactly 1 token", 0);
     let w_1 = count("w", "exactly 2 tokens", 1);
-    begins(failed(true, 0, 2), &[of_no_arc.to_owned(), y_0.clone()]);
+    begins(failed(true, 0, 2), &[of_no_arc(2), y_0.clone()]);
     begins(
         failed(true, 0, 1),
-        &[of_no_arc.to_owned(), y_0.clone(), w_1.clone()],
+        &[of_no_arc(1), y_0.clone(), w_1.clone()],
     );
-    begins(failed(true, 1, 2), &[of_no_arc.to_owned()]);
+    begins(failed(true, 1, 2), &[of_no_arc(3)]);
     begins(failed(false, 0, 1), &[y_0, w_1]);
 }
 

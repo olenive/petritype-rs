@@ -383,9 +383,10 @@ pub enum PlacementError {
     /// This net's place at the same index is a different place entirely, so
     /// it is not named.
     #[error(
-        "transition {transition_name:?} ({transition:?}) placed a token along arc {arc:?} \
-         into a place of another net{}",
-        beside(.also)
+        "transition {transition_name:?} ({transition:?}): pair {pair} of its placement names \
+         {arc:?} into a place of another net, which is not an output arc of the transition; its \
+         output arcs are {}{}",
+        listed(.output_arcs), beside(.also)
     )]
     ForeignArc {
         /// The transition whose firing it was.
@@ -397,6 +398,10 @@ pub enum PlacementError {
         arc: String,
         /// The net whose place the arc goes into.
         from: NetId,
+        /// Which of the placement's pairs it was, the first 0.
+        pair: usize,
+        /// The names of the transition's output arcs, in the order declared.
+        output_arcs: Vec<String>,
         /// Why the result is refused besides: see
         /// [`OutputRefused::also`](crate::OutputRefused::also).
         also: Vec<ResultRefusal>,
@@ -410,9 +415,10 @@ pub enum PlacementError {
     /// arc the declaration already has. The outputs are what a diagram
     /// draws, so a firing is not allowed to write outside them.
     #[error(
-        "transition {transition_name:?} ({transition:?}) placed a token along arc {arc:?} \
-         into place {name:?} ({place:?}), which is not one of its output arcs{}",
-        beside(.also)
+        "transition {transition_name:?} ({transition:?}): pair {pair} of its placement names \
+         {arc:?} into place {name:?} ({place:?}), which is not an output arc of the transition; \
+         its output arcs are {}{}",
+        listed(.output_arcs), beside(.also)
     )]
     NotAnOutputArc {
         /// The transition whose firing it was.
@@ -427,6 +433,11 @@ pub enum PlacementError {
         /// The place's name, for the message; the id is the field to match
         /// on.
         name: String,
+        /// Which of the placement's pairs it was, the first 0.
+        pair: usize,
+        /// The names of the transition's output arcs, in the order declared,
+        /// those on quantitative places after the others.
+        output_arcs: Vec<String>,
         /// Why the result is refused besides: see
         /// [`OutputRefused::also`](crate::OutputRefused::also).
         also: Vec<ResultRefusal>,
@@ -462,6 +473,15 @@ pub enum PlacementError {
         /// [`OutputRefused::also`](crate::OutputRefused::also).
         also: Vec<ResultRefusal>,
     },
+}
+
+/// The names of the output arcs a transition has, or `none`.
+fn listed(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::from("none");
+    }
+    let names: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
+    names.join(", ")
 }
 
 #[cfg(test)]

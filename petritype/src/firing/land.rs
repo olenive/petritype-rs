@@ -934,8 +934,8 @@ impl Net {
         // arc the first is told, after each name that is no output arc. What the
         // function put into the nets it reached comes after them all.
         let mut refused: Vec<RefusedAlong> = Vec::new();
-        for (target, output) in produced {
-            match self.check_output(firing, &mut passed, target, output) {
+        for (at, (target, output)) in produced.into_iter().enumerate() {
+            match self.check_output(firing, &mut passed, (at, target), output) {
                 Ok((arc, checked)) => {
                     out_arcs.push(arc);
                     resolved.push(checked);
@@ -1127,7 +1127,7 @@ impl Net {
         (changed, first)
     }
 
-    /// One output of a firing, resolved and checked, nothing written: the
+    /// One output of a firing, the one at `at`, resolved and checked, nothing written: the
     /// output arc it goes by, its place, and the token, new, or the
     /// position of one the firing took, passed on or carried on. An error
     /// is what the firing fails with, and the arc, `None` where it goes along no
@@ -1136,7 +1136,7 @@ impl Net {
         &self,
         firing: &Landing,
         passed: &mut [bool],
-        target: OutputTarget,
+        (at, target): (usize, OutputTarget),
         output: ErasedOutput,
     ) -> Result<(usize, (PlaceId, Checked)), Box<RefusedAlong>> {
         let transition = firing.transition;
@@ -1182,8 +1182,8 @@ impl Net {
             }
             OutputTarget::Arc(arc) => {
                 let arc = self
-                    .placed_arc(transition, &arc, value)
-                    .map_err(|refused| Box::new((own, ResultRefusal::Placement(refused))))?;
+                    .placed_arc(transition, (at, &arc), value)
+                    .map_err(|refused| Box::new((own, ResultRefusal::Placement(*refused))))?;
                 (arc, outputs[arc])
             }
         };
@@ -1989,7 +1989,7 @@ impl Net {
         });
     }
 
-    /// Checks one pair of a [`Placement`](crate::Placement) against this
+    /// Checks the pair at `pair` of a [`Placement`](crate::Placement) against this
     /// transition, and answers with the output arc to send its token along.
     ///
     /// Three things are asked, in the order they can go wrong:
@@ -2007,34 +2007,43 @@ impl Net {
     fn placed_arc(
         &self,
         transition: TransitionId,
-        arc: &ArcAddress,
+        (pair, arc): (usize, &ArcAddress),
         token: &ErasedToken,
-    ) -> Result<usize, PlacementError> {
+    ) -> Result<usize, Box<PlacementError>> {
         let slot = &self.transitions[transition.0 as usize];
+        let output_arcs = || {
+            let amounts = slot.amount_arcs(crate::amount_arcs::AmountArcDoes::Put);
+            let amounts = amounts.map(|arc| arc.name.clone());
+            slot.output_names.iter().cloned().chain(amounts).collect()
+        };
         if !self.takes.has(arc.net) {
-            return Err(PlacementError::ForeignArc {
+            return Err(Box::new(PlacementError::ForeignArc {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
                 from: arc.net,
+                pair,
+                output_arcs: output_arcs(),
                 also: Vec::new(),
-            });
+            }));
         }
         let Some(at) = self.arc_at(transition, arc) else {
-            return Err(PlacementError::NotAnOutputArc {
+            return Err(Box::new(PlacementError::NotAnOutputArc {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
                 place: arc.place,
                 name: self.place_name(arc.place),
+                pair,
+                output_arcs: output_arcs(),
                 also: Vec::new(),
-            });
+            }));
         };
         let meta = &self.places[arc.place.0 as usize].meta;
         // `(**token)` and not `token`: an `Arc<dyn Any + ..>` is itself `Any`,
         // so asking the pointer would answer with the pointer's own type.
         if (**token).type_id() != meta.type_id {
-            return Err(PlacementError::WrongType {
+            return Err(Box::new(PlacementError::WrongType {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
@@ -2042,7 +2051,7 @@ impl Net {
                 name: meta.name.clone(),
                 expected: meta.type_name,
                 also: Vec::new(),
-            });
+            }));
         }
         Ok(at)
     }
@@ -2301,7 +2310,7 @@ mod tests {
 
         // The arc found is the output arc of that name into that place.
         assert_eq!(
-            net.placed_arc(weigh, &arc(uploads, "uploads"), &erased(1u32)),
+            net.placed_arc(weigh, (0, &arc(uploads, "uploads")), &erased(1u32)),
             Ok(0)
         );
 
@@ -2312,13 +2321,14 @@ mod tests {
             (uploads, "downloads", "Uploads"),
         ] {
             let error = net
-                .placed_arc(weigh, &arc(place, name), &erased(1u32))
+                .placed_arc(weigh, (2, &arc(place, name)), &erased(1u32))
                 .expect_err("no output arc of Weigh");
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "transition \"Weigh\" ({weigh:?}) placed a token along arc {name:?} \
-                     into place {place_name:?} ({:?}), which is not one of its output arcs",
+                    "transition \"Weigh\" ({weigh:?}): pair 2 of its placement names {name:?} \
+                     into place {place_name:?} ({:?}), which is not an output arc of the \
+                     transition; its output arcs are \"uploads\"",
                     place.id(),
                 ),
             );
@@ -2331,30 +2341,37 @@ mod tests {
             ..arc(uploads, "uploads")
         };
         let error = net
-            .placed_arc(weigh, &foreign, &erased(1u32))
+            .placed_arc(weigh, (3, &foreign), &erased(1u32))
             .expect_err("the stamp is checked before the index is used");
         assert_eq!(
-            error,
+            *error,
             PlacementError::ForeignArc {
                 transition: weigh,
                 transition_name: String::from("Weigh"),
                 arc: String::from("uploads"),
                 from: NetId(u64::MAX),
+                pair: 3,
+                output_arcs: vec![String::from("uploads")],
                 also: Vec::new()
             }
         );
         assert_eq!(
             error.to_string(),
             format!(
-                "transition \"Weigh\" ({weigh:?}) placed a token along arc \"uploads\" into \
-                 a place of another net"
+                "transition \"Weigh\" ({weigh:?}): pair 3 of its placement names \"uploads\" into a \
+                 place of another net, which is not an output arc of the transition; its output \
+                 arcs are \"uploads\""
             ),
         );
 
         // An output arc of this transition, and a token its place cannot
         // hold.
         let error = net
-            .placed_arc(weigh, &arc(uploads, "uploads"), &erased(String::from("x")))
+            .placed_arc(
+                weigh,
+                (0, &arc(uploads, "uploads")),
+                &erased(String::from("x")),
+            )
             .expect_err("Uploads holds u32");
         assert_eq!(
             error.to_string(),

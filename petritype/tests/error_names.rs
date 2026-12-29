@@ -307,8 +307,9 @@ fn a_placement_outside_the_declaration_names_the_transition_the_arc_and_the_plac
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Weigh\" ({weigh:?}) placed a token along arc \"elsewhere\" into \
-             place \"Elsewhere\" ({:?}), which is not one of its output arcs; also, output arc \
+            "transition \"Weigh\" ({weigh:?}): pair 0 of its placement names \"elsewhere\" into \
+             place \"Elsewhere\" ({:?}), which is not an output arc of the transition; its output \
+             arcs are \"uploads\"; also, output arc \
              \"uploads\" of transition \"Weigh\" carries exactly 1 token, and the firing produced \
              0: declare the number it produces on the arc, a count, as_many_as, or a range from \
              at_least to at_most, at_most_any or at_most_as_many_as",

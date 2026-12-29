@@ -1339,8 +1339,9 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
         ),
         (
             "weigh",
-            "transition \"Weigh\" placed a token along arc \"elsewhere\" into place \
-             \"Elsewhere\", which is not one of its output arcs",
+            "transition \"Weigh\": pair 0 of its placement names \"elsewhere\" into place \
+             \"Elsewhere\", which is not an output arc of the transition; its output arcs are \
+             \"uploads\"",
         ),
     ] {
         let mut h = H::loaded(name);
@@ -1732,7 +1733,7 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         "holds no token 99",
         "holds no subnet",
         "is not enabled",
-        "which is not one of its output arcs",
+        "which is not an output arc of the transition",
         "is in flight in a net that is not loaded, the subnet of place",
         "loses token 0 once",
         "no such place: no place of this net has the id given",

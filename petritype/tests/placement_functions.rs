@@ -716,6 +716,8 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
                 arc: String::from(arc),
                 place,
                 name: String::from(name),
+                pair: 1,
+                output_arcs: vec![String::from("red")],
                 also: Vec::new()
             }),
             "{stray:?}"
@@ -750,8 +752,9 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
                     transition: make,
                     kind: FailureKind::Unplaced,
                     error: format!(
-                        "transition \"Make\" ({make:?}) placed a token along arc {arc:?} into \
-                         place {name:?} ({place:?}), which is not one of its output arcs"
+                        "transition \"Make\" ({make:?}): pair 1 of its placement names {arc:?} into \
+                         place {name:?} ({place:?}), which is not an output arc of the transition; \
+                         its output arcs are \"red\""
                     ),
                     put_back: vec![placed(0, inbox, consumed)],
                     abandoned: false,
@@ -804,14 +807,16 @@ fn a_handle_from_another_net_fails_the_firing_too() {
             let error = error.expect("the arc is of another net");
             // Its own arc of that name is left out.
             assert!(
-                matches!(error, PlacementError::ForeignArc { transition, transition_name, arc, from, also, .. }
+                matches!(error, PlacementError::ForeignArc { transition, transition_name, arc, from, pair: 0, output_arcs, also, .. }
                     if *transition == make && transition_name == "Make" && arc == "red"
+                        && output_arcs == &["red"]
                         && *from == foreign.place().net() && also.len() == 1),
                 "{error:?}"
             );
             let words = format!(
-                "transition \"Make\" ({make:?}) placed a token along arc \"red\" into a place of \
-                 another net; also, output arc \"red\" of transition \"Make\" carries exactly 1 \
+                "transition \"Make\" ({make:?}): pair 0 of its placement names \"red\" into a place of \
+                 another net, which is not an output arc of the transition; its output arcs are \
+                 \"red\"; also, output arc \"red\" of transition \"Make\" carries exactly 1 \
                  token, and the firing produced 0: "
             );
             assert!(error.to_string().starts_with(&words), "{error}");
@@ -903,12 +908,14 @@ fn each_pair_at_fault_is_told_in_a_fixed_order() {
             panic!("two pairs are at fault: {faults:?}")
         };
         assert_eq!(failure.kind, FailureKind::Unplaced, "{faults:?}");
-        let stray = |arc: &str| PlacementError::NotAnOutputArc {
+        let stray = |pair: usize, arc: &str| PlacementError::NotAnOutputArc {
             transition: weigh,
             transition_name: String::from("Weigh"),
             arc: String::from(arc),
             place: strays.id(),
             name: String::from("Strays"),
+            pair,
+            output_arcs: vec![String::from("a"), String::from("b")],
             also: Vec::new(),
         };
         // Its token, and then its number.
@@ -918,12 +925,12 @@ fn each_pair_at_fault_is_told_in_a_fixed_order() {
         let number = |arc: &str| of(arc, "carries as many tokens");
         let expected = match faults {
             Faults::TwoStrays => vec![
-                stray("two").to_string(),
-                stray("one").to_string(),
+                stray(0, "two").to_string(),
+                stray(1, "one").to_string(),
                 number("a"),
                 number("b"),
             ],
-            Faults::NewThenStray => vec![stray("two").to_string(), token("a"), number("b")],
+            Faults::NewThenStray => vec![stray(1, "two").to_string(), token("a"), number("b")],
             Faults::TwoNew | Faults::Crossed => vec![token("a"), token("b")],
             Faults::Nothing => vec![number("a"), number("b")],
         };
@@ -983,10 +990,12 @@ fn two_pairs_along_no_output_arc_are_told_with_the_arc_they_leave_short() {
     assert_eq!(
         told.split("; also, ").collect::<Vec<_>>(),
         [
-            "transition \"Sort\" (TransitionId(0)) placed a token along arc \"floor\" into place \
-             \"Bin\" (PlaceId(3)), which is not one of its output arcs",
-            "transition \"Sort\" (TransitionId(0)) placed a token along arc \"spares\" into place \
-             \"Shelf\" (PlaceId(1)), which is not one of its output arcs",
+            "transition \"Sort\" (TransitionId(0)): pair 0 of its placement names \"floor\" into place \
+             \"Bin\" (PlaceId(3)), which is not an output arc of the transition; its output arcs \
+             are \"kept\", \"spare\"",
+            "transition \"Sort\" (TransitionId(0)): pair 1 of its placement names \"spares\" into \
+             place \"Shelf\" (PlaceId(1)), which is not an output arc of the transition; its output \
+             arcs are \"kept\", \"spare\"",
             "output arc \"kept\" of transition \"Sort\" carries exactly 1 token, and the firing \
              produced 0: declare the number it produces on the arc, a count, as_many_as, or a \
              range from at_least to at_most, at_most_any or at_most_as_many_as",
@@ -994,6 +1003,60 @@ fn two_pairs_along_no_output_arc_are_told_with_the_arc_they_leave_short() {
     );
     assert_eq!((net.count(inbox.id()), net.count(shelf.id())), (1, 0));
     assert_eq!(net.count(bin.id()), 0);
+}
+
+/// The arcs told are all of the transition's, an amount's among them, or none;
+/// and an arc of the name of one of them, into another place, is told apart by
+/// its place.
+#[test]
+fn a_pair_along_no_output_arc_is_told_with_every_arc_there_is() {
+    for with_arcs in [true, false] {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let shelf = b.place::<u32>("Shelf");
+        let bin = b.place::<u32>("Bin");
+        let ink = b.quantitative_place::<f64>("Ink");
+        b.seed(inbox, [1]);
+        let kept = shelf.named("kept").at_most(1);
+        let (own, stray) = (kept.arc_ref(), bin.named("kept").arc_ref());
+        let take = (TakeArc::new(inbox).named("inbox"),);
+        let sort = if with_arcs {
+            let place = move |n: u32| Placement::new().along(&own, n).along(&stray, n);
+            b.transition(
+                "Sort",
+                take,
+                (kept,),
+                (|n: Lent<u32>| *n).placement_function("astray", place),
+            )
+            .amount_arc(ink.put(1.0).named("spilt"))
+            .id()
+        } else {
+            let place = move |n: u32| Placement::new().along(&stray, n);
+            b.transition(
+                "Sort",
+                take,
+                (),
+                (|n: Lent<u32>| *n).placement_function("astray", place),
+            )
+            .id()
+        };
+        let mut net = b.build().expect("a placement needs no routing table");
+        let Err(NetError::FiringFailed(failure)) = net.fire_and_wait(sort) else {
+            panic!("a pair is at fault")
+        };
+        let (pair, arcs) = match with_arcs {
+            true => (1, "\"kept\", \"spilt\""),
+            false => (0, "none"),
+        };
+        assert_eq!(
+            failure.error.to_string(),
+            format!(
+                "transition \"Sort\" (TransitionId(0)): pair {pair} of its placement names \
+                 \"kept\" into place \"Bin\" (PlaceId(2)), which is not an output arc of the \
+                 transition; its output arcs are {arcs}"
+            )
+        );
+    }
 }
 
 #[test]

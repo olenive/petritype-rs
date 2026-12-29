@@ -424,7 +424,7 @@ impl Net {
 
     /// The subnet the place at `place` is a port of, and the port there; `None` for
     /// a place of this net's own.
-    fn port_of_window(&self, place: PlaceId) -> Option<(&Net, PlaceId)> {
+    pub(crate) fn port_of_window(&self, place: PlaceId) -> Option<(&Net, PlaceId)> {
         let window = self.places.get(place.0 as usize)?.meta.window?;
         let subnet = self.places[window.subnet.0 as usize].subnet.as_deref()?;
         Some((&subnet.net, window.port))

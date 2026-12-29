@@ -826,3 +826,47 @@ fn a_firing_reserved_after_one_a_cancel_left_has_ended_waits_on() {
     assert_eq!(handed(&ended), handed(std::slice::from_ref(&again)));
     assert_eq!(how(&again), CANCELLED);
 }
+
+/// A catch-up and a cancel of everything are refused in a net that an abandoned
+/// function keeps as a fire there is, though nothing else is under way in the tree:
+/// the net is lent to no call (`rules/nets-inside-nets.md` 20).
+#[test]
+fn a_catch_up_and_a_cancel_of_a_kept_net_are_refused_as_a_fire_is() {
+    let gate = support::gate::Gate::new();
+    let mut depot = exposed();
+    ringing(&mut depot);
+    let mut b = exposed();
+    let vans = nets(&mut b, "Vans", vec![depot.build().unwrap()]);
+    let waits = gate.clone();
+    b.transition(
+        "Move",
+        (ReadArc::new(vans).named("van"),),
+        (),
+        move |_: &Net| waits.pass(),
+    );
+    let mut net = b.build().unwrap();
+    let moving = fire(&mut net, "Move");
+    gate.arrivals(1);
+    assert_eq!(net.cancel_in_flight(), [moving]);
+    let (vans, van) = token(&net, "Vans");
+    let mut refused = |act: fn(&mut Net)| {
+        let refused = net.nested_scope(vans, van, |nets| act(nets[0].1));
+        let refused = refused.expect_err("an abandoned function keeps the net");
+        assert!(
+            matches!(
+                &refused,
+                NetError::BeingRead {
+                    abandoned: Some(_),
+                    loan: false,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        refused.to_string()
+    };
+    let fired = refused(|depot| drop(depot.fire(None)));
+    assert_eq!(refused(|depot| drop(depot.catch_up())), fired);
+    assert_eq!(refused(|depot| drop(depot.cancel_in_flight())), fired);
+    gate.open();
+}

@@ -1912,33 +1912,47 @@ impl Net {
             })
     }
 
-    /// The first firing that holds the token `token` of `place`: of this
-    /// net's that read it and the functions it abandoned that keep it, the
-    /// one launched first, by the net's clock, and at the same instant the
-    /// lower firing id, as [`token_held_by`](Net::token_held_by) orders
-    /// them; else, for the place this net has for a port of one of its
-    /// subnet places, the subnet's, with the way down to it; else the firing whose
-    /// function was handed a loan of it not yet dropped. `None` for a
+    /// The first firing that holds the token `token` of `place`, in the order
+    /// [`token_held_by`](Net::token_held_by) lists them: of this net's that read it
+    /// and the functions it abandoned that keep it and, for the place this net has
+    /// for a port of one of its subnet places, of the subnet's, with the way down to
+    /// it, the one launched first, by the net's clock, and at the same instant this
+    /// net's, then the lower firing id; else the firing whose function was handed a
+    /// loan of it not yet dropped, this net's first. `None` for a
     /// firing of a net around this one, which no net sees.
     pub(crate) fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
-        let wanted = (place, token);
-        let own = |firing, index: usize, abandoned: Option<FailureKind>, loan| TokenHolder {
-            holder: WaitingHolder {
-                firing,
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-                path: Some(Vec::new()),
-                state: if abandoned.is_some() || loan {
-                    HolderState::Keeps
-                } else {
-                    HolderState::Reads
-                },
-                cancel_asked: self.cancel_asked_of(firing),
-            },
-            abandoned,
-            loan,
-            of: String::new(),
+        let own = self.own_holder(place, token);
+        let port = self.port_of_window(place);
+        let inside = port.and_then(|(subnet, port)| subnet.own_holder(port, token));
+        let of_the_subnet = match (&own, &inside) {
+            (Some((launched_at, _)), Some((inside, _))) => inside < launched_at,
+            (own, inside) => own.is_none() && inside.is_some(),
         };
+        let found = if of_the_subnet { inside } else { own };
+        let (of_the_subnet, mut found) = match found {
+            Some((_, found)) => (of_the_subnet, found),
+            None => match (self.own_loan(place, token), port) {
+                (Some(loan), _) => (false, loan),
+                (None, Some((subnet, port))) => (true, subnet.own_loan(port, token)?),
+                (None, None) => return None,
+            },
+        };
+        if of_the_subnet {
+            let window = self.places[place.0 as usize].meta.window?;
+            let seat = [PathStep::Subnet {
+                place: window.subnet,
+            }];
+            found.of = format!(" of net {:?}", port?.0.display_name());
+            found.holder = found.under(&seat);
+        }
+        Some(found)
+    }
+
+    /// The first firing of this net that holds the token `token` of its place
+    /// `place`, with when it was launched: one that reads it, or whose abandoned
+    /// function keeps it.
+    fn own_holder(&self, place: PlaceId, token: TokenId) -> Option<(SystemTime, TokenHolder)> {
+        let wanted = (place, token);
         let reading = self
             .transitions
             .iter()
@@ -1959,40 +1973,47 @@ impl Net {
                 let index = each.transition.0 as usize;
                 (each.launched_at, each.firing, index, Some(each.kind))
             });
-        if let Some((_, firing, index, abandoned)) = reading
+        let first = reading
             .chain(keeping)
-            .min_by_key(|&(launched_at, firing, ..)| (launched_at, firing.0))
-        {
-            return Some(own(firing, index, abandoned, false));
+            .min_by_key(|&(launched_at, firing, ..)| (launched_at, firing.0));
+        let (launched_at, firing, index, abandoned) = first?;
+        Some((launched_at, self.as_holder(firing, index, abandoned, false)))
+    }
+
+    /// The first firing of this net whose function was handed a loan, not yet
+    /// dropped, of the token `token` of its place `place`.
+    fn own_loan(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
+        let mut loans = self.loaned.iter();
+        let loan = loans.find(|each| each.held.contains(&(place, token)))?;
+        Some(self.as_holder(loan.firing, loan.transition.0 as usize, None, true))
+    }
+
+    /// `firing` of the transition at `index` of this net, as it holds a token: it
+    /// reads it, its function was `abandoned` and keeps it, or a `loan` does.
+    fn as_holder(
+        &self,
+        firing: FiringId,
+        index: usize,
+        abandoned: Option<FailureKind>,
+        loan: bool,
+    ) -> TokenHolder {
+        TokenHolder {
+            holder: WaitingHolder {
+                firing,
+                transition: TransitionId::of(self.id, index),
+                name: self.transitions[index].name.clone(),
+                path: Some(Vec::new()),
+                state: if abandoned.is_some() || loan {
+                    HolderState::Keeps
+                } else {
+                    HolderState::Reads
+                },
+                cancel_asked: self.cancel_asked_of(firing),
+            },
+            abandoned,
+            loan,
+            of: String::new(),
         }
-        let window = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.meta.window);
-        let subnet = window.and_then(|window| {
-            let subnet = self.places[window.subnet.0 as usize].subnet.as_deref()?;
-            Some((window, &subnet.net))
-        });
-        let inside = subnet
-            .and_then(|(window, net)| Some((window, net, net.token_holder(window.port, token)?)));
-        let mut loans = self
-            .loaned
-            .iter()
-            .filter(|each| each.held.contains(&wanted));
-        // A loan of this net's before one of the subnet's, and after whatever else
-        // holds the token.
-        if inside.as_ref().is_none_or(|(.., found)| found.loan)
-            && let Some(loan) = loans.next()
-        {
-            return Some(own(loan.firing, loan.transition.0 as usize, None, true));
-        }
-        let (window, subnet, mut found) = inside?;
-        let seat = [PathStep::Subnet {
-            place: window.subnet,
-        }];
-        found.of = format!(" of net {:?}", subnet.display_name());
-        found.holder = found.under(&seat);
-        Some(found)
     }
 
     /// What the transition at `index` waits for along the first of its arcs,

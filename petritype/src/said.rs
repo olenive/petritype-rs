@@ -361,6 +361,11 @@ impl Said {
         {
             return Some(plain(refused, &ids_of_a_result(&refused.also)));
         }
+        if let Some(refused) = error.downcast_ref::<crate::AmountsRefused>()
+            && !refused.also.is_empty()
+        {
+            return Some(plain(refused, &ids_of_a_result(&refused.also)));
+        }
         if let Some(error) = error.downcast_ref::<DriverError>() {
             return Some(match error {
                 DriverError::TooManyFirings {
@@ -600,7 +605,7 @@ fn ids_of_a_result(also: &[ResultRefusal]) -> Vec<(String, String)> {
     let ids = also.iter().map(|reason| match reason {
         ResultRefusal::Placement(refused) => ids_of_a_placement(refused),
         ResultRefusal::PassOn(refused) => ids_of_a_pass(refused),
-        ResultRefusal::Output(_) | ResultRefusal::Reach(_) => Vec::new(),
+        ResultRefusal::Output(_) | ResultRefusal::Reach(_) | ResultRefusal::Amount(_) => Vec::new(),
     });
     ids.flatten().collect()
 }

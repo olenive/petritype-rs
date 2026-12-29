@@ -115,28 +115,43 @@ impl ControlKind {
         }
     }
 
-    /// Why no control can be of this kind, if none can: a slider whose
+    /// Every reason no control can be of this kind, if none can: a slider whose
     /// numbers are not finite, whose `start` is above its `stop` or whose
     /// `step` is not above zero, and a select with no option.
-    fn problem(&self) -> Option<String> {
+    fn problems(&self) -> Vec<String> {
         match self {
             ControlKind::Slider { start, stop, step } => {
-                for (what, number) in [("start", start), ("stop", stop), ("step", step)] {
-                    if !number.is_finite() {
-                        return Some(format!(
-                            "a slider's {what} is a finite number, not {number}"
-                        ));
-                    }
+                let numbers = [("start", start), ("stop", stop), ("step", step)];
+                let mut found: Vec<String> = (numbers.iter())
+                    .filter(|(_, number)| !number.is_finite())
+                    .map(|(what, number)| {
+                        format!("a slider's {what} is a finite number, not {number}")
+                    })
+                    .collect();
+                if start.is_finite() && stop.is_finite() && start > stop {
+                    found.push(format!("a slider's start {start} is above its stop {stop}"));
                 }
-                if start > stop {
-                    return Some(format!("a slider's start {start} is above its stop {stop}"));
+                if step.is_finite() && *step <= 0.0 {
+                    found.push(format!("a slider's step is above zero, not {step}"));
                 }
-                (*step <= 0.0).then(|| format!("a slider's step is above zero, not {step}"))
+                found
             }
             ControlKind::Select { options } if options.is_empty() => {
-                Some("a select has at least one option".to_owned())
+                vec!["a select has at least one option".to_owned()]
             }
-            _ => None,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `value` can be judged by what this kind may carry: not a number by a
+    /// range that is none, nor any value by a list of no options.
+    fn judges(&self, value: &Value) -> bool {
+        match (self, value) {
+            (ControlKind::Slider { start, stop, .. }, Value::Number(_) | Value::Whole(_)) => {
+                start.is_finite() && stop.is_finite() && start <= stop
+            }
+            (ControlKind::Select { options }, _) => !options.is_empty(),
+            _ => true,
         }
     }
 
@@ -416,25 +431,24 @@ impl Control {
         self.initial.as_ref()
     }
 
-    /// This control as it is, or why no widget can show it: its kind's
-    /// [problem](ControlKind::problem), then an initial value a press of
+    /// This control as it is, or every reason no widget can show it: its kind's
+    /// [problems](ControlKind::problems), then an initial value a press of
     /// the kind could not carry.
     fn checked(self) -> Result<Control, ControlError> {
-        let refuse = |reason: String| ControlError {
-            control: self.name.clone(),
-            reason,
-        };
-        if let Some(reason) = self.kind.problem() {
-            return Err(refuse(reason));
-        }
+        let mut found = self.kind.problems();
         if let Some(initial) = &self.initial
+            && self.kind.judges(initial)
             && let Err(reason) = self.kind.check(initial)
         {
-            return Err(refuse(format!(
-                "its initial value cannot be its own: {reason}"
-            )));
+            found.push(format!("its initial value cannot be its own: {reason}"));
         }
-        Ok(self)
+        if found.is_empty() {
+            return Ok(self);
+        }
+        Err(ControlError {
+            control: self.name,
+            reason: found.join(crate::error::ALSO),
+        })
     }
 
     /// A control of `kind` with the author's function and nothing else.
@@ -1194,6 +1208,41 @@ mod tests {
         assert_eq!(
             reason(slider(0.0, 1.0, -1.0, 1.0)),
             "a slider's step is above zero, not -1"
+        );
+        // Every fault is told, but for what follows from another: an initial
+        // value outside a range that is none.
+        assert_eq!(
+            reason(slider(10.0, 0.0, 0.0, 20.0)),
+            "a slider's start 10 is above its stop 0; also, a slider's step is above zero, not 0"
+        );
+        assert_eq!(
+            reason(slider(f64::NAN, f64::INFINITY, -1.0, 20.0)),
+            "a slider's start is a finite number, not NaN; also, a slider's stop is a finite \
+             number, not inf; also, a slider's step is above zero, not -1"
+        );
+        assert_eq!(
+            reason(slider(0.0, 1.0, f64::NAN, 2.0)),
+            "a slider's step is a finite number, not NaN; also, its initial value cannot be its \
+             own: 2 is outside 0..1"
+        );
+        let turned = slider(0.0, 1.0, 1.0, 1.0)
+            .unwrap()
+            .with_kind(ControlKind::Select {
+                options: Vec::new(),
+            });
+        assert_eq!(reason(turned), "a select has at least one option");
+        let text = Control::text("ring", "Ring", None, |_, _| Ok(None))
+            .with_initial(Value::Text("x".into()))
+            .unwrap();
+        let kind = ControlKind::Slider {
+            start: 10.0,
+            stop: 0.0,
+            step: 1.0,
+        };
+        assert_eq!(
+            reason(text.with_kind(kind)),
+            "a slider's start 10 is above its stop 0; also, its initial value cannot be its own: \
+             a slider takes a number"
         );
         assert_eq!(
             reason(slider(0.0, 1.0, 0.5, 2.0)),

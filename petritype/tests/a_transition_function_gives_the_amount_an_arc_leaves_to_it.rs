@@ -13,7 +13,7 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Amount, AmountArc, AmountDoes, AmountsRefused, AnyAmount, AnyLevel, Clock, Event, FailureKind,
     Firing, FiringAmount, Lent, Level, LevelBuilder, Net, NetBuilder, NotEnabledReason, Outcome,
-    OutputArc, Outputs, PlaceId, QuantityRef, TakeArc, Timing, TransitionId,
+    OutputArc, OutputRefused, Outputs, PlaceId, QuantityRef, TakeArc, Timing, TransitionId,
 };
 
 use crate::support;
@@ -503,7 +503,7 @@ fn a_wrong_amount_fails_the_firing_whatever_tries_remain() {
 }
 
 #[test]
-fn every_wrong_amount_is_told_at_once_before_any_token_is_judged() {
+fn every_wrong_amount_is_told_at_once_with_a_wrong_token_in_the_order_declared() {
     let mut b = NetBuilder::new();
     let water = b.quantitative_place::<i64>("Water");
     let air = b.quantitative_place::<i64>("Air");
@@ -523,14 +523,78 @@ fn every_wrong_amount_is_told_at_once_before_any_token_is_judged() {
         .inline()
         .id();
     let mut net = b.build().unwrap();
+    let water_words = "output arc \"water\" to place \"Water\" declares 0..2 for each firing, and \
+                       this firing gave 3 along it: to let it put more, declare a higher at_most on \
+                       the arc";
+    let air_words = "output arc \"air\" to place \"Air\" declares 0..2 for each firing, and this \
+                     firing gave -1 along it: an arc puts 0 or more";
+    let told = wrong(&fire(&mut net, split));
+    let each: Vec<&str> = told.split("; also, ").collect();
+    assert_eq!(each.len(), 3, "{each:#?}");
+    assert_eq!(each[0], format!("transition \"Split\": {water_words}"));
+    let slip = "output arc \"slip\" of transition \"Split\" carries 0 to 1 token, and the firing \
+                produced 2: ";
+    assert!(each[1].starts_with(slip), "{each:#?}");
+    assert_eq!(each[2], format!("transition \"Split\": {air_words}"));
+    assert_eq!(net.count(slips.id()), 0);
+
+    // The wrong amounts alone are one error's, which says its transition once.
+    let mut b = NetBuilder::new();
+    let water = b.quantitative_place::<i64>("Water");
+    let air = b.quantitative_place::<i64>("Air");
+    let split = b
+        .transition(
+            "Split",
+            (),
+            (
+                water.put_by_function().at_most(2).named("water"),
+                air.put_by_function().at_most(2).named("air"),
+            ),
+            || (3, -1),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
     assert_eq!(
         wrong(&fire(&mut net, split)),
-        "transition \"Split\": output arc \"water\" to place \"Water\" declares 0..2 for each \
-         firing, and this firing gave 3 along it: to let it put more, declare a higher at_most on \
-         the arc; also, output arc \"air\" to place \"Air\" declares 0..2 for each firing, and this \
-         firing gave -1 along it: an arc puts 0 or more"
+        format!("transition \"Split\": {water_words}; also, {air_words}")
     );
-    assert_eq!(net.count(slips.id()), 0);
+}
+
+/// A wrong token along an arc declared before that of a wrong amount leads, and
+/// the error is of its kind.
+#[test]
+fn a_wrong_token_declared_first_leads_the_wrong_amount() {
+    let mut b = NetBuilder::new();
+    let water = b.quantitative_place::<i64>("Water");
+    let slips = b.place::<String>("Slips");
+    let split = b
+        .transition(
+            "Split",
+            (),
+            (
+                slips.named("slip").at_most(1),
+                water.put_by_function().at_most(2).named("water"),
+            ),
+            || (vec!["done".to_owned(), "again".to_owned()], 3),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let firing = fire(&mut net, split);
+    let failed = firing
+        .outcome()
+        .and_then(Outcome::failure)
+        .expect("it failed");
+    assert_eq!(failed.kind, FailureKind::Unplaced);
+    let refused = failed.error.downcast_ref::<OutputRefused>().expect("leads");
+    assert_eq!(refused.also.len(), 1, "{refused}");
+    assert!(
+        refused.also[0].to_string().starts_with(
+            "transition \"Split\": output arc \"water\" to place \"Water\" declares 0..2"
+        ),
+        "{refused}"
+    );
 }
 
 #[test]

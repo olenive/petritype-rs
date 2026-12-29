@@ -51,10 +51,17 @@ impl Request {
                     id,
                     message: format!("a request that cannot be read: {error}"),
                 },
-                Err(_) => Malformed {
-                    id: String::new(),
-                    message: format!("not a JSON line: {error}"),
-                },
+                // One with no such `id` is JSON all the same.
+                Err(_) => {
+                    let what = match serde_json::from_str::<IgnoredAny>(line) {
+                        Ok(_) => "a request that cannot be read",
+                        Err(_) => "not a JSON line",
+                    };
+                    Malformed {
+                        id: String::new(),
+                        message: format!("{what}: {error}"),
+                    }
+                }
             }
         })?;
         let Value::Object(mut object) = value else {
@@ -484,6 +491,35 @@ mod tests {
             );
             let refused = Request::parse(&line("")).unwrap_err();
             assert_eq!(refused.id, "", "cut short, it is no JSON");
+            assert!(refused.message.starts_with("not a JSON line: "));
+        }
+        // A number too long to read is told as that wherever it stands, under the
+        // id where the line gives one.
+        let long = "9".repeat(5000);
+        let inject = |id: &str, token: &str| {
+            format!(r#"{{"id":{id},"method":"inject","params":{{"token":{token}}}}}"#)
+        };
+        for (line, id) in [
+            (inject(r#""7""#, &long), "7"),
+            (inject(r#""7""#, &format!("-{long}")), "7"),
+            (inject(r#""7""#, &format!("[1,{long},{long}]")), "7"),
+            (
+                format!(r#"{{"params":{long},"id":"7","method":"inject"}}"#),
+                "7",
+            ),
+            (inject(&long, "1"), ""),
+            (inject("7", &long), ""),
+            (long.clone(), ""),
+        ] {
+            let refused = Request::parse(&line).unwrap_err();
+            assert_eq!(refused.id, id);
+            assert!(
+                (refused.message).starts_with("a request that cannot be read: number out of range"),
+                "{}",
+                refused.message
+            );
+            let refused = Request::parse(&format!("{line}}}")).unwrap_err();
+            assert_eq!(refused.id, "", "more after it, it is no JSON");
             assert!(refused.message.starts_with("not a JSON line: "));
         }
         assert_eq!(

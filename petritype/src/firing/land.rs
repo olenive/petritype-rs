@@ -5,7 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::amount_given::Given;
+use crate::amount_given::{AmountsRefused, Given, Position};
 use crate::carried::{Act, Write};
 use crate::deep::Level;
 use crate::encapsulated::{Hold, RefusedNets};
@@ -918,16 +918,11 @@ impl Net {
         // arc, in the order the arcs are declared, each arc's tokens in the
         // order the result gave them. A placement is the one result whose
         // tokens are addressed by arc.
-        // The amounts the function gave are judged first, every one at fault
-        // told, before any token.
-        let (produced, given) = self
-            .part_given(
-                firing.transition,
-                firing.id,
-                produced,
-                firing.moves.as_ref(),
-            )
-            .map_err(|refused| Box::new(refused) as BoxedError)?;
+        // The amounts the function gave are judged first, and every one at fault is
+        // told in the order declared, among what is wrong along the arcs of tokens.
+        let moved = firing.moves.as_ref();
+        let (produced, given, amounts) =
+            self.part_given(firing.transition, firing.id, produced, moved);
         let placed = produced
             .iter()
             .any(|(target, _)| matches!(target, OutputTarget::Arc(_)));
@@ -972,12 +967,36 @@ impl Net {
             .collect();
         moves.dedup();
         self.check_arcs(firing, &out_arcs, &resolved, &mut refused);
+        let reaches = self.check_reaches(firing, writes, &sound).into_iter();
+        moves.extend(reaches.map(ResultRefusal::Reach));
+        let slot = &self.transitions[firing.transition.0 as usize];
+        let of_amounts = |faults| AmountsRefused {
+            transition: TransitionId::of(self.id, firing.transition.0 as usize),
+            name: slot.name.clone(),
+            faults,
+            also: Vec::new(),
+        };
+        if refused.is_empty() && moves.is_empty() && !amounts.is_empty() {
+            // One error of them all, which says its transition once.
+            let faults = amounts.into_iter().map(|(_, fault)| fault).collect();
+            return Err((Box::new(of_amounts(faults)) as BoxedError).into());
+        }
+        // Each arc by its position among them all, those of tokens numbered apart
+        // where some leave their amounts to the function.
+        let positions = slot.amounts.as_deref().map(|amounts| &amounts.positions);
+        for arc in refused.iter_mut().filter_map(|(arc, _)| arc.as_mut()) {
+            let mut positions = positions.into_iter().flatten();
+            let at = positions.position(|each| *each == Position::Tokens(*arc));
+            *arc = at.unwrap_or(*arc);
+        }
+        refused.extend(amounts.into_iter().map(|(at, fault)| {
+            let refusal = ResultRefusal::Amount(of_amounts(vec![fault]));
+            (Some(at), refusal)
+        }));
         refused.sort_by_key(|&(arc, _)| arc);
         refused.dedup_by(|(arc, _), (before, _)| arc.is_some() && arc == before);
         let along = refused.into_iter().map(|(_, refusal)| refusal);
-        let reaches = self.check_reaches(firing, writes, &sound).into_iter();
-        let reaches = reaches.map(ResultRefusal::Reach);
-        if let Some(refused) = ResultRefusal::told(along.chain(moves).chain(reaches).collect()) {
+        if let Some(refused) = ResultRefusal::told(along.chain(moves).collect()) {
             return Err(refused.into());
         }
         // A transition function's removals meet the minimum here alone, on

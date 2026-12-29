@@ -7397,6 +7397,9 @@ pub enum ResultRefusal {
     /// What a reach into a net a token taken carries does not allow.
     #[error(transparent)]
     Reach(ReachRefused),
+    /// An amount an output arc that leaves it to the function does not allow.
+    #[error(transparent)]
+    Amount(crate::AmountsRefused),
 }
 
 impl ResultRefusal {
@@ -7427,6 +7430,10 @@ impl ResultRefusal {
                 ..refused
             }),
             ResultRefusal::Reach(refused) => Box::new(ReachRefused {
+                also: others,
+                ..refused
+            }),
+            ResultRefusal::Amount(refused) => Box::new(crate::AmountsRefused {
                 also: others,
                 ..refused
             }),
@@ -8993,7 +9000,7 @@ fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
 }
 
 /// What joins the reasons of a refusal that tells several in its message.
-const ALSO: &str = "; also, ";
+pub(crate) const ALSO: &str = "; also, ";
 
 /// How many reasons of one kind such a message says.
 const SAID_OF_A_KIND: usize = 3;

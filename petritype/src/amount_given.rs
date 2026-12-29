@@ -24,6 +24,7 @@ use crate::amount_arcs::{AmountArcDoes, AmountLimit, ChosenAmount, DeclaredAmoun
 use crate::arc::{NamedArc, OutputArcRef, OutputSpec};
 use crate::binding_function::BindingBound;
 use crate::erased::{ErasedOutput, OutputTarget, Produced};
+use crate::error::{ALSO, ResultRefusal, beside};
 use crate::ids::{FiringId, PlaceId, PlaceRef, QuantityRef, TransitionId};
 use crate::lent::Out;
 use crate::net::Net;
@@ -316,13 +317,20 @@ pub struct AmountsRefused {
     pub transition: TransitionId,
     /// Its name, for the message.
     pub name: String,
-    /// Each arc at fault, in the order declared.
+    /// Each arc at fault, in the order declared; one alone where the result is
+    /// refused for a token besides.
     pub faults: Vec<AmountFault>,
+    /// Why the result is refused besides: see
+    /// [`OutputRefused::also`](crate::OutputRefused::also).
+    pub also: Vec<ResultRefusal>,
 }
+
+/// Its numbers are equal as they are told, so each is equal to itself.
+impl Eq for AmountsRefused {}
 
 /// One arc of an [`AmountsRefused`]. Hidden, as that is.
 #[doc(hidden)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AmountFault {
     /// The output arc's name.
@@ -339,26 +347,40 @@ pub struct AmountFault {
     pub why: String,
 }
 
+/// Two of the same words are equal, a number given that is not finite included.
+impl PartialEq for AmountFault {
+    fn eq(&self, other: &Self) -> bool {
+        self.place == other.place && self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for AmountFault {}
+
+impl fmt::Display for AmountFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let most = self.at_most.as_ref().map(ToString::to_string);
+        let gave = self.gave.as_ref().map(ToString::to_string);
+        write!(
+            f,
+            "output arc {:?} to place {:?} declares {}..{} for each firing, and this firing gave \
+             {} along it: {}",
+            self.arc,
+            self.place_name,
+            self.at_least,
+            most.as_deref().unwrap_or("any"),
+            gave.as_deref().unwrap_or("nothing"),
+            self.why
+        )
+    }
+}
+
 impl fmt::Display for AmountsRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "transition {:?}: ", self.name)?;
         for (at, fault) in self.faults.iter().enumerate() {
-            let most = fault.at_most.as_ref().map(ToString::to_string);
-            let gave = fault.gave.as_ref().map(ToString::to_string);
-            write!(
-                f,
-                "{}output arc {:?} to place {:?} declares {}..{} for each firing, and this firing \
-                 gave {} along it: {}",
-                if at == 0 { "" } else { "; also, " },
-                fault.arc,
-                fault.place_name,
-                fault.at_least,
-                most.as_deref().unwrap_or("any"),
-                gave.as_deref().unwrap_or("nothing"),
-                fault.why
-            )?;
+            write!(f, "{}{fault}", if at == 0 { "" } else { ALSO })?;
         }
-        Ok(())
+        f.write_str(&beside(&self.also))
     }
 }
 
@@ -368,19 +390,20 @@ impl Net {
     /// `produced`, the result of the firing `by` of `transition`, parted: the
     /// tokens, addressed by the index of their arc among those of tokens, and
     /// the amounts given along the arcs that left theirs to the function, each
-    /// judged in the order declared; or every such arc at fault. `moves` is what
-    /// the firing has done since its first moment.
+    /// judged in the order declared; and every such arc at fault, by its position
+    /// among the transition's outputs. `moves` is what the firing has done since
+    /// its first moment.
     pub(crate) fn part_given(
         &self,
         transition: TransitionId,
         by: FiringId,
         produced: Produced,
         moves: Option<&Moves>,
-    ) -> Result<(Produced, Given), AmountsRefused> {
+    ) -> (Produced, Given, Vec<(usize, AmountFault)>) {
         let slot = &self.transitions[transition.0 as usize];
         let amounts = slot.amounts.as_deref();
         let Some(amounts) = amounts.filter(|amounts| !amounts.positions.is_empty()) else {
-            return Ok((produced, Given::default()));
+            return (produced, Given::default(), Vec::new());
         };
         let mut tokens = Vec::with_capacity(produced.len());
         let mut gave: Vec<(usize, AnyAmount)> = Vec::new();
@@ -405,26 +428,23 @@ impl Net {
             let gave = gave.map(|&(_, amount)| amount);
             match kept.given(&self.places, arc, chosen.stand, gave, by) {
                 Ok(amount) => given.push((arc, amount)),
-                Err(why) => faults.push(AmountFault {
-                    arc: declared.name.clone(),
-                    place: declared.place,
-                    place_name: self.place_name(declared.place),
-                    at_least,
-                    at_most,
-                    gave,
-                    why,
-                }),
+                Err(why) => {
+                    let mut positions = amounts.positions.iter();
+                    let at = positions.position(|each| *each == Position::Amount(arc));
+                    let fault = AmountFault {
+                        arc: declared.name.clone(),
+                        place: declared.place,
+                        place_name: self.place_name(declared.place),
+                        at_least,
+                        at_most,
+                        gave,
+                        why,
+                    };
+                    faults.push((at.expect("an output arc given has a position"), fault));
+                }
             }
         }
-        if faults.is_empty() {
-            Ok((tokens, Given(given)))
-        } else {
-            Err(AmountsRefused {
-                transition: TransitionId::of(self.id, transition.0 as usize),
-                name: slot.name.clone(),
-                faults,
-            })
-        }
+        (tokens, Given(given), faults)
     }
 }
 

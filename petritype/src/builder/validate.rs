@@ -213,37 +213,44 @@ impl NetBuilder {
     ///      [`BuildError::PerThreadInline`];
     ///    - only if it was asked for, [`BuildError::SourceTransition`] from
     ///      [`assert_no_source_transitions`](NetBuilder::assert_no_source_transitions).
-    /// 4. Then each of its input arcs: [`BuildError::DuplicateArcName`] at the
-    ///    second of two of one name; [`BuildError::InputNamedAsParam`];
-    ///    [`BuildError::InvalidCount`] for a weight of 0;
-    ///    [`BuildError::ArcOnSubnetPlace`], which the typed API already refuses
-    ///    when it compiles; [`BuildError::BatchRefused`];
-    ///    [`BuildError::ArcCannotSharePlace`] at the second of two reset or two
-    ///    survey arcs on one place; [`BuildError::FilterRefused`];
-    ///    [`BuildError::ReachOnArcThatDoesNotTake`],
-    ///    [`BuildError::ReachIntoNoNets`], [`BuildError::EmptyReachName`] and
-    ///    [`BuildError::InvalidReach`] of what it
-    ///    [reaches](crate::TakeArc::reaching), and
-    ///    [`BuildError::ReachWithoutMost`] for a token its place starts with;
-    ///    [`BuildError::CancelsReservedOnArcThatDoesNotTake`] and
-    ///    [`BuildError::CancelsReservedInNoNets`]; and what would leave the
-    ///    transition never enabled, [`BuildError::InvalidCount`] for a read arc of
-    ///    more than its place's capacity, or a take arc of more than the capacity
-    ///    less the place's minimum, and [`BuildError::InvalidAtLeast`] for the like
-    ///    least of an arc of all, alone or with the arcs before it on that place.
-    /// 5. Then each of its output arcs: a name given twice;
-    ///    [`BuildError::DuplicateOutputPlace`] at the second of two that both
-    ///    carry new tokens into one place, or both pass on one input arc;
-    ///    [`BuildError::InvalidOutputCount`] for a count, a least or a most no
-    ///    firing can keep to; [`BuildError::OutputNamesNoTakingArc`];
-    ///    [`BuildError::OutputDoesNotFit`] where the transition function's type
-    ///    gives another number of tokens, or new tokens to an arc that passes on;
-    ///    [`BuildError::AmbiguousOutput`] and [`BuildError::UnreachableOutput`]
-    ///    of a function that [routes](crate::RoutedOutput) its outputs by type;
-    ///    [`BuildError::InvalidOutputCount`] for an arc into a place with a
-    ///    capacity that has no most, or one above it, alone or with the other arcs
-    ///    into that place; and [`BuildError::ArcsOfAllShareRoom`]. An inhibitor arc
-    ///    is not judged against a capacity.
+    /// 4. Then each of its input arcs, what is wrong with one in the order of
+    ///    what it declares:
+    ///    - its name: [`BuildError::DuplicateArcName`] at the second of two of
+    ///      one name, and [`BuildError::InputNamedAsParam`];
+    ///    - its place, [`BuildError::ArcOnSubnetPlace`], which the typed API
+    ///      already refuses when it compiles;
+    ///    - how many it takes or reads: [`BuildError::InvalidCount`] for a weight
+    ///      of 0; [`BuildError::ArcLimitsRefused`]; [`BuildError::BatchRefused`];
+    ///      and what would leave the transition never enabled,
+    ///      [`BuildError::InvalidCount`] for a read arc of more than its place's
+    ///      capacity, or a take arc of more than the capacity less the place's
+    ///      minimum, and [`BuildError::InvalidAtLeast`] for the like least of an
+    ///      arc of all, alone or with the arcs before it on that place;
+    ///    - which ones, [`BuildError::FilterRefused`];
+    ///    - [`BuildError::CancelsReservedOnArcThatDoesNotTake`] and
+    ///      [`BuildError::CancelsReservedInNoNets`];
+    ///    - what it [reaches](crate::TakeArc::reaching):
+    ///      [`BuildError::ReachOnArcThatDoesNotTake`],
+    ///      [`BuildError::ReachIntoNoNets`], [`BuildError::EmptyReachName`],
+    ///      [`BuildError::InvalidReach`], and [`BuildError::ReachWithoutMost`]
+    ///      for a token its place starts with;
+    ///    - [`BuildError::ArcCannotSharePlace`] at the second of two reset or two
+    ///      survey arcs on one place.
+    /// 5. Then each of its output arcs, in the same way:
+    ///    - a name given twice;
+    ///    - how many it carries: [`BuildError::InvalidOutputCount`] for a count, a
+    ///      least or a most no firing can keep to, and for an arc into a place
+    ///      with a capacity that has no most, or one above it, alone or with the
+    ///      other arcs into that place; and [`BuildError::OutputNamesNoTakingArc`].
+    ///      An inhibitor arc is not judged against a capacity;
+    ///    - [`BuildError::DuplicateOutputPlace`] at the second of two that both
+    ///      carry new tokens into one place, or both pass on one input arc, and
+    ///      [`BuildError::ArcsOfAllShareRoom`];
+    ///    - what the transition function gives it: [`BuildError::OutputDoesNotFit`]
+    ///      where its type gives another number of tokens, or new tokens to an arc
+    ///      that passes on, and [`BuildError::AmbiguousOutput`] and
+    ///      [`BuildError::UnreachableOutput`] of a function that
+    ///      [routes](crate::RoutedOutput) its outputs by type.
     /// 6. Last, only if it was asked for, [`BuildError::Cycle`] from
     ///    [`assert_acyclic`](NetBuilder::assert_acyclic).
     ///

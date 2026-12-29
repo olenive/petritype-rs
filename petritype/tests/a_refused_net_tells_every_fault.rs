@@ -43,6 +43,15 @@ fn begin(faults: &[String], words: usize) -> Vec<String> {
     faults.iter().map(first).collect()
 }
 
+/// Each fault begins with its own of `begins`, and there are no others.
+#[track_caller]
+fn assert_begin(faults: &[String], begins: &[&str]) {
+    let each = faults.iter().zip(begins);
+    let so =
+        faults.len() == begins.len() && each.clone().all(|(told, begin)| told.starts_with(begin));
+    assert!(so, "{faults:#?} do not begin with {begins:#?}");
+}
+
 fn text(b: &mut NetBuilder, name: &str) -> PlaceRef<String> {
     b.place::<String>(name)
 }
@@ -1200,6 +1209,110 @@ fn arcs_of_amounts_are_told_in_their_places() {
             "output arc \"back\" of transition",
             "input arc \"water\" of transition",
         ]
+    );
+}
+
+/// Of one arc, its name first, then how many tokens, which ones, whether it
+/// cancels what is reserved, what it reaches, and what it shares with another arc.
+#[test]
+fn the_faults_of_one_arc_come_in_the_order_of_what_it_declares() {
+    let twice = "transition \"Work\" has two input arcs named \"x\"";
+    let two_limits = told(|b| {
+        let n = numbers(b);
+        let many = ResetArc::new(n).at_least(5).at_most(3).named("x");
+        let arcs = (TakeArc::new(n).named("x"), many);
+        b.transition("Work", arcs, (), |_: Lent<i64>, _: Vec<Lent<i64>>| ());
+    });
+    let limits = "input arc \"x\" of transition \"Work\" has at_least=5 above";
+    assert_begin(&two_limits, &[twice, limits]);
+
+    let in_a_batch = told(|b| {
+        let n = numbers(b);
+        let arcs = (
+            TakeArc::new(n).list_of(1).named("x"),
+            TakeArc::new(n).named("x"),
+        );
+        b.transition("Work", arcs, (), |_: Vec<Lent<i64>>, _: Lent<i64>| ())
+            .batch();
+    });
+    let batch = "transition \"Work\" fires in batches, and its arc \"x\" takes one";
+    assert_begin(&in_a_batch, &[twice, batch]);
+
+    let of_an_amount = told(|b| {
+        let vat = b.quantitative_place::<i64>("Vat");
+        b.transition("Work", (), (), || ())
+            .amount_arc(vat.take(0).named(""));
+    });
+    let unnamed = "an arc of transition \"Work\" is named by the empty string";
+    let amount = "input arc \"\" of transition \"Work\"";
+    assert_begin(&of_an_amount, &[unnamed, amount]);
+
+    let filtered = told(|b| {
+        let n = numbers(b);
+        b.capacity(n, 1);
+        let two = TakeArc::new(n)
+            .list_of(2)
+            .filter(Filter::equal("colour", 1));
+        let two = two.named("x");
+        b.transition("Work", (two,), (), |_: Vec<Lent<i64>>| ());
+    });
+    let weight = "arc \"x\" of transition \"Work\" has a weight of 2";
+    let filter = "arc \"x\" of transition \"Work\": place \"N\" declares no key";
+    assert_begin(&filtered, &[weight, filter]);
+
+    // The kind of the error is that of the arc's name.
+    let leading = refusal(|b| {
+        let n = numbers(b);
+        let arcs = (
+            TakeArc::new(n).named("x"),
+            TakeArc::new(n).list_of(0).named("x"),
+        );
+        b.transition("Work", arcs, (), |_: Lent<i64>, _: Vec<Lent<i64>>| ());
+    });
+    assert!(
+        matches!(leading, BuildError::DuplicateArcName { .. }),
+        "{leading:?}"
+    );
+}
+
+/// Each of what one input arc and one output arc declare, wrong at once.
+#[test]
+fn an_arc_wrong_in_everything_it_declares_is_told_in_that_order() {
+    let faults = told(|b| {
+        b.param("x", 1i64);
+        let n = numbers(b);
+        let out = b.place::<i64>("Out");
+        let other = b.place::<i64>("Other");
+        b.capacity(other, 1);
+        let all = ResetArc::new(n).at_least(5).at_most(3);
+        let all = all
+            .filter(Filter::equal("colour", 1))
+            .cancels_reserved()
+            .reaching([Reach::new("")])
+            .named("x");
+        let arcs = (ResetArc::new(n).named("w"), all);
+        let outputs = (out.named("y"), other.named("y").count(0).passing_on("z"));
+        b.transition(
+            "Work",
+            arcs,
+            outputs,
+            |_: Vec<Lent<i64>>, _: Vec<Lent<i64>>| (1i64, Vec::<petritype::PassOn<i64>>::new()),
+        );
+    });
+    assert_begin(
+        &faults,
+        &[
+            "transition \"Work\" has an input arc named \"x\", as a parameter",
+            "input arc \"x\" of transition \"Work\" has at_least=5 above",
+            "arc \"x\" of transition \"Work\": place \"N\" declares no key",
+            "the input arc \"x\" from \"N\" to transition \"Work\" declares cancels_reserved",
+            "transition \"Work\" names ports it reaches through place \"N\"",
+            "transition \"Work\" names a port it reaches through place \"N\"",
+            "transition \"Work\" reads place \"N\" through two ResetArcs",
+            "transition \"Work\" has two output arcs named \"y\"",
+            "output arc \"y\" of transition \"Work\" declares a count of 0",
+            "output arc \"y\" of transition \"Work\" names \"z\"",
+        ],
     );
 }
 

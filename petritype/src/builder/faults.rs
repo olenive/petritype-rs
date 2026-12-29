@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use crate::amount_given::Position;
-use crate::error::BuildError;
+use crate::error::{BuildError, Named};
 use crate::ids::PlaceId;
 use crate::transition::TransitionSlot;
 
@@ -135,6 +135,69 @@ impl Part {
 /// none.
 pub(crate) type OfArcs<R> = Vec<(Vec<String>, R)>;
 
+/// What of an arc is wrong, in the order `rules/arcs.md` gives what an arc
+/// declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OfArc {
+    Name,
+    /// The place it is on.
+    Place,
+    /// How many tokens, or how much, a batch and the limits of its place
+    /// included, and the arc its number follows.
+    Number,
+    /// Which tokens.
+    Filter,
+    CancelsReserved,
+    Reach,
+    /// What it shares with another arc on its place.
+    Shared,
+    /// What a function gives it or asks of it.
+    Function,
+}
+
+impl OfArc {
+    /// What of an arc `fault` is of, where it is told `at` one: the first for
+    /// every fault told elsewhere, which keeps the order found.
+    fn of(at: At, fault: &BuildError) -> OfArc {
+        let At::Transition(_, OfTransition::Input(_) | OfTransition::Output(_)) = at else {
+            return OfArc::Name;
+        };
+        match fault {
+            BuildError::EmptyName {
+                what: Named::Arc { .. },
+                ..
+            }
+            | BuildError::DuplicateArcName { .. }
+            | BuildError::InputNamedAsParam { .. } => OfArc::Name,
+            BuildError::ArcOnSubnetPlace { .. } => OfArc::Place,
+            BuildError::InvalidCount { .. }
+            | BuildError::InvalidAtLeast { .. }
+            | BuildError::InvalidOutputCount { .. }
+            | BuildError::ArcLimitsRefused { .. }
+            | BuildError::AmountArcsRefused { .. }
+            | BuildError::BatchRefused { .. }
+            | BuildError::OutputNamesNoTakingArc { .. } => OfArc::Number,
+            BuildError::FilterRefused { .. }
+            | BuildError::EmptyName {
+                what: Named::Function { .. },
+                ..
+            } => OfArc::Filter,
+            BuildError::CancelsReservedInNoNets { .. }
+            | BuildError::CancelsReservedOnArcThatDoesNotTake { .. } => OfArc::CancelsReserved,
+            BuildError::ReachIntoNoNets { .. }
+            | BuildError::ReachOnArcThatDoesNotTake { .. }
+            | BuildError::EmptyReachName { .. }
+            | BuildError::InvalidReach { .. }
+            | BuildError::ReachWithoutMost { .. }
+            | BuildError::ReachesAnAmount { .. } => OfArc::Reach,
+            BuildError::ArcCannotSharePlace { .. }
+            | BuildError::DuplicateOutputPlace { .. }
+            | BuildError::ArcsOfAllShareRoom { .. } => OfArc::Shared,
+            _ => OfArc::Function,
+        }
+    }
+}
+
 /// The faults found so far, in no order.
 #[derive(Debug, Default)]
 pub(crate) struct Faults {
@@ -156,11 +219,13 @@ impl Faults {
     }
 
     /// The error that tells them all, `None` where there are none: in the order
-    /// declared, those at one place in the order found, and two in the same
+    /// declared, those of one arc in the order of what it declares ([`OfArc`]),
+    /// others at one place in the order found, and two in the same
     /// words once, but for those of the tokens a place starts with, which are
     /// counted.
     pub(super) fn told(mut self) -> Option<BuildError> {
-        self.found.sort_by_key(|&(at, _)| at);
+        self.found
+            .sort_by_key(|(at, fault)| (*at, OfArc::of(*at, fault)));
         let mut told: Vec<BuildError> = Vec::with_capacity(self.found.len());
         let mut said = HashSet::with_capacity(self.found.len());
         for (_, fault) in self.found {

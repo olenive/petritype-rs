@@ -105,13 +105,29 @@ pub(crate) struct DueTry {
 /// How the launching of the tries due goes on after one of them
 /// ([`Net::each_try_due`]).
 pub(crate) enum Went {
-    /// With the next: it launched, its function running on, or waits.
+    /// With the next: it waits still.
     On,
+    /// With the next: it launched, its function running on.
+    Launched,
     /// It ran here and landed, or its firing failed: what it gave back may
     /// let a try before the next launch, so they are looked for afresh.
     Moved,
     /// Nothing more launches.
     Stop,
+}
+
+/// How a call looks for the tries due before anything of its own
+/// (`firing.md` 27), and for whom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Looks {
+    /// Once, for a call of the program's.
+    Once,
+    /// Once, for a run, in which none launches after a failure that ends it
+    /// (`firing.md` 4).
+    OnceInARun,
+    /// As [`OnceInARun`](Looks::OnceInARun), for a run that fires one firing
+    /// at a time and is about to choose: again until none is due.
+    UntilNoneDue,
 }
 
 /// What a call runs an inline firing's next tries with, where one is due at
@@ -682,7 +698,9 @@ impl Net {
     /// or its firing has failed here, the walk is made afresh, since what
     /// that gave back may let a try before it launch; but what came due
     /// meanwhile, the clock going on, is not looked for: the next call that
-    /// lands finds it. Nor does a deadline that passed meanwhile fail a
+    /// lands finds it. A run about to choose, `until_none_due`, looks again
+    /// instead, by the clock's reading then, until a look launches and ends
+    /// nothing. Nor does a deadline that passed meanwhile fail a
     /// firing here, but one whose try was due as the look began, whose try
     /// then does not launch. In a net a firing held with its token as the
     /// look began, a firing whose deadline had passed then, or that a cancel
@@ -692,12 +710,14 @@ impl Net {
     /// ended so far.
     pub(crate) fn each_try_due(
         &mut self,
+        until_none_due: bool,
         above: &mut Vec<NetId>,
         sweep: &mut dyn FnMut(&mut Net),
         launch: &mut dyn FnMut(&mut Net, &DueTry, &[Firing]) -> Went,
     ) -> Vec<Firing> {
         let held = self.refuse_while_held().is_err();
-        let looked = self.now();
+        let mut looked = self.now();
+        let mut went = false;
         let mut ended = Vec::new();
         let mut first = true;
         'look: loop {
@@ -718,17 +738,25 @@ impl Net {
                     ended.push(along(&each.way, firing));
                 }
             }
+            went |= late;
             if late {
                 continue;
             }
             for each in due {
                 match launch(self, &each, &ended) {
                     Went::On => {}
-                    Went::Moved => continue 'look,
+                    Went::Launched => went = true,
+                    Went::Moved => {
+                        went = true;
+                        continue 'look;
+                    }
                     Went::Stop => break 'look,
                 }
             }
-            break;
+            if !(until_none_due && std::mem::take(&mut went)) {
+                break;
+            }
+            looked = self.now();
         }
         ended
     }
@@ -1079,7 +1107,7 @@ impl Net {
     pub fn catch_up_deep(&mut self) -> Result<Vec<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
             net.landing_where_it_fails(|net, launched| {
-                net.land_and_launch_due_deep(launched, false)
+                net.land_and_launch_due_deep(launched, Looks::Once)
             })
         })
     }
@@ -1098,7 +1126,9 @@ impl Net {
     #[doc(hidden)]
     pub fn catch_up_of_a_run(&mut self) -> Result<Vec<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
-            net.landing_where_it_fails(|net, launched| net.land_and_launch_due_deep(launched, true))
+            net.landing_where_it_fails(|net, launched| {
+                net.land_and_launch_due_deep(launched, Looks::OnceInARun)
+            })
         })
     }
 
@@ -1131,18 +1161,18 @@ impl Net {
     }
 
     /// [`catch_up_deep`](Net::catch_up_deep), within its call, each firing
-    /// whose later try it launches added to `launched`; `for_a_run` as in
+    /// whose later try it launches added to `launched`; `looks` as in
     /// [`catch_up_of_a_run`](Net::catch_up_of_a_run).
     fn land_and_launch_due_deep(
         &mut self,
         launched: &mut Vec<Firing>,
-        for_a_run: bool,
+        looks: Looks,
     ) -> Result<Vec<Firing>, NetError> {
         let mut ended = self.land_down();
-        let tried = if for_a_run && ended.iter().any(|(_, own)| one_ends_a_run(own)) {
+        let tried = if looks != Looks::Once && ended.iter().any(|(_, own)| one_ends_a_run(own)) {
             Vec::new()
         } else {
-            self.launch_tries_due(launched, for_a_run)?
+            self.launch_tries_due(launched, looks)?
         };
         for firing in tried
             .into_iter()

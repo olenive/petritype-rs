@@ -124,6 +124,46 @@ fn charging(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadErro
     Ok(b.build()?)
 }
 
+/// Three orders, `Order n [n] -Charge n-> Paid`, inline, each declined once
+/// and its second try `n` times `WAIT` later, which moves real time on by
+/// `WAIT` as it is paid; and `Crumbs [90, 91] -Sweep-> Paid`, inline, declared
+/// first.
+fn charging_in_turn(hand: &ManualTime, _: &Arc<AtomicUsize>) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let crumbs = b.place::<u32>("Crumbs");
+    let paid = b.place::<u32>("Paid");
+    b.seed(crumbs, [90, 91]);
+    b.transition(
+        "Sweep",
+        (TakeArc::new(crumbs).named("crumb"),),
+        (paid.named("paid").passing_on("crumb"),),
+        |crumb: Lent<u32>| (crumb.pass_on(),),
+    )
+    .inline();
+    for at in 1..=3_u32 {
+        let order = b.place::<u32>(format!("Order {at}"));
+        b.seed(order, [at]);
+        let (source, declined) = (hand.clone(), Mutex::new(false));
+        b.transition(
+            format!("Charge {at}"),
+            (TakeArc::new(order).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<_, Refused> {
+                if !std::mem::replace(&mut *declined.lock().unwrap(), true) {
+                    return Err(Refused);
+                }
+                source.move_on(WAIT);
+                Ok((order.pass_on(),))
+            },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(at * WAIT));
+    }
+    Ok(b.build()?)
+}
+
 /// `Fades` and `Goes`, inline, enabled from the first and due once `WAIT`
 /// and twice `WAIT` have passed, beside `Peek`. Each reads external state,
 /// its guard saying yes only until it is due: the turn in which it comes
@@ -157,6 +197,7 @@ struct H {
     owner: Owner,
     wakes: Wakes,
     armed: Arc<AtomicUsize>,
+    hand: ManualTime,
     next: u64,
 }
 
@@ -166,14 +207,15 @@ impl H {
     fn load(make: fn(&ManualTime, &Arc<AtomicUsize>) -> Result<Net, LoadError>, moving: bool) -> H {
         let hand = ManualTime::new(start());
         let armed = Arc::new(AtomicUsize::new(0));
-        let arming = Arc::clone(&armed);
-        let entry = NetEntry::new("net", move |_: &Params| make(&hand, &arming));
+        let (arming, turning) = (Arc::clone(&armed), hand.clone());
+        let entry = NetEntry::new("net", move |_: &Params| make(&turning, &arming));
         let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
         let mut h = H {
             owner,
             wakes,
             armed,
+            hand,
             next: 0,
         };
         let mut clock = json!({"kind": "simulated", "start": START});
@@ -341,4 +383,22 @@ fn a_turn_more_reads_where_the_clock_moves_and_never_twice_in_a_row() {
             "{case}: each turn asked Peek once"
         );
     }
+}
+
+/// The second try of each `Charge` comes due as the one before it runs: a
+/// started net launches them all before its turn chooses `Sweep`, declared
+/// first (`rules/firing.md` 27).
+#[test]
+fn a_started_net_launches_every_try_that_has_come_due_before_it_chooses() {
+    let mut h = H::load(charging_in_turn, true);
+    for at in 1..=3 {
+        h.result("fire", json!({"transition": format!("Charge {at}")}));
+    }
+    h.hand.move_on(WAIT);
+    let (told, _) = h.start_counting("charging in turn");
+    assert_eq!(
+        h.values("Paid"),
+        ["1", "2", "3", "90", "91"].map(|label| json!(label)),
+        "{told:#?}"
+    );
 }

@@ -1404,8 +1404,8 @@ enum Fired {
 /// stopped, up to and with its fire: the first landing
 /// ([`Crew::land_tree`]); then,
 /// unless a failure or a function the engine abandoned stops it,
-/// the tries due in every net of the tree not held still launched, kept by
-/// the run, and then, with none of the net run in flight
+/// the tries due in every net of the tree not held still launched, until none
+/// is due, kept by the run, and then, with none of the net run in flight
 /// ([`Crew::in_flight_in`]), one unnamed [`fire`](Net::fire), waited for,
 /// what it launched and did not wait for kept by the run as well; a spent
 /// fuse blows at that fire's choice of a firing that would launch. A run at
@@ -1461,8 +1461,8 @@ fn sequential_round(
         None => {}
     }
     // The tries due in every net of the tree that is not held still launch
-    // before anything new is chosen, kept by the run, judged by the count
-    // the tree keeps.
+    // before anything new is chosen, those that come due as one runs too,
+    // kept by the run, judged by the count the tree keeps.
     let looked = net.now();
     let tries = Tries {
         crew: &mut *crew,
@@ -1470,6 +1470,7 @@ fn sequential_round(
         tally: &mut *tally,
         ending: &mut *ending,
         above: net.held_from_around(),
+        until_none_due: true,
     };
     let tried = tries.launch(net) > 0;
     // A try the system gave no thread, or no executor took, ends the run.
@@ -1658,6 +1659,9 @@ struct Tries<'t> {
     tally: &'t mut Tally,
     ending: &'t mut Ending,
     above: Vec<NetId>,
+    /// Whether it looks until none is due, as a run that fires one firing at
+    /// a time does, or once (`firing.md` 27).
+    until_none_due: bool,
 }
 
 impl Tries<'_> {
@@ -1682,32 +1686,39 @@ impl Tries<'_> {
             tally,
             ending,
             mut above,
+            until_none_due,
         } = self;
         let mut launched = 0;
         let mut sweep = |inner: &mut Net| {
             inner.sweep_firings();
         };
-        net.each_try_due(&mut above, &mut sweep, &mut |net, each, _| {
-            // The fuse or a failure ends the launching; the limit on
-            // launches does not, a later try being no new launch.
-            if ending.is_stopped() || !crew.clock.run_launches() {
-                return Went::Stop;
-            }
-            let tried = Tried {
-                firing: each.firing,
-                transition: each.transition,
-                way: each.way.clone(),
-            };
-            let Some(launch) = crew.launch_and_land_try(net, &tried, limits, tally, ending) else {
-                return Went::On;
-            };
-            launched += 1;
-            if !launch.inline {
-                return Went::On;
-            }
-            launched += crew.try_again(net, &tried, limits, tally, ending);
-            Went::Moved
-        });
+        net.each_try_due(
+            until_none_due,
+            &mut above,
+            &mut sweep,
+            &mut |net, each, _| {
+                // The fuse or a failure ends the launching; the limit on
+                // launches does not, a later try being no new launch.
+                if ending.is_stopped() || !crew.clock.run_launches() {
+                    return Went::Stop;
+                }
+                let tried = Tried {
+                    firing: each.firing,
+                    transition: each.transition,
+                    way: each.way.clone(),
+                };
+                let Some(launch) = crew.launch_and_land_try(net, &tried, limits, tally, ending)
+                else {
+                    return Went::On;
+                };
+                launched += 1;
+                if !launch.inline {
+                    return Went::Launched;
+                }
+                launched += crew.try_again(net, &tried, limits, tally, ending);
+                Went::Moved
+            },
+        );
         launched
     }
 }
@@ -1995,6 +2006,7 @@ fn launch_phase(
         tally: &mut *tally,
         ending: &mut *ending,
         above: net.held_from_around(),
+        until_none_due: false,
     };
     let mut launched = tries.launch(net) as u64;
     // What the tries left, a firing out of time among it, may keep the round
@@ -2087,6 +2099,7 @@ fn launch_tries_landed(
         tally,
         ending,
         above: net.held_from_around(),
+        until_none_due: false,
     };
     again + tries.launch(net) as u64
 }

@@ -2,253 +2,469 @@
 
 ## The clock
 
-1. A net and every net inside it go by one clock, the outermost net's,
-   simulated or real, and real unless said. The outermost net may be
-   given another clock only while no firing in its tree is reserved, in
-   flight or between tries (`firing.md` 26), and every wait then starts
-   over.
-2. A simulated clock has a starting instant and a rate: at 0 it stands
-   still, at 1 it runs at the speed of real time. Its rate may be
-   changed while the net lives, keeping its reading.
-3. A simulated clock may be advanced to an instant, by a length, or to
-   the next instant anything is due; advancing never moves it back. The
-   real clock is neither advanced nor given a rate.
-4. Nothing inside a net moves its clock: no transition, nor any of its
-   functions. A clock is moved at its outermost net.
-5. Every instant a net tells is on its clock, a whole millisecond: a
-   reading is the exact sum of what the clock was advanced and what each
-   rate gave, rounded down once, and a due instant, a deadline or a
-   recheck is rounded up. A clock's reading never goes back, even when
-   the machine's time of day is set back.
-6. A firing's real-time limit is counted in real time, whatever the
-   net's clock, and a transition function may be told how much of it is
-   left.
-7. A net that enters a tree with another clock goes by that clock, and
-   its waits start over; a net moved within its tree keeps them. A net
-   with a firing reserved, in flight or between tries is refused where
-   it would enter another tree. A net carried by a token taken out of
-   its tree is a tree of its own, with every net inside it: it goes by
-   a copy of the clock it had, at the same reading, rate and source,
-   and keeps its waits.
+### 1. One clock for a tree of nets
+
+A net and every net inside it use one clock: the clock of the outermost
+net. The clock is simulated or real. It is real unless the net says
+otherwise.
+
+The outermost net can be given another clock only while no firing in
+its tree is reserved, in flight or between tries (`firing.md` 26).
+Every wait then starts over.
+
+### 2. A simulated clock
+
+A simulated clock has a starting instant and a rate. At a rate of 0 it
+stands still. At a rate of 1 it runs at the speed of real time.
+
+The rate can be changed while the net lives. The clock keeps its
+reading when the rate changes.
+
+### 3. Advancing a clock
+
+A simulated clock can be advanced in three ways: to an instant, by a
+length, or to the next instant at which anything is due. Advancing
+never moves the clock back.
+
+The real clock cannot be advanced, and cannot be given a rate.
+
+### 4. Only the outside moves a clock
+
+Nothing inside a net moves its clock: no transition, and none of a
+transition's functions. A clock is moved at its outermost net.
+
+### 5. Instants are whole milliseconds
+
+Every instant that a net reports is an instant on its clock, in whole
+milliseconds.
+
+- The reading of a simulated clock is the exact sum of its starting
+  instant, the lengths by which it was advanced, and what each rate
+  gave. The sum is rounded down, once.
+- For that sum, a rate is taken as an exact number: the fraction with a
+  denominator of at most a million that the rate is the nearest float
+  to, so that `1/3` is a third. If there is no such fraction, the rate
+  is taken as the decimal that it is written as.
+- A due instant, a deadline and a recheck are rounded up.
+- A clock's reading never goes back, even if the machine's time of day
+  is set back.
+
+### 6. The real-time limit is counted in real time
+
+A firing's real-time limit is counted in real time, whatever the net's
+clock is. A transition function can be told how much of the limit is
+left (`firing.md` 10).
+
+### 7. A net that changes tree
+
+- **A net that enters a tree with another clock** uses that clock, and
+  its waits start over.
+- **A net that is moved within its tree** keeps its waits.
+- **A net with a firing reserved, in flight or between tries** is
+  refused if it would enter another tree.
+- **A net carried by a token that is taken out of its tree** is a tree
+  of its own, together with every net inside it. It uses a copy of the
+  clock it had, with the same reading, rate and source. It keeps its
+  waits.
 
 ## Timed transitions
 
-8. A transition may declare a timing: a function handed the instant the
-   transition became enabled, its start, which answers the instant it is
-   due. It is firable no sooner than that. An answer before the start is
-   the start. A timing that fails, or reads a parameter whose value it
-   cannot use, is an error of the choice, as a failing priority is
-   (`firing.md` 22), and its transition is not firable.
-9. The standard timings are:
+### 8. A timing
 
-   | Timing | Due |
-   | --- | --- |
-   | after a length of 0 or more | that length after the start |
-   | every length above 0 | at the first point after the start on a grid laid from an anchor, 1970-01-01T00:00:00Z unless given |
-   | daily at a time of day | the first time after the start that it is that time of day, at an offset from UTC that is always stated |
+A transition can declare a timing. A timing is a function. It is handed
+the instant at which the transition became enabled, which is called its
+start, and it answers the instant at which the transition is due. The
+transition is not firable before that instant.
 
-   So a transition enabled at 09:02 is due at 09:07 with after 5
-   minutes, and at 09:05 with every 5 minutes and no anchor given. A
-   designer's timing is a named function. A timing may take its
-   arguments from net parameters. A time of day and an offset are
-   written in the digits 0 to 9.
-10. The start is set when the transition becomes enabled, set again each
-    time it is chosen to fire while it stays enabled, and cleared when
-    it stops being enabled. So a delay counts only while its transition
-    stays enabled, and starts over after each of its firings. Being
-    outranked, or enabled with degree 0, waiting for a free token
-    (`enabling.md` 8), does not stop it.
-11. Whether a transition is enabled is noted once each change is whole,
-    so a token taken and put back within one change does not start its
-    wait over.
-12. Changing a parameter works the due instant out again from the same
-    start.
-13. A fire by name before the due instant is refused, saying when it is
-    due. A transition waiting out its delay holds nothing back.
-14. Once due, a thing stays due until it has happened or a change undoes
-    it: its transition stops being enabled, or a changed parameter moves
-    its due instant later. Changing the clock's rate or advancing it
-    does not lose it.
+- An answer that is before the start counts as the start.
+- If a timing fails, or reads a parameter whose value it cannot use,
+  that is an error of the choice, as a failing priority is
+  (`firing.md` 22). The transition is not firable.
 
-Drawn: a row in the transition's box, `after 30s`, `every 5min`,
-`every 5min from 2026-12-12T09:00:00.000Z` for an anchor,
-`daily at 08:00 +01:00`, or a designer's timing by its name; a length in
-the largest unit it is whole in, as `90s` or `1500ms`; a net parameter
-in angle brackets: `after <grace>`.
+### 9. The standard timings
+
+| Timing | Due |
+| --- | --- |
+| after a length of 0 or more | that length after the start |
+| every length above 0 | at the first point after the start on a grid laid from an anchor, 1970-01-01T00:00:00Z unless given |
+| daily at a time of day | the first time after the start that it is that time of day, at an offset from UTC that is always stated |
+
+For example, a transition that becomes enabled at 09:02 is due at 09:07
+with "after 5 minutes", and at 09:05 with "every 5 minutes" and no
+anchor given.
+
+- A designer's timing is a named function.
+- A timing can take its arguments from net parameters.
+- A time of day and an offset are written in the digits 0 to 9.
+
+### 10. The start
+
+The start of a transition is:
+
+- set when the transition becomes enabled;
+- set again each time the transition is chosen to fire, if it stays
+  enabled;
+- cleared when the transition stops being enabled.
+
+So a delay counts only while its transition stays enabled, and it
+starts over after each firing of the transition.
+
+A transition that is outranked, or that is enabled with degree 0 and
+waits for a free token (`enabling.md` 8), is still enabled. Its delay
+goes on.
+
+### 11. Enabling is noted once each change is complete
+
+The library notes whether a transition is enabled once each change is
+complete. So a token that is taken and put back within one change does
+not start the transition's wait over.
+
+### 12. Changing a parameter
+
+When a parameter changes, the library works the due instant out again
+from the same start. This applies to the timing of a transition, and to
+a wait between tries that is in progress (rule 23). It does not apply
+to a deadline, which does not move (rule 17).
+
+### 13. Before the due instant
+
+A fire by name before the due instant is refused, and the refusal says
+when the transition is due. A transition that is waiting out its delay
+holds nothing back.
+
+### 14. Once due, a thing stays due
+
+Once a thing is due, it stays due until it has happened or until a
+change undoes it. A change undoes it in two ways: its transition stops
+being enabled, or a changed parameter moves its due instant later.
+
+Changing the clock's rate, or advancing the clock, does not make a due
+thing stop being due.
+
+**Drawn:** a row in the transition's box:
+
+- `after 30s`;
+- `every 5min`, or `every 5min from 2026-12-12T09:00:00.000Z` with an
+  anchor;
+- `daily at 08:00 +01:00`;
+- a designer's timing by its name.
+
+A length is written in the largest unit in which it is whole, as `90s`
+or `1500ms`. A net parameter is written in angle brackets, as in
+`after <grace>`.
 
 ## Late
 
-15. On a clock that stands still, advancing it by more than nothing is
-    refused while anything due has not happened, and past the next due
-    instant; advancing fires nothing. The refusal tells everything due
-    that the advance would pass, the earliest first; of things due at
-    one instant in one net a timed transition comes first, then a
-    recheck, a deadline and a next try.
-16. On a clock that moves, advancing may pass a due instant, and a thing
-    found after its due instant is late. It happens once, the earliest
-    due first among those of one priority; its firing tells both when it
-    was due and when it was launched; and its next wait starts afresh as
-    rule 10 says, so times missed are not made up.
+### 15. Advancing a clock that stands still
+
+On a clock that stands still:
+
+- an advance by more than nothing is refused while anything that is due
+  has not happened;
+- an advance past the next due instant is refused;
+- advancing fires nothing.
+
+The refusal reports everything due that the advance would pass, the
+earliest first. Things that are due at one instant in one net are
+reported in this order: a timed transition, then a recheck, then a
+deadline, then a next try.
+
+This is the order of the report only. It is not the order in which a
+run does things that are due at one instant (rule 20).
+
+### 16. A thing that is late
+
+On a clock that moves, a due instant can pass before the thing that is
+due has happened. Time goes on, and a simulated clock with a rate above
+0 can also be advanced past the instant. A thing that is found after
+its due instant is late.
+
+- A late thing happens once.
+- Among late things of one priority, the earliest due happens first.
+- Its firing reports both when it was due and when it was launched.
+- Its next wait starts afresh, as rule 10 says. Times that were missed
+  are not made up.
 
 ## Deadlines and rechecks
 
-17. A transition may declare a deadline on the net's clock for its
-    firings, with the same timing functions handed the instant of the
-    first launch, so that one deadline covers every try and the waits
-    between them (`firing.md` 24). A parameter changed later does not
-    move it. The deadline of a firing whose cancel was asked is due
-    nowhere: it ends as cancelled (`firing.md` 23).
+### 17. A deadline
 
-    A firing whose transition function, or the placement function after
-    it (`arcs.md` 15), has not returned when the clock reads the
-    deadline, or that waits between tries then, fails as past its
-    deadline, its function abandoned or stopped as for the real-time
-    limit (`firing.md` 17 to 19). One whose deadline the clock already
-    reads at the launch fails at once, its function never started. A
-    result returned before the deadline is in time, whenever a call
-    lands it, and one returned at the deadline is late: with a deadline
-    at 5 seconds, on a clock that moves, one returned at 4 is in time
-    though the call that lands it comes at 8.
+A transition can declare a deadline for its firings, on the net's
+clock. A deadline uses the same timing functions as a timing. The
+function is handed the instant of the firing's first launch, so one
+deadline covers every try and the waits between tries (`firing.md` 24).
 
-    A deadline function that fails, or reads a parameter whose value it
-    cannot use, fails its firing as it launches, a reserved one too.
-18. A firing has both its deadline, passed once the clock reads it, and
-    its real-time limit, passed once the real time since the launch, or
-    the try's, reaches it. The net acts on the one it first finds
-    passed, and on the real-time limit where one look finds both. A
-    passed deadline fails the firing. A passed real-time limit fails
-    only the try where another follows (`firing.md` 25), the firing then
-    failing by its deadline where that has passed too, and else fails
-    the firing.
-19. How often a transition that reads external state is asked again is
-    counted on the net's clock. On a clock that stands still, an advance
-    and a run given an instant stop at a recheck as at a due instant. A
-    recheck is due from the asking until the transition is next asked,
-    whatever changes in the net meanwhile, but not while the transition
-    is switched off or has no room for another firing; an asking whose
-    guard, filter or binding function fails ends it. A recheck makes no
-    net waiting (rule 20).
+- A parameter that is changed later does not move the deadline.
+- The deadline of a firing whose cancel was asked is not due at all.
+  That firing ends as cancelled (`firing.md` 23).
 
-Drawn: a row in the transition's box, `lands by after 5min`, a net
-parameter in angle brackets: `lands by after <grace>`.
+**When the deadline passes.** A firing fails as past its deadline if,
+when the clock reads the deadline:
+
+- its transition function has not returned, or the placement function
+  that runs after it has not returned (`arcs.md` 15); or
+- the firing is between tries.
+
+Its function is abandoned or stopped, as for the real-time limit
+(`firing.md` 17 to 19).
+
+A firing whose deadline the clock already reads at the launch fails at
+once. Its function is never started.
+
+**In time and late.** A result that is returned before the deadline is
+in time, whenever a call lands it. A result that is returned at the
+deadline is late. For example, with a deadline at 5 seconds on a clock
+that moves, a result returned at 4 seconds is in time, even if the call
+that lands it comes at 8 seconds.
+
+**A deadline function that fails.** If a deadline function fails, or
+reads a parameter whose value it cannot use, its firing fails as it
+launches. This holds for a reserved firing too.
+
+### 18. The deadline and the real-time limit together
+
+A firing has two limits:
+
+- its deadline, which has passed once the clock reads it;
+- its real-time limit, which has passed once the real time since the
+  launch of the try reaches it.
+
+The net acts on the limit that it first finds passed. If one look finds
+that both have passed, it acts on the real-time limit.
+
+- A passed deadline fails the firing.
+- A passed real-time limit fails only the try, if another try follows
+  (`firing.md` 25). If the deadline has passed too, the firing then
+  fails by its deadline.
+- A passed real-time limit fails the firing if no other try follows.
+
+### 19. A recheck
+
+A transition that reads external state can say how often it is to be
+asked again (`nets-and-tokens.md` 14). That length is counted on the
+net's clock. Asking the transition again when the length has passed is
+a recheck.
+
+- On a clock that stands still, an advance and a run that was given an
+  instant stop at a recheck, as they stop at a due instant.
+- A recheck is scheduled from each asking until the transition is next
+  asked, whatever changes in the net meanwhile.
+- No recheck is scheduled while the transition is switched off, or
+  while the transition has no room for another firing.
+- An asking in which the guard, filter or binding function fails
+  schedules no recheck.
+
+A recheck alone does not make a net wait for the clock (rule 20). A run
+that would otherwise end does not stay for a recheck. A run that
+already waits for something else, or that goes on until stopped, does
+wake for a recheck that comes sooner.
+
+**Drawn:** a row in the transition's box, `lands by after 5min`. A net
+parameter is written in angle brackets, as in
+`lands by after <grace>`.
 
 ## Waiting
 
-20. A net with a timed transition enabled and not yet due, or a firing
-    whose next try is not yet due, and with nothing firable, nothing
-    reserved and nothing in flight, waits for the clock: for the first
-    thing due, or a recheck that comes sooner, and of things due at one
-    instant the one a run does first.
+### 20. A net that waits for the clock
 
-    On a clock that stands still it is at rest, and a run not meant to
-    go on until stopped ends there. A run given an instant to run until
-    moves the clock to each due instant on the way and ends at that
-    instant, or at the first instant due of something it cannot launch
-    there.
+**When a net waits for the clock.** A net waits for the clock if both
+of these are true:
 
-    On either clock:
-    - A run that ends at its instant with a timed transition or a try
-      due by then that did not launch waits for the clock: for the first
-      such thing, its instant at or before the clock's reading, whether
-      or not a round more would launch it.
-    - An error a guard, filter, priority, timing or binding function
-      raises as a run reaches its instant is raised by the run.
-    - Beside a firing reserved, a run does with what is due as with a
-      waiting net's, and leaves the firing reserved.
+- it has a timed transition that is enabled and not yet due, or a
+  firing whose next try is not yet due;
+- it has nothing firable, nothing reserved and nothing in flight.
 
-    A timed transition or a try due in a net a firing holds waits until
-    that firing lets go (`nets-inside-nets.md` 5, 20). So does a
-    deadline where the firing holds the token that carries the net
-    (`nets-inside-nets.md` 20); in a subnet held only at a port it fails
-    its firing at the next call that lands. Where something waits so
-    for a firing to let go, what a net waits for on the clock, the held
-    net itself included and whatever is in flight, is the first thing
-    that does, its instant and that firing. A held net asked itself
-    answers so only where nothing in it is enabled or waits for a
-    launch; else it answers that it is held, the first of the list
-    below.
+It waits for the first thing that is due, or for a recheck that comes
+sooner. Of things that are due at one instant, it waits for the one
+that a run would do first.
 
-    What a net waits for is told where one more round of a run would
-    launch nothing, counted as rule 21 counts it except for the threads
-    that firings outside the net have. It is one answer, saying where
-    from the net asked down: the first that holds of these, in this
-    order:
-    - the net asked itself, where a firing holds it
-      (`nets-inside-nets.md` 5, 20) and it has something enabled, or a
-      firing reserved whose cancel was not asked: that firing, of
-      several the first to take hold, since nothing there launches;
-    - a firing reserved whose cancel was not asked (`firing.md` 9, 23),
-      with the clock beside it;
-    - what was due by a run's instant, or is due in a net held;
-    - in a net inside another, a due try or a transition that waits for
-      a thread, and the firing outside that net that has it;
-    - the clock;
-    - a firing between tries whose transition is switched off;
-    - a transition that waits for a token in use or an amount being
-      read, and what holds it;
-    - a net with something enabled, carried by a token that a firing
-      reads or its abandoned function keeps, a net of a passive place
-      left out.
-21. On a clock that moves, a waiting net is not at rest: a run sleeps
-    until the next instant due in a net it fires in, the deadline of a
-    firing between tries there, or a recheck there, whichever is first.
-    The tries and those deadlines in the nets of passive places count
-    too, since it launches and fails them there (`nets-inside-nets.md`
-    22), and so do the next try and the deadline of a firing around that
-    holds the run's net. A run that waits for a firing in flight wakes
-    for those tries and deadlines too. A run asleep as a firing around
-    comes to hold its net, reserved or launched, by its token or at a
-    port, looks again then, and so does one that could choose something
-    as anything changes in its tree.
+A timed transition in a net of a passive place is not waited for,
+because no run fires it. A try or a deadline there is waited for.
 
-    Given an instant to run until, a run has a last round: the one that
-    begins once the clock reads the instant, whatever is in flight and
-    however late it begins. It goes as at any wake and launches what
-    was due by the instant, a due try included; a timed transition or a
-    try due after the instant neither launches nor is named. After that
-    round the run launches nothing, and names what was due by the
-    instant and did not launch (rule 20), its limit on launches spent or
-    not. There is no such round where the instant passes while a firing
-    holds the run, its round waiting for the function, or where a
-    function in flight as it passed has returned before that round
-    begins: the run then launches nothing once the instant has passed.
+**On a clock that stands still.** A waiting net is at rest. A run that
+is not meant to go on until stopped ends there.
 
-    Either way the run then lands what is in flight and waits for no
-    abandoned function's return (`firing.md` 19). How it ends is the
-    first that holds of these:
-    - something due by its instant did not launch: it waits for the
-      clock (rule 20);
-    - one more round would launch something, judged as if no abandoned
-      function ran and as if a hold that the next step ends
-      (`nets-inside-nets.md` 21) had ended: it ends as a limit on
-      launches ends it (`firing.md` 4);
-    - else it ends as rule 20 says.
-22. A save holds no clock. A restored or duplicated net starts every
-    wait over at its clock's reading then. A load is one change: a
-    transition enabled before it and after it keeps its wait (rule 11).
+A run that was given an instant to run until moves the clock to each
+due instant on the way. It ends at the instant it was given. It ends
+earlier if something is due that it cannot launch: it then ends at the
+first such due instant.
+
+**On either clock.**
+
+- A run can end at its instant while a timed transition or a try that
+  was due by then has not launched. Such a run waits for the clock: for
+  the first such thing, whose instant is at or before the clock's
+  reading. This holds whether or not one more round would launch it.
+- If a guard, filter, priority, timing or binding function raises an
+  error as a run reaches its instant, the run raises that error.
+- If the net also has a firing reserved, a run treats what is due as it
+  does in a waiting net, and leaves the firing reserved.
+
+**Things that are due in a net that a firing holds.**
+
+- A timed transition or a try that is due in a held net waits until
+  the firing that holds the net lets go (`nets-inside-nets.md` 5, 20).
+- A deadline waits in the same way, if the firing holds the token that
+  carries the net (`nets-inside-nets.md` 20). In a subnet that is held
+  only at a port, a passed deadline fails its firing at the next call
+  that lands.
+- If something that is due waits for a firing to let go, a net that is
+  asked what it waits for on the clock answers with the earliest such
+  thing: the thing, its due instant, and the firing that holds its net.
+  This is the answer for the held net itself too, and it is the answer
+  whatever is in flight.
+- A held net that is asked about itself gives that answer only if
+  nothing in it is enabled and nothing in it waits for a launch.
+  Otherwise it answers that it is held, which is the first item of the
+  list below.
+
+**What a net waits for.** A net reports what it waits for when one more
+round of a run would launch nothing. This is counted as rule 21 counts
+it, except for the threads that firings outside the net are using.
+
+The report is one answer. It says where the thing is, starting from the
+net that was asked and going down. It is the first of the following
+that applies, in this order:
+
+1. **The net asked is itself held by a firing**
+   (`nets-inside-nets.md` 5, 20), and it has something enabled, or a
+   firing reserved whose cancel was not asked. The answer names the
+   firing that holds the net. If several firings hold it, the answer
+   names the first that took hold. This item comes first because
+   nothing launches in a held net.
+2. **A firing reserved whose cancel was not asked** (`firing.md` 9,
+   23), with the clock beside it.
+3. **Something that was due by a run's instant,** or that is due in a
+   held net.
+4. **In a net inside another net:** a due try, or a transition, that
+   waits for a thread, together with the firing outside that net that
+   is using the thread.
+5. **The clock.**
+6. **A firing between tries whose transition is switched off.**
+7. **A transition that waits for a token in use,** or for an amount
+   that is being read, together with what holds the token or the
+   amount.
+8. **A net that has something enabled,** and that is carried by a token
+   that a firing reads or that an abandoned function keeps.
+
+Items 7 and 8 do not look in the nets of passive places. Work that is
+due in a net of a passive place is still reported under the earlier
+items.
+
+### 21. A run on a clock that moves
+
+On a clock that moves, a waiting net is not at rest.
+
+**When a run sleeps and wakes.** A run sleeps until whichever of these
+comes first in a net that it fires in:
+
+- the next due instant;
+- the deadline of a firing between tries;
+- a recheck.
+
+The following count as well:
+
+- the tries, and the deadlines of firings between tries, in the nets of
+  passive places. The run launches and fails them there
+  (`nets-inside-nets.md` 22);
+- the next try and the deadline of a firing around that holds the run's
+  net.
+
+A run that waits for a firing in flight wakes for those tries and
+deadlines too.
+
+A sleeping run looks again in two cases:
+
+- when a firing around comes to hold its net, whether that firing is
+  reserved or launched, and whether it holds the net by its token or at
+  a port;
+- when anything changes in its tree, if it is a run that could choose
+  something.
+
+**The last round of a run that was given an instant.** A run that was
+given an instant to run until has a last round. The last round is the
+round that begins once the clock reads the instant, whatever is in
+flight and however late the round begins.
+
+- The last round proceeds as a round at any wake does. It launches what
+  was due by the instant, tries that were due included.
+- A timed transition or a try that is due after the instant is not
+  launched and is not named.
+- After the last round the run launches nothing. It names what was due
+  by the instant and did not launch (rule 20), whether or not its limit
+  on launches is spent.
+
+There is no last round in two cases:
+
+- the instant passes while a firing holds the run, with the run's
+  round waiting for the function;
+- a function that was in flight when the instant passed has returned
+  before the last round would begin.
+
+In both cases the run launches nothing once the instant has passed.
+
+**How the run ends.** With or without a last round, the run then lands
+what is in flight. It does not wait for any abandoned function to
+return (`firing.md` 19). It ends in the first of these ways that
+applies:
+
+1. Something that was due by its instant did not launch. The net waits
+   for the clock (rule 20).
+2. One more round would launch something. The run ends as a run that
+   has reached its limit on launches ends (`firing.md` 4). This is
+   judged as if no abandoned function were running, and as if a hold
+   that the next step would end (`nets-inside-nets.md` 21) had ended.
+3. Otherwise the run ends as rule 20 says.
+
+### 22. Saving, restoring and loading
+
+A save holds no clock.
+
+- A restored net and a duplicated net start every wait over, at the
+  reading that their clock has at that moment.
+- A load into a net that lives is one change. A transition that is
+  enabled before the load and after it keeps its wait (rule 11).
 
 ## Waits between tries
 
-23. A transition's wait between tries (`firing.md` 24) is a timing
-    handed, as its start, the instant a try was found failed, and the
-    number of that try, 1 for the first; it answers the instant the next
-    try is due.
-    - Any standard timing may be a wait, and ignores the number.
-    - Doubling, from a length above 0, serves only as a wait. The
-      first wait is the length and each later one twice the one before:
-      after try n, `length × 2^(n - 1)`, so 1s, 2s, 4s and on, without
-      bound.
-    - A designer's wait is a named function handed the start, the number
-      and the net parameters it names.
+### 23. A wait between tries
 
-    Refused when the net is built: doubling or a designer's wait as a
-    transition's timing or deadline, and a designer's timing as a wait.
+A transition's wait between tries (`firing.md` 24) is a timing. It is
+handed two things: as its start, the instant at which a try was found
+failed; and the number of that try, which is 1 for the first try. It
+answers the instant at which the next try is due.
 
-    A wait that fails, or answers no instant the clock keeps, fails the
-    firing with its error; where it was asked as its try was found
-    failed, that try's failure is told after it, as the try would have
-    told it (`firing.md` 20).
-24. A next try is due at its instant as a timed transition is (rules 3,
-    14, 15, 20, 21). One whose transition is switched off is due nowhere
-    until it is switched on, and neither the next try nor the deadline
-    of a firing whose cancel was asked is due anywhere (`firing.md` 23).
+- **A standard timing.** Any standard timing can be a wait. It ignores
+  the number of the try.
+- **Doubling.** Doubling starts from a length above 0, and can be used
+  only as a wait. The first wait is the length, and each later wait is
+  twice the wait before it. After try n the wait is
+  `length × 2^(n - 1)`: 1s, 2s, 4s and so on. The formula has no upper
+  bound.
+- **A designer's wait.** This is a named function. It is handed the
+  start, the number of the try and the net parameters that it names.
+
+**Refused when the net is built:**
+
+- doubling, or a designer's wait, as the timing or the deadline of a
+  transition;
+- a designer's timing as a wait.
+
+**A wait that fails.** A wait fails the firing with its error if the
+wait function fails, or if it answers no instant that the clock keeps.
+A doubling wait ends in this way once its instant is past the last
+instant that the clock keeps.
+
+If the wait was asked when its try was found failed, the failure of
+that try is reported after the wait's failure, as the try would have
+reported it (`firing.md` 20).
+
+### 24. When a next try is due
+
+A next try is due at its instant as a timed transition is (rules 3, 12,
+14, 15, 20 and 21).
+
+- A try whose transition is switched off is not due at all until the
+  transition is switched on.
+- Neither the next try nor the deadline of a firing whose cancel was
+  asked is due at all (`firing.md` 23).

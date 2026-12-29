@@ -2,261 +2,493 @@
 
 ## Enabled and firable
 
-1. A binding gives each input arc of a transition that takes or reads as
-   many tokens as it needs, none to two arcs, that the arcs' filters and
-   the guard accept, while each inhibitor arc finds fewer than its
-   count. An arc the binding function decides has the tokens the
-   function answers (rule 16).
-2. A transition is enabled when it is switched on, a binding exists, its
-   firing fits its places' limits (`places.md`), and its
-   auto-concurrency allows one more firing (rule 6).
-3. The engine searches for a binding with the arcs in declaration order
-   and each arc's tokens oldest first, passing over a token for as long
-   as it is in use. Where a later arc or the guard finds nothing, or a
-   limit that depends on the tokens chosen refuses them (`places.md`),
-   it goes back to an earlier arc's next token. It asks a filter about a
-   token only once it has come to it. It takes the first binding it
-   finds. With a binding function it searches the arcs the
-   function does not decide, and asks the function at each choice (rule
-   20).
+### 1. A binding
 
-   Where what the arcs of a number take would leave a place below its
-   minimum, the engine asks nothing, not even an inhibitor arc's filter;
-   with a binding function, only where arcs of a number the function
-   does not decide are all that take from the place.
-4. A guard is a function handed the net parameters it names and the
-   tokens of the input arcs it names, as each hands the transition
-   function (`arcs.md`), never the net.
-5. The standard guard "same key" pairs two input arcs of one token each,
-   neither declaring a list, by a key of each; they may share a place. A
-   token that lacks its key, or whose partner is not there, waits
-   without holding back the tokens behind it. On a batch transition
-   (`firing.md` 29) it pairs two arcs that take a list of 1, or one such
-   arc with a read arc of one token. "All of" joins guards.
-6. Auto-concurrency is the most firings of a transition that may be
-   reserved, in flight or between tries at once: a whole number of 1 or
-   more, 1 unless declared. Above 1 no order is promised between them.
-   In the literature the word says that a transition may fire
-   concurrently with itself; here it is the bound on that.
-7. The enabling degree is how many more firings its tokens, its places'
-   limits and its auto-concurrency allow now, whatever its priority,
-   delay or threads. The search is repeated with what each firing found
-   would take set aside, and what it would read in use to an arc that
-   takes. Each search takes the first binding it finds, so the count can
-   fall short of the most firings that could go on at once. A batch
-   firing counts as one.
+A binding is a choice of tokens for one firing of a transition. In a
+binding:
 
-   Where a guard, filter or binding function fails, the transition's
-   status marks the failure, and the transition is enabled only if a
-   binding was found before it, its degree then the firings counted
-   before the failure.
-8. A transition whose every binding needs a token in use is enabled with
-   degree 0, waiting for a free token. Not so where the arc short of
-   free tokens is one a binding function decides: that transition is
-   not enabled until the token is free (rule 17). A token is in use:
-   - to an arc that takes, while a firing reserved, in flight or between
-     tries reads it;
-   - to any arc except an inhibitor arc, while a net it carries has a
-     firing in flight at any depth, unless the arc only passes its
-     tokens on and its transition has one try and does not wait for its
-     launch;
-   - to an arc that takes, while a net it carries has a firing reserved
-     or between tries at any depth, unless the arc cancels what is
-     reserved (`arcs.md` 3) or every token it takes is passed on.
+- each input arc that takes or reads has as many tokens as it needs;
+- no token is given to two arcs;
+- the filter of each arc accepts the arc's tokens, and the guard
+  accepts the binding;
+- each inhibitor arc finds fewer tokens than its count.
 
-   So waits a transition whose fixed take of an amount fits but for what
-   other firings read there (`quantitative-places.md` 32).
+An arc that the binding function decides has the tokens that the
+function answers (rule 16). Two such arcs on one place may be handed
+the same candidates (rule 17). The binding still gives each token to
+one arc only.
 
-   A token put back while its function is abandoned is in use until that
-   function returns. Every token an arc takes is passed on where an
-   output arc passes the arc on and declares nothing else, or where a
-   reach entry that declares nothing else passes it on into the net of a
-   token of another arc whose own tokens are all passed on. An arc only
-   passes its tokens on where every token it takes is passed on, and it
-   declares no reach and cancels nothing reserved.
+### 2. Enabled
 
-   So a token is moved while a function runs in a net it carries
-   (`nets-inside-nets.md` 20), and stays where it is for an arc that
-   consumes it, changes its nets, cancels in them or reads it, and for a
-   transition that waits for its launch or has more tries than one. A
-   transition that so waits tells the firing in flight it waits for.
-9. An enabled transition is firable when any delay it declares has
-   passed and no transition of higher priority holds it back (rule 13).
+A transition is enabled when all of these are true:
 
-Drawn: in the transition's box, `×3` under the name where the
-auto-concurrency is above 1, and the guard as one bracketed line,
-`[parcel.zone = van.zone and fits]`, a designer's guard by its name.
+- it is switched on;
+- a binding exists;
+- its firing fits the limits of its places (`places.md`);
+- its auto-concurrency allows one more firing (rule 6).
+
+### 3. The search for a binding
+
+The engine searches for a binding as follows:
+
+- It goes through the arcs of a number that it picks for, in the order
+  in which they are declared. Arcs of all and survey arcs choose after
+  them, whatever the order declared (`arcs.md` 10).
+- For each arc it tries the tokens oldest first. It passes over a token
+  for as long as the token is in use.
+- It asks a filter about a token only when the search comes to that
+  token.
+- It goes back to the next token of an earlier arc if a later arc or
+  the guard finds nothing, or if a limit that depends on the tokens
+  chosen refuses them (`places.md`).
+- It takes the first binding it finds.
+
+If the transition has a binding function, the engine searches only the
+arcs that the function does not decide. It asks the function at each
+choice (rule 20).
+
+**A place that would be left below its minimum.** If the tokens that
+the arcs of a number take would leave a place below its minimum, the
+engine asks no function at all, not even the filter of an inhibitor
+arc. If the transition has a binding function, this applies only when
+the arcs of a number that the function does not decide are the only
+arcs that take from the place.
+
+### 4. A guard
+
+A guard is a function. It is handed the net parameters it names and the
+tokens of the input arcs it names. Each arc hands the guard what it
+hands the transition function (`arcs.md` 5, 6). A guard is never handed
+the net.
+
+### 5. The standard guards
+
+The standard guard "same key" pairs two input arcs by a key of each. It
+accepts two tokens whose keys are equal.
+
+- Each of the two arcs is an arc of one token, and neither declares a
+  list. The two arcs may share a place.
+- A token that lacks its key, or whose partner is not there, waits. It
+  does not hold back the tokens behind it.
+- On a batch transition (`firing.md` 29), "same key" pairs two arcs
+  that each take a list of 1, or one such arc with a read arc of one
+  token.
+
+The standard guard "all of" joins several guards.
+
+### 6. Auto-concurrency
+
+The auto-concurrency of a transition is the largest number of its
+firings that may be reserved, in flight or between tries at the same
+time. It is a whole number of 1 or more, and it is 1 unless declared.
+If it is above 1, no order is promised between those firings.
+
+In the literature, auto-concurrency means that a transition may fire
+concurrently with itself. Here it is the bound on how many of its
+firings may do so.
+
+### 7. The enabling degree
+
+The enabling degree of a transition is the number of further firings
+that its tokens, the limits of its places and its auto-concurrency
+allow now. Its priority, its delay and the threads available are not
+considered.
+
+The engine counts the degree by repeating the search for a binding.
+After each binding it finds, it sets aside the tokens that firing would
+take, and it treats the tokens that firing would read as in use to an
+arc that takes. Each search takes the first binding it finds, so the
+degree can be lower than the largest number of firings that could run
+at the same time. A batch firing counts as one.
+
+**If a function fails.** If a guard, filter or binding function fails,
+the transition's status marks the failure. The
+transition is then enabled only if a binding was found before the
+failure, and its degree is the number of firings counted before the
+failure.
+
+### 8. Waiting for a token in use
+
+**Enabled with degree 0.** If every binding of a transition needs a
+token that is in use, the transition is enabled with degree 0. It waits
+for a free token.
+
+There is one exception. If the arc that is short of free tokens is one
+that a binding function decides, the transition is not enabled until
+the token is free (rule 17).
+
+A quantitative place has the same case. A transition waits in this way
+if its fixed take of an amount would fit, except for what other firings
+are reading there (`quantitative-places.md` 32).
+
+**When a token is in use.**
+
+| The token is in use to | While |
+| --- | --- |
+| an arc that takes | a firing that is reserved, in flight or between tries reads the token |
+| every arc except an inhibitor arc | a net the token carries has a firing in flight, at any depth |
+| an arc that takes | a net the token carries has a firing reserved or between tries, at any depth |
+
+A token that is put back in its place while a function that was handed
+it is abandoned is also in use, until that function returns.
+
+The second and third rows of the table have exceptions. They use two
+definitions:
+
+- *Every token an arc takes is passed on* if one of these is true:
+  - an output arc passes the arc's tokens on and declares nothing else;
+  - a reach entry that declares nothing else passes the arc's tokens on
+    into the net carried by a token of another arc, and every token
+    that the other arc takes is itself passed on.
+- *An arc only passes its tokens on* if every token it takes is passed
+  on, and the arc declares no reach and cancels nothing that is
+  reserved.
+
+The exceptions are:
+
+- **Second row, a firing in flight in a carried net.** The token is not
+  in use to an arc that only passes its tokens on, provided that the
+  arc's transition has one try and does not wait for its launch.
+- **Third row, a firing reserved or between tries in a carried net.**
+  The token is not in use to an arc that cancels what is reserved
+  (`arcs.md` 3), nor to an arc for which every token it takes is passed
+  on.
+
+**What follows.** A token can be moved while a function runs in a net
+it carries (`nets-inside-nets.md` 20). The token stays where it is:
+
+- for an arc that consumes it, changes its nets, cancels what is
+  reserved in them, or reads it;
+- for a transition that waits for its launch, or that has more than
+  one try.
+
+A transition that waits for this reason reports the firing in flight
+that it waits for.
+
+### 9. Firable
+
+An enabled transition is firable when any delay it declares has passed
+and no transition of higher priority holds it back (rule 13).
+
+**Drawn:** in the transition's box, `×3` under the name if the
+auto-concurrency is above 1. The guard is one bracketed line, such as
+`[parcel.zone = van.zone and fits]`. A designer's guard is shown by its
+name.
 
 ## Readers and takers
 
-10. Any number of firings may read one token at once; a firing that
-    takes it needs it alone.
-11. An arc that takes passes over a token in use and chooses among the
-    free ones as the search does. An arc that takes all waits while a
-    token it would take is in use, unless its binding function decides it
-    (rule 17).
+### 10. Readers share, a taker needs the token alone
+
+Any number of firings can read one token at the same time. A firing
+that takes a token needs it alone: no other firing may be reading it or
+taking it.
+
+### 11. Arcs that take, and tokens in use
+
+An arc that takes passes over a token that is in use, and chooses among
+the free tokens as the search does (rule 3).
+
+An arc that takes all waits while a token it would take is in use
+(`arcs.md` 6), unless the transition's binding function decides the arc
+(rule 17).
 
 ## Priority and choice
 
-12. A priority is a finite number, 0 unless declared, or a function
-    handed what a guard is handed; an answer that is not finite is an
-    error. It is asked of the binding a launch would take, or, for a
-    transition waiting for a free token, of its oldest binding counting
-    the tokens in use. A transition with no binding has none and holds
-    nothing back. A firing keeps the priority it was chosen at.
-13. A transition that is firable or has a firing in flight holds back
-    those of lower priority in its own net: they are not firable. Within
-    one step, the transitions firable when it began may all launch, even
-    after a launch makes a higher one firable.
-14. When a net chooses, its selector is handed the names of the firable
-    transitions that can launch now, which share one priority, of the
-    timed ones only those due earliest, and the parameters it names. It
-    answers one of them; a decline or a name not offered is an error. A
-    net without a selector goes by its tie-break:
-    - the first declared, the default;
-    - the last declared; or
-    - round robin, the first declared after the one the tie-break chose
-      last, wrapping round. A restored net starts it afresh.
-15. A firable transition that cannot launch now, waiting for a token in
-    use or a thread (`firing.md` 15), is not offered to the selector and
-    still holds lower ones back.
+### 12. Priority
 
-Drawn: `priority 5` in the transition's box, or `priority urgency` for a
-function so named, where not 0; one line under the net,
-`selector: prefer_urgent`, `ties: last declared` or `ties: round robin`,
-and nothing for the default.
+A priority is a finite number, 0 unless declared, or a function. A
+priority function is handed what a guard is handed (rule 4). An answer
+that is not finite is an error.
+
+A priority function is asked about the binding that a launch would
+take. For a transition that waits for a free token, it is asked about
+the transition's oldest binding, counting the tokens in use as well.
+
+A transition with no binding has no priority and holds nothing back. A
+firing keeps the priority at which it was chosen.
+
+### 13. Higher priority holds lower priority back
+
+A transition that is firable, or that has a firing in flight, holds
+back the transitions of lower priority in its own net: they are not
+firable.
+
+Within one step, every transition that was firable when the step began
+may launch, even after a launch has made a transition of higher
+priority firable.
+
+### 14. The selector and the tie-break
+
+When a net chooses what to fire, the library draws up the transitions
+on offer in three stages:
+
+1. It starts with the firable transitions. They share one priority
+   (rule 13).
+2. Of the timed ones, it keeps only those that are due earliest.
+   Transitions that are not timed stay on offer beside them.
+3. It leaves out every transition that cannot launch now (rule 15).
+
+Because the stages come in this order, a timed transition that is due
+earliest and cannot launch now keeps those that are due later off the
+offer.
+
+**With a selector.** The selector is handed the names of the
+transitions on offer, and the parameters it names. It answers one of
+those names. Declining, or answering a name that was not offered, is an
+error.
+
+**Without a selector.** The net uses its tie-break, which is one of:
+
+- the first declared (the default);
+- the last declared;
+- round robin: the first declared after the one that the tie-break
+  chose last, wrapping around. A restored net starts the round robin
+  afresh.
+
+### 15. A firable transition that cannot launch now
+
+A firable transition cannot launch now if it waits for a token in use
+or for a thread (`firing.md` 15). It is not offered to the selector. It
+still holds back the transitions of lower priority.
+
+**Drawn:** `priority 5` in the transition's box, or `priority urgency`
+for a function of that name, if the priority is not 0. One line under
+the net shows how it chooses: `selector: prefer_urgent`,
+`ties: last declared` or `ties: round robin`. Nothing is drawn for the
+default.
 
 ## The binding function
 
-16. A transition may have a binding function, which says what a firing
-    takes before it starts, within the limits the arcs declare. It
-    decides each input arc that takes, of a number or of all, that it
-    asks for as candidates, and gives each amount that an arc of its
-    transition names (`quantitative-places.md` 40). The engine's search
-    picks the tokens of every other arc, and an arc of all the function
-    does not decide takes after its answer (`places.md` 11).
-17. An arc's candidates are the free tokens its filter accepts that no
-    arc the engine picks chose, oldest first: none in use, none set
-    aside for an earlier firing in the enabling degree, and on an arc
-    that reaches none whose net lacks the room (`nets-inside-nets.md`
-    18). Two arcs the function decides on one place may be handed the
-    same token: each is handed all that are free to it and that its own
-    filter and reach accept. No arc it decides waits for a token in use:
-    where one of a number has fewer candidates than its number, the
-    function is not asked and that choice has no binding, even if tokens
-    in use would make up the number.
-18. The function is handed:
-    - what a guard is handed of the arcs the engine picks (rule 4);
-    - the candidates of each arc it decides, with the level of its
-      place and the arc's `at least` and `at most`, 0 and none where it
-      declares none, a net parameter as its value;
-    - what a survey arc it names reads of what the engine's picks leave,
-      no binding where that is short of its `at least`;
-    - the level of the place of each output arc it names;
-    - of each arc it names at a quantitative place, its amount, its
-      limits and that level (`quantitative-places.md` 27);
-    - the parameters it names.
+### 16. What a binding function does
 
-    A level is the one the engine's picks leave, in whole numbers of
-    tokens, none below 0 (`places.md` 4):
-    - `amount`, the tokens present, those picked gone;
-    - `out`, the tokens firings reserved, in flight or between tries
-      took, those picked not among them;
-    - `coming`, the room coming, that which the transition's output arcs
-      of a fixed number (a number, or as many as an arc of a number
-      takes) reserve there included; 0 at a place without a capacity;
-    - `minimum`, and `available`, the tokens present above it;
-    - `capacity`, and `room`, the capacity less `amount`, `out` and
-      `coming`, both none where no capacity is declared;
-    - `reading`, none: at a quantitative place it is the most being
-      read there (`quantitative-places.md` 6).
-    - `absolute_tolerance` and `relative_tolerance`, none: at a real
-      quantitative place they are the place's
-      (`quantitative-places.md` 7).
+A transition can have a binding function. The function says what a
+firing takes, before the firing starts and within the limits that the
+arcs declare.
 
-    So the function may send to the place `room` and as many more as it
-    takes from there itself. An earlier firing in the enabling degree
-    has its tokens out and its room coming.
-19. The function answers the tokens each arc it decides takes, of those
-    it was handed for that arc, and each amount it gives, in one answer,
-    or that nothing can move. The answer is judged, never cut:
-    - an arc given fewer, or less, than its `at least` is no binding;
-    - an arc given more than its `at most` holds the transition back by
-      that limit, which the net's state tells with the arc;
-    - an answer past a place's minimum or room holds the transition back
-      by that limit (`places.md` 13);
-    - an answer that leaves out an arc it decides, names one it does
-      not, gives a token it was not handed for that arc, one token twice
-      or for two arcs, or an arc of a number more or fewer tokens than
-      that number, that leaves out an amount, or gives one below 0 or
-      that is no number of its places' kind, is an error, as a guard's
-      that raises (`firing.md` 22).
+- It decides each input arc that takes (an arc of a number or an arc of
+  all) for which it asks for candidates.
+- It gives each amount that an arc of its transition names
+  (`quantitative-places.md` 40).
 
-    Where an arc of all it decides has fewer candidates than its
-    `at least`, it is not asked and that choice has no binding. The
-    transition function is handed each arc's tokens oldest first.
-20. Once the engine's arcs are chosen, in this order:
-    - the function is asked;
-    - each arc of all it does not decide takes what fits;
-    - each survey arc reads what is left;
-    - the firing is judged against its arcs' and its places' limits;
-    - the guard parts that name an arc the engine does not pick, or that
-      depend on an amount the function gives, are asked.
+The engine's search picks the tokens of every other arc. An arc of all
+that the function does not decide takes after the function has answered
+(`places.md` 11).
 
-    Where one refuses, the search goes on to the engine's next choice,
-    trying every one in order. The function is asked once for what it is
-    handed, its answer used again where a later choice hands it the
-    same. The enabling degree asks it again for each further firing, and
-    a priority function is handed the binding with its answer.
-21. Refused when the net is built is a binding function:
-    - on a batch transition (`firing.md` 34);
-    - that asks for candidates of anything except an input arc that
-      takes, or for an arc that takes all except as candidates;
-    - that asks for an inhibitor arc, or a name that is no arc of its
-      transition and no parameter of its net;
-    - that asks for a name shared by an output arc and a parameter, or
-      by an input arc and an output arc into another place;
-    - that decides an arc with a filter over all, one that "same key"
-      pairs, or an arc of all whose number a reach entry follows;
-    - that asks for a survey arc on a place where an arc of all of its
-      transition, or one it decides, or an amount it gives, takes;
-    - that asks for an amount it gives itself, or for candidates at a
-      quantitative place.
-22. Three standard binding functions decide arcs of all alone, and
-    choose among their candidates oldest first, each token for one arc.
-    What fits an arc is what its `at most` and `places.md` 11 allow it
-    beside the other arcs' takes, an arc the function decides that has
-    none yet counting at its least and an arc of all it leaves to the
-    default at its `at least`. Nothing can move where an arc cannot have
-    its least.
-    - "As much as fits" decides one arc: the most that fits. Or it gives
-      the one amount its transition's arcs name: the largest that fits
-      at every such arc, within their limits. That it is no less than an
-      `at least` is judged with the tolerances of the place that bounds
-      it, the first where two bound it alike, and then as any answer is.
-    - "Declaration order" gives each arc as much as fits, leaving each
-      later one its least of the room and the candidates they share.
-    - "Even shares" gives each arc its least, then one token more in
-      turn to each that can take more, until none can.
+### 17. Candidates
 
-    The last two decide the arcs of all they name, or every one of their
-    transition's where they name none, in the order it declares them.
-    None has limits of its own. Refused when the net is built is one
-    that names as an arc what is no input arc of its transition that
-    takes all, or names none where there is none; either of the last two
-    on a transition with a named amount; and "as much as fits" of an
-    amount beside another, or that nothing bounds: no arc takes it,
-    declares an `at most` or puts it into a place with a capacity.
-23. The standard binding function "cut to limits" wraps a designer's: it
-    asks that function, once, and cuts its answer down to each arc's
-    `at most`, keeping the first tokens of the answer in the order the
-    function gave them, and an amount to the smallest `at most` of the
-    arcs that share it. An arc given fewer than its `at least` is still
-    no binding (rule 19).
+The candidates of an arc are the free tokens that its filter accepts
+and that no arc the engine picks for has chosen, oldest first. These
+tokens are not candidates:
 
-Drawn: a row in the transition's box above the guard, `binding` and the
-function: `binding heaviest_two` for a designer's so named,
-`binding heaviest_two cut to limits`, `binding declaration order`,
-`binding even shares`, or `binding parcels as much as fits`, with the
-name of the arc or of the amount; and `chosen` at each arc it decides
-(`arcs.md`).
+- a token in use;
+- a token set aside for an earlier firing, when the enabling degree is
+  counted (rule 7);
+- on an arc that reaches, a token whose net lacks the room
+  (`nets-inside-nets.md` 18).
+
+**Two arcs on one place.** Two arcs that the function decides on one
+place may be handed the same token. Each arc is handed every token that
+is free to it and that its own filter and reach accept.
+
+**No waiting for a token in use.** An arc that the function decides
+never waits for a token in use. If an arc of a number has fewer
+candidates than its number, the function is not asked, and that choice
+has no binding. This holds even if the tokens in use would make up the
+number.
+
+### 18. What the binding function is handed
+
+The function is handed:
+
+- for the arcs that the engine picks for, what a guard is handed
+  (rule 4);
+- for each arc it decides: the arc's candidates, the level of the arc's
+  place, and the arc's `at least` and `at most`. An undeclared
+  `at least` is handed as 0, and an undeclared `at most` as none. A
+  limit that is a net parameter is handed as its current value;
+- for each survey arc it names: the tokens the survey arc reads of
+  those that the engine's picks leave. If these are fewer than the
+  survey arc's `at least`, that choice has no binding;
+- for each output arc it names: the level of the arc's place;
+- for each arc it names at a quantitative place: the arc's amount, its
+  limits and the level of its place (`quantitative-places.md` 27);
+- the parameters it names.
+
+**A level.** A level describes a place as the engine's picks for this
+firing leave it. Its figures are whole numbers of tokens, and none is
+below 0 (`places.md` 4).
+
+| Figure | What it is |
+| --- | --- |
+| `amount` | the tokens present, minus those that the engine's arcs take for this firing. A token that the engine picks for a read is still counted |
+| `out` | the tokens that firings reserved, in flight or between tries have taken. The tokens that the engine picked for this firing are not among them |
+| `coming` | the room coming. It includes the room that the transition's own output arcs of a fixed number reserve there. A fixed number is a number, or as many as an arc of a number takes. It is 0 at a place without a capacity |
+| `minimum` | the place's minimum |
+| `available` | the tokens present above the minimum |
+| `capacity` | the place's capacity, or none if it declares no capacity |
+| `room` | the capacity minus `amount`, `out` and `coming`, or none if the place declares no capacity |
+| `reading` | none. At a quantitative place it is the most being read there (`quantitative-places.md` 6) |
+| `absolute_tolerance`, `relative_tolerance` | none. At a real quantitative place they are the place's tolerances (`quantitative-places.md` 7) |
+
+So the function can send to a place as many tokens as `room`, plus as
+many as it takes from that place itself.
+
+When the enabling degree is counted, each earlier firing in the count
+has its tokens in `out` and its room in `coming`.
+
+### 19. What the binding function answers
+
+The function gives one answer. The answer says which tokens each arc it
+decides takes, chosen from the candidates it was handed for that arc,
+and each amount it gives. Or the answer says that nothing can move.
+
+The engine checks the answer as it stands. It never cuts an answer
+down.
+
+| The answer | What happens |
+| --- | --- |
+| gives an arc fewer tokens, or a smaller amount, than its `at least` | that choice has no binding |
+| gives an arc more than its `at most` | the transition is held back by that limit. The net's state reports the limit with the arc |
+| goes past a place's minimum or room | the transition is held back by that limit (`places.md` 13) |
+| is wrong in one of the ways listed below | an error, treated as a guard that raises (`firing.md` 22) |
+
+An answer is wrong if it does any of these:
+
+- leaves out an arc that the function decides, or names an arc that it
+  does not decide;
+- gives a token that the function was not handed for that arc;
+- gives one token twice, or to two arcs;
+- gives an arc of a number more or fewer tokens than that number;
+- leaves out an amount;
+- gives an amount below 0, or one that is not a number of the kind its
+  places hold.
+
+If an arc of all that the function decides has fewer candidates than
+its `at least`, the function is not asked, and that choice has no
+binding.
+
+The transition function is handed the tokens of each arc oldest first.
+
+### 20. The order of a choice with a binding function
+
+Once the engine has chosen the tokens of its own arcs, the following
+happen in this order:
+
+1. The binding function is asked.
+2. Each arc of all that the function does not decide takes what fits.
+3. Each survey arc reads what is left.
+4. The firing is checked against the limits of its arcs and of its
+   places.
+5. The parts of the guard that name an arc the engine does not pick
+   for, or that depend on an amount the function gives, are asked.
+
+If any of these refuses, the search goes on to the engine's next
+choice. It tries every choice in order.
+
+The function is asked once for each set of inputs. If a later choice
+hands it the same inputs, its earlier answer is used again. The count
+of the enabling degree asks it again for each further firing. A
+priority function is handed the binding with the function's answer in
+it.
+
+### 21. Binding functions refused when the net is built
+
+When the net is built, the library refuses a binding function that:
+
+- is on a batch transition (`firing.md` 34);
+- asks for candidates of anything other than an input arc that takes;
+- asks for an arc that takes all in any way other than as candidates;
+- asks for an inhibitor arc;
+- asks for a name that is neither an arc of its transition nor a
+  parameter of its net;
+- asks for a name shared by an output arc and a parameter, or by an
+  input arc and an output arc into another place;
+- decides an arc with a filter over all, an arc that "same key" pairs,
+  or an arc of all whose number a reach entry follows;
+- asks for a survey arc on a place from which any of these takes: an
+  arc of all of its transition, an arc the function decides, or an
+  amount the function gives;
+- asks for an amount that it gives itself;
+- asks for candidates at a quantitative place.
+
+### 22. The standard binding functions for arcs of all
+
+Three standard binding functions decide arcs of all only. They choose
+among the candidates oldest first, and give each token to one arc.
+
+**What fits an arc.** The number of tokens that fits an arc is what its
+`at most` and `places.md` 11 allow it, beside what the other arcs take.
+For this, the other arcs count as follows:
+
+- an arc that the function decides, and to which it has given no tokens
+  yet, counts at its least;
+- an arc of all that the function leaves to the default counts at its
+  `at least`.
+
+If an arc cannot have its least, the function answers that nothing can
+move.
+
+**The three functions.**
+
+- **"As much as fits"** decides one arc, and gives it the most that
+  fits. Alternatively it gives the one amount that the arcs of its
+  transition name: the largest amount that fits at every such arc,
+  within their limits. Whether that amount is no less than an
+  `at least` is checked with the tolerances of the place that bounds
+  the amount. If two places bound it equally, the first is used. The
+  answer is then checked like any other answer (rule 19).
+- **"Declaration order"** gives each arc in turn as much as fits. It
+  leaves each later arc its least of the room and of the candidates
+  that the arcs share.
+- **"Even shares"** gives each arc its least. It then gives one more
+  token in turn to each arc that can take more, until none can.
+
+"Declaration order" and "even shares" decide the arcs of all that they
+name. If they name none, they decide every arc of all of their
+transition. In both cases they take the arcs in the order in which the
+transition declares them, whatever the order in which they are named.
+
+None of the three functions has limits of its own.
+
+**Refused when the net is built:**
+
+- any of the three that names, as an arc, something that is not an
+  input arc of its transition that takes all;
+- any of the three that names no arc, on a transition that has no arc
+  that takes all;
+- "declaration order" or "even shares" on a transition with a named
+  amount;
+- "as much as fits" for an amount, if the transition has another named
+  amount beside it;
+- "as much as fits" for an amount that nothing bounds: no arc takes
+  it, no arc declares an `at most` for it, and no arc puts it into a
+  place with a capacity.
+
+### 23. The standard binding function "cut to limits"
+
+"Cut to limits" wraps a designer's binding function. It asks that
+function once, and then:
+
+1. The whole answer is checked for the errors of rule 19. An error in a
+   part of the answer that would be cut away is still an error.
+2. For each arc, the answer is cut down to the arc's `at most`. The
+   first tokens of the answer are kept, in the order in which the
+   function gave them.
+3. An amount is cut down to the smallest `at most` of the arcs that
+   share it.
+
+An arc that is given fewer than its `at least` is still no binding
+(rule 19).
+
+**Drawn:** a row in the transition's box, above the guard: `binding`
+and the function. Examples:
+
+- `binding heaviest_two` for a designer's function of that name;
+- `binding heaviest_two cut to limits`;
+- `binding declaration order`;
+- `binding even shares`;
+- `binding parcels as much as fits`, with the name of the arc or of the
+  amount.
+
+Each arc that the function decides has `chosen` written at it
+(`arcs.md` 10).

@@ -1,13 +1,18 @@
 # Rules
 
-How Petritype nets behave, in short numbered rules, each file with its
-own numbers. The text is the same in the Python, the Rust and the
-TypeScript library. The Python and the Rust library behave as it says,
-and where a rule says what is drawn, their DOT drawings write it; the
-TypeScript library is catching up, and its `CATCHING_UP.md` says where.
-The text holds only what the Python and the Rust library have built,
-except in the files on one language alone. The code and its tests are
-the source of truth.
+These files state how Petritype nets behave, as short numbered rules.
+Each file numbers its own rules. The text is the same in the Python,
+Rust and TypeScript libraries.
+
+- The Python and Rust libraries behave as the rules say. Where a rule
+  says what is drawn, their DOT drawings show it.
+- The TypeScript library is catching up. Its `CATCHING_UP.md` lists
+  where it does not yet follow the rules.
+- The rules describe only what the Python and Rust libraries have
+  built. The two files about a single language are the exception.
+- The code and its tests are the source of truth.
+
+## The files
 
 - `nets-and-tokens.md`: nets, places, tokens, keys, and the functions a
   net is given.
@@ -25,26 +30,32 @@ the source of truth.
 - `time.md`: the clock, timed transitions, deadlines and waits.
 - `from-outside.md`: writes, parameters, switches, controls, observers,
   saving, loading and duplicating.
-- `in-python.md` and `in-rust.md`: how each library reads its language's
-  types, and what it does in its own way as a net runs: what a
-  transition function is handed, what a list or an absent value it
-  returns means, and when each is checked; what a binding function is
-  handed and answers; how an async one runs; what an abandoned one
-  reads; and, in Rust, what a call on a net a scope lends reaches. Each
-  is true of its own library alone.
+- `in-python.md` and `in-rust.md`: how each library reads the types of
+  its language, and what it does in its own way while a net runs. Each
+  file is true of its own library only. It covers:
+  - what a transition function is handed;
+  - what a list or an absent value returned by a transition function
+    means, and when each is checked;
+  - what a binding function is handed and what it answers;
+  - how an async transition function runs;
+  - what an abandoned transition function reads;
+  - in Rust, what a call can reach on a net that a scope lends.
 
 ## What may differ between the libraries
 
 ### The same by default
 
-The Python, Rust and TypeScript libraries are one model. For the same
-net and the same requests they do the same in everything a program or
-a reader can see:
+The Python, Rust and TypeScript libraries implement one model. Given
+the same net and the same requests, they must behave the same in
+everything a program or a reader can see:
 
 - what fits, what fires and what is refused;
 - the codes, names and figures they report, and the order of events;
 - the sentences of their messages, word for word;
 - what a drawing shows. How a drawing looks may differ.
+
+This is the standard that every difference is judged against. The
+TypeScript library does not meet it everywhere yet.
 
 ### Only two kinds of difference are allowed
 

@@ -4858,6 +4858,7 @@ fn a_new_filter_on_a_parameter_that_is_null_is_refused() {
         let asked = json!({"filter": {"function": "all_of", "filters": [
             {"function": "present", "key": "class"},
             {"function": function, "key": "class", "parameter": "sighted"},
+            {"function": "at_most", "key": "name", "parameter": "sighted"},
         ]}});
         for method in ["set_filter", "query"] {
             let lines = h.send(method, asked.clone());
@@ -4876,8 +4877,15 @@ fn a_new_filter_on_a_parameter_that_is_null_is_refused() {
         }
     }
     assert_eq!(ids(&h.result("get_state", json!({})), "Pen"), ["0", "2"]);
-    let nowhere = json!({"filter": {"function": "equal", "key": "colour", "parameter": "sighted"}});
-    assert_eq!(h.result("query", nowhere)["count"], 0);
+    // Asked of no place: none declares `colour`, and `Notes` no key.
+    let of_class = json!({"function": "equal", "key": "class", "parameter": "sighted"});
+    let of_colour = json!({"function": "present", "key": "colour"});
+    for nowhere in [
+        json!({"filter": {"function": "all_of", "filters": [of_class, of_colour]}}),
+        json!({"filter": of_class, "places": ["Notes"]}),
+    ] {
+        assert_eq!(h.result("query", nowhere)["count"], 0);
+    }
 }
 
 #[test]

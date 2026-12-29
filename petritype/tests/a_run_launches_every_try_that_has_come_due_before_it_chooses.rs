@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, NetError, TakeArc, Timing};
+use petritype::{Clock, Event, Lent, ManualTime, Net, NetBuilder, NetError, TakeArc, Timing};
+
+use crate::support;
+use support::gate::Returns;
 
 const TEN: Duration = Duration::from_secs(10);
 
@@ -92,6 +95,80 @@ fn a_sequential_run_launches_each_try_that_comes_due_as_another_runs() {
         expected.resize(4 + limit.unwrap_or(2) as usize, "Sweep");
         assert_eq!(ran(&noted), expected, "limit {limit:?}");
     }
+}
+
+/// A try on a thread that comes due as an inline one runs is a firing of the
+/// run's own: it lands before the run chooses `Sweep` (`rules/firing.md` 4).
+#[test]
+fn a_try_on_a_thread_that_comes_due_so_lands_before_the_run_chooses() {
+    let hand = ManualTime::new(nine());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    for (at, name) in (1..).zip(["Sweep", "Charge 1", "Charge 2"]) {
+        let taken = b.place::<u32>(format!("Taken by {name}"));
+        b.seed(taken, [at]);
+        let (source, declined) = (hand.clone(), Mutex::new(false));
+        let mut transition = b.transition(
+            name,
+            (TakeArc::new(taken).named("order"),),
+            (),
+            move |_: Lent<u32>| -> Result<(), std::fmt::Error> {
+                let first = !std::mem::replace(&mut *declined.lock().unwrap(), true);
+                match name {
+                    "Sweep" => {}
+                    _ if first => return Err(std::fmt::Error),
+                    "Charge 1" => source.move_on(TEN),
+                    _ => {}
+                }
+                Ok(())
+            },
+        );
+        if name != "Sweep" {
+            transition
+                .tries(2)
+                .wait_between_tries(Timing::after((at - 1) * TEN));
+        }
+        if name != "Charge 2" {
+            transition.inline();
+        }
+    }
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    for name in ["Charge 1", "Charge 2"] {
+        let charge = net.transition_named(name).unwrap();
+        net.fire(charge).unwrap().expect("named");
+    }
+    returns.next();
+    net.catch_up().expect("its first try fails");
+    assert_eq!(net.firings_between_tries().len(), 2);
+    hand.move_on(TEN);
+    net.record_events(true);
+    drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
+    let told: Vec<(&str, String)> = net
+        .drain_events()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|event| {
+            let (what, id) = match event {
+                Event::Launched { transition, .. } => ("launched", transition),
+                Event::TryLaunched { transition, .. } => ("try launched", transition),
+                Event::Landed { transition, .. } => ("landed", transition),
+                _ => return None,
+            };
+            let mut all = net.transitions();
+            let (_, info) = all.find(|(each, _)| *each == id)?;
+            Some((what, info.name.to_owned()))
+        })
+        .collect();
+    let expected = [
+        ("try launched", "Charge 1"),
+        ("landed", "Charge 1"),
+        ("try launched", "Charge 2"),
+        ("landed", "Charge 2"),
+        ("launched", "Sweep"),
+        ("landed", "Sweep"),
+    ];
+    assert_eq!(told, expected.map(|(what, name)| (what, name.to_owned())));
 }
 
 /// `Charge 2` runs past the run's instant, so nothing more launches.

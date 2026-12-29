@@ -504,13 +504,6 @@ fn a_stamped_net_saves_as_template_marking_params_built_with_and_switches() {
 
 #[test]
 fn a_net_that_could_not_be_restored_does_not_pretend_to_save() {
-    let unstamped = NetBuilder::new().build().unwrap();
-    let error = serde_json::to_value(&unstamped).expect_err("no template");
-    assert_eq!(
-        error.to_string(),
-        "the net was not built from a template, so it cannot be rebuilt"
-    );
-
     let mut templates = Templates::new();
     templates.register("Unmarked", |_: &Params| {
         let mut b = NetBuilder::new();

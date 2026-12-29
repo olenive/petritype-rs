@@ -105,6 +105,10 @@ pub(crate) const REACH_INTO: &str = "reach into a token of";
 #[cfg(feature = "serde")]
 pub(crate) const IMPORT: &str = "import a marking into";
 
+/// What a refused load of a saved form was, as [`IMPORT`] says.
+#[cfg(feature = "serde")]
+pub(crate) const LOAD: &str = "load a saved form into";
+
 /// What a firing shares with every net it lends its transition function:
 /// the first refusal one of those nets gave, the reach of each input arc of
 /// its transition, the room it reserved in those nets, and what the

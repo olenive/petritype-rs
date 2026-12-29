@@ -4,75 +4,8 @@
 
 #![cfg(feature = "serde")]
 
-use petritype::{
-    BuildError, Counts, Lent, Marking, Net, NetBuilder, Params, TakeArc, Templates, Timing,
-};
-use serde_json::json;
+use petritype::{Lent, NetBuilder, TakeArc, Timing};
 use std::time::Duration;
-
-/// A subnet's entry in a marking throws each switch it gives, which is every
-/// one, and leaves the round robin where it was.
-#[test]
-fn a_subnet_s_entry_leaves_the_round_robin_where_it_was() {
-    let mut templates = Templates::new();
-    templates.register("Level", |_: &Params| -> Result<Net, BuildError> {
-        let mut b = NetBuilder::new();
-        let bells = b.place::<u32>("Bells");
-        b.serializable(bells);
-        b.seed(bells, [1]);
-        b.tie_break(petritype::TieBreak::RoundRobin);
-        for name in ["A", "B"] {
-            b.transition(
-                name,
-                (TakeArc::new(bells).named("bell"),),
-                (bells.named("out").passing_on("bell"),),
-                |bell: Lent<u32>| (bell.pass_on(),),
-            )
-            .inline();
-        }
-        b.build()
-    });
-    let level = templates.build("Level", &Params::new()).expect("it builds");
-    let mut b = NetBuilder::new();
-    let place = b.subnet_place("Level", level);
-    let mut net = b.build().expect("it builds");
-    let fires = |net: &mut Net| {
-        let firing = net.fire(None).expect("it may fire").expect("it fires");
-        let subnet = net.subnet(place.id()).expect("a subnet");
-        let (_, info) = subnet
-            .transitions()
-            .nth(firing.transition().index() as usize)
-            .expect("one");
-        info.name.to_owned()
-    };
-    assert_eq!(fires(&mut net), "A");
-    net.subnet_scope(place.id(), |level| {
-        for name in ["A", "B"] {
-            let transition = level.transition_named(name).expect("declared");
-            level.switch_off(transition).expect("declared");
-        }
-    })
-    .expect("no firing holds it");
-    let mut marking = Marking::new();
-    marking.insert(
-        "Level",
-        vec![json!({
-            "template": "Level", "marking": {"Bells": [2]}, "params": {},
-            "switched_on": {"A": true, "B": false}, "stepping": {}, "counts": {"A": {"landed": 5, "failed": 1}},
-        })],
-    );
-    net.import_marking(&marking).expect("it loads");
-    net.subnet_scope(place.id(), |level| {
-        let of = |name| level.transition_named(name).expect("declared");
-        let (a, b) = (of("A"), of("B"));
-        assert!(level.is_switched_on(a) && !level.is_switched_on(b));
-        let Counts { landed, failed, .. } = level.counts();
-        assert_eq!((landed, failed), (5, 1));
-        level.switch_on(b).expect("declared");
-    })
-    .expect("no firing holds it");
-    assert_eq!(fires(&mut net), "B", "the round robin goes on after A");
-}
 
 /// `Net::recheck_in` is real time: the time left on the net's clock divided
 /// by its rate, and none on a clock that stands still; and a timed

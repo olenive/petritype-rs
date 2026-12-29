@@ -1,7 +1,7 @@
 //! The one ordered check of a load (`rules/from-outside.md` 13): of a
 //! marking into a net that lives ([`Net::import_marking`]), of a saved form
-//! as a net is restored, and of a subnet's saved form within either, at any
-//! depth.
+//! into one ([`Net::load_saved`]) or as a net is restored, and of a
+//! subnet's saved form within any of them, at any depth.
 //!
 //! A load is checked whole before anything changes, each designer's function
 //! asked once. A refused one asks nothing more, and tells every reason that
@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{Map, Value};
 
-use crate::encapsulated::IMPORT;
+use crate::encapsulated::{IMPORT, LOAD};
 use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
@@ -48,8 +48,10 @@ pub(crate) const BUILT_WITH: &str = "built_with";
 
 /// What a load gives one net: a saved form's parts, as they were given.
 pub(crate) struct Form<'a> {
-    /// The template it names, where it is a saved form.
+    /// The template it names, where it is a saved form: `null` names none.
     template: Option<Option<&'a Value>>,
+    /// Whether it must name one, as a subnet's entry does.
+    names_template: bool,
     marking: Marked<'a>,
     params: Option<&'a Value>,
     /// What its net was built with, where the form gives it.
@@ -126,10 +128,12 @@ impl<'a> Form<'a> {
         Form::unsaved(Marked::Whole(marking))
     }
 
-    /// A saved form.
+    /// The saved form of a net that is built by now, which need not say by
+    /// what template.
     pub(crate) fn of_saved(form: &'a Map<String, Value>) -> Form<'a> {
         Form {
-            template: Some(form.get("template")),
+            template: Some(form.get("template").filter(|given| !given.is_null())),
+            names_template: false,
             marking: Marked::Json(form.get("marking")),
             params: form.get("params"),
             built_with: form.get(BUILT_WITH),
@@ -144,10 +148,12 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// What it says its net was built with: its `params`, where it gives no
-    /// `built_with`. A marking alone says nothing.
-    fn said_built_with(&self) -> Option<&'a Value> {
-        self.built_with.or(self.params)
+    /// The saved form that a marking gives a subnet.
+    fn of_entry(form: &'a Map<String, Value>) -> Form<'a> {
+        Form {
+            names_template: true,
+            ..Form::of_saved(form)
+        }
     }
 
     /// The refusal of each key that no saved form has.
@@ -164,22 +170,21 @@ impl<'a> Form<'a> {
             Marked::Json(marking) => marking,
             Marked::LeftOut | Marked::Whole(_) => return None,
         };
-        let template = self.template.flatten().filter(|given| !given.is_null());
         let given = [
-            template,
-            marking,
-            self.params,
-            self.switched_on,
-            self.stepping,
+            self.template.flatten().is_some() || !self.names_template,
+            marking.is_some(),
+            self.params.is_some(),
+            self.switched_on.is_some(),
+            self.stepping.is_some(),
         ];
-        let left_out = SAVED_KEYS.iter().zip(given);
-        let left_out = left_out.filter(|(_, given)| given.is_none());
+        let left_out = SAVED_KEYS.iter().zip(given).filter(|(_, given)| !given);
         incomplete("keys", left_out.map(|(key, _)| (*key).to_owned()).collect())
     }
 
     fn unsaved(marking: Marked<'a>) -> Form<'a> {
         Form {
             template: None,
+            names_template: false,
             marking,
             params: None,
             built_with: None,
@@ -418,18 +423,12 @@ impl Net {
         reasons.extend(found.params);
         reasons.extend(found.counts);
         reasons.extend(found.definition);
-        let around = std::iter::successors(self.live_shield(), |shield| shield.outer.clone());
-        reasons.extend(around.map(|around| {
-            CommandError::Net(NetError::EncapsulatedNet {
-                net: self.display_name(),
-                place: None,
-                act: IMPORT,
-                why: EncapsulatedRefusal::Around {
-                    net: around.name.clone(),
-                },
-                also: Box::default(),
-            })
-        }));
+        let act = if form.template.is_some() {
+            LOAD
+        } else {
+            IMPORT
+        };
+        reasons.extend(self.encapsulated_around(act));
         reasons.extend(found.limits);
         reasons.extend(self.under_a_load().into_iter().map(CommandError::Net));
         if reasons.is_empty() {
@@ -439,16 +438,55 @@ impl Net {
         }
     }
 
+    /// [`judge_load`](Net::judge_load) of `saved`, a whole saved form as
+    /// JSON.
+    pub(crate) fn judge_saved(&self, saved: &Value) -> Result<DecodedForm, Vec<CommandError>> {
+        if let Some(form) = saved.as_object() {
+            return self.judge_load(&Form::of_saved(form));
+        }
+        let why = format!(
+            "a saved net is an object with marking, params, switched_on, stepping and counts, not {}",
+            a_kind(saved)
+        );
+        let mut reasons = vec![malformed("a saved form", why)];
+        reasons.extend(self.encapsulated_around(LOAD));
+        reasons.extend(self.under_a_load().into_iter().map(CommandError::Net));
+        Err(reasons)
+    }
+
+    /// The refusal of `act`, a load, for each encapsulated net around this
+    /// one, the nearest first.
+    fn encapsulated_around(&self, act: &'static str) -> Vec<CommandError> {
+        let around = std::iter::successors(self.live_shield(), |shield| shield.outer.clone());
+        let refused = around.map(|around| {
+            CommandError::Net(NetError::EncapsulatedNet {
+                net: self.display_name(),
+                place: None,
+                act,
+                why: EncapsulatedRefusal::Around {
+                    net: around.name.clone(),
+                },
+                also: Box::default(),
+            })
+        });
+        refused.collect()
+    }
+
     /// Adds to `found` what is told alone of `form`: each key that no saved
     /// form has, then each name it gives of what this net lacks, its
     /// parameters, those in `built_with`, transitions, stepping rules and
     /// places, each kind in name order; what it leaves out ([`Net::left_out`]);
     /// and then its subnets', in the order of their places. Of a form saved
-    /// from another template than built its subnet only the keys are looked at,
+    /// from another template than built its net only the keys are looked at,
     /// and of one from a net built otherwise than it the names in `built_with`
     /// too: any other name would only repeat the difference.
     fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
         found.absent.extend(form.no_such_keys());
+        if let Some(another) = self.another_template(form) {
+            found.others.push(another.into());
+            found.left_out.extend(form.keys_left_out());
+            return;
+        }
         if let Some(otherwise) = self.built_otherwise(form) {
             found.others.push(otherwise.into());
             found.absent.extend(self.no_such_params(BUILT_WITH, form));
@@ -497,14 +535,14 @@ impl Net {
         self.numbers_left_out(form, found);
         for (index, slot) in self.places.iter().enumerate() {
             let Some(subnet) = &slot.subnet else { continue };
-            let Some(built) = subnet.net.template() else {
+            if subnet.net.template().is_none() {
                 continue;
-            };
+            }
             let place = PlaceId(index as u32);
             let name = &slot.meta.name;
             let mut inner = Misfits::default();
             let saved = match form.marking.subnet(name) {
-                Some(saved) => Form::of_saved(saved),
+                Some(saved) => Form::of_entry(saved),
                 // A marking alone empties the subnets it does not mention,
                 // and a number has no empty.
                 None if form.template.is_none() && form.marking.entry(name).is_none() => {
@@ -515,17 +553,21 @@ impl Net {
                 }
                 None => continue,
             };
-            match saved.template {
-                Some(Some(Value::String(template))) if template != built => {
-                    let why = format!("the saved net is a {template:?}, this net a {built:?}");
-                    found.others.push(in_subnet(place, name, why));
-                    inner.absent.extend(saved.no_such_keys());
-                    inner.left_out.extend(saved.keys_left_out());
-                }
-                _ => subnet.net.not_there(&saved, &mut inner),
-            }
+            subnet.net.not_there(&saved, &mut inner);
             found.within(place, name, inner);
         }
+    }
+
+    /// The refusal of `form` where it names another template than built this
+    /// net: none where either has no name.
+    fn another_template(&self, form: &Form<'_>) -> Option<NetError> {
+        let saved = form.template.flatten()?.as_str()?;
+        let built = self.template()?;
+        (saved != built).then(|| NetError::SavedFromAnotherTemplate {
+            saved: saved.to_owned(),
+            built: built.to_owned(),
+            also: Box::default(),
+        })
     }
 
     /// The refusal of each name that the part `part` of `form`, its `params` or
@@ -556,11 +598,15 @@ impl Net {
     }
 
     /// The refusal of `form` where this net, just built for it or one that
-    /// lives, was built with another value of a parameter than it says. One
-    /// it leaves out, and a value that does not read or that no save keeps,
-    /// are reasons of their own.
+    /// lives, was built with another value of a parameter than it says: in
+    /// its `built_with`, or, where it gives none, in its `params`. A net
+    /// that no template built saves no `built_with`, so a form without one
+    /// says nothing to it, and nor does a marking alone. One it leaves out,
+    /// and a value that does not read or that no save keeps, are reasons of
+    /// their own.
     fn built_otherwise(&self, form: &Form<'_>) -> Option<NetError> {
-        let built_with = form.said_built_with()?.as_object()?;
+        let params = form.params.filter(|_| self.template().is_some());
+        let built_with = form.built_with.or(params)?.as_object()?;
         self.built_with_another(|slot| {
             let value = (slot.form.from_json)(built_with.get(&slot.name)?.clone()).ok()?;
             let kept = (slot.form.not_kept)(&*value).is_none();
@@ -879,7 +925,7 @@ impl Net {
         }
         let form = match (marking.get(name), marking.subnet(name)) {
             (None, _) => Form::unsaved(Marked::LeftOut),
-            (Some(_), Some(saved)) => Form::of_saved(saved),
+            (Some(_), Some(saved)) => Form::of_entry(saved),
             (Some(_), None) => {
                 found.tokens.push(malformed(
                     name,

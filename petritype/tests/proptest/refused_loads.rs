@@ -774,6 +774,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
         },
         NetError::IncompleteSave { part, .. } => return (0, format!("left out {part}")),
         NetError::BuiltOtherwise { params, .. } if params == &["rate"] => "built otherwise",
+        NetError::SavedFromAnotherTemplate { .. } => "template",
         NetError::UnknownPlace { .. } => "absent place",
         NetError::NoSteppingRule { .. } => "absent stepping",
         NetError::InvalidToken { .. } => "token",

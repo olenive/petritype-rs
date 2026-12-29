@@ -292,7 +292,8 @@ b.stepping(depot, Stepping::TakeTurns);           // or InnerFirst (the default)
 
 Inner events arrive in the outer record as `Event::Nested`, and the stepping rule of each place says how its nets take
 turns beside the outer net (`petritype/examples/transit.rs`, a city of buses and ferries). With `serde`, a net built by
-a registered template saves and loads as JSON, inside its token too, and `net.duplicate()` rebuilds a copy.
+a registered template saves and loads as JSON, inside its token too, and `net.duplicate()` rebuilds a copy. A net of no
+template saves too, and `net.load_saved(&saved)` loads its save into a net built by the same code.
 
 A *subnet place* holds one net for the whole life of the net around it, which reaches it only through its ports:
 

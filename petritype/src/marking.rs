@@ -16,6 +16,7 @@ use crate::net::Net;
 use crate::observe::resume;
 use crate::one_call::into_subnet;
 use crate::place::{ErasedToken, PlaceSlot, Taken};
+use crate::template::in_a_save;
 
 /// Every place's tokens as JSON, by place name, oldest first: what
 /// [`Net::export_marking`] writes and [`Net::import_marking`] reads.
@@ -232,7 +233,7 @@ impl Net {
             };
             let mut tokens = Vec::new();
             for (token, value) in landed(slot) {
-                match to_json(&**value) {
+                match in_a_save(|| to_json(&**value)) {
                     Ok(json) => tokens.push(json),
                     Err(source) => refused.push(NetError::CannotSerialize {
                         place,
@@ -280,9 +281,11 @@ impl Net {
     /// launched the sum of its landed and failed and every count it does not
     /// save at zero; its next firing is numbered the larger of its own next
     /// number and one more than the landed and failed firings those counts
-    /// record ([`FiringId`](crate::FiringId)). A subnet place the marking does
+    /// record ([`FiringId`](crate::FiringId)), and its round robin and its
+    /// turns start afresh. A subnet place the marking does
     /// not mention has its subnet's marking loaded empty, its parameters,
-    /// switches, stepping rules and counts, and its next number, as they were.
+    /// switches, stepping rules and counts, its next number, its round robin
+    /// and its turns, as they were.
     /// A port's tokens come in with its subnet's marking.
     ///
     /// # Events
@@ -324,7 +327,8 @@ impl Net {
     /// A rejected import leaves the net untouched and silent, subnets
     /// included. What is not there is told first and alone, all at once, the
     /// first leading and the others its `also`: each subnet's form saved from
-    /// another template than built it, or from a net built with other values
+    /// another template than built it
+    /// ([`NetError::SavedFromAnotherTemplate`]), or from a net built with other values
     /// of its parameters ([`NetError::BuiltOtherwise`]), of which only the
     /// keys, and the names in its `built_with`, are looked at; then
     /// [`NetError::UnknownPlace`] for each place the marking names and this
@@ -403,6 +407,79 @@ impl Net {
     pub fn import_marking(&mut self, marking: &Marking) -> Result<(), CommandError> {
         let decoded = self
             .judge_load(&Form::of_marking(marking))
+            .map_err(CommandError::first_of_a_load)?;
+        self.load(decoded, |_| {});
+        Ok(())
+    }
+
+    /// Loads a whole saved form, what [`to_json`](Net::to_json) gives, into
+    /// this net: its marking, as [`import_marking`](Net::import_marking)
+    /// does, and beside it the value of every parameter, the switch of every
+    /// transition, every stepping rule and every count, in this net and in
+    /// every subnet.
+    ///
+    /// So a net that no template built is brought back: build it again by
+    /// the same code and load its save into it.
+    /// [`Templates::restore`](crate::Templates::restore) builds the net of a
+    /// form that names a template.
+    ///
+    /// The net keeps its id, its observers and what it was built with
+    /// ([`param_built_with`](Net::param_built_with)); its round robin and
+    /// its turns start afresh. Each transition's launched is the sum of its
+    /// landed and failed, one the form does not count at zero, and the next
+    /// firing is numbered the larger of the net's own next number and one
+    /// more than the landed and failed firings the form counts, and so in
+    /// each subnet by its own ([`FiringId`](crate::FiringId)). A transition
+    /// enabled before the load and after it keeps its wait. It is one
+    /// change, told as an import is, by one [`Event::Resynced`] of each net,
+    /// a subnet's first, once everything is set.
+    ///
+    /// The template a form names must be the one that built the net, where
+    /// each has one: a form that names none, or `null`, loads into a net of
+    /// a template, and one that names one loads into a net that no template
+    /// built. A net of a template must also have been built with what the
+    /// form's `built_with` says, or, without one, its `params`; one that no
+    /// template built, with what `built_with` says where the form gives it.
+    ///
+    /// ```
+    /// use petritype::{Net, NetBuilder};
+    /// use petritype::serde_json::json;
+    ///
+    /// fn desk() -> Result<Net, petritype::BuildError> {
+    ///     let mut b = NetBuilder::new();
+    ///     let seats = b.place::<String>("Seats");
+    ///     b.serializable(seats);
+    ///     b.port(seats);
+    ///     b.param("open", true);
+    ///     b.build()
+    /// }
+    ///
+    /// let mut net = desk()?;
+    /// let seats = net.place_ref::<String>("Seats").expect("declared");
+    /// net.put(seats, "Ada".to_owned());
+    /// net.set_param("open", false)?;
+    /// let saved = net.to_json()?;
+    /// assert_eq!(saved["marking"], json!({"Seats": ["Ada"]}));
+    ///
+    /// let mut again = desk()?;
+    /// again.load_saved(&saved)?;
+    /// assert_eq!(again.to_json()?, saved);
+    /// assert_eq!(again.param::<bool>("open"), Some(&false));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A refused load leaves the net untouched and silent, and tells every
+    /// reason in the order of a refused
+    /// [`import_marking`](Net::import_marking): the form is judged as a
+    /// subnet's entry there is, but that it need not name a template.
+    /// [`NetError::SavedFromAnotherTemplate`], [`NetError::BuiltOtherwise`]
+    /// and the names that are not there or left out are told alone, all of
+    /// them at once. What is no object is a [`NetError::MalformedSave`].
+    pub fn load_saved(&mut self, saved: &Value) -> Result<(), CommandError> {
+        let decoded = self
+            .judge_saved(saved)
             .map_err(CommandError::first_of_a_load)?;
         self.load(decoded, |_| {});
         Ok(())
@@ -498,6 +575,9 @@ impl Net {
             if after.0 > self.next_firing.0 {
                 self.next_firing = after;
             }
+            // A saved form keeps neither cursor.
+            self.last_pick = None;
+            self.ring_cursor = None;
         }
         // Everything was replaced: every answer is worked out again.
         self.mark_all();

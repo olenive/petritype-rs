@@ -10,7 +10,7 @@
 //! registered under a name, and a net built through one is *stamped* with
 //! it, so the net knows how to be rebuilt without a registry in hand.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -327,14 +327,41 @@ fn in_scope(name: &str) -> Result<Factory, String> {
     })
 }
 
-/// A net as it is written: the template that builds it and what has
-/// happened to it since (DESIGN §6.6).
+thread_local! {
+    /// Whether this thread is writing a token of a net being saved
+    /// ([`in_a_save`]).
+    static IN_A_SAVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `write`, which writes one token of a net being saved: a net the
+/// token carries is then refused where no template built it, since no
+/// restore could build it again.
+///
+/// `Serialize` for a type with a `Net` field cannot be told what it is
+/// asked for, so `Net`'s finds it here, as `Deserialize` finds its registry
+/// in [scope](Templates::scope).
+pub(crate) fn in_a_save<R>(write: impl FnOnce() -> R) -> R {
+    /// Puts back what was, by return or by unwinding.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            IN_A_SAVE.set(self.0);
+        }
+    }
+    let _before = Before(IN_A_SAVE.replace(true));
+    write()
+}
+
+/// A net as it is written: the template that builds it, if one did, and
+/// what has happened to it since (DESIGN §6.6).
 #[derive(serde::Serialize)]
 struct Saved<'a> {
-    template: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template: Option<&'a str>,
     marking: Marking,
     params: Params,
-    /// Where a parameter is another than it was built with.
+    /// Where a template built the net and a parameter is another than it was
+    /// built with.
     #[serde(skip_serializing_if = "Option::is_none")]
     built_with: Option<Params>,
     switched_on: BTreeMap<&'a str, bool>,
@@ -366,12 +393,14 @@ impl Net {
     /// net built some other way.
     ///
     /// Set by [`Templates::build`] and by restoring a saved net. A stamped
-    /// net can be saved (`Serialize`) and [duplicated](Net::duplicate); an unstamped
-    /// one can do neither, because nothing knows how to build it again. A
-    /// [subnet](crate::NetBuilder::subnet_place) is saved and duplicated with
-    /// the net around it, so that net can be saved and duplicated only if every
-    /// subnet in it is stamped too: build a subnet through a template, as
-    /// the outer net's own factory does when it is a template too.
+    /// net can be [duplicated](Net::duplicate), and its save restored; an
+    /// unstamped one can be saved, and its save loaded into a net built by
+    /// the same code ([`load_saved`](Net::load_saved)), but nothing else
+    /// knows how to build it again. So a net that a token carries or a
+    /// [subnet](crate::NetBuilder::subnet_place) holds is saved only if it is
+    /// stamped, and the net around it can then be: build it through a
+    /// template, as the outer net's own factory does when it is a template
+    /// too.
     pub fn template(&self) -> Option<&str> {
         self.stamp.as_ref().map(|stamp| stamp.name.as_str())
     }
@@ -426,7 +455,9 @@ impl Net {
     }
 
     /// This net in its saved form, as a JSON value: `Serialize`, for a
-    /// caller that wants the value rather than text.
+    /// caller that wants the value rather than text. It is brought back by
+    /// [`Templates::restore`], where a template built the net, or by
+    /// [`load_saved`](Net::load_saved).
     ///
     /// # Errors
     ///
@@ -691,18 +722,21 @@ impl Net {
 
     /// This net in its saved form, as a JSON value, or why it has none: a
     /// subnet's entry in the marking of the net around it
-    /// ([`export_marking`](Net::export_marking)).
+    /// ([`export_marking`](Net::export_marking)). One that no template built
+    /// has none there, since no restore could build it.
     pub(crate) fn saved_value(&self) -> Result<serde_json::Value, BoxedError> {
+        self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
         Ok(serde_json::to_value(self.saved()?)?)
     }
 
     /// What `Serialize` writes, or why it cannot.
     fn saved(&self) -> Result<Saved<'_>, BoxedError> {
-        let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
-        let changed = self.params.iter().any(ParamSlot::was_changed);
+        let template = self.template();
+        // What a net was built with is what its template is handed.
+        let changed = template.is_some() && self.params.iter().any(ParamSlot::was_changed);
         let built_with = changed.then(|| self.wire_params(|slot| &slot.built_with));
         Ok(Saved {
-            template: &stamp.name,
+            template,
             marking: self.export_marking()?,
             params: self.wire_params(|slot| &slot.value)?,
             built_with: built_with.transpose()?,
@@ -751,11 +785,12 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// "counts": {..}}`
 /// (PROTOCOL.md §12.5 on the wire).
 ///
-/// `template` is the name of the template that built it; `marking` is
+/// `template` is the name of the template that built it, left out where none
+/// did; `marking` is
 /// [`Net::export_marking`]; `params` the current value of every parameter,
 /// by name; `built_with` the value each had as the net was built, every
-/// one, and written only where one differs from the present
-/// ([`Net::param_built_with`]); `switched_on` every transition's switch, by
+/// one, and written only where a template built the net and one differs from
+/// the present ([`Net::param_built_with`]); `switched_on` every transition's switch, by
 /// name; `stepping` the [`Stepping`] rule of every place that holds nets, a
 /// subnet place among them, by name, and `{}` for none; and `counts` the
 /// landed and failed firings of every transition with either above zero,
@@ -767,16 +802,22 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// unless its `preserve_order` is on.
 ///
 /// It is an error, not a quiet loss, to serialise a net that could not be
-/// restored: one that no template built ([`NetError::NoTemplate`]), one with
-/// a place that is not serializable, or one with a [subnet
-/// place](crate::NetBuilder::subnet_place) whose subnet could not be
-/// restored ([`NetError::CannotSaveSubnet`]). A firing in flight is saved as
+/// brought back: one with a place that is not serializable, or one that
+/// holds a net that no template built ([`NetError::NoTemplate`]), in a token
+/// ([`NetError::CannotSerialize`]) or in a [subnet
+/// place](crate::NetBuilder::subnet_place)
+/// ([`NetError::CannotSaveSubnet`]). A net that no template built is itself
+/// saved, and loaded into one built by the same code
+/// ([`Net::load_saved`]). A firing in flight is saved as
 /// not launched, its tokens in their places. A subnet is
 /// written inside `marking`, under its place, in this same form.
 /// A token type that owns a net derives `Serialize` as usual and gets the
 /// net in this form under the field's name.
 impl serde::Serialize for Net {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if IN_A_SAVE.get() && self.stamp.is_none() {
+            return Err(S::Error::custom(NetError::NoTemplate));
+        }
         self.saved()
             .map_err(S::Error::custom)?
             .serialize(serializer)
@@ -793,7 +834,8 @@ impl serde::Serialize for Net {
 /// A form that does not load is an error that tells every reason, as a
 /// refused [`Net::import_marking`] does: an unknown name, or a value of the
 /// wrong shape, among them. Nothing is taken from the template, which may
-/// have changed since the save: a form gives every key but `built_with` and
+/// have changed since the save: a form gives `template`, without which there
+/// is no net to build, and every other key but `built_with` and
 /// `counts`, every parameter, in `built_with` too where it gives that,
 /// every transition's switch, the stepping rule of every place that holds
 /// nets and an entry for every subnet place, or is refused with all it
@@ -805,7 +847,8 @@ impl<'de> serde::Deserialize<'de> for Net {
         let form = Map::<String, Value>::deserialize(deserializer)?;
         let Some(template) = form.get("template").and_then(Value::as_str) else {
             return Err(D::Error::custom(
-                "a saved net names the template that rebuilds it",
+                "a saved net names the template that rebuilds it, and this one names none: build \
+                 the net and load the saved form into it",
             ));
         };
         let factory = in_scope(template).map_err(D::Error::custom)?;

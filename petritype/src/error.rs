@@ -3771,8 +3771,7 @@ pub enum NetError {
         /// on.
         name: String,
         /// The one reason, a [`CommandError`] of the subnet's own load whose
-        /// `also` is empty, or words, where the form was saved from another
-        /// template than built this net's subnet.
+        /// `also` is empty.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
         /// The other reasons the load is refused for, in their order: see
@@ -3791,7 +3790,8 @@ pub enum NetError {
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
         /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"`,
-        /// `"stepping"` or `"counts"`, or the key that no saved form has.
+        /// `"stepping"` or `"counts"`, or the key that no saved form has; or
+        /// `"a saved form"`, where the whole is no object.
         what: String,
         /// What it must be, and is not, in words.
         why: String,
@@ -3850,16 +3850,51 @@ pub enum NetError {
     },
     /// A saved form is of a net built with other values of its parameters
     /// than the net it would go into: one its template has just built for it
-    /// ([`Templates::restore`](crate::Templates::restore)), or a subnet
+    /// ([`Templates::restore`](crate::Templates::restore)), one that lives
+    /// ([`Net::load_saved`](crate::Net::load_saved)), or a subnet
     /// ([`Net::import_marking`](crate::Net::import_marking)). A form says what
     /// its net was built with in `built_with`, or, where it gives none, in
-    /// `params`. Told alone, with the names that are not there.
+    /// `params`; to a net that no template built, in `built_with` alone.
+    /// Told alone, with the names that are not there.
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
     BuiltOtherwise {
         /// The parameters built with another value, in the order declared;
         /// the message says the first three.
         params: Vec<String>,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A name or a value that a whole saved form gives of a parameter or a
+    /// transition is refused
+    /// ([`Net::load_saved`](crate::Net::load_saved)): one reason of the
+    /// load, in its order among the others. A subnet's is a
+    /// [`CannotLoadSubnet`](NetError::CannotLoadSubnet).
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    CannotLoadPart {
+        /// The reason: a [`CommandError::NoSuchParamName`], a
+        /// [`CommandError::NoSuchTransitionName`], a
+        /// [`CommandError::InvalidParam`] or a
+        /// [`CommandError::InBuiltWith`].
+        #[source]
+        source: Box<CommandError>,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A saved form names another template than built the net it would go
+    /// into, one built by now ([`Net::load_saved`](crate::Net::load_saved)) or
+    /// a subnet ([`Net::import_marking`](crate::Net::import_marking)). Told
+    /// alone, with the names that are not there.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    SavedFromAnotherTemplate {
+        /// The template the form names.
+        saved: String,
+        /// The template that built the net.
+        built: String,
         /// The other reasons the load is refused for, in their order: see
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
@@ -3919,7 +3954,8 @@ pub enum NetError {
         also: Box<Vec<NetError>>,
     },
     /// [`Net::duplicate`](crate::Net::duplicate) was asked of a net that no template
-    /// built: there is no factory to build the copy with. Build the net
+    /// built, or a save met one in a token or a subnet place: there is no
+    /// factory to build it again with. Build the net
     /// through [`Templates::build`](crate::Templates::build) to give it one.
     #[cfg(feature = "serde")]
     #[error("the net was not built from a template, so it cannot be rebuilt")]
@@ -6721,7 +6757,7 @@ pub enum CommandError {
         /// The name that matched no parameter.
         name: String,
     },
-    /// A saved form of a subnet is refused for a part of its `built_with`,
+    /// A saved form is refused for a part of its `built_with`,
     /// what it says its net was built with: `source` is what the same part
     /// of its `params` would be refused for. A parameter that `built_with`
     /// leaves out is a [`NetError::IncompleteSave`].
@@ -6809,8 +6845,8 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    /// The first of `reasons`, those a load of a marking is refused for in
-    /// their order, at least one, telling the others.
+    /// The first of `reasons`, those a load is refused for in their order,
+    /// at least one, telling the others.
     #[cfg(feature = "serde")]
     pub(crate) fn first_of_a_load(reasons: Vec<CommandError>) -> CommandError {
         let mut of_the_net = Vec::with_capacity(reasons.len());
@@ -6818,7 +6854,11 @@ impl CommandError {
             match reason {
                 CommandError::Net(reason) => of_the_net.push(reason),
                 // A place that no load could fill, told alone.
-                alone => return alone,
+                CommandError::NotSerializable { .. } => return reason,
+                of_a_part => of_the_net.push(NetError::CannotLoadPart {
+                    source: Box::new(of_a_part),
+                    also: Box::default(),
+                }),
             }
         }
         NetError::first_of(of_the_net)
@@ -9831,6 +9871,8 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         #[cfg(feature = "serde")]
         NetError::CannotLoadSubnet { .. } => in_subnet_pieces(error),
         #[cfg(feature = "serde")]
+        NetError::CannotLoadPart { source, .. } => command_reason(source, false).0,
+        #[cfg(feature = "serde")]
         NetError::MalformedSave { why, .. } => vec![Piece::text(&**why)],
         #[cfg(feature = "serde")]
         NetError::UnknownPlace { name, .. } => {
@@ -9848,6 +9890,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         NetError::BuiltOtherwise { params, .. } => vec![Piece::text(format!(
             "the saved net was built with another value of parameter {} than this net",
             first_names(params, SAID_OF_A_KIND)
+        ))],
+        #[cfg(feature = "serde")]
+        NetError::SavedFromAnotherTemplate { saved, built, .. } => vec![Piece::text(format!(
+            "the saved net is a {saved:?}, this net a {built:?}"
         ))],
         #[cfg(feature = "serde")]
         NetError::SubnetNotSaved { place, name, .. } => {
@@ -10167,6 +10213,8 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
+            | NetError::SavedFromAnotherTemplate { also, .. }
+            | NetError::CannotLoadPart { also, .. }
             | NetError::UnknownPlace { also, .. }
             | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
@@ -10214,6 +10262,8 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
+            | NetError::SavedFromAnotherTemplate { also, .. }
+            | NetError::CannotLoadPart { also, .. }
             | NetError::UnknownPlace { also, .. }
             | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
@@ -10277,9 +10327,11 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
+            NetError::CannotLoadPart { source, .. } => return source.reason_kind(),
             NetError::UnknownPlace { .. }
             | NetError::NoSteppingRule { .. }
             | NetError::IncompleteSave { .. }
+            | NetError::SavedFromAnotherTemplate { .. }
             | NetError::BuiltOtherwise { .. } => return ReasonKind(KindOf::Absent),
             // A key that no saved form has is a name that is not there.
             NetError::MalformedSave { what, why, .. } if *why == no_key_words(what) => {

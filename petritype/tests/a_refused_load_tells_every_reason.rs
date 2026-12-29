@@ -275,6 +275,7 @@ fn kind(reason: &(dyn std::error::Error + 'static)) -> String {
     match reason {
         NetError::CannotLoadSubnet { name, source, .. } => format!("{name} > {}", kind(&**source)),
         NetError::InvalidToken { name, .. } => format!("InvalidToken {name}"),
+        NetError::SavedFromAnotherTemplate { .. } => reason.to_string(),
         NetError::MalformedSave { what, .. } => format!("MalformedSave {what}"),
         NetError::UnknownPlace { name, .. } => format!("UnknownPlace {name}"),
         NetError::SubnetNotSaved { name, .. } => format!("SubnetNotSaved {name}"),

@@ -126,3 +126,40 @@ fn an_inject_of_what_get_token_wrote_gives_the_same_net() {
                    also, in \"built_with\": the saved net gives no parameter \"pumps\"";
     assert!(message.ends_with(reasons), "{message}");
 }
+
+/// `get_token` shows a net that no template built in its saved form, which
+/// names none; an `inject` of it is refused, since nothing could build it.
+#[test]
+fn a_net_no_template_built_is_shown_without_a_name_and_is_not_injected() {
+    let entry = NetEntry::new("shed", |params: &Params| {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let bays = b.place_nested::<Net>("Bays");
+        b.serializable(bays);
+        b.stepping(bays, Stepping::Passive);
+        b.seed(bays, [rack(params)?]);
+        Ok(b.build()?)
+    });
+    let mut wire = Wire(Owner::new(
+        vec![entry],
+        Default::default(),
+        Duration::from_secs(30),
+    ));
+    wire.ask("load", json!({"net": "shed"}));
+    let answer = wire.ask("get_token", json!({"id": "0"}));
+    assert_eq!(answer["result"]["kind"], "json", "{answer}");
+    let form = answer["result"]["value"].clone();
+    assert_eq!(
+        form,
+        json!({
+            "marking": {"Water": []}, "params": {"pumps": 2},
+            "switched_on": {"Pump 1": true, "Pump 2": true}, "stepping": {}, "counts": {},
+        })
+    );
+    let answer = wire.ask("inject", json!({"place": "Bays", "token": form}));
+    assert_eq!(answer["error"]["code"], "invalid_token", "{answer}");
+    let message = answer["error"]["message"].as_str().expect("words");
+    let why = "a saved net names the template that rebuilds it, and this one names none: build \
+               the net and load the saved form into it";
+    assert!(message.ends_with(why), "{message}");
+}

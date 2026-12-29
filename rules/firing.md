@@ -634,6 +634,8 @@ and 9):
   between tries.
 
 It holds what it took until it lands, fails for good or is cancelled.
+If the abandoned function of its last try has not returned, a refusal
+names both: the function, until it returns, and the firing.
 
 It differs from a reservation in three ways:
 

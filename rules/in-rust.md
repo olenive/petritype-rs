@@ -203,6 +203,27 @@ several classes. An enum that the program marks `untagged` is written
 without the names; `from-outside.md` 10 then decides whether its tokens
 are saved.
 
+Of two variants of an untagged enum that have the same fields, the
+later is read back as the earlier, so its tokens are not saved. Inside
+a token, the library sees this only where the two variants hold types
+of two names. Give such an enum a tag, or leave `untagged` out.
+
+**A duplicate.** A duplicate is also refused for a token that
+`from-outside.md` 10 does not save. A net that no template built is
+copied from its definition, and the copy shares the designer's
+functions with it. A net of a template is built again by its template.
+A token that carries a net which no template built is copied by its
+type's `Nested::duplicate`.
+
+**Handles.** A handle to a place, a transition or an arc is taken by
+the net that it was handed out for, by every duplicate of that net and
+by duplicates of those. It means the place, transition or arc of the
+net that it is given to. Every other net refuses it, a net restored
+from the first net's save among them. A duplicate of a net of a
+template takes the original's handles only if the template declared
+the same names, types and arcs in the same order. Otherwise it takes
+its own handles alone.
+
 **Parameters.** With the feature, a parameter's value is written and
 read back as `from-outside.md` 6 asks. The two values are compared by
 everything that the value's `Serialize` writes. Without the feature,

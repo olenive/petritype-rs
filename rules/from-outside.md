@@ -267,6 +267,14 @@ cannot restore its nets.
 form would be read back as another token is not saved. The save is
 refused, and the refusal names the token.
 
+The library reads each token's saved form back as it writes the save.
+What is read back must be of the same class or variant as the token,
+at every depth, and must be written again as the same JSON. Otherwise
+the token would be read back as another.
+
+Such a token is not given out as JSON in any other way either. A look
+at the token and a query give no JSON for it.
+
 ### 11. A save holds only landed work
 
 A save holds only landed work.

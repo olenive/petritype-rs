@@ -287,7 +287,8 @@ pydantic models of a union.
 - `Net` is not one of them.
 - An instance of a subclass is written under the name of the member
   that it fits. If it fits several, it is written under the nearest of
-  them.
+  them. A save refuses it, since it would be read back as the member
+  (`from-outside.md` 10). The refusal says how to declare the place.
 - A generic model that is given its argument is named with it, as
   `Box[int]`.
 - A union has no JSON form if JSON would write a value of one of its
@@ -295,6 +296,11 @@ pydantic models of a union.
   two models of the same name, and a model beside a dict or a `Net`. A
   save of a net that has a place of such a type is refused. The refusal
   names the place and says why.
+- In a field of a model, a dict beside two models is allowed. A save
+  refuses a value there that would be read back as another. Two models
+  of the same name in a field give the type no JSON form.
+- A class or a field that has a serializer of its own writes itself. A
+  union in it is written as that serializer writes it.
 
 ### 18. The return annotation
 
@@ -700,7 +706,8 @@ the check of its creation, with pydantic's `model_construct`. When the
 net is built, the library reports the faults that such a part has by
 itself. It also checks the part against the other parts, in everything
 that does not depend on a value it found faulty
-(`nets-and-tokens.md` 2). It checks every other part in full.
+(`nets-and-tokens.md` 2). A place whose name is faulty is not checked
+against the other parts. The library checks every other part in full.
 
 **A control.** A control is no part of the net, so the build of the
 net does not validate it. The library validates a control again when a

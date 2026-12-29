@@ -128,6 +128,10 @@ fn build(name: &str, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
             open(&mut b, 1, &[false], Some(gate), 3);
             mix(&mut b, Some(gate), |_| {});
         }
+        "the try inline" => {
+            open(&mut b, 1, &[false], None, 3);
+            mix(&mut b, Some(gate), |_| {});
+        }
         "alone" => open(&mut b, 1, &[false], None, 3),
         "inline" => {
             open(&mut b, 1, &[false], None, 3);
@@ -318,22 +322,33 @@ fn named() -> Value {
     json!({"transition": "Open", "wait": true})
 }
 
-/// The turn launches `Open`'s next try and then `Mix`, both on a thread:
-/// one `enabled`, with the threads both use.
+/// The turn launches `Open`'s next try, which lands inline, and then `Mix`, on a
+/// thread: one `enabled`, with the thread in use.
 #[test]
 fn a_turn_that_launches_a_try_and_a_firing_tells_it_once() {
-    let mut run = Run::of("on threads", false);
-    let told = run.started_at_a_try(json!({"transition": "Open", "wait": false}));
+    let mut run = Run::of("the try inline", false);
+    let told = run.started_at_a_try(json!({"transition": "Open"}));
     run.gate.open();
     assert_eq!(
         told,
         [
             "answer",
             "try_launched",
+            "landed",
             "launched",
-            "enabled Mix 0, in use [[1,2]]",
+            "enabled Mix 0, in use [[1,1]]",
         ]
     );
+}
+
+/// The turn launches `Open`'s next try on a thread, and nothing beside it
+/// (`rules/firing.md` 4): one `enabled`.
+#[test]
+fn a_turn_that_launches_a_due_try_on_a_thread_fires_nothing_beside_it_and_tells_one() {
+    let mut run = Run::of("on threads", false);
+    let told = run.started_at_a_try(json!({"transition": "Open", "wait": false}));
+    run.gate.open();
+    assert_eq!(told, ["answer", "try_launched", "enabled, in use [[1,1]]"]);
 }
 
 /// So does a request's own call, a `fire` or a `step`, which launches the due

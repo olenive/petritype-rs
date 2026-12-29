@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::gate;
 
-use gate::{Wakes, settle};
+use gate::{Gate, Wakes, settle};
 
 /// The start of the simulated clock.
 const START: &str = "2030-01-01T00:00:00.000Z";
@@ -204,7 +204,10 @@ struct H {
 impl H {
     /// The net `make` builds on `hand`, `armed` arming `Peek`, loaded on a
     /// simulated clock that moves at rate 1 on `hand`, or stands still.
-    fn load(make: fn(&ManualTime, &Arc<AtomicUsize>) -> Result<Net, LoadError>, moving: bool) -> H {
+    fn load(
+        make: impl Fn(&ManualTime, &Arc<AtomicUsize>) -> Result<Net, LoadError> + Send + Sync + 'static,
+        moving: bool,
+    ) -> H {
         let hand = ManualTime::new(start());
         let armed = Arc::new(AtomicUsize::new(0));
         let (arming, turning) = (Arc::clone(&armed), hand.clone());
@@ -235,6 +238,16 @@ impl H {
             params,
         });
         lines(settle(&mut self.owner, &self.wakes, input, false))
+    }
+
+    /// What `method` is answered, and nothing it launched waited for.
+    fn send_unsettled(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        lines(self.owner.handle(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        })))
     }
 
     fn result(&mut self, method: &str, params: Value) -> Value {
@@ -401,4 +414,121 @@ fn a_started_net_launches_every_try_that_has_come_due_before_it_chooses() {
         ["1", "2", "3", "90", "91"].map(|label| json!(label)),
         "{told:#?}"
     );
+}
+
+/// `Order 1 -Charge 1-> Paid`, inline, and `Order 2 -Charge 2-> Paid`, on a
+/// thread, waiting at `gate`: each declined once, but `Charge 2` in the first of
+/// its tries only where `declines`, `Charge 1`'s second try moving real time on
+/// by `WAIT` as it is paid; and `Crumbs [90, 91] -Sweep-> Paid`, inline.
+fn charging_beside(hand: &ManualTime, gate: &Gate, declines: bool) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let crumbs = b.place::<u32>("Crumbs");
+    let paid = b.place::<u32>("Paid");
+    b.seed(crumbs, [90, 91]);
+    b.transition(
+        "Sweep",
+        (TakeArc::new(crumbs).named("crumb"),),
+        (paid.named("paid").passing_on("crumb"),),
+        |crumb: Lent<u32>| (crumb.pass_on(),),
+    )
+    .inline();
+    for at in 1..=2_u32 {
+        let order = b.place::<u32>(format!("Order {at}"));
+        b.seed(order, [at]);
+        let (source, gate) = (hand.clone(), gate.clone());
+        let declined = Mutex::new(at == 2 && !declines);
+        let mut charge = b.transition(
+            format!("Charge {at}"),
+            (TakeArc::new(order).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<_, Refused> {
+                if !std::mem::replace(&mut *declined.lock().unwrap(), true) {
+                    return Err(Refused);
+                }
+                match at {
+                    1 => source.move_on(WAIT),
+                    _ => gate.pass(),
+                }
+                Ok((order.pass_on(),))
+            },
+        );
+        if at == 1 {
+            charge.inline();
+        }
+        charge.tries(2).wait_between_tries(Timing::after(at * WAIT));
+    }
+    Ok(b.build()?)
+}
+
+/// The transitions that `told` tells launched, a later try's too.
+fn launched(told: &[Value]) -> Vec<&str> {
+    let launches = ["launched", "try_launched"];
+    told.iter()
+        .filter(|line| launches.iter().any(|method| line["method"] == *method))
+        .map(|line| line["params"]["transition"].as_str().expect("a name"))
+        .collect()
+}
+
+/// A later try on a thread is in flight: a started net fires nothing new until
+/// it has landed, whether the turn launched it, as the try before it ran or as
+/// the turn began, or a request did before the net was started
+/// (`rules/firing.md` 4).
+#[test]
+fn a_started_net_waits_for_a_later_try_on_a_thread_before_it_chooses() {
+    for case in [
+        "due as another runs",
+        "due as the turn begins",
+        "a request launched it",
+    ] {
+        let gate = Gate::new();
+        let at = gate.clone();
+        let mut h = H::load(move |hand, _| charging_beside(hand, &at, true), true);
+        for name in ["Charge 1", "Charge 2"] {
+            h.result("fire", json!({"transition": name}));
+        }
+        // `Charge 2`'s first try fails as its return is found.
+        h.wakes.take(1);
+        let failed = lines(h.owner.handle(Input::Tick));
+        assert!(failed.iter().any(|line| line["method"] == "try_failed"));
+        let mut expected = vec!["Charge 1", "Charge 2"];
+        match case {
+            "due as another runs" => h.hand.move_on(WAIT),
+            "due as the turn begins" => h.hand.move_on(2 * WAIT),
+            _ => {
+                h.hand.move_on(2 * WAIT);
+                let told = h.send_unsettled("fire", json!({"transition": "Sweep", "wait": false}));
+                assert_eq!(launched(&told), ["Charge 1", "Charge 2", "Sweep"]);
+                expected.clear();
+            }
+        }
+        let sweeps = if expected.is_empty() { 1 } else { 2 };
+        let (told, _) = h.start_counting(case);
+        assert_eq!(launched(&told), expected, "{case}: {told:#?}");
+        h.wakes.all_taken();
+        gate.open();
+        h.wakes.take(1);
+        let mut told = lines(h.owner.handle(Input::Tick));
+        while h.owner.wants_tick() {
+            told.extend(lines(h.owner.handle(Input::Tick)));
+        }
+        assert_eq!(launched(&told), vec!["Sweep"; sweeps], "{case}: {told:#?}");
+        assert_eq!(stopped(&told)["reason"], "no_enabled_transitions", "{case}");
+    }
+}
+
+/// The first try of a firing that a request launched is not waited for: a
+/// started net fires beside it.
+#[test]
+fn a_started_net_fires_beside_the_first_try_of_a_firing_a_request_launched() {
+    let gate = Gate::new();
+    let at = gate.clone();
+    let mut h = H::load(move |hand, _| charging_beside(hand, &at, false), true);
+    h.result("fire", json!({"transition": "Charge 1"}));
+    let told = h.send_unsettled("fire", json!({"transition": "Charge 2", "wait": false}));
+    assert_eq!(launched(&told), ["Charge 2"], "{told:#?}");
+    let (told, _) = h.start_counting("beside");
+    assert_eq!(launched(&told), ["Sweep", "Sweep"], "{told:#?}");
+    gate.open();
+    h.wakes.take(1);
 }

@@ -468,7 +468,8 @@ impl Net {
     /// returned lands and what is out of time fails, then the tries due
     /// launch, and then the net's choice. Where a firing failed so far that
     /// ends the run, or a key did as a net its token carries changed, nothing
-    /// launches after it, `Ok(None)` (`firing.md` 4).
+    /// launches after it, `Ok(None)` (`firing.md` 4). Nor is there a choice while
+    /// a later try of a firing of this net is in flight, which the run waits for.
     fn turn(
         &mut self,
         launch: Launch,
@@ -482,11 +483,17 @@ impl Net {
         }
         let (thread_limit, tried) =
             self.launch_due_first(launch.threads, launched, Looks::UntilNoneDue)?;
-        if one_ends_a_run(&tried) || self.a_key_failed_so_far() {
+        if one_ends_a_run(&tried) || self.a_key_failed_so_far() || self.tries_again() {
             return Ok(None);
         }
         self.own_part_begins(launched);
         self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
+    }
+
+    /// Whether a firing of this net itself is in flight on a try after its first.
+    fn tries_again(&self) -> bool {
+        let mut flights = self.transitions.iter().flat_map(|slot| &slot.flights);
+        flights.any(|flight| flight.try_number > 1 && !flight.is_waiting())
     }
 
     /// The turn of the run that the protocol runner drives, its started net:
@@ -494,7 +501,9 @@ impl Net {
     /// launches where a firing fails as the call lands what has returned,
     /// or as a try due it launches lands, unless that failure ends no run,
     /// nor where a key fails so (`firing.md` 4): `Ok(None)` then too, the
-    /// failure told as any is, and a key's met as the call ends.
+    /// failure told as any is, and a key's met as the call ends; and that it
+    /// chooses nothing, `Ok(None)`, while a firing of this net itself is in flight
+    /// on a try after its first, whoever launched it.
     ///
     /// # Errors
     ///

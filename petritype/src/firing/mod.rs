@@ -275,7 +275,8 @@ impl Net {
     }
 
     /// The refusal of `act` on a token a firing in flight reads, or that an
-    /// abandoned function keeps, naming the firing ([`NetError::BeingRead`]).
+    /// abandoned function or a loan keeps, naming the firing
+    /// ([`NetError::BeingRead`]).
     pub(crate) fn being_read(&self, place: PlaceId, token: TokenId, act: &'static str) -> NetError {
         self.each_reader(place, token, act).swap_remove(0)
     }
@@ -310,6 +311,7 @@ impl Net {
             let name = |holder: &Holder| {
                 net.map_or_else(String::new, |net| net.transition_name(holder.transition))
             };
+            let held_by = holder.as_ref().map(|holder| holder.firing);
             NetError::BeingRead {
                 place,
                 name: self.place_name(place).into_boxed_str(),
@@ -318,10 +320,11 @@ impl Net {
                 reader: holder
                     .as_ref()
                     .map(|holder| (holder.transition, name(holder).into_boxed_str())),
-                firing: holder.as_ref().map(|holder| holder.firing),
-                abandoned: holder
-                    .as_ref()
-                    .and_then(|holder| net?.abandoned_holding((at, token), holder.firing)),
+                firing: held_by,
+                abandoned: held_by.and_then(|firing| net?.abandoned_holding((at, token), firing)),
+                loan: held_by.is_some_and(|firing| {
+                    net.is_some_and(|net| net.keeps_a_loan((at, token), firing))
+                }),
                 names: self.way_names(&path),
                 path: path.into_boxed_slice(),
                 also: Box::default(),

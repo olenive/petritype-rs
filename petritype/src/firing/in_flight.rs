@@ -182,7 +182,8 @@ impl std::fmt::Debug for TakenToken<'_> {
 /// [`Net::net_held_by`] name it: its id, its transition, the net it is a
 /// firing of, whether it is reserved or between tries, and whether its cancel
 /// was asked. It is reserved, between tries or in flight, or
-/// its function, abandoned, still keeps what it held.
+/// its function, abandoned, still keeps what it held, or a
+/// [`Loan`](crate::Loan) its function was handed does, the firing over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Holder {
@@ -388,7 +389,9 @@ impl Net {
     /// is free. A firing reserved or in flight holds each token it reads,
     /// and a function the engine abandoned holds each token its firing read,
     /// or took and put back as it failed, until the net finds it returned
-    /// ([`Event::FunctionReturned`](crate::Event::FunctionReturned)).
+    /// ([`Event::FunctionReturned`](crate::Event::FunctionReturned)). After all
+    /// these comes each firing over whose function a [`Loan`](crate::Loan) of the
+    /// token was handed to that is not yet dropped (`rules/in-rust.md` 16).
     /// Readers share a token, so there may be several. A token a firing
     /// took is in no place, and is listed by
     /// [`firings_in_flight`](Net::firings_in_flight).
@@ -403,25 +406,63 @@ impl Net {
             .into_iter()
             .map(|(launched_at, holder)| (launched_at, 0, holder))
             .collect();
-        let window = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.meta.window);
-        if let Some(window) = window
-            && let Some(subnet) = self
-                .places
-                .get(window.subnet.0 as usize)
-                .and_then(|slot| slot.subnet.as_deref())
-        {
+        if let Some((subnet, port)) = self.port_of_window(place) {
             found.extend(
                 subnet
-                    .net
-                    .own_token_holders(window.port, token)
+                    .own_token_holders(port, token)
                     .into_iter()
                     .map(|(launched_at, holder)| (launched_at, 1, holder)),
             );
         }
-        in_holders_order(found)
+        let mut holders = in_holders_order(found);
+        holders.extend(self.kept_loans(place, token));
+        if let Some((subnet, port)) = self.port_of_window(place) {
+            holders.extend(subnet.kept_loans(port, token));
+        }
+        holders
+    }
+
+    /// The subnet the place at `place` is a port of, and the port there; `None` for
+    /// a place of this net's own.
+    fn port_of_window(&self, place: PlaceId) -> Option<(&Net, PlaceId)> {
+        let window = self.places.get(place.0 as usize)?.meta.window?;
+        let subnet = self.places[window.subnet.0 as usize].subnet.as_deref()?;
+        Some((&subnet.net, window.port))
+    }
+
+    /// The firings of this net whose function was handed a loan, not yet dropped,
+    /// of the token `token` of its place `place`, and that hold it no other way, in
+    /// the order the net was done with their tries.
+    fn kept_loans(&self, place: PlaceId, token: TokenId) -> impl Iterator<Item = Holder> + '_ {
+        let held = (place, token);
+        let lent = self
+            .loaned
+            .iter()
+            .map(|each| (each.firing, each.transition));
+        lent.filter(move |&(firing, _)| self.keeps_a_loan(held, firing))
+            .map(|(firing, transition)| Holder {
+                firing,
+                transition,
+                net: self.id,
+                reserved: false,
+                between_tries: false,
+                cancel_asked: false,
+            })
+    }
+
+    /// Whether what keeps `held`, a place and a token there, for `firing` of this
+    /// net is a loan its function was handed and has not dropped: the firing does
+    /// not read it, nor does an abandoned function of its keep it.
+    pub(crate) fn keeps_a_loan(&self, held: (PlaceId, TokenId), firing: FiringId) -> bool {
+        let lent =
+            |each: &crate::transition::Loaned| each.firing == firing && each.held.contains(&held);
+        let reads = |slot: &crate::transition::TransitionSlot| {
+            let flight = slot.flight(firing);
+            flight.is_some_and(|flight| flight.reading.contains(&held))
+        };
+        self.loaned.iter().any(lent)
+            && !self.transitions.iter().any(reads)
+            && self.abandoned_holding(held, firing).is_none()
     }
 
     /// The firings of this net that hold the token `token` of its place

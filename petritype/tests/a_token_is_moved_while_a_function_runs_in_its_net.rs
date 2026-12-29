@@ -2287,3 +2287,160 @@ fn what_keeps_a_token_at_a_port_from_the_net_around_is_named_with_something_enab
         moves.open();
     }
 }
+
+// ----- what a loan the program keeps refuses -------------------------------------------
+
+/// `Assign`, async, whose loan of the unit in `Bay` the program keeps, and `Take`,
+/// which would take the unit: in one net, or, `at_a_port`, `Bay` being the port of a subnet `Yard`.
+fn a_loan_is_kept(at_a_port: bool) -> (Net, PlaceRef<u32>, Loan<u32>, Pool) {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let bay = if at_a_port {
+        let mut yard = NetBuilder::new();
+        let bay = yard.place::<u32>("Bay");
+        yard.port(bay);
+        yard.seed(bay, [7]);
+        let yard = b.subnet_place("Yard", yard.build().unwrap());
+        b.port_of::<u32>(yard, "Bay")
+    } else {
+        let bay = b.place::<u32>("Bay");
+        b.seed(bay, [7]);
+        bay
+    };
+    let (keep, kept) = channel();
+    let keep = Mutex::new(keep);
+    b.transition_async(
+        "Assign",
+        (TakeArc::new(bay).named("unit"),),
+        (),
+        move |unit: Loan<u32>| {
+            keep.lock().unwrap().send(unit).unwrap();
+            async { Err::<(), _>(std::io::Error::other("no seat")) }
+        },
+    )
+    .switched_off_when_failed(true);
+    b.transition(
+        "Take",
+        (TakeArc::new(bay).named("unit"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    let mut net = b.build().unwrap();
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    fire(&mut net, "Assign");
+    returns.next();
+    net.catch_up().unwrap();
+    let loan = kept.recv().unwrap();
+    (net, bay, loan, pool)
+}
+
+/// The refusals of a token that a loan keeps, the wait for it and the list of
+/// who holds it name the loan and the firing it was handed in
+/// (`rules/in-rust.md` 16).
+#[test]
+fn what_a_kept_loan_refuses_names_the_loan() {
+    for at_a_port in [false, true] {
+        let (mut net, bay, loan, _pool) = a_loan_is_kept(at_a_port);
+        let (assign, take) = {
+            let named = |name| net.transition_named(name).unwrap();
+            (named("Assign"), named("Take"))
+        };
+        let (token, _) = net.tokens(bay.id()).next().unwrap();
+        let refused = net.fire(take).unwrap_err();
+        let NetError::TokensBeingRead {
+            reader: Some((reader, _)),
+            firing: Some(firing),
+            abandoned: None,
+            loan: true,
+            takes: true,
+            ref path,
+            ..
+        } = refused
+        else {
+            panic!("{refused:?}")
+        };
+        assert_eq!((reader, path.len()), (assign, 0));
+        let words = format!(
+            "transition \"Take\" waits for a free token: a loan that firing {firing} of transition \
+             \"Assign\" was handed keeps a token it would take, until it is dropped"
+        );
+        assert_eq!(refused.to_string(), words);
+
+        let Some(Waiting::FreeToken(waiting)) = net.waiting() else {
+            panic!("{:?}", net.waiting())
+        };
+        assert_eq!(waiting.words, words);
+        let holder = waiting.holder.expect("the firing the loan was handed in");
+        assert_eq!((holder.firing, holder.name.as_str()), (firing, "Assign"));
+        assert_eq!(holder.state, HolderState::Keeps);
+
+        let held_by = net.token_held_by(bay.id(), token);
+        assert_eq!(held_by.len(), 1, "{held_by:?}");
+        assert_eq!((held_by[0].firing, held_by[0].transition), (firing, assign));
+        assert!(!held_by[0].reserved && !held_by[0].between_tries);
+
+        let refused = net.remove(bay.id(), token).unwrap_err();
+        assert!(
+            matches!(&refused, NetError::BeingRead { firing: Some(id), loan: true, .. } if *id == firing),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "cannot remove a token from place \"Bay\" ({:?}): a loan that firing {firing} of \
+                 transition \"Assign\" was handed keeps token {token:?}, until it is dropped",
+                bay.id()
+            )
+        );
+
+        drop(loan);
+        net.catch_up().unwrap();
+        assert!(net.token_held_by(bay.id(), token).is_empty());
+        assert_eq!(net.waiting(), None);
+        net.fire(take).unwrap();
+    }
+}
+
+/// A firing between tries still reads its token, whatever loan of an earlier try is
+/// kept: it is listed once, and named as what reads.
+#[test]
+fn a_firing_between_tries_is_named_before_a_loan_of_its_own() {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let bay = b.place::<u32>("Bay");
+    b.seed(bay, [7]);
+    let (keep, kept) = channel();
+    let keep = Mutex::new(keep);
+    b.clock(Clock::simulated(nine()));
+    b.transition_async(
+        "Look",
+        (ReadArc::new(bay).named("unit"),),
+        (),
+        move |unit: ReadLoan<u32>| {
+            keep.lock().unwrap().send(unit).unwrap();
+            async { Err::<(), _>(std::io::Error::other("too dark")) }
+        },
+    )
+    .tries(2)
+    .wait_between_tries(Timing::after(MINUTE));
+    let mut net = b.build().unwrap();
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    let looking = fire(&mut net, "Look");
+    returns.next();
+    net.catch_up().unwrap();
+    let _loan = kept.recv().unwrap();
+    let (token, _) = net.tokens(bay.id()).next().unwrap();
+    let held_by = net.token_held_by(bay.id(), token);
+    assert_eq!(held_by.len(), 1, "{held_by:?}");
+    assert!(held_by[0].between_tries, "{held_by:?}");
+    let refused = net.remove(bay.id(), token).unwrap_err();
+    assert!(
+        matches!(&refused, NetError::BeingRead { firing: Some(id), loan: false, .. }
+            if *id == looking.id()),
+        "{refused:?}"
+    );
+}

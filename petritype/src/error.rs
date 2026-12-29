@@ -4256,7 +4256,7 @@ pub enum NetError {
         /// The transition of the firing that holds the token, the one
         /// launched first where several do
         /// ([`token_held_by`](crate::Net::token_held_by)'s order): one that
-        /// reads it, or whose abandoned function keeps it, with its name,
+        /// reads it, or whose abandoned function or loan keeps it, with its name,
         /// boxed to keep the error small; `None` for a firing of a net
         /// around the one asked, which it cannot name.
         reader: Option<(TransitionId, Box<str>)>,
@@ -4266,6 +4266,11 @@ pub enum NetError {
         /// function keeps the token, until it returns; `None` for a firing
         /// that reads it, until it lands.
         abandoned: Option<crate::event::FailureKind>,
+        /// Whether a [`Loan`](crate::Loan) that firing's async function was handed
+        /// keeps the token, the firing over, until it is dropped
+        /// (`rules/in-rust.md` 16); false for a firing that reads it and for an
+        /// abandoned function.
+        loan: bool,
         /// Where that transition is when it is not in the net asked: the
         /// subnet whose port holds the token, as [`FiringFailed::path`]
         /// names it.
@@ -4296,7 +4301,7 @@ pub enum NetError {
         /// The transition of the firing that holds the token, the one
         /// launched first where several do
         /// ([`token_held_by`](crate::Net::token_held_by)'s order): one that
-        /// reads it, or whose abandoned function keeps it, with its name,
+        /// reads it, or whose abandoned function or loan keeps it, with its name,
         /// boxed to keep the error small, as for
         /// [`BeingRead`](NetError::BeingRead); `None` for a firing of a net
         /// around the one asked, which it cannot name.
@@ -4307,6 +4312,11 @@ pub enum NetError {
         /// function keeps the token, until it returns; `None` for a firing
         /// that reads it, until it lands.
         abandoned: Option<crate::event::FailureKind>,
+        /// Whether a [`Loan`](crate::Loan) that firing's async function was handed
+        /// keeps the token, the firing over, until it is dropped
+        /// (`rules/in-rust.md` 16); false for a firing that reads it and for an
+        /// abandoned function.
+        loan: bool,
         /// As for [`BeingRead`](NetError::BeingRead).
         path: Vec<PathStep>,
         /// The way's places and nets by name, for the message; `None` for
@@ -6489,6 +6499,7 @@ impl NetError {
                 reader,
                 firing,
                 abandoned,
+                loan,
                 path,
                 names,
                 also,
@@ -6500,6 +6511,7 @@ impl NetError {
                 reader: reader.clone(),
                 firing: *firing,
                 abandoned: *abandoned,
+                loan: *loan,
                 path: path.clone(),
                 names: names.clone(),
                 also: copies(also),
@@ -10350,6 +10362,7 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         reader,
         firing,
         abandoned,
+        loan,
         path,
         names,
         ..
@@ -10362,6 +10375,21 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         Piece::ids(format!(" ({place:?})"), ""),
         Piece::text(": "),
     ];
+    if let (Some((_, reader)), Some(firing), true) = (reader, firing, loan) {
+        pieces.push(Piece::text(format!(
+            "a loan that {}",
+            firing_of(*firing, reader)
+        )));
+        pieces.extend(way_pieces(path, names.as_deref()));
+        // The way to the firing's net ends in a clause of its own.
+        let after_way = if path.is_empty() { "" } else { "," };
+        pieces.extend([
+            Piece::text(format!("{after_way} was handed keeps token ")),
+            Piece::ids(format!("{token:?}"), token.to_string()),
+            Piece::text(", until it is dropped"),
+        ]);
+        return pieces;
+    }
     if let (Some((_, reader)), Some(firing), Some(kind)) = (reader, firing, abandoned) {
         pieces.push(Piece::text(format!(
             "the function of {}",
@@ -10395,13 +10423,14 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
 /// [`NetError::TokensBeingRead`]'s message, in the words of a wait for a
 /// free token: the transition, the firing that reads the token it would
 /// take or its filter be handed, or whose abandoned function keeps it, and
-/// why it waits, with when to fire it again.
+/// why it waits, with when to fire it again; or the loan that keeps it.
 pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::TokensBeingRead {
         name,
         reader,
         firing,
         abandoned,
+        loan,
         path,
         names,
         takes,
@@ -10434,13 +10463,21 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
         Some(firing) => firing_of(*firing, reader),
         None => format!("the firing of transition {reader:?}"),
     };
-    if abandoned.is_some() {
+    if *loan {
+        pieces.push(Piece::text("a loan that "));
+    } else if abandoned.is_some() {
         pieces.push(Piece::text("the function of "));
     }
     pieces.push(Piece::text(holder));
     pieces.extend(way_pieces(path, names.as_deref()));
     // The way to the holder's net ends in a clause of its own.
     let after_way = if path.is_empty() { "" } else { "," };
+    if *loan {
+        pieces.push(Piece::text(format!(
+            "{after_way} was handed keeps {what}, until it is dropped"
+        )));
+        return pieces;
+    }
     pieces.push(Piece::text(match abandoned {
         Some(kind) => format!(
             ", abandoned when its firing {}, was handed {what}, until it returns, and {why}",
@@ -11194,6 +11231,7 @@ mod tests {
                 reader: Some((transition, "Look".into())),
                 firing: Some(firing),
                 abandoned: Some(FailureKind::TimedOut),
+                loan: false,
                 path: Box::new([step()]),
                 names: Some(names()),
                 also: Box::default(),

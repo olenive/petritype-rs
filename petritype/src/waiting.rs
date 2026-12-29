@@ -425,6 +425,8 @@ pub(crate) struct TokenHolder {
     pub(crate) holder: WaitingHolder,
     /// Why its function was abandoned, for one that keeps the token.
     pub(crate) abandoned: Option<FailureKind>,
+    /// Whether a loan its function was handed keeps the token.
+    pub(crate) loan: bool,
     /// The net it is a firing of, named for its words where that is
     /// another net than the token's: ` of net "Level"`.
     of: String,
@@ -1649,6 +1651,8 @@ impl Net {
                     (true, false) => crate::error::TAKER_WHY.to_owned(),
                     (true, true) => crate::error::ABANDONED_TOKEN_WHY.to_owned(),
                 };
+                let of_a_loan = found.as_ref().is_some_and(|found| found.loan);
+                let why = (!of_a_loan).then_some(why);
                 let holder = found.map(|found| found.under(path));
                 (place, id, token_use, holder, who, why)
             }
@@ -1681,12 +1685,13 @@ impl Net {
                     state: inside.under_way.into(),
                     cancel_asked: inside.cancel_asked,
                 };
-                (place, id, token_use, Some(holder), who, why)
+                (place, id, token_use, Some(holder), who, Some(why))
             }
         };
+        let why = why.map_or_else(String::new, |why| format!(", and {why}"));
         FreeTokenWaiting {
             words: format!(
-                "transition {name:?} waits for a free token: {who}, and {why}{}",
+                "transition {name:?} waits for a free token: {who}{why}{}",
                 top.where_said(path)
             ),
             transition: TransitionId::of(self.id, index),
@@ -1884,24 +1889,6 @@ impl Net {
                 let who = found.said("the token that carries it");
                 return Some((up, found.holder, who));
             }
-            let mut loans = net.loaned.iter();
-            if let Some(loan) = loans.find(|each| each.held.contains(&(place, token))) {
-                let name = net.transitions[loan.transition.0 as usize].name.clone();
-                let who = format!(
-                    "a loan that {} was handed keeps the token that carries it, until it is \
-                     dropped",
-                    crate::error::firing_of(loan.firing, &name)
-                );
-                let holder = WaitingHolder {
-                    firing: loan.firing,
-                    transition: loan.transition,
-                    name,
-                    path: Some(Vec::new()),
-                    state: HolderState::Keeps,
-                    cancel_asked: false,
-                };
-                return Some((up, holder, who));
-            }
             let around = above?;
             let PathStep::Subnet { place: subnet } = *around.step else {
                 return None;
@@ -1930,17 +1917,18 @@ impl Net {
     /// one launched first, by the net's clock, and at the same instant the
     /// lower firing id, as [`token_held_by`](Net::token_held_by) orders
     /// them; else, for the place this net has for a port of one of its
-    /// subnet places, the subnet's, with the way down to it. `None` for a
+    /// subnet places, the subnet's, with the way down to it; else the firing whose
+    /// function was handed a loan of it not yet dropped. `None` for a
     /// firing of a net around this one, which no net sees.
     pub(crate) fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
         let wanted = (place, token);
-        let own = |firing, index: usize, abandoned: Option<FailureKind>| TokenHolder {
+        let own = |firing, index: usize, abandoned: Option<FailureKind>, loan| TokenHolder {
             holder: WaitingHolder {
                 firing,
                 transition: TransitionId::of(self.id, index),
                 name: self.transitions[index].name.clone(),
                 path: Some(Vec::new()),
-                state: if abandoned.is_some() {
+                state: if abandoned.is_some() || loan {
                     HolderState::Keeps
                 } else {
                     HolderState::Reads
@@ -1948,6 +1936,7 @@ impl Net {
                 cancel_asked: self.cancel_asked_of(firing),
             },
             abandoned,
+            loan,
             of: String::new(),
         };
         let reading = self
@@ -1974,11 +1963,30 @@ impl Net {
             .chain(keeping)
             .min_by_key(|&(launched_at, firing, ..)| (launched_at, firing.0))
         {
-            return Some(own(firing, index, abandoned));
+            return Some(own(firing, index, abandoned, false));
         }
-        let window = self.places.get(place.0 as usize)?.meta.window?;
-        let subnet = &self.places[window.subnet.0 as usize].subnet.as_deref()?.net;
-        let mut found = subnet.token_holder(window.port, token)?;
+        let window = self
+            .places
+            .get(place.0 as usize)
+            .and_then(|slot| slot.meta.window);
+        let subnet = window.and_then(|window| {
+            let subnet = self.places[window.subnet.0 as usize].subnet.as_deref()?;
+            Some((window, &subnet.net))
+        });
+        let inside = subnet
+            .and_then(|(window, net)| Some((window, net, net.token_holder(window.port, token)?)));
+        let mut loans = self
+            .loaned
+            .iter()
+            .filter(|each| each.held.contains(&wanted));
+        // A loan of this net's before one of the subnet's, and after whatever else
+        // holds the token.
+        if inside.as_ref().is_none_or(|(.., found)| found.loan)
+            && let Some(loan) = loans.next()
+        {
+            return Some(own(loan.firing, loan.transition.0 as usize, None, true));
+        }
+        let (window, subnet, mut found) = inside?;
         let seat = [PathStep::Subnet {
             place: window.subnet,
         }];
@@ -2160,10 +2168,17 @@ impl TokenHolder {
     /// Who holds `what`, a token, in words: `firing 1 of transition "Look"
     /// reads a token it would take, until it lands`, or `the function of
     /// firing 1 of transition "Look", abandoned when its firing ran out of
-    /// time, was handed a token it would take, until it returns`.
+    /// time, was handed a token it would take, until it returns`, or `a loan that
+    /// firing 1 of transition "Look" was handed keeps a token it would take, until
+    /// it is dropped`.
     fn said(&self, what: &str) -> String {
         let firing = crate::error::firing_of(self.holder.firing, &self.holder.name);
         let of = &self.of;
+        if self.loan {
+            return format!(
+                "a loan that {firing}{of} was handed keeps {what}, until it is dropped"
+            );
+        }
         match self.abandoned {
             Some(kind) => {
                 let how = crate::error::abandoned_how(kind);

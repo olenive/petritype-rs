@@ -1284,8 +1284,8 @@ impl Net {
         let name = self.transitions[transition.0 as usize].name.clone();
         match self.token_in_use(transition) {
             Some(Held::Read(place, token, takes)) => {
-                // A firing that reads it, or whose abandoned function keeps
-                // it, here or, at a port, in the subnet.
+                // A firing that reads it, or whose abandoned function or loan
+                // keeps it, here or, at a port, in the subnet.
                 let found = self.token_holder(place, token);
                 let path = found
                     .as_ref()
@@ -1299,6 +1299,7 @@ impl Net {
                         .map(|found| (found.holder.transition, found.holder.name.as_str().into())),
                     firing: found.as_ref().map(|found| found.holder.firing),
                     abandoned: found.as_ref().and_then(|found| found.abandoned),
+                    loan: found.as_ref().is_some_and(|found| found.loan),
                     names: self.way_names(&path),
                     path,
                     takes,

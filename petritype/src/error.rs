@@ -3790,8 +3790,8 @@ pub enum NetError {
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
         /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"`,
-        /// `"stepping"` or `"counts"`, or the key that no saved form has; or
-        /// `"a saved form"`, where the whole is no object.
+        /// `"stepping"`, `"counts"` or `"highest_firing"`, or the key that no
+        /// saved form has; or `"a saved form"`, where the whole is no object.
         what: String,
         /// What it must be, and is not, in words.
         why: String,

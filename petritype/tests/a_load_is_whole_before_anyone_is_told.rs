@@ -554,6 +554,7 @@ fn desk_form(n: i64) -> Value {
     json!([{
         "template": "Desk", "marking": {"Slips": [{"n": n}]}, "params": {"p": n},
         "built_with": {"p": 1}, "switched_on": {"Go": true}, "stepping": {}, "counts": {},
+        "highest_firing": 0,
     }])
 }
 
@@ -849,7 +850,7 @@ fn a_token_that_fails_to_list_its_nets_leaves_no_load_half_made() {
 // ----- a new net ------------------------------------------------------------------
 
 /// What an observer a template attaches reads as each net is told of: the
-/// whole net restored, new, its next firing numbered by its counts.
+/// whole net restored, new, its next firing numbered by its save.
 #[test]
 fn an_observer_a_template_attaches_reads_the_whole_restored_net() {
     let (_, form, templates, attached) = a_yard();

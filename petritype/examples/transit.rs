@@ -500,7 +500,8 @@ mod tests {
         // door open, and seven passengers on three platforms.
         let empty = |template: &str, marking: Value, params: Value, switched_on: Value| {
             json!({"template": template, "marking": marking, "params": params,
-                   "switched_on": switched_on, "stepping": {}, "counts": {}})
+                   "switched_on": switched_on, "stepping": {}, "counts": {},
+                   "highest_firing": 0})
         };
         let switches = |names: &[&str]| {
             Value::Object(names.iter().map(|n| (n.to_string(), json!(true))).collect())
@@ -1051,7 +1052,8 @@ mod tests {
                              "stepping": {},
                              "counts": {"Sit": {"landed": 2, "failed": 0},
                                         "Stand": {"landed": 1, "failed": 0},
-                                        "Close Doors": {"landed": 1, "failed": 0}}}}),
+                                        "Close Doors": {"landed": 1, "failed": 0}},
+                             "highest_firing": 4}}),
         );
     }
 

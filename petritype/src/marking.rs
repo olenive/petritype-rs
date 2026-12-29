@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::error::{CommandError, NetError, PathStep};
 use crate::event::Event;
-use crate::ids::{PlaceId, TokenId};
+use crate::ids::{FiringId, PlaceId, TokenId};
 use crate::load::{DecodedForm, Form};
 use crate::net::Net;
 use crate::observe::resume;
@@ -37,16 +37,16 @@ use crate::template::in_a_save;
 /// A [subnet place](crate::NetBuilder::subnet_place)'s entry is a list of
 /// one: its subnet in the subnet's saved form (`Net`'s `Serialize`,
 /// `{"template", "marking", "params", "built_with"?, "switched_on",
-/// "stepping", "counts"}`), whose `marking` is this form again. A port's
-/// tokens are written once, in its subnet's marking, so the net around the
-/// subnet has no entry of its own for a port:
+/// "stepping", "counts", "highest_firing"}`), whose `marking` is this form
+/// again. A port's tokens are written once, in its subnet's marking, so the
+/// net around the subnet has no entry of its own for a port:
 ///
 /// ```json
 /// {"Door": ["Ada"],
 ///  "Level 3": [{"template": "Level",
 ///               "marking": {"Arena": [], "Exit Hall": [], "Lobby": ["Bram"]},
 ///               "params": {}, "switched_on": {"Walk": true}, "stepping": {},
-///               "counts": {}}]}
+///               "counts": {}, "highest_firing": 0}]}
 /// ```
 ///
 /// It is plain data (`Clone`, `PartialEq`, `Serialize`, `Deserialize`,
@@ -280,8 +280,8 @@ impl Net {
     /// saved switches thrown and its saved counts given back, each transition's
     /// launched the sum of its landed and failed and every count it does not
     /// save at zero; its next firing is numbered the larger of its own next
-    /// number and one more than the landed and failed firings those counts
-    /// record ([`FiringId`](crate::FiringId)), and its round robin and its
+    /// number and one more than the save's `highest_firing`
+    /// ([`FiringId`](crate::FiringId)), and its round robin and its
     /// turns start afresh. A subnet place the marking does
     /// not mention has its subnet's marking loaded empty, its parameters,
     /// switches, stepping rules and counts, its next number, its round robin
@@ -428,8 +428,9 @@ impl Net {
     /// its turns start afresh. Each transition's launched is the sum of its
     /// landed and failed, one the form does not count at zero, and the next
     /// firing is numbered the larger of the net's own next number and one
-    /// more than the landed and failed firings the form counts, and so in
-    /// each subnet by its own ([`FiringId`](crate::FiringId)). A transition
+    /// more than the form's `highest_firing`, and so in each subnet by its
+    /// own ([`FiringId`](crate::FiringId)); a form that does not give it is
+    /// loaded as if it gave the landed and failed firings it counts. A transition
     /// enabled before the load and after it keeps its wait. It is one
     /// change, told as an import is, by one [`Event::Resynced`] of each net,
     /// a subnet's first, once everything is set.
@@ -566,12 +567,13 @@ impl Net {
         for (place, stepping) in decoded.stepping {
             self.places[place].meta.stepping = stepping;
         }
-        if let Some(counts) = decoded.counts {
-            for (slot, counts) in self.transitions.iter_mut().zip(counts) {
+        if let Some(fired) = decoded.fired {
+            for (slot, counts) in self.transitions.iter_mut().zip(fired.counts) {
                 slot.counts = counts;
             }
-            // It lives on, so it gives no number again.
-            let after = self.after_its_counts();
+            // A net that lives gives no number again, and one built for this
+            // load has given none.
+            let after = FiringId::new(fired.highest.saturating_add(1));
             if after.0 > self.next_firing.0 {
                 self.next_firing = after;
             }

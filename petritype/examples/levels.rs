@@ -648,6 +648,7 @@ mod tests {
                 "switched_on": {"Fight": true, "Walk In": true, "Win": true},
                 "stepping": {},
                 "counts": {},
+                "highest_firing": 0,
             }])
         };
         assert_eq!(

@@ -159,7 +159,8 @@
          "Clear Announcement": true
         },
         "stepping": {},
-        "counts": {}
+        "counts": {},
+        "highest_firing": 0
        }
       },
       "marking_stamp": "<stamp>",
@@ -446,7 +447,8 @@
          "Clear Announcement": true
         },
         "stepping": {},
-        "counts": {}
+        "counts": {},
+        "highest_firing": 0
        }
       },
       "marking_stamp": "<stamp>",
@@ -625,7 +627,8 @@
          "Clear Announcement": true
         },
         "stepping": {},
-        "counts": {}
+        "counts": {},
+        "highest_firing": 0
        }
       },
       "marking_stamp": "<stamp>",

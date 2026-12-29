@@ -200,8 +200,8 @@ impl Templates {
 
     /// A net from its saved JSON (`Net`'s `Serialize` form, `{"template",
     /// "marking", "params", "built_with"?, "switched_on", "stepping",
-    /// "counts"}`), rebuilt from this registry: [`scope`](Templates::scope)
-    /// around `serde_json::from_value`.
+    /// "counts", "highest_firing"}`), rebuilt from this registry:
+    /// [`scope`](Templates::scope) around `serde_json::from_value`.
     ///
     /// The net is rebuilt by its template's factory, given what it was built
     /// with, the saved `built_with` or, without one, the saved parameters,
@@ -217,8 +217,10 @@ impl Templates {
     /// net's are, and so are every subnet's: restoring is setup, and what
     /// the factory fired is not counted. Its tokens have fresh ids, and it
     /// is a new net, with a new [`NetId`](crate::NetId). Its next firing is
-    /// numbered one more than the landed and failed firings the save counts,
-    /// and so in each net inside it by its own ([`FiringId`]).
+    /// numbered one more than the highest number the saved net had given,
+    /// `highest_firing`, and so in each net inside it by its own
+    /// ([`FiringId`]); a save without it is restored as if it gave the landed
+    /// and failed firings it counts.
     ///
     /// Every number is loaded as `value` has it. `serde_json` reads about 8
     /// in 100 reals of a text a last digit off, unless its feature
@@ -391,6 +393,8 @@ struct Saved<'a> {
     #[serde(serialize_with = "in_order")]
     stepping: Vec<(&'a str, Stepping)>,
     counts: BTreeMap<&'a str, SavedCounts>,
+    /// The highest number the net has given a firing, 0 for none.
+    highest_firing: u64,
 }
 
 /// Writes `entries` as an object, in the order they are in.
@@ -524,11 +528,11 @@ impl Net {
     ///
     /// The copy is a new net: a new [`NetId`](crate::NetId), fresh token
     /// ids, an empty log and its change counters at zero, at every level. Its
-    /// next firing is numbered one more than the landed and failed firings
-    /// its counts record, and so in each net inside it by its own
-    /// ([`FiringId`]). Changing one changes nothing in the other. A
-    /// firing reserved or in flight here, its transition function still
-    /// running included, was never made there: its tokens are in their
+    /// next firing is numbered one more than the highest number this net has
+    /// given, and so in each net inside it by its own ([`FiringId`]). Changing
+    /// one changes nothing in the other. A firing reserved or in flight here,
+    /// its transition function still running included, is not in it, and its
+    /// number is not given again: its tokens are in their
     /// places, a token that carries nets with its nets as they were before
     /// the transition function wrote into them. It is what
     /// [`Nested::duplicate`](crate::Nested::duplicate) is for a `Net`, and
@@ -584,13 +588,12 @@ impl Net {
         if let Some(otherwise) = otherwise {
             return Err(rebuild(otherwise.into()));
         }
-        duplicate.clear_counts();
+        duplicate.forget_firings();
         let decoded = duplicate
             .judge_load(&Form::of_marking(&marking))
             .map_err(|reasons| rebuild(CommandError::first_of_a_load(reasons).into()))?;
         duplicate.load(decoded, |duplicate| {
             duplicate.copy_settings(self);
-            duplicate.number_firings_by_its_counts();
             // A clock of its own, a copy of the one the net goes by, which
             // the nets inside the duplicate go by.
             duplicate.clock.take_copy_of(&self.clock);
@@ -607,8 +610,9 @@ impl Net {
     // ----- internals ------------------------------------------------------
 
     /// What a duplicate takes from the net it copies beyond the marking, here
-    /// and in every subnet: every parameter value, every switch and count,
-    /// every stepping rule, the label limit and the tie-break.
+    /// and in every subnet: every parameter value, every switch and count, the
+    /// number of the next firing, every stepping rule, the label limit and the
+    /// tie-break.
     ///
     /// Both nets came from one factory, so they have the same parameter
     /// types, transitions and places; a duplicate of a factory that built
@@ -632,6 +636,7 @@ impl Net {
                 copy.counts = landed_counts(slot.counts.landed, slot.counts.failed);
             }
         }
+        self.next_firing = original.next_firing;
         for slot in original.places.iter().filter(|slot| slot.meta.holds_nets()) {
             if let Some(place) = self.place_named(&slot.meta.name) {
                 let meta = &mut self.places[place.0 as usize].meta;
@@ -703,41 +708,18 @@ impl Net {
         }
     }
 
-    /// Numbers the next firing chosen here one more than the landed and
-    /// failed firings its counts record, summed over its transitions, and so
-    /// in every subnet, at any depth, by its own counts; a net a token
-    /// carries was numbered as it was restored itself. What a factory fired
-    /// as it built the net is counted only where the counts, given back by
-    /// now, record it. Nothing is in flight in a net just made.
-    fn number_firings_by_its_counts(&mut self) {
-        self.next_firing = self.after_its_counts();
-        for slot in &mut self.places {
-            if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.number_firings_by_its_counts();
-            }
-        }
-    }
-
-    /// One more than the landed and failed firings this net's counts record,
-    /// summed over its transitions.
-    pub(crate) fn after_its_counts(&self) -> FiringId {
-        let ended = self.transitions.iter().fold(0_u64, |sum, slot| {
-            sum.saturating_add(slot.counts.landed)
-                .saturating_add(slot.counts.failed)
-        });
-        FiringId::new(ended.saturating_add(1))
-    }
-
-    /// Every count at zero, here and in every subnet: what a factory fired
-    /// as it built a net that is restored or duplicated is setup, and is not
-    /// counted.
-    fn clear_counts(&mut self) {
+    /// Every count at zero and the next firing the first, here and in every
+    /// subnet: what a factory fired as it built a net that is restored or
+    /// duplicated is setup, and the save or the original says what is counted
+    /// and what numbers were given. Nothing is in flight in a net just made.
+    fn forget_firings(&mut self) {
         for slot in &mut self.transitions {
             slot.counts = Counts::default();
         }
+        self.next_firing = FiringId::FIRST;
         for slot in &mut self.places {
             if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.clear_counts();
+                subnet.net.forget_firings();
             }
         }
     }
@@ -787,6 +769,7 @@ impl Net {
                     (slot.name.as_str(), saved)
                 })
                 .collect(),
+            highest_firing: self.next_firing.get() - 1,
         })
     }
 }
@@ -804,7 +787,7 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 
 /// A net in its saved form: `{"template": .., "marking": {..}, "params":
 /// {..}, "built_with": {..}, "switched_on": {..}, "stepping": {..},
-/// "counts": {..}}`
+/// "counts": {..}, "highest_firing": ..}`
 /// (PROTOCOL.md §12.5 on the wire).
 ///
 /// `template` is the name of the template that built it, left out where none
@@ -814,10 +797,12 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// one, and written only where a template built the net and one differs from
 /// the present ([`Net::param_built_with`]); `switched_on` every transition's switch, by
 /// name; `stepping` the [`Stepping`] rule of every place that holds nets, a
-/// subnet place among them, by name, and `{}` for none; and `counts` the
+/// subnet place among them, by name, and `{}` for none; `counts` the
 /// landed and failed firings of every transition with either above zero,
 /// `{"Sit": {"landed": 2, "failed": 0}}`, and `{}` for none: a save holds
-/// only landed work, so what is in flight is not in it. Places, parameters
+/// only landed work, so what is in flight is not in it; and `highest_firing`
+/// the highest number the net has given a firing, whatever became of that
+/// firing, 0 for none, so that no number is given again. Places, parameters
 /// and transitions print in name order, and the stepping rules in the order
 /// their places are declared; in a JSON value, as of a subnet or from
 /// [`Net::to_json`], all print in the order `serde_json` keeps, by name
@@ -861,13 +846,14 @@ impl serde::Serialize for Net {
 /// refused [`Net::import_marking`] does: an unknown name, or a value of the
 /// wrong shape, among them. Nothing is taken from the template, which may
 /// have changed since the save: a form gives `template`, without which there
-/// is no net to build, and every other key but `built_with` and
-/// `counts`, every parameter, in `built_with` too where it gives that,
+/// is no net to build, and every other key but `built_with`, `counts` and
+/// `highest_firing`, every parameter, in `built_with` too where it gives that,
 /// every transition's switch, the stepping rule of every place that holds
 /// nets and an entry for every subnet place, or is refused with all it
 /// leaves out ([`NetError::IncompleteSave`]). Any other place left out of
-/// `marking` loads empty, and a transition left out of `counts` has none. A
-/// key other than those seven is refused.
+/// `marking` loads empty, a transition left out of `counts` has none, and
+/// `highest_firing` left out is the sum of `counts`. A key other than those
+/// eight is refused.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;
@@ -894,13 +880,12 @@ fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Res
     let given = built_with.and_then(Value::as_object).cloned();
     let mut net = build_stamped(template, factory, &given.unwrap_or_default())
         .map_err(|error| words_without_ids(&*error))?;
-    net.clear_counts();
+    net.forget_firings();
     let decoded = net
         .judge_load(&Form::of_saved(form))
         .map_err(|reasons| words_of_a_load(&reasons))?;
     net.load(decoded, |net| {
         net.take_params_as_built(form);
-        net.number_firings_by_its_counts();
         net.forget_setup();
     });
     // Nor does its record hold that it was loaded.

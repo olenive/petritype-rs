@@ -523,7 +523,7 @@ fn a_restored_or_duplicated_net_counts_on_from_its_landed_firings() {
     assert_eq!(
         restored.next_firing_id(),
         id(2),
-        "one more than the save counts"
+        "one more than the highest the save keeps"
     );
     let duplicate = net.duplicate().expect("duplicates");
     assert_eq!(duplicate.next_firing_id(), id(2));

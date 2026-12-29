@@ -135,7 +135,10 @@ fn a_save_comes_back_into_the_same_net_and_into_one_built_again_by_the_same_code
         .expect("holds");
     net.fire(welcome).expect("enabled");
     net.load_saved(&form).expect("it loads");
-    assert_eq!(saved(&net), form);
+    let mut since = form.clone();
+    assert_eq!(since["highest_firing"], json!(1));
+    since["highest_firing"] = json!(2);
+    assert_eq!(saved(&net), since, "it goes on from its own last number");
     let after: Vec<_> = net.tokens(visitors.id()).map(|(id, _)| id).collect();
     assert_ne!(before, after, "each token with a new id");
 
@@ -176,6 +179,7 @@ fn a_form_that_python_writes_loads_and_is_saved_as_python_saves_it_again() {
     net.load_saved(&form).expect("it loads");
     let mut whole = form;
     whole["marking"] = json!({"Slips": [], "Tray": [5]});
+    whole["highest_firing"] = json!(0);
     assert_eq!(saved(&net), whole);
 }
 
@@ -242,6 +246,10 @@ fn the_next_firing_is_numbered_the_larger_of_its_own_and_one_more_than_the_count
         }
         let mut form = saved(&belfry(1));
         form["counts"] = json!({"A": {"landed": landed, "failed": 0}});
+        // As a form from an older version, which gives none.
+        form.as_object_mut()
+            .expect("an object")
+            .remove("highest_firing");
         net.load_saved(&form).expect("it loads");
         let firing = net.fire(None).expect("it may").expect("enabled");
         assert_eq!(firing.id().get(), next, "{fired} fired, {landed} loaded");

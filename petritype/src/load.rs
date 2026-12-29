@@ -32,7 +32,7 @@ use crate::transition::Counts;
 
 /// The keys a saved form has, those it must give first: what `Serialize`
 /// for [`Net`] writes.
-const SAVED_KEYS: [&str; 7] = [
+const SAVED_KEYS: [&str; 8] = [
     "template",
     "marking",
     "params",
@@ -40,11 +40,16 @@ const SAVED_KEYS: [&str; 7] = [
     "stepping",
     "counts",
     BUILT_WITH,
+    HIGHEST_FIRING,
 ];
 
 /// The key under which a saved form gives what its net was built with, where
 /// it is not what `params` gives.
 pub(crate) const BUILT_WITH: &str = "built_with";
+
+/// The key under which a saved form gives the highest number its net has given
+/// a firing.
+const HIGHEST_FIRING: &str = "highest_firing";
 
 /// What a load gives one net: a saved form's parts, as they were given.
 pub(crate) struct Form<'a> {
@@ -59,6 +64,7 @@ pub(crate) struct Form<'a> {
     switched_on: Option<&'a Value>,
     stepping: Option<&'a Value>,
     counts: Option<&'a Value>,
+    highest_firing: Option<&'a Value>,
     /// The keys it gives that no saved form has, in order.
     unknown: BTreeSet<&'a str>,
 }
@@ -140,6 +146,7 @@ impl<'a> Form<'a> {
             switched_on: form.get("switched_on"),
             stepping: form.get("stepping"),
             counts: form.get("counts"),
+            highest_firing: form.get(HIGHEST_FIRING),
             unknown: form
                 .keys()
                 .map(String::as_str)
@@ -164,7 +171,8 @@ impl<'a> Form<'a> {
     }
 
     /// The refusal of a saved form for the keys it leaves out, if any; its
-    /// `counts` and what its net was built with it may leave out.
+    /// `counts`, what its net was built with and the highest number its net
+    /// has given a firing it may leave out.
     fn keys_left_out(&self) -> Option<CommandError> {
         let marking = match self.marking {
             Marked::Json(marking) => marking,
@@ -191,6 +199,7 @@ impl<'a> Form<'a> {
             switched_on: None,
             stepping: None,
             counts: None,
+            highest_firing: None,
             unknown: BTreeSet::new(),
         }
     }
@@ -205,9 +214,18 @@ pub(crate) struct DecodedForm {
     pub(crate) switched_on: Vec<(TransitionId, bool)>,
     /// The stepping rules, by the index of each one's place.
     pub(crate) stepping: Vec<(usize, Stepping)>,
-    /// Every transition's counts in declaration order, or `None` to leave
-    /// them as they are, where the form is no saved one.
-    pub(crate) counts: Option<Vec<Counts>>,
+    /// What has been fired, or `None` to leave it as it is, where the form is
+    /// no saved one.
+    pub(crate) fired: Option<Fired>,
+}
+
+/// What a saved form says of the firings of its net.
+pub(crate) struct Fired {
+    /// Every transition's counts, in declaration order.
+    pub(crate) counts: Vec<Counts>,
+    /// The highest number given to a firing, whatever became of it; 0 for
+    /// none.
+    pub(crate) highest: u64,
 }
 
 /// A marking decoded for one net.
@@ -395,6 +413,33 @@ fn counts_of(entry: &Value) -> Option<Counts> {
     let entry = entry.as_object().filter(|entry| entry.len() == 2)?;
     let count = |name: &str| entry.get(name)?.as_u64();
     Some(landed_counts(count("landed")?, count("failed")?))
+}
+
+/// The highest number the net of a saved form has given a firing: what the
+/// form gives, a whole number no less than the firings that `counts`, those it
+/// gives, say landed or failed, each of which had one; or, where it gives
+/// none, those.
+fn decode_highest(given: Option<&Value>, counts: &[Counts], found: &mut Found) -> u64 {
+    let ended = counts.iter().fold(0_u64, |sum, counts| {
+        sum.saturating_add(counts.landed)
+            .saturating_add(counts.failed)
+    });
+    let Some(given) = given else {
+        return ended;
+    };
+    let why = match given.as_u64() {
+        Some(highest) if highest >= ended => return highest,
+        Some(highest) => format!(
+            "highest_firing is {highest}, less than the {ended} firings that counts says landed \
+             or failed, each of which had a number of its own"
+        ),
+        None => format!(
+            "highest_firing must be a whole number from 0, the highest number the saved net has \
+             given a firing, not {given}"
+        ),
+    };
+    found.counts.push(malformed(HIGHEST_FIRING, why));
+    ended
 }
 
 impl Net {
@@ -732,6 +777,7 @@ impl Net {
         let switched_on = self.decode_switches(form.switched_on, found);
         let stepping = self.decode_stepping(form.stepping, found);
         let counts = self.decode_counts(form.counts, found);
+        let highest = decode_highest(form.highest_firing, &counts, found);
         DecodedForm {
             // Its tokens find a template in this net's registry, and in
             // those of the nets around it.
@@ -741,7 +787,7 @@ impl Net {
             params,
             switched_on,
             stepping,
-            counts: form.template.is_some().then_some(counts),
+            fired: (form.template.is_some()).then_some(Fired { counts, highest }),
         }
     }
 

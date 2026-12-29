@@ -263,7 +263,7 @@ fn a_save_gives_the_rule_of_each_place_that_has_one_after_the_switches() {
     let after_the_marking = text.rsplit_once("\"params\"").expect("the town's own").1;
     assert_eq!(
         after_the_marking,
-        r#":{},"switched_on":{"Ring":true},"stepping":{"Theatre":"inner_first","Carts":"outer_first"},"counts":{}}"#
+        r#":{},"switched_on":{"Ring":true},"stepping":{"Theatre":"inner_first","Carts":"outer_first"},"counts":{},"highest_firing":0}"#
     );
     let mut form = saved(&town);
     for at in [THEATRE, SHOW] {

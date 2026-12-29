@@ -149,10 +149,15 @@ fn an_import_waits_for_a_firing_inside_a_subnet() {
         "the nets and the place by name"
     );
     assert_eq!(office.drain_events().count(), 0, "nothing told");
+    let mut given = before.clone();
+    let mut entry = before.get("Desk").expect("a desk")[0].clone();
+    entry["highest_firing"] = 1.into();
+    given.insert("Desk", vec![entry]);
     assert_eq!(
         midway.unwrap(),
-        before,
-        "a save holds only landed work: the token the firing took is written where it was"
+        given,
+        "a save holds only landed work, and the number given: the token the firing took is \
+         written where it was"
     );
 
     let outcomes = office
@@ -161,7 +166,7 @@ fn an_import_waits_for_a_firing_inside_a_subnet() {
         .unwrap();
     assert!(outcomes[0].landed());
     office.import_marking(&before).expect("landed, so imported");
-    assert_eq!(office.export_marking().unwrap(), before);
+    assert_eq!(office.export_marking().unwrap(), given);
 }
 
 #[test]

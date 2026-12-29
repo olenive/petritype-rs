@@ -1,5 +1,6 @@
 //! A net a factory restores from a save numbers its firings on the wire from
-//! what its counts record, and a `reset`, which builds it again, goes on
+//! the highest number the save keeps, or, where it keeps none, from what its
+//! counts record, and a `reset`, which builds it again, goes on
 //! from the larger of the old net's number and the new one's
 //! (`rules/from-outside.md` 12).
 
@@ -47,23 +48,30 @@ fn launched(owner: &mut Owner, method: &str, params: Value) -> Vec<u64> {
 }
 
 #[test]
-fn a_loaded_restored_net_and_a_reset_go_on_by_the_counts() {
-    let mut templates = Templates::new();
-    templates.register("Shop", |_: &Params| shop());
-    let built = templates.build("Shop", &Params::new()).expect("it builds");
-    let mut saved = built.to_json().expect("it saves");
-    saved["counts"] = json!({"Sell": {"landed": 6, "failed": 1}});
-    let market = NetEntry::new("market", move |_| {
-        Ok(templates.restore(saved.clone()).expect("it restores"))
-    });
-    let mut owner = Owner::new(vec![market], Default::default(), Duration::from_secs(30));
-    let sell = json!({"transition": "Sell", "wait": true});
-    launched(&mut owner, "load", json!({"net": "market"}));
-    assert_eq!(launched(&mut owner, "fire", sell.clone()), [8]);
-    launched(&mut owner, "reset", json!({}));
-    assert_eq!(
-        launched(&mut owner, "fire", sell),
-        [9],
-        "the larger of the two"
-    );
+fn a_loaded_restored_net_and_a_reset_go_on_by_the_save() {
+    for (highest, first) in [(None, 8), (Some(11), 12)] {
+        let mut templates = Templates::new();
+        templates.register("Shop", |_: &Params| shop());
+        let built = templates.build("Shop", &Params::new()).expect("it builds");
+        let mut saved = built.to_json().expect("it saves");
+        saved["counts"] = json!({"Sell": {"landed": 6, "failed": 1}});
+        let form = saved.as_object_mut().expect("an object");
+        match highest {
+            Some(highest) => form.insert("highest_firing".into(), json!(highest)),
+            None => form.remove("highest_firing"),
+        };
+        let market = NetEntry::new("market", move |_| {
+            Ok(templates.restore(saved.clone()).expect("it restores"))
+        });
+        let mut owner = Owner::new(vec![market], Default::default(), Duration::from_secs(30));
+        let sell = json!({"transition": "Sell", "wait": true});
+        launched(&mut owner, "load", json!({"net": "market"}));
+        assert_eq!(launched(&mut owner, "fire", sell.clone()), [first]);
+        launched(&mut owner, "reset", json!({}));
+        assert_eq!(
+            launched(&mut owner, "fire", sell),
+            [first + 1],
+            "the larger of the two"
+        );
+    }
 }

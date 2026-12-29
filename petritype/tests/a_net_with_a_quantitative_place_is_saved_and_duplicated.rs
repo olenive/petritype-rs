@@ -95,10 +95,12 @@ fn a_save_gives_each_number_by_its_place() {
                 "template": "a cellar with a keg",
                 "marking": {"Keg": 0.8, "Orders": ["ale"], "Till": 4},
                 "params": {}, "switched_on": {}, "stepping": {}, "counts": {},
+                "highest_firing": 0,
             }],
             "Takings": (1_i64 << 60) + 1,
         },
         "params": {}, "switched_on": {}, "stepping": {"Cellar": "inner_first"}, "counts": {},
+        "highest_firing": 0,
     });
     assert_eq!(form, expected);
     let inner = net.subnet(CELLAR).expect("the cellar");

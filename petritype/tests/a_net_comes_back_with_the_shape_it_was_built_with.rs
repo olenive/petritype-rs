@@ -124,7 +124,7 @@ fn form(pumps: u64, switches: u64, built_with: Option<Value>) -> Value {
         .collect();
     let mut form = json!({
         "template": "Rack", "marking": {"Water": []}, "params": {"pumps": pumps},
-        "switched_on": switched_on, "stepping": {}, "counts": {},
+        "switched_on": switched_on, "stepping": {}, "counts": {}, "highest_firing": 0,
     });
     if let Some(built_with) = built_with {
         form["built_with"] = built_with;

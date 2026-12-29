@@ -497,6 +497,7 @@ fn a_stamped_net_saves_as_template_marking_params_built_with_and_switches() {
             "switched_on": {"Work": false},
             "stepping": {},
             "counts": {},
+            "highest_firing": 0,
         }),
         "every key, counts written when there are none, and every parameter",
     );
@@ -770,7 +771,7 @@ fn a_nested_place_saves_and_loads_its_tokens_inner_nets() {
             "name": "Bus 1",
             "cabin": {"template": "Queue", "marking": {"Done": [], "Todo": [1, 2]},
                       "params": {"note": "as built", "speed": 1}, "switched_on": {"Work": true}, "stepping": {},
-                      "counts": {}},
+                      "counts": {}, "highest_firing": 0},
         }]}),
     );
 

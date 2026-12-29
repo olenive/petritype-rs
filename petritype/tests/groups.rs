@@ -704,11 +704,11 @@ fn a_net_with_no_groups_writes_and_saves_as_it_did_before_them() {
         serde_json::to_string(&net).unwrap(),
         concat!(
             r#"{"template":"World","marking":{"Door":[1,2,3,4],"Energy":[2],"#,
-            r#""Level":[{"counts":{},"marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"#,
+            r#""Level":[{"counts":{},"highest_firing":0,"marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"#,
             r#""params":{},"stepping":{},"switched_on":{"Fight":true,"Win":true},"template":"Level"}],"#,
             r#""Outside":[],"Pack":[3,3]},"params":{},"#,
             r#""switched_on":{"Eat":true,"Enter":true,"Leave":true},"#,
-            r#""stepping":{"Level":"inner_first"},"counts":{}}"#,
+            r#""stepping":{"Level":"inner_first"},"counts":{},"highest_firing":0}"#,
         )
     );
 }

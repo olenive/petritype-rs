@@ -2901,7 +2901,7 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
         token["value"],
         json!({"name": "T1", "bin": {"template": "Bin", "marking": {"In": [1, 2], "Out": []},
                "params": {"lid": false}, "switched_on": {"Move": true}, "stepping": {},
-               "counts": {}}}),
+               "counts": {}, "highest_firing": 0}}),
         "the saved form of PROTOCOL.md §12.5"
     );
     assert!(token.get("path").is_none() && token.get("nested_id").is_none());

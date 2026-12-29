@@ -275,6 +275,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "switched_on": {"Out": true, "Walk": true},
             "stepping": {},
             "counts": {},
+            "highest_firing": 0,
         }])
     };
     let marking = serde_json::to_value(net.export_marking().unwrap()).unwrap();
@@ -298,6 +299,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "switched_on": {"Into Level 1": true, "Into Level 2": true, "Leave": true},
             "stepping": {"Level 1": "inner_first", "Level 2": "inner_first"},
             "counts": {"Into Level 1": {"landed": 1, "failed": 0}},
+            "highest_firing": 1,
         }),
         "the net's own counts; its subnets' are in their entries"
     );
@@ -706,7 +708,7 @@ fn a_tree_of_subnets_saves_restores_duplicates_and_snapshots_at_every_depth() {
         saved["marking"]["Floor"][0]["marking"]["Room"][0],
         json!({"template": "Room", "marking": {"Den": [], "Seat": [{"name": "Ada", "xp": 0}]},
                "params": {}, "switched_on": {"Sit": true}, "stepping": {},
-               "counts": {"Sit": {"landed": 1, "failed": 0}}}),
+               "counts": {"Sit": {"landed": 1, "failed": 0}}, "highest_firing": 1}),
         "a subnet's own firing, counted in the subnet"
     );
     let mut restored = templates.restore(saved).unwrap();
@@ -1006,17 +1008,17 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
     assert_eq!(
         serde_json::to_string(&net).unwrap(),
         concat!(
-            r#"{"template":"Depot","marking":{"Depot":[{"counts":{},"#,
+            r#"{"template":"Depot","marking":{"Depot":[{"counts":{},"highest_firing":0,"#,
             r#""marking":{"Door":[],"Seats":["Ada"]},"#,
             r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
             r#""Queue":[1,2]},"params":{},"switched_on":{"Serve":false},"#,
-            r#""stepping":{"Depot":"passive"},"counts":{}}"#
+            r#""stepping":{"Depot":"passive"},"counts":{},"highest_firing":0}"#
         )
     );
     assert_eq!(
         serde_json::to_string(&net.export_marking().unwrap()).unwrap(),
         concat!(
-            r#"{"Depot":[{"counts":{},"marking":{"Door":[],"Seats":["Ada"]},"#,
+            r#"{"Depot":[{"counts":{},"highest_firing":0,"marking":{"Door":[],"Seats":["Ada"]},"#,
             r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
             r#""Queue":[1,2]}"#
         )

@@ -1016,6 +1016,7 @@ impl Net {
                 name: slot.meta.name.clone(),
             });
         }
+        self.let_go_loaned();
         if let Some(slot) = slot_of(&self.places, place) {
             let Some(index) = slot.position(token) else {
                 return Err(NetError::NoSuchToken {
@@ -1408,6 +1409,7 @@ impl Net {
         if self.subnet_held_by(place).is_some() {
             return Err(NetError::naming_each(self.holding_subnet(place)));
         }
+        self.let_go_loaned();
         let lent = self.observation.lend(|| PathStep::Subnet { place });
         let open = self.in_one_call();
         // An encapsulated net shields its subnet, for the closure's time

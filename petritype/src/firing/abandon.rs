@@ -1534,8 +1534,10 @@ impl Net {
     }
 
     /// Lets go of what the net kept for each try whose loans are now all
-    /// back: the tokens are free from here, and no sooner.
-    fn let_go_loaned(&mut self) {
+    /// back: the tokens are free from here, and no sooner. Asked by a call
+    /// that lands, and by one that lends a net inside, which could find
+    /// nothing out of this net.
+    pub(crate) fn let_go_loaned(&mut self) {
         if self.loaned.iter().all(|each| each.watch.loans_out() > 0) {
             return;
         }

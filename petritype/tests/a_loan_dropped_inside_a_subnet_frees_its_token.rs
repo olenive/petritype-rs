@@ -3,7 +3,8 @@
 //! level down or two, every call that lands finds it dropped, asked of the
 //! subnet or of a net around it: a catch-up, a fire, a step, a run, a wait and
 //! a cancel of everything. `Net::waiting` and `Net::token_held_by`, which only
-//! read, say so from that call on.
+//! read, say so from that call on. Where the net around handed it out, that
+//! net finds it too as it lends the subnet to a scope.
 //!
 //! `Assign`, async, in the yard, fails and leaves its loan of the unit at the
 //! port `Bay` with the program. `Take`, in the net asked, takes the unit.
@@ -327,4 +328,97 @@ fn a_loan_handed_out_in_a_carried_net_is_found_dropped() {
         assert!(summary.quiesced, "{call:?}: {summary:?}");
         within(&mut net, 2, |yard| assert_eq!(taken(yard), 1, "{call:?}"));
     }
+}
+
+/// `Take` in the yard, reached by `Net::subnet_scope`: how many times it
+/// fired.
+fn take_in_the_yard(net: &mut Net) -> usize {
+    at(net, 1, |yard| {
+        let take = yard.transition_named("Take").unwrap();
+        yard.fire(take).map_or(0, |fired| fired.iter().count())
+    })
+}
+
+/// The loan was handed out by the net around, of the unit at the yard's port:
+/// the yard, which does not see the net around it, is free of it from the next
+/// scope that net opens, or the next call of it that lands.
+#[test]
+fn a_loan_the_net_around_handed_out_is_found_dropped_as_it_lends_the_subnet() {
+    for reads in [false, true] {
+        let (keep, kept): (_, Receiver<Kept>) = channel();
+        let unused = channel().0;
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let place = b.subnet_place("Yard", yard(unused, reads, true));
+        let bay = b.port_of::<u32>(place, "Bay");
+        let keep = Mutex::new(keep);
+        let failing = || async { Err::<(), _>(std::io::Error::other("no room")) };
+        let mut lend = if reads {
+            let bay = (ReadArc::new(bay).named("unit"),);
+            b.transition_async("Lend", bay, (), move |unit: ReadLoan<u32>| {
+                keep.lock().unwrap().send(Kept::Read(unit)).unwrap();
+                failing()
+            })
+        } else {
+            let bay = (TakeArc::new(bay).named("unit"),);
+            b.transition_async("Lend", bay, (), move |unit: Loan<u32>| {
+                keep.lock().unwrap().send(Kept::Taken(unit)).unwrap();
+                failing()
+            })
+        };
+        lend.switched_off_when_failed(true);
+        let mut net = b.build().unwrap();
+        let pool = Pool::new(1);
+        net.set_spawner(pool.spawner()).unwrap();
+        let returns = Returns::of(&mut net);
+        let lend = net.transition_named("Lend").unwrap();
+        net.fire(lend).unwrap().expect("named");
+        returns.next();
+        net.catch_up().unwrap();
+        let loan = kept.recv().unwrap();
+        assert_eq!(take_in_the_yard(&mut net), 0, "{reads}: the loan is out");
+        assert_eq!(holders(&net).len(), 1);
+
+        // Dropped while the yard is lent, it is found at the next scope.
+        at(&mut net, 1, |yard| {
+            drop(loan);
+            let take = yard.transition_named("Take").unwrap();
+            assert!(yard.fire(take).is_err(), "{reads}: not found yet");
+        });
+        assert_eq!(holders(&net).len(), 1, "{reads}: a reading finds nothing");
+        assert_eq!(take_in_the_yard(&mut net), 1, "{reads}");
+        assert_eq!(net.waiting(), None);
+    }
+}
+
+/// And of a token that carries nets, as the net lends those nets.
+#[test]
+fn a_loan_of_a_token_is_found_dropped_as_its_nets_are_lent() {
+    let (keep, kept) = channel();
+    let keep = Mutex::new(keep);
+    let mut b = NetBuilder::new();
+    let stand = b.place_nested::<Net>("Stand");
+    b.seed(stand, [NetBuilder::new().build().unwrap()]);
+    let looking = (ReadArc::new(stand).named("net"),);
+    b.transition_async("Look", looking, (), move |net: ReadLoan<Net>| {
+        keep.lock().unwrap().send(net).unwrap();
+        async { Err::<(), _>(std::io::Error::other("no light")) }
+    })
+    .switched_off_when_failed(true);
+    let mut net = b.build().unwrap();
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    let look = net.transition_named("Look").unwrap();
+    net.fire(look).unwrap().expect("named");
+    returns.next();
+    net.catch_up().unwrap();
+    let token = net.tokens(stand.id()).next().unwrap().0;
+    let loan = kept.recv().unwrap();
+    assert!(net.nested_scope(stand.id(), token, |_| ()).is_err());
+    drop(loan);
+    assert_eq!(net.token_held_by(stand.id(), token).len(), 1);
+    net.nested_scope(stand.id(), token, |_| ())
+        .expect("found dropped");
+    assert_eq!(net.token_held_by(stand.id(), token), []);
 }

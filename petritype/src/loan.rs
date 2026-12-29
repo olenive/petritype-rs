@@ -34,7 +34,11 @@ const TYPED: &str = "a loan's token has the type of its place";
 /// firing is used up when the firing lands.
 ///
 /// A loan is owned, so the future may keep it across its waits. A loan
-/// moved out of the future keeps its token in use until it is dropped.
+/// moved out of the future keeps its token in use until it is dropped. The
+/// net whose function was handed it finds that at the next call that lands,
+/// of that net or one around it, or as that net lends one inside it to a
+/// scope ([`subnet_scope`](crate::Net::subnet_scope),
+/// [`nested_scope`](crate::Net::nested_scope)).
 ///
 /// ```
 /// use petritype::{Loan, NetBuilder, TakeArc};

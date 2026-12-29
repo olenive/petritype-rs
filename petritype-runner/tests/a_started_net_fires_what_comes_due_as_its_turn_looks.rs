@@ -532,3 +532,34 @@ fn a_started_net_fires_beside_the_first_try_of_a_firing_a_request_launched() {
     gate.open();
     h.wakes.take(1);
 }
+
+/// A started net's last turn, the one that begins as the clock reads its
+/// `until`, launches the later try due and fires nothing beside it, as any
+/// turn does (`rules/time.md` 21), and the run ends there, `until_reached`,
+/// with nothing left due and more to fire. The try lands after.
+#[test]
+fn a_run_at_its_until_launches_a_later_try_and_ends_without_choosing() {
+    let gate = Gate::new();
+    let at = gate.clone();
+    let mut h = H::load(move |hand, _| charging_beside(hand, &at, true), true);
+    h.result("fire", json!({"transition": "Charge 2"}));
+    // Its first try fails as its return is found.
+    h.wakes.take(1);
+    let failed = lines(h.owner.handle(Input::Tick));
+    assert!(failed.iter().any(|line| line["method"] == "try_failed"));
+    h.hand.move_on(2 * WAIT);
+    let until = json!({"until": "2030-01-01T00:00:20.000Z"});
+    let mut told = h.send_unsettled("start", until);
+    while h.owner.wants_tick() {
+        told.extend(lines(h.owner.handle(Input::Tick)));
+    }
+    assert_eq!(launched(&told), ["Charge 2"], "{told:#?}");
+    let end = stopped(&told);
+    assert_eq!(end["reason"], "until_reached", "{end}");
+    assert_eq!(end.get("waiting"), None, "{end}");
+    gate.open();
+    h.wakes.take(1);
+    let after = lines(h.owner.handle(Input::Tick));
+    assert_eq!(launched(&after), Vec::<&str>::new(), "{after:#?}");
+    assert!(after.iter().any(|line| line["method"] == "landed"));
+}

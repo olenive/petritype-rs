@@ -746,3 +746,36 @@ fn a_net_of_no_template_is_copied_with_the_nets_a_template_built() {
         );
     }
 }
+
+/// So where the same places have other transitions, or a transition other arcs.
+#[test]
+fn a_copy_with_other_transitions_or_arcs_refuses_its_original_s_handles() {
+    for arcs in [false, true] {
+        let second = Arc::new(Mutex::new(false));
+        let mut templates = Templates::new();
+        templates.register("Turning", move |_: &Params| {
+            let again = std::mem::replace(&mut *second.lock().unwrap(), true);
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            b.serializable(inbox);
+            let mut names = [("Keep", "letter"), ("Burn", "letter")];
+            match (again, arcs) {
+                (false, _) => {}
+                (true, false) => names.reverse(),
+                (true, true) => names[1].1 = "paper",
+            }
+            for (name, arc) in names {
+                let take = (TakeArc::new(inbox).named(arc),);
+                b.transition(name, take, (), |_: Lent<u32>| {});
+            }
+            b.build()
+        });
+        let net = templates.build("Turning", &Params::new()).unwrap();
+        let keep = net.transition_named("Keep").unwrap();
+        let mut copy = net.duplicate().expect("the marking fits");
+        assert!(matches!(
+            copy.switch_off(keep),
+            Err(NetError::UnknownTransition { .. })
+        ));
+    }
+}

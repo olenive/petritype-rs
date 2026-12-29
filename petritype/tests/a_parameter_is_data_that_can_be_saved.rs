@@ -550,3 +550,34 @@ mod with_serde {
         );
     }
 }
+
+/// Of two variants of an untagged enum with the same fields, the later comes back
+/// as the earlier, and so is no value of a parameter where the two hold types of two
+/// names.
+#[cfg(feature = "serde")]
+#[test]
+fn a_variant_that_comes_back_as_another_of_the_same_fields_is_refused() {
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Order {
+        id: u32,
+    }
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Twin {
+        id: u32,
+    }
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(untagged)]
+    enum Slip {
+        Order(Order),
+        Twin(Twin),
+    }
+    let mut b = petritype::NetBuilder::new();
+    b.param("slip", Slip::Order(Order { id: 1 }));
+    let mut net = b.build().unwrap();
+    let refused = net.set_param("slip", Slip::Twin(Twin { id: 1 }));
+    let refused = refused
+        .expect_err("it would come back an order")
+        .to_string();
+    assert!(refused.contains("reads back as another value"), "{refused}");
+    net.set_param("slip", Slip::Order(Order { id: 2 })).unwrap();
+}

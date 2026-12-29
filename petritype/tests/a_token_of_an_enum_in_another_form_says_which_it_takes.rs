@@ -127,6 +127,17 @@ fn elsewhere_the_words_are_serde_s() {
         #[serde(alias = "Purchase")]
         Sale(Sale),
     }
+    /// Which takes any name, so no name is wrong.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    enum Open {
+        Sale(Sale),
+        #[serde(other)]
+        Else,
+    }
+    assert_eq!(
+        refused::<Open>(json!({"Return": 5})),
+        "invalid type: map, expected the variant's name alone, a string"
+    );
     assert_eq!(
         refused::<Colour>(json!("Blue")),
         "unknown variant `Blue`, expected `Red` or `Green`"

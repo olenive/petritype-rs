@@ -712,7 +712,7 @@ fn named_parameters_are_checked_at_build() {
     });
     assert!(matches!(clash, BuildError::InputNamedAsParam { ref name, .. } if name == "limit"));
     let twice = net(|b, _, _| b.param("limit", 30.0));
-    assert!(matches!(twice, BuildError::DuplicateParamName { ref name } if name == "limit"));
+    assert!(matches!(twice, BuildError::DuplicateParamName { ref name, .. } if name == "limit"));
 }
 
 // ----- binding functions, and functions that fail ------------------------------

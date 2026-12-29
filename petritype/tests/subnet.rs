@@ -1779,7 +1779,7 @@ fn a_port_may_hold_tokens_that_carry_nets() {
     b.stepping(w_bench, Stepping::TakeTurns);
     assert!(matches!(
         b.build(),
-        Err(BuildError::NotNested { place }) if place == "Bench"
+        Err(BuildError::NotNested { place, .. }) if place == "Bench"
     ));
 }
 
@@ -2364,7 +2364,7 @@ impl petritype::style::TokenStyle for Hero {
 
 /// What a port is, beyond its tokens, is its subnet's to declare: an option
 /// that says so, given the port's handle out here, is refused at build as
-/// `BuildError::PortOption`, naming the first port given one.
+/// `BuildError::PortOption`, one for each port given one.
 #[test]
 fn a_ports_options_are_its_subnets_to_declare() {
     use petritype::style::{PlaceStyle, Style};
@@ -2384,29 +2384,30 @@ fn a_ports_options_are_its_subnets_to_declare() {
         call(&mut w.b, w.lobby);
         call(&mut w.b, w.hall);
         let error = w.b.build().expect_err("a port's option is its subnet's");
-        assert_eq!(
-            error,
-            BuildError::PortOption {
-                method,
-                place: "Lobby".to_owned(),
-                subnet: "Level 3".to_owned(),
-            },
-            "{method}"
-        );
-        assert_eq!(
-            error.to_string(),
+        let of = |place: &str, also: Vec<BuildError>| BuildError::PortOption {
+            method,
+            place: place.to_owned(),
+            subnet: "Level 3".to_owned(),
+            also: Box::new(also),
+        };
+        let expected = of("Lobby", vec![of("Exit Hall", Vec::new())]);
+        assert_eq!(error, expected, "{method}");
+        let words = |place: &str| {
             format!(
-                "place \"Lobby\" is a port of subnet place \"Level 3\", so `{method}` is not \
+                "place {place:?} is a port of subnet place \"Level 3\", so `{method}` is not \
                  called on it here: what a port is, beyond its tokens, is declared in its \
                  subnet's definition"
             )
+        };
+        assert_eq!(
+            error.to_string(),
+            [words("Lobby"), words("Exit Hall")].join("; also, ")
         );
     }
 }
 
 /// `serializable` on a port is refused at build as the other options are,
-/// and reported before anything else the build checks, here a duplicate
-/// place name.
+/// and told in its place, here before the name of a later place.
 #[cfg(feature = "serde")]
 #[test]
 fn a_ports_json_form_is_its_subnets_to_declare() {
@@ -2426,6 +2427,10 @@ fn a_ports_json_form_is_its_subnets_to_declare() {
             method: "serializable",
             place: "Lobby".to_owned(),
             subnet: "Level 3".to_owned(),
+            also: Box::new(vec![BuildError::DuplicatePlaceName {
+                name: "Twice".to_owned(),
+                also: Box::default()
+            }])
         }
     );
 }
@@ -2443,7 +2448,7 @@ fn port_of_refuses_a_port_the_subnet_does_not_have() {
         b.seed(ghost, [hero("Ada", "Knight")]);
         let error = b.build().expect_err("no such port");
         assert!(
-            matches!(&error, BuildError::NoSuchPort { subnet, port } if subnet == "Level 3" && port == name),
+            matches!(&error, BuildError::NoSuchPort { subnet, port, .. } if subnet == "Level 3" && port == name),
             "{error}"
         );
         assert_eq!(
@@ -2475,7 +2480,7 @@ fn a_port_of_a_subnet_place_cannot_be_a_port_here() {
     b.port(lobby);
     let error = b.build().expect_err("no arc crosses two borders");
     assert!(
-        matches!(&error, BuildError::PortIsSubnetPlace { place, subnet } if place == "Lobby" && subnet == "Level 3"),
+        matches!(&error, BuildError::PortIsSubnetPlace { place, subnet, .. } if place == "Lobby" && subnet == "Level 3"),
         "{error}"
     );
 }

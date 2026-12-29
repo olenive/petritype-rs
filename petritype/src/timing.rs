@@ -574,44 +574,41 @@ impl Timing {
         (due <= last_instant()).then_some(due)
     }
 
-    /// Refuses a fixed argument a timing cannot have, and a parameter the
+    /// Each fixed argument a timing cannot have, and each parameter the
     /// net lacks or has at another type, as the net is built. A designer's
     /// function is checked by its asks, apart.
-    pub(crate) fn check(&self, params: &[ParamSlot]) -> Result<(), TimingRefusal> {
-        match &self.kind {
-            Kind::After(length) => length.checked(params, |_| Ok(())),
-            Kind::Every { length, anchor } => {
-                length.checked(params, |length| {
-                    if length.is_zero() {
-                        Err(TimingRefusal::ZeroLength)
-                    } else {
-                        Ok(())
-                    }
-                })?;
-                match anchor {
-                    Some(anchor) => anchor.checked(params, |_| Ok(())),
-                    None => Ok(()),
-                }
+    pub(crate) fn check(&self, params: &[ParamSlot]) -> Vec<TimingRefusal> {
+        let not_zero = |refusal: TimingRefusal| {
+            move |length: &Duration| match length.is_zero() {
+                true => Err(refusal),
+                false => Ok(()),
             }
-            Kind::DailyAt { time, utc_offset } => {
+        };
+        let checked = match &self.kind {
+            Kind::After(length) => [length.checked(params, |_| Ok(())), Ok(())],
+            Kind::Every { length, anchor } => [
+                length.checked(params, not_zero(TimingRefusal::ZeroLength)),
+                anchor
+                    .as_ref()
+                    .map_or(Ok(()), |anchor| anchor.checked(params, |_| Ok(()))),
+            ],
+            Kind::DailyAt { time, utc_offset } => [
                 time.checked(params, |text| match time_of_day(text) {
                     Some(_) => Ok(()),
                     None => Err(TimingRefusal::TimeOfDay { text: text.clone() }),
-                })?;
+                }),
                 utc_offset.checked(params, |text| match utc_offset_of(text) {
                     Some(_) => Ok(()),
                     None => Err(TimingRefusal::UtcOffset { text: text.clone() }),
-                })
-            }
-            Kind::Doubling(length) => length.checked(params, |length| {
-                if length.is_zero() {
-                    Err(TimingRefusal::DoublingFromZero)
-                } else {
-                    Ok(())
-                }
-            }),
-            Kind::Function(_) => Ok(()),
-        }
+                }),
+            ],
+            Kind::Doubling(length) => [
+                length.checked(params, not_zero(TimingRefusal::DoublingFromZero)),
+                Ok(()),
+            ],
+            Kind::Function(_) => [Ok(()), Ok(())],
+        };
+        checked.into_iter().filter_map(Result::err).collect()
     }
 }
 
@@ -1173,21 +1170,21 @@ mod tests {
     fn a_fixed_argument_is_checked_as_declared() {
         assert_eq!(
             Timing::from(Timing::every(Duration::ZERO)).check(&[]),
-            Err(TimingRefusal::ZeroLength)
+            [TimingRefusal::ZeroLength]
         );
         assert_eq!(
             Timing::daily_at("8am", "+00:00").check(&[]),
-            Err(TimingRefusal::TimeOfDay { text: "8am".into() })
+            [TimingRefusal::TimeOfDay { text: "8am".into() }]
         );
         assert_eq!(
             Timing::daily_at("08:00", "CET").check(&[]),
-            Err(TimingRefusal::UtcOffset { text: "CET".into() })
+            [TimingRefusal::UtcOffset { text: "CET".into() }]
         );
         assert_eq!(
             Timing::after(Parameter::named("wait")).check(&[]),
-            Err(TimingRefusal::NoSuchParameter {
+            [TimingRefusal::NoSuchParameter {
                 name: "wait".into()
-            })
+            }]
         );
     }
 
@@ -1251,7 +1248,7 @@ mod tests {
         assert_eq!(doubling.due(at(5), &[]), None, "no timing");
         assert_eq!(
             Timing::doubling(Duration::ZERO).check(&[]),
-            Err(TimingRefusal::DoublingFromZero)
+            [TimingRefusal::DoublingFromZero]
         );
     }
 

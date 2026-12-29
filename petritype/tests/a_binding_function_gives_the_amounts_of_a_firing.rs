@@ -1629,7 +1629,7 @@ fn an_arc_that_may_take_nothing_makes_its_transition_a_source() {
         b.build()
     };
     assert!(
-        matches!(build(0), Err(BuildError::SourceTransition { transition }) if transition == "Draw")
+        matches!(build(0), Err(BuildError::SourceTransition { transition, .. }) if transition == "Draw")
     );
     build(1).expect("it takes 1 or more in each firing");
     // One that is a parameter counts as it stands.

@@ -8,7 +8,7 @@ use std::fmt;
 use petritype::{BuildError, CommandError, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
-use crate::registry::LoadError;
+use crate::registry::{LoadError, NOT_BUILT};
 use crate::translate::FilterError;
 
 /// An error from the core or a factory, borrowed, for [`code_of`].
@@ -260,41 +260,46 @@ pub(crate) fn of_nets_not_loaded(text: &str) -> String {
 /// control's transition the net does not have, without its id; any other in
 /// its own words ([`of_nets_not_loaded`]).
 pub(crate) fn load_words(error: &LoadError) -> String {
-    if let LoadError::Build(
-        BuildError::LaunchControlNode { transition, .. }
-        | BuildError::CancelControlNode { transition, .. },
-    ) = error
-        && transition.starts_with("TransitionId(")
-    {
-        return error.to_string().replacen(
-            transition.as_str(),
-            "a transition this net does not have",
-            1,
-        );
-    }
-    let LoadError::Build(BuildError::InFlight {
-        transition,
-        name,
-        names,
-        ..
-    }) = error
-    else {
+    let LoadError::Build(refused) = error else {
         return of_nets_not_loaded(&error.to_string());
     };
-    let words = error.to_string().replacen(
-        &format!("transition {name:?} ({transition:?})"),
-        &format!("transition {name:?}"),
-        1,
-    );
-    let nets: Vec<(&str, Named)> = names
-        .iter()
-        .flat_map(|names| {
-            std::iter::once(("in ", names.net.as_str()))
-                .chain(names.carrier.as_deref().map(|carrier| ("inside ", carrier)))
-        })
-        .map(|(lead, core)| (lead, Named::not_loaded_named(core)))
-        .collect();
-    renamed(&words, &nets)
+    let said = refused.message_by(|fault, words| fault_words(fault, &words));
+    format!("{NOT_BUILT}{said}")
+}
+
+/// `words`, those of one fault of a net that did not build ([`load_words`]).
+fn fault_words(fault: &BuildError, words: &str) -> String {
+    match fault {
+        BuildError::LaunchControlNode { transition, .. }
+        | BuildError::CancelControlNode { transition, .. }
+            if transition.starts_with("TransitionId(") =>
+        {
+            let none = "a transition this net does not have";
+            words.replacen(transition.as_str(), none, 1)
+        }
+        BuildError::InFlight {
+            transition,
+            name,
+            names,
+            ..
+        } => {
+            let words = words.replacen(
+                &format!("transition {name:?} ({transition:?})"),
+                &format!("transition {name:?}"),
+                1,
+            );
+            let nets: Vec<(&str, Named)> = names
+                .iter()
+                .flat_map(|names| {
+                    std::iter::once(("in ", names.net.as_str()))
+                        .chain(names.carrier.as_deref().map(|carrier| ("inside ", carrier)))
+                })
+                .map(|(lead, core)| (lead, Named::not_loaded_named(core)))
+                .collect();
+            renamed(&words, &nets)
+        }
+        _ => of_nets_not_loaded(words),
+    }
 }
 
 /// How the runner's text names a net: the loaded net by the name `load`
@@ -1600,5 +1605,31 @@ mod tests {
         b.place::<u32>("A");
         let e = LoadError::from(b.build().unwrap_err());
         assert_eq!(load(e), ErrorCode::LoadFailed);
+    }
+
+    /// Of a net that did not build, each fault is worded for the wire's readers: a
+    /// net a seed carries, a transition by its name, and one the net does not have.
+    #[test]
+    fn a_net_that_did_not_build_tells_every_fault_with_no_id_of_the_library() {
+        let mut inner = NetBuilder::new();
+        let gate = inner
+            .transition("Gate", (), (), || ())
+            .waits_for_launch()
+            .id();
+        let mut busy = inner.build().expect("a sound net");
+        busy.fire(gate).expect("it can fire");
+        let mut b = NetBuilder::new();
+        b.subnet_place("Yard", busy);
+        b.transition("Work", (), (), || ()).tries(0);
+        let stray = petritype::TransitionId::new(7);
+        b.control(petritype::control::Control::launch("go", "Go", stray));
+        let refused = b.build().expect_err("it has three faults");
+        assert_eq!(
+            load_words(&LoadError::Build(refused)),
+            "the net did not build: control \"go\" launches a transition this net does not have, \
+             which is not a transition that waits for its launch; also, place \"Yard\" is given a \
+             net that cannot come under this net's clock: transition \"Gate\" is reserved; also, \
+             transition \"Work\" has 0 tries: a firing has 1 try or more"
+        );
     }
 }

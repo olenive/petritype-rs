@@ -12,7 +12,7 @@ use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
     FiringFailed, KeyRefused, LandError, LaterFailure, NetError, OutputFault, OutputRefused,
-    Panicked, PassOnFault, PassOnRefused, PathStep, ReachRefused,
+    Panicked, PassOnFault, PassOnRefused, PathStep, ReachRefused, ResultRefusal,
 };
 use crate::event::{Event, FailureKind, PlacedToken};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
@@ -76,6 +76,10 @@ impl Failure {
         }
     }
 }
+
+/// Why a result is refused, with the output arc it is of, `None` for what goes
+/// along no output arc of its transition.
+type RefusedAlong = (Option<usize>, ResultRefusal);
 
 /// Why [`prepare`](Net::prepare) did not prepare a landing: the error the
 /// landing fails with, and the net it names by id, for a caller that names
@@ -931,10 +935,17 @@ impl Net {
         let mut resolved = Vec::with_capacity(produced.len());
         // Beside `resolved`, the output arc each token goes by.
         let mut out_arcs = Vec::with_capacity(produced.len());
+        // Every reason the result is refused, each with its output arc: of each
+        // arc the first is told, after each name that is no output arc.
+        let mut refused: Vec<RefusedAlong> = Vec::new();
         for (target, output) in produced {
-            let (arc, checked) = self.check_output(firing, &mut passed, target, output)?;
-            out_arcs.push(arc);
-            resolved.push(checked);
+            match self.check_output(firing, &mut passed, target, output) {
+                Ok((arc, checked)) => {
+                    out_arcs.push(arc);
+                    resolved.push(checked);
+                }
+                Err(refusal) => refused.push(*refusal),
+            }
         }
         // A tuple or a struct of outputs gives its tokens arc by arc
         // already; a routed `Vec` may not, and a stable sort puts them so.
@@ -946,12 +957,21 @@ impl Net {
             by_arc.sort_by_key(|&(arc, _)| arc);
             (out_arcs, resolved) = by_arc.into_iter().unzip();
         }
-        for write in writes {
-            if let Act::Move(ticket) = write.act {
-                self.check_ticket(firing, &mut passed, ticket)?;
+        if refused.is_empty() {
+            for write in writes {
+                if let Act::Move(ticket) = write.act {
+                    self.check_ticket(firing, &mut passed, ticket)
+                        .map_err(|refused| Box::new(refused) as BoxedError)?;
+                }
             }
         }
-        self.check_arcs(firing, &out_arcs, &resolved)?;
+        self.check_arcs(firing, &out_arcs, &resolved, &mut refused);
+        refused.sort_by_key(|&(arc, _)| arc);
+        refused.dedup_by(|(arc, _), (before, _)| arc.is_some() && arc == before);
+        let refused = refused.into_iter().map(|(_, refusal)| refusal).collect();
+        if let Some(refused) = ResultRefusal::told(refused) {
+            return Err(refused.into());
+        }
         self.check_reaches(firing, writes)?;
         // A transition function's removals meet the minimum here alone, on
         // the whole of its writes into each place, before anything lands.
@@ -1084,26 +1104,36 @@ impl Net {
     /// One output of a firing, resolved and checked, nothing written: the
     /// output arc it goes by, its place, and the token, new, or the
     /// position of one the firing took, passed on or carried on. An error
-    /// is what the firing fails with.
+    /// is what the firing fails with, and the arc, `None` where it goes along no
+    /// output arc.
     fn check_output(
         &self,
         firing: &Landing,
         passed: &mut [bool],
         target: OutputTarget,
         output: ErasedOutput,
-    ) -> Result<(usize, (PlaceId, Checked)), BoxedError> {
+    ) -> Result<(usize, (PlaceId, Checked)), Box<RefusedAlong>> {
         let transition = firing.transition;
+        let outputs = &self.transitions[transition.0 as usize].outputs;
+        // The arc it goes along, where that is one of the transition's.
+        let own = match &target {
+            OutputTarget::Index(index) => Some(*index),
+            OutputTarget::Arc(arc) => self.arc_at(transition, arc),
+        };
+        let pass_on = |refused| Box::new((own, ResultRefusal::PassOn(refused)));
         let checked = match output {
             ErasedOutput::New(value) => Checked::New(value),
             ErasedOutput::PassedOn(ticket, carried_on) => {
-                self.check_ticket(firing, passed, ticket)?;
+                self.check_ticket(firing, passed, ticket).map_err(pass_on)?;
                 match carried_on {
                     None => Checked::PassedOn(ticket.token),
                     // Only a loan of a token that carries nets is carried
                     // on, which `carry_on` makes sure of in the transition
                     // function.
                     Some(_) if !firing.carried[ticket.token] => {
-                        return Err(self.refused(transition, PassOnFault::NotThisFiring));
+                        return Err(pass_on(
+                            self.refused(transition, PassOnFault::NotThisFiring),
+                        ));
                     }
                     Some(value) => Checked::CarriedOn(ticket.token, value),
                 }
@@ -1116,7 +1146,6 @@ impl Net {
                 &self.kept(from, token).value
             }
         };
-        let outputs = &self.transitions[transition.0 as usize].outputs;
         let (arc, place) = match target {
             OutputTarget::Index(index) => {
                 debug_assert!(
@@ -1128,14 +1157,14 @@ impl Net {
             OutputTarget::Arc(arc) => {
                 let arc = self
                     .placed_arc(transition, &arc, value)
-                    .map_err(|error| Box::new(error) as BoxedError)?;
+                    .map_err(|refused| Box::new((own, ResultRefusal::Placement(refused))))?;
                 (arc, outputs[arc])
             }
         };
         if let Checked::New(value) = &checked
             && holds_stand_in(slot_of(&self.places, place), &**value)
         {
-            return Err(self.refused(transition, PassOnFault::StandIn));
+            return Err(pass_on(self.refused(transition, PassOnFault::StandIn)));
         }
         Ok((arc, (place, checked)))
     }
@@ -1145,49 +1174,53 @@ impl Net {
     /// passes on the input arc that took it, and only such tokens there; and
     /// as many tokens along each arc as it allows, a count that names an
     /// input arc read as the number that arc took in this firing. A token
-    /// carried on is a new token.
+    /// carried on is a new token. Each reason is added to `refused` with its arc,
+    /// that of a token before that of the number, which may follow from it.
     fn check_arcs(
         &self,
         firing: &Landing,
         out_arcs: &[usize],
         resolved: &[(PlaceId, Checked)],
-    ) -> Result<(), BoxedError> {
+        refused: &mut Vec<RefusedAlong>,
+    ) {
         let slot = &self.transitions[firing.transition.0 as usize];
-        let refused = |arc: usize, why: OutputFault| -> BoxedError {
-            Box::new(OutputRefused {
+        let mut refuse = |arc: usize, why: OutputFault| {
+            let refusal = OutputRefused {
                 transition: firing.transition,
                 name: slot.name.clone(),
                 arc: slot.output_names[arc].clone(),
                 why,
-            })
+                also: Vec::new(),
+            };
+            refused.push((Some(arc), ResultRefusal::Output(refusal)));
         };
         let input = |at: usize| slot.input_names[at].clone();
         for (&arc, (_, checked)) in out_arcs.iter().zip(resolved) {
             match (checked, slot.output_rules[arc].passes_on) {
                 (Checked::PassedOn(at), None) => {
-                    return Err(refused(
+                    refuse(
                         arc,
                         OutputFault::Undeclared {
                             from: input(firing.arcs[*at]),
                         },
-                    ));
+                    );
                 }
                 (Checked::PassedOn(at), Some(passes_on)) if firing.arcs[*at] != passes_on => {
-                    return Err(refused(
+                    refuse(
                         arc,
                         OutputFault::FromAnotherArc {
                             passes_on: input(passes_on),
                             from: input(firing.arcs[*at]),
                         },
-                    ));
+                    );
                 }
                 (Checked::New(_) | Checked::CarriedOn(..), Some(passes_on)) => {
-                    return Err(refused(
+                    refuse(
                         arc,
                         OutputFault::New {
                             passes_on: input(passes_on),
                         },
-                    ));
+                    );
                 }
                 _ => {}
             }
@@ -1214,7 +1247,7 @@ impl Net {
                 (Amount::Took(at), _) | (_, Some(Amount::Took(at))) => Some(took(at)),
                 _ => None,
             };
-            return Err(refused(
+            refuse(
                 arc,
                 OutputFault::Count {
                     count: slot.output_counts[arc].clone(),
@@ -1223,9 +1256,8 @@ impl Net {
                     produced,
                     times: firing.times,
                 },
-            ));
+            );
         }
-        Ok(())
     }
 
     /// Refuses what the transition function put into the nets of the tokens
@@ -1374,7 +1406,7 @@ impl Net {
         firing: &Landing,
         passed: &mut [bool],
         ticket: Ticket,
-    ) -> Result<(), BoxedError> {
+    ) -> Result<(), PassOnRefused> {
         if ticket.net != self.id
             || ticket.firing != firing.id
             || ticket.token >= firing.consumed.len()
@@ -1388,12 +1420,13 @@ impl Net {
     }
 
     /// A [`PassOnRefused`] of `transition`, for `why`.
-    fn refused(&self, transition: TransitionId, why: PassOnFault) -> BoxedError {
-        Box::new(PassOnRefused {
+    fn refused(&self, transition: TransitionId, why: PassOnFault) -> PassOnRefused {
+        PassOnRefused {
             transition,
             name: self.transition_name(transition),
             why,
-        })
+            also: Vec::new(),
+        }
     }
 
     /// The token a firing in flight took from `place`, as the place keeps
@@ -1457,7 +1490,7 @@ impl Net {
             }))
             .map_err(|payload| Box::new(Panicked::from_payload(payload)) as BoxedError)?;
             if let Some(why) = fault {
-                return Err(self.refused(firing.transition, why));
+                return Err(self.refused(firing.transition, why).into());
             }
             let old = self.kept_mut(from, token);
             swap(nested, &mut old.value, value)?;
@@ -1655,7 +1688,7 @@ impl Net {
                 Act::Remove(_) | Act::Move(_) => {}
                 Act::Put(value) => {
                     if holds_stand_in(slot_of(&net.places, write.place), &**value) {
-                        return Err(self.refused(firing.transition, PassOnFault::StandIn));
+                        return Err(self.refused(firing.transition, PassOnFault::StandIn).into());
                     }
                 }
             }
@@ -1946,20 +1979,17 @@ impl Net {
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
                 from: arc.net,
+                also: Vec::new(),
             });
         }
-        let Some(at) = slot
-            .output_names
-            .iter()
-            .zip(&slot.outputs)
-            .position(|(name, &place)| **name == *arc.name && place == arc.place)
-        else {
+        let Some(at) = self.arc_at(transition, arc) else {
             return Err(PlacementError::NotAnOutputArc {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
                 place: arc.place,
                 name: self.place_name(arc.place),
+                also: Vec::new(),
             });
         };
         let meta = &self.places[arc.place.0 as usize].meta;
@@ -1973,9 +2003,19 @@ impl Net {
                 place: arc.place,
                 name: meta.name.clone(),
                 expected: meta.type_name,
+                also: Vec::new(),
             });
         }
         Ok(at)
+    }
+
+    /// The output arc of `transition` that `arc` names, by its index, `None` for
+    /// none.
+    fn arc_at(&self, transition: TransitionId, arc: &ArcAddress) -> Option<usize> {
+        let slot = &self.transitions[transition.0 as usize];
+        let mut arcs = slot.output_names.iter().zip(&slot.outputs);
+        let named = |(name, &place): (&String, &PlaceId)| **name == *arc.name && place == arc.place;
+        arcs.position(named).filter(|_| arc.net == self.id)
     }
 }
 
@@ -2262,6 +2302,7 @@ mod tests {
                 transition_name: String::from("Weigh"),
                 arc: String::from("uploads"),
                 from: NetId(u64::MAX),
+                also: Vec::new()
             }
         );
         assert_eq!(

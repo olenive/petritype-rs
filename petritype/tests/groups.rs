@@ -723,7 +723,7 @@ fn two_groups_of_one_name_are_refused() {
     let _ = b.group("Walk");
     let error = b.build().expect_err("two groups called Walk");
     assert!(
-        matches!(&error, BuildError::DuplicateGroupName { name } if name == "Walk"),
+        matches!(&error, BuildError::DuplicateGroupName { name, .. } if name == "Walk"),
         "{error}"
     );
     assert_eq!(error.to_string(), "duplicate group name: \"Walk\"");
@@ -739,7 +739,7 @@ fn a_place_in_two_groups_is_refused() {
     b.in_group(eat, energy);
     let error = b.build().expect_err("one place, two groups");
     assert!(
-        matches!(&error, BuildError::PlaceInTwoGroups { place, first, second }
+        matches!(&error, BuildError::PlaceInTwoGroups { place, first, second, .. }
             if place == "Energy" && first == "Walk" && second == "Eat"),
         "{error}"
     );
@@ -780,7 +780,7 @@ fn a_transition_in_two_groups_is_refused() {
     .group(eat);
     let error = b.build().expect_err("one transition, two groups");
     assert!(
-        matches!(&error, BuildError::TransitionInTwoGroups { transition, first, second }
+        matches!(&error, BuildError::TransitionInTwoGroups { transition, first, second, .. }
             if transition == "Fund Walk" && first == "Walk" && second == "Eat"),
         "{error}"
     );
@@ -799,7 +799,7 @@ fn a_port_s_place_in_a_group_is_refused() {
     b.in_group(walk, lobby);
     let error = b.build().expect_err("a port goes where its box goes");
     assert!(
-        matches!(&error, BuildError::PortInGroup { place, subnet, group }
+        matches!(&error, BuildError::PortInGroup { place, subnet, group, .. }
             if place == "Lobby" && subnet == "Level 3" && group == "Walk"),
         "{error}"
     );
@@ -811,7 +811,7 @@ fn a_port_s_place_in_a_group_is_refused() {
 }
 
 #[test]
-fn the_first_group_mistake_is_the_one_reported_after_the_names() {
+fn every_group_mistake_is_told_the_place_s_before_the_transition_s() {
     let mut b = NetBuilder::new();
     let walk = b.group("Walk");
     let eat = b.group("Eat");
@@ -828,7 +828,8 @@ fn the_first_group_mistake_is_the_one_reported_after_the_names() {
     b.in_group(eat, trail);
     let error = b.build().expect_err("two mistakes");
     assert!(
-        matches!(&error, BuildError::TransitionInTwoGroups { .. }),
+        matches!(&error, BuildError::PlaceInTwoGroups { also, .. }
+            if matches!(also[..], [BuildError::TransitionInTwoGroups { .. }])),
         "{error}"
     );
 
@@ -841,7 +842,8 @@ fn the_first_group_mistake_is_the_one_reported_after_the_names() {
     let _ = b.group("Walk");
     let error = b.build().expect_err("two mistakes");
     assert!(
-        matches!(&error, BuildError::DuplicateGroupName { .. }),
+        matches!(&error, BuildError::DuplicateGroupName { also, .. }
+            if matches!(also[..], [BuildError::PlaceInTwoGroups { .. }])),
         "{error}"
     );
 }

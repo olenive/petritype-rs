@@ -45,11 +45,11 @@ pub struct PlaceQuantity {
 impl Eq for PlaceQuantity {}
 
 impl PlaceQuantity {
-    /// Reads what `place`, an object with a `quantity`, declares, or says why no
-    /// quantitative place is like it: one with what goes with tokens, a number
+    /// Reads what `place`, an object with a `quantity`, declares, or says each reason
+    /// no quantitative place is like it: one with what goes with tokens, a number
     /// of another kind, limits that contradict each other, or a real one that
     /// leaves out a tolerance.
-    pub(super) fn parse(place: &Map<String, Value>) -> Result<PlaceQuantity, String> {
+    pub(super) fn parse(place: &Map<String, Value>) -> Result<PlaceQuantity, Vec<String>> {
         const OF_TOKENS: [&str; 8] = [
             "type_name",
             "serializable",
@@ -64,13 +64,18 @@ impl PlaceQuantity {
             .into_iter()
             .filter(|name| given(place, name).is_some());
         let of_tokens: Vec<&str> = of_tokens.collect();
+        let mut found = Vec::new();
         if !of_tokens.is_empty() {
             let named = of_tokens.join("` and no `");
-            return Err(format!("a quantitative place carries no `{named}`"));
+            found.push(format!("a quantitative place carries no `{named}`"));
         }
         let kind = place.get("quantity").cloned().unwrap_or_default();
-        let kind = QuantityKind::deserialize(&kind)
-            .map_err(|_| format!("its `quantity` is \"whole\" or \"real\", not {kind}"))?;
+        let Ok(kind) = QuantityKind::deserialize(&kind) else {
+            found.push(format!(
+                "its `quantity` is \"whole\" or \"real\", not {kind}"
+            ));
+            return Err(found);
+        };
         let number = |name: &str| {
             let read = given(place, name).map(|value| number_in(value, &format!("the {name}")));
             read.transpose()?
@@ -84,30 +89,39 @@ impl PlaceQuantity {
                 .map(|value| number_in(value, &format!("the {name}")))
                 .transpose(),
         };
+        // Each number that is none is told, and no other is judged by it.
+        let before = found.len();
+        let mut or_told = |read: Result<Option<Amount>, String>| {
+            read.unwrap_or_else(|why| {
+                found.push(why);
+                None
+            })
+        };
         let read = PlaceQuantity {
             kind,
-            capacity: number("capacity")?,
-            minimum: number("minimum")?,
-            absolute_tolerance: tolerance("absolute_tolerance")?,
-            relative_tolerance: tolerance("relative_tolerance")?,
+            capacity: or_told(number("capacity")),
+            minimum: or_told(number("minimum")),
+            absolute_tolerance: or_told(tolerance("absolute_tolerance")),
+            relative_tolerance: or_told(tolerance("relative_tolerance")),
         };
         let tolerances = (read.absolute_tolerance, read.relative_tolerance);
         let limits = (read.minimum, read.capacity);
-        if let Some(why) = petritype::limits_contradiction(kind, limits, tolerances) {
-            return Err(why);
+        if found.len() == before {
+            found.extend(petritype::limits_contradiction(kind, limits, tolerances));
         }
-        let missing: Vec<&str> = [
-            ("absolute_tolerance", read.absolute_tolerance),
-            ("relative_tolerance", read.relative_tolerance),
-        ]
-        .into_iter()
-        .filter_map(|(name, tolerance)| tolerance.is_none().then_some(name))
-        .collect();
+        let missing: Vec<&str> = ["absolute_tolerance", "relative_tolerance"]
+            .into_iter()
+            .filter(|name| given(place, name).is_none())
+            .collect();
         if kind == QuantityKind::Real && !missing.is_empty() {
             let missing = missing.join("` and its `");
-            return Err(format!("a real place carries its `{missing}`"));
+            found.push(format!("a real place carries its `{missing}`"));
         }
-        Ok(read)
+        if found.is_empty() {
+            Ok(read)
+        } else {
+            Err(found)
+        }
     }
 }
 

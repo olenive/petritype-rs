@@ -435,13 +435,13 @@ mod tests {
 
     #[test]
     fn a_payload_no_output_arc_fits_is_unroutable() {
-        let problem = RouteTable::resolve(&[(TypeId::of::<Leaf>(), "Leaf")], &[]).unwrap_err();
-        assert!(matches!(problem, RoutingProblem::Unroutable { type_name } if type_name == "Leaf"));
+        let problems = RouteTable::resolve(&[(TypeId::of::<Leaf>(), "Leaf")], &[]).unwrap_err();
+        assert_eq!(problems, [RoutingProblem::Unroutable { type_name: "Leaf" }]);
     }
 
     #[test]
     fn two_output_arcs_of_one_type_are_ambiguous() {
-        let problem = RouteTable::resolve(
+        let problems = RouteTable::resolve(
             &[(TypeId::of::<Leaf>(), "Leaf")],
             &[
                 (TypeId::of::<Leaf>(), "Leaf"),
@@ -450,17 +450,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(
-            problem,
-            RoutingProblem::Ambiguous {
+            problems,
+            [RoutingProblem::Ambiguous {
                 type_name: "Leaf",
                 outputs: vec![0, 1]
-            }
+            }]
+        );
+    }
+
+    #[test]
+    fn every_payload_and_every_output_arc_that_goes_nowhere_is_told() {
+        let problems = RouteTable::resolve(
+            &[(TypeId::of::<Leaf>(), "Leaf")],
+            &[(TypeId::of::<Note>(), "Note")],
+        )
+        .unwrap_err();
+        assert_eq!(
+            problems,
+            [
+                RoutingProblem::Unroutable { type_name: "Leaf" },
+                RoutingProblem::Unreachable { output: 0 }
+            ]
         );
     }
 
     #[test]
     fn an_output_arc_no_payload_reaches_is_unreachable() {
-        let problem = RouteTable::resolve(
+        let problems = RouteTable::resolve(
             &[(TypeId::of::<Leaf>(), "Leaf")],
             &[
                 (TypeId::of::<Leaf>(), "Leaf"),
@@ -468,7 +484,7 @@ mod tests {
             ],
         )
         .unwrap_err();
-        assert!(matches!(problem, RoutingProblem::Unreachable { output } if output == 1));
+        assert_eq!(problems, [RoutingProblem::Unreachable { output: 1 }]);
     }
 
     #[test]

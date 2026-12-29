@@ -44,32 +44,39 @@ pub(crate) fn shared_arcs(inputs: &[(PlaceId, crate::arc::ArcKind)]) -> Vec<usiz
 }
 
 /// Refuses a transition that reads one place through two reset arcs, or
-/// through two survey arcs: [`BuildError::ArcCannotSharePlace`] for the
-/// first place in arc order that has a second. Two reset arcs its binding
+/// through two survey arcs: [`BuildError::ArcCannotSharePlace`] for each such
+/// place and kind, with the second of the arcs. Two reset arcs its binding
 /// function decides may share a place: they are handed the same
 /// candidates, and its answer gives each token to one of them.
-pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result<(), BuildError> {
+pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Vec<(usize, BuildError)> {
     let decided = crate::binding_function::decided_as_declared(transition);
+    let mut refused: Vec<(usize, BuildError)> = Vec::new();
     for (at, &arc) in transition.shared.iter().enumerate() {
         let (place, kind) = transition.inputs[arc];
         if !matches!(kind.count, crate::arc::Count::All { .. }) {
             continue;
         }
-        if transition.shared[at + 1..].iter().any(|&other| {
+        let second = transition.shared[at + 1..].iter().find(|&&other| {
             let (other_place, other_kind) = transition.inputs[other];
             other_place == place
                 && other_kind.does == kind.does
                 && matches!(other_kind.count, crate::arc::Count::All { .. })
                 && !(kind.consumes() && decided.contains(&arc) && decided.contains(&other))
-        }) {
-            return Err(BuildError::ArcCannotSharePlace {
+        });
+        if let Some(&second) = second {
+            let refusal = BuildError::ArcCannotSharePlace {
                 transition: transition.name.clone(),
                 place: places[place.0 as usize].meta.name.clone(),
                 kind,
-            });
+                also: Box::default(),
+            };
+            // Three such arcs are refused once.
+            if !refused.iter().any(|(_, told)| *told == refusal) {
+                refused.push((second, refusal));
+            }
         }
     }
-    Ok(())
+    refused
 }
 
 #[cfg(test)]

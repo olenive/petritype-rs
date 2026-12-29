@@ -1482,6 +1482,7 @@ fn a_net_arriving_where_a_reach_declares_no_most_for_its_capacity_is_refused() {
             arc: "bus".into(),
             reached: "Seats".into(),
             capacity: 4,
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -1767,6 +1768,7 @@ fn a_net_arriving_at_a_port_is_asked_of_the_arcs_of_both_nets() {
             arc: "bus".into(),
             reached: "Seats".into(),
             capacity: 4,
+            also: Box::default()
         }
     );
 

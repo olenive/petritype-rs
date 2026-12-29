@@ -2375,7 +2375,7 @@ fn a_failure_names_the_net_that_failed_of_two_in_a_token() {
     let refused = b.build().expect_err("two nets of one name");
     assert!(matches!(
         &refused,
-        BuildError::NetsShareName { place, name } if place == "Pairs" && name == "twin"
+        BuildError::NetsShareName { place, name, .. } if place == "Pairs" && name == "twin"
     ));
     assert_eq!(
         refused.to_string(),

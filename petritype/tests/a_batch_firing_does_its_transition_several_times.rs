@@ -1049,7 +1049,9 @@ fn what_a_batch_transition_cannot_declare_is_refused_when_built() {
     assert_eq!(
         past.to_string(),
         "transition \"React\" declares batch_at_least(9223372036854775808): a bound of a batch is \
-         a whole number of 9223372036854775807 or less"
+         a whole number of 9223372036854775807 or less; also, transition \"React\" declares \
+         batch_at_most(9223372036854775808): a bound of a batch is a whole number of \
+         9223372036854775807 or less"
     );
     assert_eq!(bounds(past), (PAST, Some(PAST)));
     let past = refused(|react| {

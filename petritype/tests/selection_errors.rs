@@ -186,7 +186,7 @@ fn an_infinite_priority_fails_whatever_asked_and_nothing_fires() {
         assert!(
             matches!(
                 b.build(),
-                Err(BuildError::InvalidPriority { transition }) if transition == "A"
+                Err(BuildError::InvalidPriority { transition, .. }) if transition == "A"
             ),
             "{number}"
         );

@@ -589,7 +589,7 @@ pub trait IntoOutcome<Outputs, Marker>: OutcomeSealed<Outputs, Marker> {}
 
 impl<Outputs, O: PositionalOutputs<Outputs>> OutcomeSealed<Outputs, marker::Positional> for O {
     /// Nothing to resolve: an element's index *is* its output arc's index.
-    fn routing() -> Result<RouteTable, RoutingProblem> {
+    fn routing() -> Result<RouteTable, Vec<RoutingProblem>> {
         Ok(RouteTable::empty())
     }
 
@@ -621,7 +621,7 @@ where
     Outputs: OutputPlaces + TupleOfPlaces,
     O: RoutedOutput,
 {
-    fn routing() -> Result<RouteTable, RoutingProblem> {
+    fn routing() -> Result<RouteTable, Vec<RoutingProblem>> {
         let mut spec = RouteSpec::new();
         O::describe(&mut spec);
         let mut outputs = Vec::new();
@@ -659,7 +659,7 @@ where
 /// named for that field.
 impl<Outputs, O: NamedOutputs<Outputs>> OutcomeSealed<Outputs, marker::Named> for O {
     /// Nothing to resolve: a field's position among the outputs is known.
-    fn routing() -> Result<RouteTable, RoutingProblem> {
+    fn routing() -> Result<RouteTable, Vec<RoutingProblem>> {
         Ok(RouteTable::empty())
     }
 
@@ -685,7 +685,7 @@ where
 {
     /// The inner form's resolution: wrapping outputs in a `Result` says
     /// nothing about where they go.
-    fn routing() -> Result<RouteTable, RoutingProblem> {
+    fn routing() -> Result<RouteTable, Vec<RoutingProblem>> {
         <O as OutcomeSealed<Outputs, M>>::routing()
     }
 
@@ -755,9 +755,12 @@ pub trait TransitionFn<Arcs, Outputs, Marker>: TransitionFnSealed<Arcs, Outputs,
 /// [`Placement`]: only a placement function gives one. A bound cannot
 /// refuse one type and accept every other, so the type is compared here and
 /// the net refused when it is built.
-fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
-    (TypeId::of::<R>() == TypeId::of::<Placement>())
+fn gives_placement<R: 'static>() -> Vec<RoutingProblem> {
+    let gives = TypeId::of::<R>() == TypeId::of::<Placement>();
+    gives
         .then_some(RoutingProblem::TransitionFunctionGivesPlacement)
+        .into_iter()
+        .collect()
 }
 
 /// What the placement function `place` answers for `value`, what the
@@ -811,15 +814,15 @@ macro_rules! impl_transition_fn {
             R: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedFn, Vec<RoutingProblem>) {
                 // Resolved here, the one place where the return type and the
                 // output places are both known, and then captured: firing
                 // looks an index up and no more. An unresolvable table is
                 // replaced by an empty one and reported, because
                 // `transition()` cannot fail and the net will not build.
-                let (routes, problem) = match <R as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
+                let (routes, problems) = match <R as OutcomeSealed<Outputs, M>>::routing() {
+                    Ok(routes) => (routes, Vec::new()),
+                    Err(problems) => (RouteTable::empty(), problems),
                 };
                 let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     // One argument per position, each taking from the one
@@ -832,7 +835,7 @@ macro_rules! impl_transition_fn {
                     cursor.finish();
                     OutcomeSealed::into_outcome(returned, &routes)
                 });
-                (erased, problem)
+                (erased, problems)
             }
 
             fn shapes() -> Vec<Shape> {
@@ -861,7 +864,7 @@ macro_rules! impl_transition_fn {
             R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedFn, Vec<RoutingProblem>) {
                 // Nothing to resolve: a placement names its arcs from data,
                 // and is checked when the firing lands.
                 let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
@@ -910,7 +913,7 @@ macro_rules! impl_transition_fn {
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedFn, Vec<RoutingProblem>) {
                 let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
                     let returned = (self.function)($(<$t as ArcSealed>::extract(&mut cursor),)*);
@@ -1005,10 +1008,10 @@ macro_rules! impl_async_transition_fn {
             R: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
-                let (routes, problem) = match <R as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
+            fn into_erased_async(self) -> (ErasedAsyncFn, Vec<RoutingProblem>) {
+                let (routes, problems) = match <R as OutcomeSealed<Outputs, M>>::routing() {
+                    Ok(routes) => (routes, Vec::new()),
+                    Err(problems) => (RouteTable::empty(), problems),
                 };
                 let routes = Arc::new(routes);
                 let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
@@ -1023,7 +1026,7 @@ macro_rules! impl_async_transition_fn {
                     });
                     erased
                 });
-                (erased, problem)
+                (erased, problems)
             }
 
             fn shapes() -> Vec<Shape> {
@@ -1058,7 +1061,7 @@ macro_rules! impl_async_transition_fn {
             R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
+            fn into_erased_async(self) -> (ErasedAsyncFn, Vec<RoutingProblem>) {
                 let WithPlacementFunction { function, place, .. } = self;
                 let place = Arc::new(place);
                 let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
@@ -1117,7 +1120,7 @@ macro_rules! impl_async_transition_fn {
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
+            fn into_erased_async(self) -> (ErasedAsyncFn, Vec<RoutingProblem>) {
                 let WithPlacementFunction { function, place, .. } = self;
                 let place = Arc::new(place);
                 let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
@@ -1296,8 +1299,8 @@ mod tests {
         Outputs: OutputPlaces,
         F: TransitionFn<Arcs, Outputs, M>,
     {
-        let (function, problem) = TransitionFnSealed::into_erased(function);
-        assert_eq!(problem, None, "this function's outputs resolve");
+        let (function, problems) = TransitionFnSealed::into_erased(function);
+        assert_eq!(problems, [], "this function's outputs resolve");
         function
     }
 
@@ -1307,7 +1310,7 @@ mod tests {
         _inputs: Arcs,
         _outputs: Outputs,
         function: F,
-    ) -> Option<RoutingProblem>
+    ) -> Vec<RoutingProblem>
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
@@ -1498,8 +1501,8 @@ mod tests {
         // No place for the `String` payload, and the problem is found
         // without firing anything.
         assert!(matches!(
-            routing_of((), (numbers.named("numbers"),), || Outcome::Number(1)),
-            Some(RoutingProblem::Unroutable { .. })
+            routing_of((), (numbers.named("numbers"),), || Outcome::Number(1))[..],
+            [RoutingProblem::Unroutable { .. }]
         ));
     }
 

@@ -158,7 +158,8 @@ fn a_binding_function_that_could_give_no_amount_is_told_of_the_batch_alone() {
     let alone = told(false);
     let of_a_batch = told(true);
     assert!(!of_a_batch.contains(&alone), "{of_a_batch}");
-    assert_eq!(of_a_batch.matches("; also, ").count(), 1, "{of_a_batch}");
+    // Its binding function, that it takes nothing, and the amount it names.
+    assert_eq!(of_a_batch.matches("; also, ").count(), 2, "{of_a_batch}");
 }
 
 #[test]

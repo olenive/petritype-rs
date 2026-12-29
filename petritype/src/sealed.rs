@@ -286,7 +286,7 @@ pub trait OutcomeSealed<Out, M> {
     /// infallible, and reported by
     /// [`build`](crate::NetBuilder::build), which knows the transition's
     /// name.
-    fn routing() -> Result<RouteTable, RoutingProblem>;
+    fn routing() -> Result<RouteTable, Vec<RoutingProblem>>;
 
     /// What the type tells of the tokens along each output arc, in order,
     /// for the net to check against what each arc declares when it is
@@ -311,7 +311,7 @@ pub trait TransitionFnSealed<E, O, M> {
     /// is why no table is stored beside the transition. A table that cannot
     /// be resolved comes back as the second half of the pair, for
     /// [`build`](crate::NetBuilder::build) to refuse the net with.
-    fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>);
+    fn into_erased(self) -> (ErasedFn, Vec<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens:
     /// [`OutcomeSealed::shapes`] of the form the outputs are read from.
@@ -347,7 +347,7 @@ pub trait AsyncArcSealed {
 pub trait AsyncTransitionFnSealed<E, O, M> {
     /// Wraps this function, once, at declaration time, its routing
     /// resolved as [`TransitionFnSealed::into_erased`] resolves it.
-    fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>);
+    fn into_erased_async(self) -> (ErasedAsyncFn, Vec<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens.
     fn shapes() -> Vec<Shape>;

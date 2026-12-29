@@ -433,6 +433,7 @@ fn same_key_on_an_arc_of_every_token_is_refused() {
             refusal: Box::new(GuardRefusal::NotOneToken {
                 arc: "same".to_owned()
             }),
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -485,6 +486,7 @@ fn an_inhibitor_arc_is_refused_a_count_of_0_and_a_pairing() {
             refusal: Box::new(GuardRefusal::Inhibitor {
                 arc: "same".to_owned()
             }),
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -525,6 +527,7 @@ fn an_inhibitor_arc_follows_the_rules_of_every_input_arc() {
                 place: "P".to_owned(),
                 key: "urgent".to_owned(),
             }),
+            also: Box::default()
         }
     );
     // It hands the transition function no token, so no arc is paired with
@@ -555,7 +558,7 @@ fn an_inhibitor_arc_follows_the_rules_of_every_input_arc() {
     b.assert_no_source_transitions();
     assert!(matches!(
         b.build().unwrap_err(),
-        BuildError::SourceTransition { transition } if transition == "Spin"
+        BuildError::SourceTransition { transition, .. } if transition == "Spin"
     ));
 }
 
@@ -1009,6 +1012,7 @@ fn a_list_of_1_hands_a_guard_and_a_priority_a_slice_as_it_hands_the_function_a_l
                 hands: "&[&u32]".into(),
                 asked: "&u32".into(),
             }),
+            also: Box::default()
         }
     );
 }
@@ -1039,6 +1043,7 @@ fn same_key_refuses_a_list_of_1() {
         BuildError::GuardRefused {
             transition: "T".into(),
             refusal: Box::new(GuardRefusal::NotOneToken { arc: "b".into() }),
+            also: Box::default()
         }
     );
     assert_eq!(

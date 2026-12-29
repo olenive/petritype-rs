@@ -20,11 +20,12 @@ use crate::encapsulated::RefusedNets;
 use crate::error::reasons_pieces;
 use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
-    LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
-    Piece, PressError, RefusalNet, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable,
-    TimedOut, WaitWouldBlock, abandoned_pieces, build_in_flight_pieces, carrier_busy_pieces,
-    failure_text, inside_net, leading, not_outermost_pieces, not_reserved_pieces, reason_pieces,
-    refusal_alone, refusal_nets, refusal_pieces, selection_pieces, tokens_being_read_pieces,
+    LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, OutputRefused,
+    PassOnRefused, Piece, PressError, RefusalNet, ResultRefusal, SelectionFailed, StepError, THEN,
+    TRIED, ThreadUnavailable, TimedOut, WaitWouldBlock, abandoned_pieces, build_pieces,
+    carrier_busy_pieces, failure_text, inside_net, leading, not_outermost_pieces,
+    not_reserved_pieces, reason_pieces, refusal_alone, refusal_nets, refusal_pieces,
+    selection_pieces, tokens_being_read_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -352,31 +353,13 @@ impl Said {
         if let Some(error) = error.downcast_ref::<LandError>() {
             return Some(net_error(error.error(), nets));
         }
-        if let Some(error) = error.downcast_ref::<PlacementError>() {
-            return Some(match error {
-                PlacementError::ForeignArc {
-                    transition,
-                    transition_name,
-                    ..
-                } => plain(error, &[beside(transition_name, transition)]),
-                PlacementError::NotAnOutputArc {
-                    transition,
-                    transition_name,
-                    place,
-                    name,
-                    ..
-                }
-                | PlacementError::WrongType {
-                    transition,
-                    transition_name,
-                    place,
-                    name,
-                    ..
-                } => plain(
-                    error,
-                    &[beside(transition_name, transition), beside(name, place)],
-                ),
-            });
+        if let Some(refused) = error.downcast_ref::<PlacementError>() {
+            return Some(plain(refused, &ids_of_a_placement(refused)));
+        }
+        if let Some(refused) = error.downcast_ref::<OutputRefused>()
+            && !refused.also.is_empty()
+        {
+            return Some(plain(refused, &ids_of_a_result(&refused.also)));
         }
         if let Some(error) = error.downcast_ref::<DriverError>() {
             return Some(match error {
@@ -506,21 +489,10 @@ fn refusal(error: &(dyn Error + 'static)) -> Option<Said> {
         return Some(plain(error, &[beside(&refused.name, &refused.transition)]));
     }
     if let Some(refused) = error.downcast_ref::<PassOnRefused>() {
-        return Some(plain(error, &[beside(&refused.name, &refused.transition)]));
+        return Some(plain(error, &ids_of_a_pass(refused)));
     }
     if let Some(refused) = error.downcast_ref::<BuildError>() {
-        return Some(match refused {
-            BuildError::InFlight { .. } => Said::named(build_in_flight_pieces(refused)),
-            // A control's transition the net does not have, by its id.
-            BuildError::LaunchControlNode { transition, .. }
-            | BuildError::CancelControlNode { transition, .. }
-                if transition.starts_with("TransitionId(") =>
-            {
-                let none = "a transition this net does not have".to_owned();
-                plain(error, &[(transition.clone(), none)])
-            }
-            _ => plain(error, &[]),
-        });
+        return Some(Said::named(build_pieces(refused)));
     }
     #[cfg(feature = "serde")]
     if error.is::<crate::TemplateError>() {
@@ -580,6 +552,57 @@ pub(crate) fn words_of_a_load(reasons: &[CommandError]) -> String {
 /// reader outside the process is told: the name alone.
 fn beside(name: &str, id: &impl std::fmt::Debug) -> (String, String) {
     (format!("{name:?} ({id:?})"), format!("{name:?}"))
+}
+
+/// What `Display` writes with the library's ids in what refuses a placement, each
+/// in the message's order, beside what a reader outside the process is told.
+fn ids_of_a_placement(refused: &PlacementError) -> Vec<(String, String)> {
+    let (mut ids, also) = match refused {
+        PlacementError::ForeignArc {
+            transition,
+            transition_name,
+            also,
+            ..
+        } => (vec![beside(transition_name, transition)], also),
+        PlacementError::NotAnOutputArc {
+            transition,
+            transition_name,
+            place,
+            name,
+            also,
+            ..
+        }
+        | PlacementError::WrongType {
+            transition,
+            transition_name,
+            place,
+            name,
+            also,
+            ..
+        } => (
+            vec![beside(transition_name, transition), beside(name, place)],
+            also,
+        ),
+    };
+    ids.extend(ids_of_a_result(also));
+    ids
+}
+
+/// [`ids_of_a_placement`] of a token passed on wrongly.
+fn ids_of_a_pass(refused: &PassOnRefused) -> Vec<(String, String)> {
+    let mut ids = vec![beside(&refused.name, &refused.transition)];
+    ids.extend(ids_of_a_result(&refused.also));
+    ids
+}
+
+/// [`ids_of_a_placement`] of the reasons `also` that a result is refused for.
+fn ids_of_a_result(also: &[ResultRefusal]) -> Vec<(String, String)> {
+    let ids = also.iter().map(|reason| match reason {
+        ResultRefusal::Placement(refused) => ids_of_a_placement(refused),
+        ResultRefusal::PassOn(refused) => ids_of_a_pass(refused),
+        ResultRefusal::Output(_) => Vec::new(),
+    });
+    ids.flatten().collect()
 }
 
 /// What `Display` writes for a token, and what a reader outside the
@@ -1422,6 +1445,7 @@ mod tests {
                     transition,
                     name: "Pack".to_owned(),
                     why: PassOnFault::Twice,
+                    also: Vec::new(),
                 }),
                 "transition \"Pack\" passed on one token twice: a transition function passes on the \
                  tokens its own firing lent it, each once",
@@ -1560,6 +1584,7 @@ mod tests {
                     reserved: true,
                     between_tries: false,
                     names: names.clone(),
+                    also: Box::default(),
                 }),
                 "place \"Yard\" is given a net that cannot come under this net's clock: transition \
                  \"Work\" is reserved in <9 Worker>, a net inside <5 NetId(5)>, which token 1 at \

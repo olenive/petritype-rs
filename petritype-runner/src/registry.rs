@@ -38,11 +38,14 @@ pub enum LoadError {
     Other(String),
 }
 
+/// What the message of [`LoadError::Build`] begins with.
+pub(crate) const NOT_BUILT: &str = "the net did not build: ";
+
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LoadError::InvalidParams(message) => write!(f, "invalid params: {message}"),
-            LoadError::Build(error) => write!(f, "the net did not build: {error}"),
+            LoadError::Build(error) => write!(f, "{NOT_BUILT}{error}"),
             LoadError::Other(message) => f.write_str(message),
         }
     }

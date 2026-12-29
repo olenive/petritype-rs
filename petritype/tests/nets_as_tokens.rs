@@ -268,12 +268,13 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
     b.stepping(other, Stepping::InnerFirst);
     let error = b.build().expect_err("Plain holds no nets");
     assert!(
-        matches!(&error, BuildError::NotNested { place } if place == "Plain"),
-        "the first one given a rule: {error:?}"
+        matches!(&error, BuildError::NotNested { place, .. } if place == "Plain"),
+        "the first declared: {error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "place \"Plain\" is given a stepping rule but holds no nets"
+        "place \"Plain\" is given a stepping rule but holds no nets; also, place \"Other\" is given \
+         a stepping rule but holds no nets"
     );
 
     // After the build, the same refusal is the net's.

@@ -37,6 +37,7 @@ fn invalid(result: Result<Net, BuildError>) -> String {
             transition,
             arc,
             why,
+            ..
         }) => {
             assert_eq!((transition.as_str(), arc.as_str()), ("T", "out"));
             why
@@ -142,6 +143,7 @@ fn names_no_taking_arc(result: Result<Net, BuildError>, name: &str) -> String {
             arc,
             named,
             why,
+            ..
         }) => {
             assert_eq!(
                 (transition.as_str(), arc.as_str(), named.as_str()),

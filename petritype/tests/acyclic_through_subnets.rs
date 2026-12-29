@@ -69,7 +69,7 @@ fn back_through(b: &mut NetBuilder, name: &str, subnet: Net) -> SubnetRef {
 
 fn cycle(b: NetBuilder) -> Vec<String> {
     match b.build() {
-        Err(BuildError::Cycle { path }) => path,
+        Err(BuildError::Cycle { path, .. }) => path,
         other => panic!("expected a cycle, got {other:?}"),
     }
 }
@@ -92,7 +92,11 @@ fn a_cycle_through_a_subnet_is_found_and_named() {
             ]
         );
         assert_eq!(
-            BuildError::Cycle { path }.to_string(),
+            BuildError::Cycle {
+                path,
+                also: Box::default()
+            }
+            .to_string(),
             "the net's token flow has a cycle: Back S -> S/In -> (inside subnet place \"S\") -> \
              S/Out -> Back S"
         );
@@ -259,7 +263,7 @@ fn a_cycle_inside_a_subnet_through_none_of_its_ports_is_the_subnet_s_own() {
     };
     assert!(matches!(
         looped(true),
-        Err(BuildError::Cycle { path }) if path == ["T1", "P2", "T2", "P1", "T1"]
+        Err(BuildError::Cycle { path, .. }) if path == ["T1", "P2", "T2", "P1", "T1"]
     ));
     let mut b = NetBuilder::new();
     b.assert_acyclic();

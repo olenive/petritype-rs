@@ -16,6 +16,7 @@ use std::any::Any;
 
 use crate::arc::{Count, OutputCount};
 use crate::binding_function::BindingBound;
+use crate::builder::faults::Part;
 use crate::error::NetError;
 use crate::ids::TransitionId;
 use crate::net::Net;
@@ -27,6 +28,8 @@ use crate::transition::TransitionSlot;
 /// are to blame, by name, none where each limit is a number, and the reason in
 /// words.
 pub(crate) struct Contradiction {
+    /// The arc it is of, the later of two.
+    pub(crate) of: Part,
     pub(crate) parameters: Vec<String>,
     pub(crate) why: String,
 }
@@ -77,14 +80,24 @@ pub(crate) fn settle(slot: &mut TransitionSlot, params: &[ParamSlot]) {
     }
 }
 
-/// Why the arcs of `slot` can have no such limits as they declare, arc by
-/// arc, with the parameters' values as `value` gives them, each with the name of its
-/// type: a parameter the net lacks, one that holds no such number, a most of
-/// 0, a least above a most, or a most read from a parameter that is below what
-/// an output arc or a reach that follows the arc asks for.
+/// Why the arcs of `slot` can have no such limits as they declare, with the
+/// parameters' values as `value` gives them, each with the name of its type:
+/// [`of_each_arc`] and then [`followed`].
 pub(crate) fn contradictions<'v>(
     slot: &TransitionSlot,
     value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)> + Copy,
+) -> Vec<Contradiction> {
+    let mut found = of_each_arc(slot, value);
+    found.extend(followed(slot, value));
+    found
+}
+
+/// Why each arc of `slot` can have no such limits of its own, arc by arc: a
+/// parameter the net lacks, one that holds no such number, a most of 0, or a least
+/// above a most.
+pub(crate) fn of_each_arc<'v>(
+    slot: &TransitionSlot,
+    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
 ) -> Vec<Contradiction> {
     let mut found = Vec::new();
     for (arc, (least, most)) in slot.at_least.iter().zip(&slot.at_most).enumerate() {
@@ -92,12 +105,13 @@ pub(crate) fn contradictions<'v>(
             "input arc {:?} of transition {:?}",
             slot.input_names[arc], slot.name
         );
-        let before = found.len();
+        let (of, before) = (Part::Input(arc), found.len());
         // Each limit's number, or why it has none.
         let mut read = |what: &str, limit: Option<&BindingBound>, lowest: u32| -> Option<u32> {
             let name = match limit? {
                 BindingBound::Number(number) if *number < lowest => {
                     found.push(Contradiction {
+                        of,
                         parameters: Vec::new(),
                         why: format!(
                             "{said} has {what}={number}; a most is a number of tokens, 1 or more"
@@ -124,6 +138,7 @@ pub(crate) fn contradictions<'v>(
                 },
             };
             found.push(Contradiction {
+                of,
                 parameters: vec![name.clone()],
                 why: format!("{said} reads its {what} from parameter {name:?}, {why}"),
             });
@@ -154,11 +169,11 @@ pub(crate) fn contradictions<'v>(
             format!("has an at_least of {low} above its at_most of {high}")
         };
         found.push(Contradiction {
+            of,
             parameters: named,
             why: format!("{said} {above}, so nothing could ever move"),
         });
     }
-    found.extend(followed(slot, value));
     found
 }
 
@@ -188,45 +203,53 @@ pub(crate) fn asks_more_than_it_follows(
 /// more than the arc of every token it follows takes, where that arc reads its
 /// most from a parameter. One whose most is a number is refused with the other
 /// faults of what an output arc declares, as the net is built.
-fn followed<'v>(
+pub(crate) fn followed<'v>(
     slot: &TransitionSlot,
     value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
 ) -> Vec<Contradiction> {
-    let mosts: Vec<(&str, &str, u32)> = (slot.input_names.iter().zip(&slot.at_most))
-        .filter_map(|(arc, most)| {
+    let arcs = slot.input_names.iter().zip(&slot.at_most).enumerate();
+    let mosts: Vec<(usize, &str, u32)> = arcs
+        .filter_map(|(arc, (_, most))| {
             let name = most.as_ref()?.parameter()?;
             // What holds no such number is told as that.
             let most = *value(name)?.0.downcast_ref::<u32>()?;
-            (most > 0).then_some((arc.as_str(), name, most))
+            (most > 0).then_some((arc, name, most))
         })
         .collect();
     if mosts.is_empty() {
         return Vec::new();
     }
-    let judged = |said: String, count: &OutputCount, passes_on: Option<&str>| {
+    let judged = |of: Part, said: String, count: &OutputCount, passes_on: Option<&str>| {
         let follows = count.names().or(passes_on)?;
-        let &(arc, name, most) = mosts.iter().find(|&&(arc, ..)| arc == follows)?;
-        let why = asks_more_than_it_follows(count, arc, most)?;
+        let followed = |&&(arc, ..): &&(usize, _, _)| slot.input_names[arc] == follows;
+        let &(arc, name, most) = mosts.iter().find(followed)?;
+        let why = asks_more_than_it_follows(count, follows, most)?;
         Some(Contradiction {
+            of: of.later(Part::Input(arc), slot),
             parameters: vec![name.to_owned()],
             why: format!("{said} {why}"),
         })
     };
-    let outputs = (slot.output_names.iter())
+    let outputs = (slot.output_names.iter().enumerate())
         .zip(slot.output_counts.iter().zip(&slot.passes_on))
-        .filter_map(|(arc, (count, passes_on))| {
+        .filter_map(|((at, arc), (count, passes_on))| {
             let said = format!("output arc {arc:?} of transition {:?}", slot.name);
-            judged(said, count, passes_on.as_deref())
+            judged(Part::Output(at), said, count, passes_on.as_deref())
         });
-    let reaches = (slot.input_names.iter())
+    let reaches = (slot.input_names.iter().enumerate())
         .zip(slot.reaches.iter())
         .flat_map(|(arc, reaches)| reaches.iter().map(move |reach| (arc, reach)))
-        .filter_map(|(arc, reach)| {
+        .filter_map(|((at, arc), reach)| {
             let said = format!(
                 "arc {arc:?} of transition {:?} reaches {:?} and",
                 slot.name, reach.place
             );
-            judged(said, reach.count.as_ref()?, reach.passes_on.as_deref())
+            judged(
+                Part::Input(at),
+                said,
+                reach.count.as_ref()?,
+                reach.passes_on.as_deref(),
+            )
         });
     outputs.chain(reaches).collect()
 }

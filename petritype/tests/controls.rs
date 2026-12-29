@@ -502,7 +502,7 @@ fn a_duplicate_control_name_does_not_build() {
     b.control(Control::inject("same", "One", place, |_, _| 1));
     b.control(Control::inject("same", "Two", place, |_, _| 2));
     match b.build() {
-        Err(BuildError::DuplicateControlName { name }) => assert_eq!(name, "same"),
+        Err(BuildError::DuplicateControlName { name, .. }) => assert_eq!(name, "same"),
         other => panic!("expected DuplicateControlName, got {other:?}"),
     }
 }

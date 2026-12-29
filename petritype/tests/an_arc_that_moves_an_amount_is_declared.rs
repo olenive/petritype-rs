@@ -126,7 +126,9 @@ fn every_reason_is_told_at_once_in_the_order_of_the_arcs() {
     b.transition("Fill", (), (), || ())
         .amount_arc(vat.put(-3).named("back"));
     let refused = b.build().unwrap_err();
-    assert!(matches!(&refused, BuildError::AmountArcsRefused { reasons } if reasons.len() == 5));
+    assert!(
+        matches!(&refused, BuildError::AmountArcsRefused { reasons, .. } if reasons.len() == 5)
+    );
     assert_eq!(
         refused.to_string().split("; also, ").collect::<Vec<_>>(),
         [
@@ -134,11 +136,11 @@ fn every_reason_is_told_at_once_in_the_order_of_the_arcs() {
              moves more than 0",
             "input arc \"more\" of transition \"Pour\" on place \"Vat\": the amount is -1: an arc \
              moves more than 0",
+            "transition \"Pour\" has 2 arcs that take from place \"Vat\", \"syrup\", \"more\": one \
+             transition has one such arc there, of the whole amount",
             "output arc \"mix\" of transition \"Pour\" on place \"Tank\": the amount is 2.0, more \
              than the capacity 1.0 less the minimum 0.0: it would fit only while the place stands \
              below its minimum",
-            "transition \"Pour\" has 2 arcs that take from place \"Vat\", \"syrup\", \"more\": one \
-             transition has one such arc there, of the whole amount",
             "output arc \"back\" of transition \"Fill\" on place \"Vat\": the amount is -3: an arc \
              moves more than 0",
         ]
@@ -375,10 +377,10 @@ fn the_transition_function_asks_for_an_arc_that_takes_a_number_of_the_place_s_ty
         .amount_arc(tank.put(1.0).named("mix"));
     assert_eq!(
         refusal(b.build()),
-        "input arc \"syrup\" of transition \"Pour\" on place \"Vat\": the transition function asks \
-         for it as Amount::<i64>, and the place holds a real number: ask with Amount::<f64>; also, \
-         the transition function of transition \"Pour\" asks for the amount of input arc \"mix\", \
-         and no arc of that name takes, reads or surveys an amount"
+        "the transition function of transition \"Pour\" asks for the amount of input arc \"mix\", \
+         and no arc of that name takes, reads or surveys an amount; also, input arc \"syrup\" of \
+         transition \"Pour\" on place \"Vat\": the transition function asks for it as \
+         Amount::<i64>, and the place holds a real number: ask with Amount::<f64>"
     );
 }
 

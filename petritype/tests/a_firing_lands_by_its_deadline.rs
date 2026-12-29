@@ -156,6 +156,7 @@ fn a_deadline_is_refused_as_a_timing_is() {
         Some(BuildError::DeadlineRefused {
             transition: "Glaze".into(),
             refusal: Box::new(TimingRefusal::ZeroLength),
+            also: Box::default()
         })
     );
     assert_eq!(
@@ -170,6 +171,7 @@ fn a_deadline_is_refused_as_a_timing_is() {
             refusal: Box::new(TimingRefusal::NoSuchParameter {
                 name: "within".into()
             }),
+            also: Box::default()
         })
     );
     assert_eq!(
@@ -177,7 +179,8 @@ fn a_deadline_is_refused_as_a_timing_is() {
             launch
         ))),
         Some(BuildError::StandardFunctionName {
-            name: "after".into()
+            name: "after".into(),
+            also: Box::default()
         })
     );
     let mut b = still();
@@ -199,6 +202,7 @@ fn a_deadline_is_refused_as_a_timing_is() {
                 transition: "Glaze".into()
             }),
             why: "is another function".into(),
+            also: Box::default()
         })
     );
 }

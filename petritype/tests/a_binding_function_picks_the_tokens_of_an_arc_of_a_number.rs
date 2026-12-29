@@ -847,6 +847,7 @@ fn refused(built: Result<Net, BuildError>, transition: &str) -> (BindingFunction
             let BuildError::BindingFunctionRefused {
                 transition: of,
                 refusal,
+                ..
             } = error
             else {
                 unreachable!()

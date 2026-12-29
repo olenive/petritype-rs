@@ -68,6 +68,8 @@ repository is Rust's.
 | A filter that names a parameter holding `None`, on an arc and in the library's `query` (2026-12-29) | Refused, a value of another kind than the key: when the net is built, at the set, and in the query. | Taken where the parameter is an `Option` of the key's kind: `None` is equal to nothing, so `not_equal` accepts every token (`petritype/tests/filters_on_arcs.rs`). On the wire a new filter is refused and a connection's shows no token, as in Python. | `arcs.md` 14 refuses a parameter's value of another kind. Open. |
 | A request that holds half a character, `"\ud83d"`, nests past 128 levels or holds a number out of range, `1e999` (2026-12-25) | What reads the value answers: `invalid_token` for a token, `invalid_params` for another value. | `invalid_params` for the whole request, by its `id`: `a request that cannot be read: …`. | A difference of language: a Rust `String` holds no half character, and `serde_json::Value` neither of the others. |
 | A whole number in a conformance net (2026-12-25) | Any. | An `i64`; a sum in `shop` past it is held at the largest. | A difference of language. TypeScript keeps within 2^53 - 1. |
+| An arc of a net refused for two places of one name (2026-12-29) | Judged by neither place, since it names its place by that name. | Judged by the place whose handle it was given. | A difference of language: a fault of such an arc follows from the name in Python alone (`nets-and-tokens.md` 2). |
+| A place, a transition or an arc of a topology with several fields of another JSON type (2026-12-29) | Each field told. | The first alone, as `serde` stops there; every fault of what it means is told, and every other part read. | `nets-and-tokens.md` 2 asks for every fault. Open. |
 
 ## Sentences
 

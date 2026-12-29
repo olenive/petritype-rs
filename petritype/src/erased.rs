@@ -485,7 +485,7 @@ impl RouteTable {
 
     /// Resolves the payload types of a routed return value against the token
     /// types of a transition's output arcs (both in declaration order), or says
-    /// why they cannot be.
+    /// every reason they cannot be.
     ///
     /// This is DESIGN §4.5's check and the table in one pass, because they
     /// are the same question: a payload type resolves iff exactly one output
@@ -494,7 +494,8 @@ impl RouteTable {
     pub(crate) fn resolve(
         payloads: &[(TypeId, &'static str)],
         outputs: &[(TypeId, &'static str)],
-    ) -> Result<RouteTable, RoutingProblem> {
+    ) -> Result<RouteTable, Vec<RoutingProblem>> {
+        let mut problems = Vec::new();
         let mut entries = Vec::with_capacity(payloads.len());
         for &(payload, type_name) in payloads {
             let matching: Vec<usize> = outputs
@@ -504,13 +505,17 @@ impl RouteTable {
                 .map(|(index, _)| index)
                 .collect();
             let index = match matching.as_slice() {
-                [] => return Err(RoutingProblem::Unroutable { type_name }),
+                [] => {
+                    problems.push(RoutingProblem::Unroutable { type_name });
+                    continue;
+                }
                 &[index] => index,
-                _ => {
-                    return Err(RoutingProblem::Ambiguous {
+                &[index, ..] => {
+                    problems.push(RoutingProblem::Ambiguous {
                         type_name,
                         outputs: matching,
                     });
+                    index
                 }
             };
             entries.push((payload, index));
@@ -520,11 +525,15 @@ impl RouteTable {
         // diagram draws an arc no token can travel.
         for (index, (output, _)) in outputs.iter().enumerate() {
             if !entries.iter().any(|(payload, _)| payload == output) {
-                return Err(RoutingProblem::Unreachable { output: index });
+                problems.push(RoutingProblem::Unreachable { output: index });
             }
         }
 
-        Ok(RouteTable { entries })
+        if problems.is_empty() {
+            Ok(RouteTable { entries })
+        } else {
+            Err(problems)
+        }
     }
 
     /// The output arc this payload type goes along, or `None` for a type the

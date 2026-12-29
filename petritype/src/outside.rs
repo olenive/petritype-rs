@@ -23,7 +23,7 @@ use crate::encapsulated::{Hold, Shield};
 use crate::error::{
     Carried, CarrierNames, EncapsulatedRefusal, KeyFault, KeyRefused, NetError, Panicked, PathStep,
 };
-use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::keys::not_finite;
 use crate::net::{CheckedToken, Net, slot_of};
@@ -417,9 +417,7 @@ impl Net {
         (keys, reasons)
     }
 
-    /// The key values of `value` for `place`, each key asked once whatever
-    /// another answers; the refusal of each that cannot be read is added to
-    /// `reasons`, in the order the keys are declared.
+    /// [`each_key`] of `value` for `place`, the refusals added to `reasons`.
     pub(crate) fn each_key(
         &self,
         place: PlaceId,
@@ -427,25 +425,10 @@ impl Net {
         value: &dyn Any,
         reasons: &mut Vec<NetError>,
     ) -> Option<KeyValues> {
-        let keys = meta.keys.as_ref()?;
-        let mut values = Vec::with_capacity(keys.names.len());
-        for (position, name) in keys.names.iter().enumerate() {
-            let read = catch_unwind(AssertUnwindSafe(|| keys.value(position, value)));
-            let fault = match read {
-                Ok(read) => {
-                    let fault = not_finite(read.as_ref()).map(KeyFault::NotFinite);
-                    values.push(read);
-                    fault
-                }
-                Err(payload) => Some(KeyFault::Panicked(Panicked::from_payload(payload).message)),
-            };
-            if let Some(why) = fault {
-                let name_of_place = meta.name.clone();
-                let refused = KeyRefused::new(self.id, place, name_of_place, name, why, None);
-                reasons.push(NetError::from(refused));
-            }
-        }
-        Some(values)
+        let mut refused = Vec::new();
+        let values = each_key(self.id, place, meta, value, &mut refused);
+        reasons.extend(refused.into_iter().map(NetError::from));
+        values
     }
 
     /// Adds to `reasons` a [`NetError::InFlight`] for each firing under way
@@ -566,4 +549,34 @@ impl Shield {
             outer,
         }
     }
+}
+
+/// The key values of `value` for `place`, a place of the net `net`, each key asked
+/// once whatever another answers; the refusal of each that cannot be read is added
+/// to `refused`, in the order the keys are declared.
+pub(crate) fn each_key(
+    net: NetId,
+    place: PlaceId,
+    meta: &PlaceMeta,
+    value: &dyn Any,
+    refused: &mut Vec<KeyRefused>,
+) -> Option<KeyValues> {
+    let keys = meta.keys.as_ref()?;
+    let mut values = Vec::with_capacity(keys.names.len());
+    for (position, name) in keys.names.iter().enumerate() {
+        let read = catch_unwind(AssertUnwindSafe(|| keys.value(position, value)));
+        let fault = match read {
+            Ok(read) => {
+                let fault = not_finite(read.as_ref()).map(KeyFault::NotFinite);
+                values.push(read);
+                fault
+            }
+            Err(payload) => Some(KeyFault::Panicked(Panicked::from_payload(payload).message)),
+        };
+        if let Some(why) = fault {
+            let name_of_place = meta.name.clone();
+            refused.push(KeyRefused::new(net, place, name_of_place, name, why, None));
+        }
+    }
+    Some(values)
 }

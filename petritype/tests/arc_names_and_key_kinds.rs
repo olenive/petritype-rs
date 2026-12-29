@@ -108,6 +108,7 @@ fn a_name_repeated_in_one_direction_is_refused() {
             transition: "Pair".to_owned(),
             direction: "input",
             name: "n".to_owned(),
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -130,6 +131,7 @@ fn a_name_repeated_in_one_direction_is_refused() {
             transition: "Split".to_owned(),
             direction: "output",
             name: "half".to_owned(),
+            also: Box::default()
         }
     );
 
@@ -163,7 +165,8 @@ fn an_arc_named_by_the_empty_string_is_refused() {
             BuildError::EmptyName {
                 what: Named::Arc {
                     transition: transition.to_owned()
-                }
+                },
+                also: Box::default()
             }
         );
         assert_eq!(
@@ -315,6 +318,7 @@ fn same_key_on_a_list_is_refused_and_a_filter_or_a_least_builds() {
                 refusal: Box::new(GuardRefusal::NotOneToken {
                     arc: arc.to_owned()
                 }),
+                also: Box::default()
             }
         );
     }
@@ -507,6 +511,7 @@ fn equality_on_a_key_with_a_fraction_is_refused_at_build() {
             key: key.to_owned(),
             function: function.to_owned(),
         }),
+        also: Box::default(),
     };
     assert_eq!(
         refused(|_| Filter::equal("value", 1.5)),
@@ -900,6 +905,7 @@ fn a_seed_with_a_refused_key_is_refused_at_build() {
             place: "In".to_owned(),
             key: "n".to_owned(),
             why: KeyFault::NotFinite(KeyValue::Float(f64::NAN)),
+            also: Box::default()
         }
     );
     assert_eq!(

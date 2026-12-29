@@ -716,7 +716,7 @@ fn duplicate_place_names_are_a_build_error() {
     let _ = b.place_no_clone::<Connection>("Inbox");
 
     match b.build() {
-        Err(BuildError::DuplicatePlaceName { name }) => assert_eq!(name, "Inbox"),
+        Err(BuildError::DuplicatePlaceName { name, .. }) => assert_eq!(name, "Inbox"),
         other => panic!("expected a duplicate name error, got {other:?}"),
     }
 }

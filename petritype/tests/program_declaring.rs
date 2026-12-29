@@ -16,6 +16,7 @@ mod a_net_holds_quantitative_places;
 mod a_quantitative_place_is_declared;
 mod a_real_place_declares_a_tolerance;
 mod a_refusal_names_the_way_to_a_net;
+mod a_refused_net_tells_every_fault;
 mod a_token_is_in_one_place;
 mod a_token_of_a_type_of_no_size_is_one_token;
 mod a_token_operation_at_a_quantitative_place_is_refused;

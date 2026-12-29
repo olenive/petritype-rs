@@ -1,7 +1,7 @@
 //! A net's shape keyed by names: its places, transitions, arcs, groups
 //! and controls.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use petritype::BindingBound;
 use serde::{Deserialize, Serialize};
@@ -38,10 +38,8 @@ use super::{BindingFunction, Filter, Guard, Timing};
 #[serde(remote = "Self")]
 pub struct Topology {
     /// Every place, in id order.
-    #[serde(deserialize_with = "places_in_full")]
     pub places: Vec<Place>,
     /// Every transition, in declaration order.
-    #[serde(deserialize_with = "transitions_in_full")]
     pub transitions: Vec<Transition>,
     /// Every arc, transition by transition, inputs then outputs.
     pub arcs: Vec<TopologyArc>,
@@ -79,20 +77,77 @@ impl Serialize for Topology {
     }
 }
 
+/// Reads a topology, or refuses it with every fault of its places, then of its
+/// transitions, then of its arcs, each after the one before it as a net that is
+/// built is refused. Of one of them that is not of its JSON shape the first fault is
+/// told, as the reader finds no other, and so of what else the topology carries: a
+/// field of its own that it lacks is told before the rest.
 impl<'de> Deserialize<'de> for Topology {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Topology, D::Error> {
-        let mut read = Topology::deserialize(reader)?;
-        let places = Holding::of(&read.places);
-        let arcs = std::mem::take(&mut read.arcs).into_iter();
-        let fitted = arcs.map(|arc| {
-            let holds = places.get(&arc);
-            arc.fitted_to(holds)
-        });
-        read.arcs = fitted
-            .collect::<Result<_, _>>()
-            .map_err(serde::de::Error::custom)?;
-        Ok(read)
+        let mut written = Map::deserialize(reader)?;
+        let mut faults = Vec::new();
+        let places = each_read(&mut written, "places", Place::read, &mut faults);
+        let transitions = each_read(&mut written, "transitions", Transition::read, &mut faults);
+        let arcs = each_read(&mut written, "arcs", TopologyArc::read, &mut faults);
+        let holding = Holding::of(&places);
+        let mut fitted = Vec::with_capacity(arcs.len());
+        // The faults of each arc stand together, those of its place after its own.
+        for (arc, own) in arcs {
+            faults.extend(own.iter().cloned());
+            let holds = holding.get(&arc);
+            let (arc, unfit) = arc.fitted_to(holds, !own.is_empty());
+            faults.extend(unfit);
+            fitted.push(arc);
+        }
+        match Topology::deserialize(Value::Object(written)) {
+            Ok(read) if faults.is_empty() => {
+                return Ok(Topology {
+                    places,
+                    transitions,
+                    arcs: fitted,
+                    ..read
+                });
+            }
+            Ok(_) => {}
+            Err(refused) => {
+                let refused = refused.to_string();
+                let at = match refused.starts_with("missing field") {
+                    true => 0,
+                    false => faults.len(),
+                };
+                faults.insert(at, refused);
+            }
+        }
+        Err(refused_for(faults))
     }
+}
+
+/// Each element of the list `name` of `written`, read by `read`, with what is wrong
+/// with those that cannot be added to `faults`, in order. The list is left there
+/// empty; anything else there stays, for the reader to refuse.
+fn each_read<T>(
+    written: &mut Map<String, Value>,
+    name: &str,
+    read: impl Fn(Value) -> Result<T, Vec<String>>,
+    faults: &mut Vec<String>,
+) -> Vec<T> {
+    let Some(Value::Array(elements)) = written.get_mut(name) else {
+        return Vec::new();
+    };
+    let elements = std::mem::take(elements).into_iter();
+    elements
+        .filter_map(|element| read(element).map_err(|refused| faults.extend(refused)).ok())
+        .collect()
+}
+
+/// The refusal of what was read for `faults`, at least one: each in its words and
+/// once, as a net that is built is refused.
+fn refused_for<E: serde::de::Error>(mut faults: Vec<String>) -> E {
+    let mut told = HashSet::new();
+    faults.retain(|fault| told.insert(fault.clone()));
+    E::custom(petritype::told_together(
+        faults.into_iter().enumerate().collect(),
+    ))
 }
 
 /// What each place of a topology holds, as an arc names it: tokens, `None`, or a
@@ -307,6 +362,25 @@ impl Serialize for Place {
 
 impl<'de> Deserialize<'de> for Place {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Place, D::Error> {
+        Place::of_written(Map::deserialize(reader)?).map_err(refused_for)
+    }
+}
+
+impl Place {
+    /// A place as a topology carries it, or everything that is wrong with it.
+    fn read(written: Value) -> Result<Place, Vec<String>> {
+        let written = Map::deserialize(written).map_err(|refused| vec![refused.to_string()])?;
+        let place = Place::of_written(written)?;
+        let lacks = place.lacks();
+        if lacks.is_empty() {
+            Ok(place)
+        } else {
+            Err(lacks)
+        }
+    }
+
+    /// The place `written`, or what is wrong with it.
+    fn of_written(written: Map<String, Value>) -> Result<Place, Vec<String>> {
         #[derive(Deserialize)]
         struct OfAnAmount {
             name: String,
@@ -315,29 +389,21 @@ impl<'de> Deserialize<'de> for Place {
             #[serde(default)]
             group: Option<String>,
         }
-        use serde::de::Error;
-        let written = Map::deserialize(reader)?;
+        let of_its_shape = |refused: serde_json::Error| vec![refused.to_string()];
         if written.get("quantity").is_none_or(Value::is_null) {
-            return Place::deserialize(Value::Object(written)).map_err(Error::custom);
+            return Place::deserialize(Value::Object(written)).map_err(of_its_shape);
         }
         let quantity = PlaceQuantity::parse(&written);
         let OfAnAmount { name, port, group } =
-            OfAnAmount::deserialize(Value::Object(written)).map_err(Error::custom)?;
-        let quantity = quantity.map_err(|why| {
-            Error::custom(format!(
-                "quantitative place {name:?} is one that no net has: {why}"
-            ))
+            OfAnAmount::deserialize(Value::Object(written)).map_err(of_its_shape)?;
+        let quantity = quantity.map_err(|reasons| {
+            let said = |why| format!("quantitative place {name:?} is one that no net has: {why}");
+            reasons.into_iter().map(said).collect::<Vec<_>>()
         })?;
-        Ok(Place::of_an_amount(
-            name,
-            quantity,
-            port == Some(true),
-            group,
-        ))
+        let port = port == Some(true);
+        Ok(Place::of_an_amount(name, quantity, port, group))
     }
-}
 
-impl Place {
     /// A quantitative place, which carries nothing that goes with tokens.
     pub fn of_an_amount(
         name: String,
@@ -363,46 +429,37 @@ impl Place {
         }
     }
 
-    /// The first field the protocol always sends for a place like this one
-    /// that it lacks, or a value it may not carry, the ports' included
+    /// Each field the protocol always sends for a place like this one
+    /// that it lacks, and each value it may not carry, the ports' included
     /// (§5.1, §12.7): `serializable` on any place but a subnet place,
     /// `stepping` on one that holds nets, and `ports` on a subnet place; and
     /// a `capacity` of 0.
-    fn lacks(&self) -> Option<String> {
+    fn lacks(&self) -> Vec<String> {
         let missing = |field: &str| {
-            Some(format!(
+            format!(
                 "missing field `{field}` on place {:?}, which the protocol always sends there",
                 self.name
-            ))
+            )
         };
+        let mut found = Vec::new();
         if self.subnet && self.ports.is_none() {
-            return missing("ports");
+            found.push(missing("ports"));
         }
         if !self.subnet && self.quantity.is_none() && self.serializable.is_none() {
-            return missing("serializable");
+            found.push(missing("serializable"));
         }
         if (self.subnet || self.nested) && self.stepping.is_none() {
-            return missing("stepping");
+            found.push(missing("stepping"));
         }
         if self.capacity == Some(0) {
-            return Some(format!(
+            found.push(format!(
                 "place {:?} carries a capacity of 0, which the protocol refuses there: a \
                  capacity is 1 or more",
                 self.name
             ));
         }
-        self.ports.iter().flatten().find_map(Place::lacks)
-    }
-}
-
-/// [`Topology::places`] read, refused where a place lacks a field the
-/// protocol always sends for it or carries a value it may not
-/// ([`Place::lacks`]).
-fn places_in_full<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<Place>, D::Error> {
-    let places = Vec::<Place>::deserialize(reader)?;
-    match places.iter().find_map(Place::lacks) {
-        Some(why) => Err(serde::de::Error::custom(why)),
-        None => Ok(places),
+        found.extend(self.ports.iter().flatten().flat_map(Place::lacks));
+        found
     }
 }
 
@@ -792,8 +849,20 @@ impl Serialize for TopologyArc {
 
 impl<'de> Deserialize<'de> for TopologyArc {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<TopologyArc, D::Error> {
-        use serde::de::Error;
-        let mut written = Map::deserialize(reader)?;
+        let read = TopologyArc::read(Value::Object(Map::deserialize(reader)?));
+        match read {
+            Ok((arc, faults)) if faults.is_empty() => Ok(arc),
+            Ok((_, faults)) | Err(faults) => Err(refused_for(faults)),
+        }
+    }
+}
+
+impl TopologyArc {
+    /// An arc as a topology carries it, with what is wrong with its amount; or what
+    /// is wrong with it, where it is not of its shape.
+    fn read(written: Value) -> Result<(TopologyArc, Vec<String>), Vec<String>> {
+        let of_its_shape = |refused: serde_json::Error| vec![refused.to_string()];
+        let mut written = Map::deserialize(written).map_err(of_its_shape)?;
         let moves = match (written.get("direction"), written.get("does")) {
             (Some(Value::String(out)), _) if out == "out" => Moves::Puts,
             (_, Some(Value::String(does))) => match does.as_str() {
@@ -810,9 +879,15 @@ impl<'de> Deserialize<'de> for TopologyArc {
                 written.remove(name);
             }
         }
-        let mut arc = TopologyArc::deserialize(Value::Object(written)).map_err(Error::custom)?;
-        arc.amount = amount.map_err(|why| Error::custom(arc.refused(&why)))?;
-        Ok(arc)
+        let mut arc = TopologyArc::deserialize(Value::Object(written)).map_err(of_its_shape)?;
+        let faults = match amount {
+            Ok(amount) => {
+                arc.amount = amount;
+                Vec::new()
+            }
+            Err(why) => vec![arc.refused(&why)],
+        };
+        Ok((arc, faults))
     }
 }
 
@@ -863,73 +938,95 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// What is wrong with the entry, or `None`: a `count` that is no number
+    /// What is wrong with the entry, each reason: a `count` that is no number
     /// of 1 or more and no as-many-as, a least without a most or a most
     /// without a least, both a count and a range, a least above a numeric
     /// most, a most of 0, or a most that is no number, `"any"` or
     /// as-many-as; and of what it removes, the same of `removes`,
     /// `removes_at_least` and `removes_at_most`, whose numbers are never as
     /// many as an input arc took.
-    fn fault(&self) -> Option<String> {
+    fn faults(&self) -> Vec<String> {
+        let mut found = Vec::new();
         if let Some(count) = &self.count
             && !count.is_produced()
         {
-            return Some(format!("a count of {}", count.words()));
+            found.push(format!("a count of {}", count.words()));
         }
-        if let Some(AtMost::Number(0)) = self.at_most {
-            return Some(
-                "a most of 0, which the protocol no longer sends: an entry where the transition \
-                 function puts none states a removal alone"
-                    .to_owned(),
-            );
+        let mut sound = true;
+        match self.at_most {
+            Some(AtMost::Number(0)) => {
+                sound = false;
+                found.push(
+                    "a most of 0, which the protocol no longer sends: an entry where the \
+                     transition function puts none states a removal alone"
+                        .to_owned(),
+                );
+            }
+            Some(AtMost::Parameter(_)) => {
+                found.push("a most that is a net parameter".to_owned());
+            }
+            _ => {}
         }
-        if let Some(AtMost::Parameter(_)) = self.at_most {
-            return Some("a most that is a net parameter".to_owned());
-        }
-        let puts = match (&self.count, self.at_least, &self.at_most) {
-            (None, Some(least), Some(most)) => most.below(least),
-            (Some(_), None, None) | (None, None, None) => None,
+        found.extend(match (&self.count, self.at_least, &self.at_most) {
+            (None, Some(least), Some(most)) if sound => most.below(least),
+            (Some(_), None, None) | (None, None, None) | (None, Some(_), Some(_)) => None,
             (Some(_), ..) => Some("both a count and a range".to_owned()),
             (None, Some(_), None) => Some("a least with no most".to_owned()),
             (None, None, Some(_)) => Some("a most with no least".to_owned()),
-        };
-        puts.or_else(|| self.removal_fault())
+        });
+        self.removal_faults(&mut found);
+        found
     }
 
-    /// What is wrong with what the entry removes, or `None`.
-    fn removal_fault(&self) -> Option<String> {
+    /// Adds to `found` each thing wrong with what the entry removes.
+    fn removal_faults(&self, found: &mut Vec<String>) {
+        let mut sound = true;
         match self.removes_at_most {
-            Some(AtMost::Number(0)) => return Some("a removal's most of 0".to_owned()),
+            Some(AtMost::Number(0)) => {
+                sound = false;
+                found.push("a removal's most of 0".to_owned());
+            }
             Some(AtMost::Parameter(_)) => {
-                return Some("a removal's most that is a net parameter".to_owned());
+                found.push("a removal's most that is a net parameter".to_owned());
             }
             Some(AtMost::AsManyAs(ref arc)) => {
-                return Some(format!(
+                found.push(format!(
                     "a removal's most of as many as {arc:?}: a removal is a number or \"any\""
                 ));
             }
             _ => {}
         }
-        match (self.removes, self.removes_at_least, &self.removes_at_most) {
-            (Some(0), ..) => Some("a removal of 0".to_owned()),
-            (Some(_), None, None) | (None, None, None) => None,
-            (Some(_), ..) => Some("both an exact removal and a range".to_owned()),
-            (None, Some(least), Some(most)) => {
+        if self.removes == Some(0) {
+            found.push("a removal of 0".to_owned());
+        }
+        let range = (self.removes_at_least, &self.removes_at_most);
+        found.extend(match (self.removes, range) {
+            (_, (None, None)) => None,
+            (Some(_), _) => Some("both an exact removal and a range".to_owned()),
+            (None, (Some(least), Some(most))) if sound => {
                 most.below(least).map(|why| format!("a removal with {why}"))
             }
-            (None, Some(_), None) => Some("a removal's least with no most".to_owned()),
-            (None, None, Some(_)) => Some("a removal's most with no least".to_owned()),
-        }
+            (None, (Some(_), Some(_))) => None,
+            (None, (Some(_), None)) => Some("a removal's least with no most".to_owned()),
+            (None, (None, Some(_))) => Some("a removal's most with no least".to_owned()),
+        });
     }
 }
 
 impl TopologyArc {
     /// The refusal of this arc for `why`, what it carries.
     fn refused(&self, why: &str) -> String {
-        let direction = match self.direction {
-            Direction::In => "input",
-            Direction::Out => "output",
-        };
+        self.refused_as(
+            match self.direction {
+                Direction::In => "input",
+                Direction::Out => "output",
+            },
+            why,
+        )
+    }
+
+    /// [`refused`](TopologyArc::refused) of this arc called a `direction` arc.
+    fn refused_as(&self, direction: &str, why: &str) -> String {
         format!(
             "{direction} arc {:?} of transition {:?} carries {why}, which the protocol refuses \
              there",
@@ -938,19 +1035,26 @@ impl TopologyArc {
     }
 
     /// This arc on a place that holds `holds`, `None` where the topology lists none,
-    /// its amount's numbers of the place's kind, or why no net has it there.
-    fn fitted_to(mut self, holds: Option<Option<QuantityKind>>) -> Result<TopologyArc, String> {
+    /// its amount's numbers of the place's kind; with each reason no net has it
+    /// there. Of one `refused` for its amount, what goes with tokens alone.
+    fn fitted_to(
+        mut self,
+        holds: Option<Option<QuantityKind>>,
+        refused: bool,
+    ) -> (TopologyArc, Vec<String>) {
         let amount = self.amount.take();
         let knows_what_it_does = !matches!(self.does, Some(Does::Other(_)));
         let Some(Some(kind)) = holds.filter(|_| knows_what_it_does) else {
             let Some(amount) = amount else {
-                return self.lacks().map_or(Ok(self), Err);
+                let lacks = if refused { Vec::new() } else { self.lacks() };
+                return (self, lacks);
             };
+            let mut unfit = Vec::new();
             if holds.is_some() && knows_what_it_does {
-                return Err(self.refused(&amount.on_a_place_of_tokens(&self.place)));
+                unfit.push(self.refused(&amount.on_a_place_of_tokens(&self.place)));
             }
             self.amount = Some(amount);
-            return Ok(self);
+            return (self, unfit);
         };
         let of_tokens = [
             ("list_of", self.list_of.is_some()),
@@ -961,42 +1065,47 @@ impl TopologyArc {
             ("cancels_reserved", self.cancels_reserved.is_some()),
             ("chosen_by", self.chosen_by.is_some()),
         ];
-        if let Some((name, _)) = of_tokens.into_iter().find(|(_, carried)| *carried) {
-            return Err(self.refused(&format!(
-                "`{name}`, which goes with tokens, and {:?} is a quantitative place",
-                self.place
-            )));
+        let of_tokens = of_tokens.into_iter().filter(|(_, carried)| *carried);
+        let mut unfit: Vec<String> = of_tokens
+            .map(|(name, _)| {
+                self.refused(&format!(
+                    "`{name}`, which goes with tokens, and {:?} is a quantitative place",
+                    self.place
+                ))
+            })
+            .collect();
+        if refused {
+            return (self, unfit);
         }
         let least = self.at_least.take();
         let amount = match (amount, self.direction, least, self.at_most.take()) {
-            (Some(amount), ..) => amount,
-            (None, Direction::Out, Some(BindingBound::Number(least)), Some(most)) => {
-                ArcAmount::Left {
-                    at_least: BindingBound::Number(Amount::Whole(least.into())),
-                    at_most: match most {
-                        AtMost::Any => None,
-                        AtMost::Number(most) => {
-                            Some(BindingBound::Number(Amount::Whole(most.into())))
-                        }
-                        most => {
-                            let words = most.words();
-                            return Err(self.refused(&format!("a most of {words}")));
-                        }
-                    },
-                }
+            (Some(amount), ..) => Ok(amount),
+            (None, Direction::Out, Some(BindingBound::Number(least)), Some(most)) => match most {
+                AtMost::Any => Ok(None),
+                AtMost::Number(most) => Ok(Some(BindingBound::Number(Amount::Whole(most.into())))),
+                most => Err(format!("a most of {}", most.words())),
             }
-            (None, Direction::Out, ..) => return Err(self.refused(NO_AMOUNT_PUT)),
-            (None, Direction::In, ..) => {
-                let place = &self.place;
-                return Err(self.refused(&format!("no `amount`, on quantitative place {place:?}")));
-            }
+            .map(|at_most| ArcAmount::Left {
+                at_least: BindingBound::Number(Amount::Whole(least.into())),
+                at_most,
+            }),
+            // One that carries a count is told of that.
+            (None, Direction::Out, ..) if !unfit.is_empty() => return (self, unfit),
+            (None, Direction::Out, ..) => Err(NO_AMOUNT_PUT.to_owned()),
+            (None, Direction::In, ..) => Err(format!(
+                "no `amount`, on quantitative place {:?}",
+                self.place
+            )),
         };
-        self.amount = Some(amount.at(kind).map_err(|why| self.refused(&why))?);
-        Ok(self)
+        match amount.and_then(|amount| amount.at(kind)) {
+            Ok(amount) => self.amount = Some(amount),
+            Err(why) => unfit.push(self.refused(&why)),
+        }
+        (self, unfit)
     }
 
-    /// The first field the protocol always sends for an arc like this one
-    /// that it lacks, or a field or a value it may not carry there (§5.1):
+    /// Each field the protocol always sends for an arc like this one
+    /// that it lacks, and each field or value it may not carry there (§5.1):
     /// an input arc's `does`; an inhibitor arc's `count`, a number, and no
     /// `list_of`; no `count` on an arc that takes or reads, and its
     /// `at_least` where its `list_of` is `"all"`; an output arc's `count`,
@@ -1005,163 +1114,136 @@ impl TopologyArc {
     /// ([`limits_fault`](TopologyArc::limits_fault)); each reach entry's; and
     /// `cancels_reserved`, only as true, and `chosen_by`, only as
     /// `"binding_function"`, on no arc that does not take.
-    fn lacks(&self) -> Option<String> {
-        let missing = |field: &str| {
-            Some(format!(
-                "missing field `{field}` on input arc {:?} of transition {:?}, which the \
-                 protocol always sends there",
-                self.name, self.transition
-            ))
-        };
-        let refused = |direction: &str, why: String| {
-            Some(format!(
-                "{direction} arc {:?} of transition {:?} carries {why}, which the protocol \
-                 refuses there",
-                self.name, self.transition
-            ))
-        };
+    fn lacks(&self) -> Vec<String> {
+        let mut found = Vec::new();
         if self.cancels_reserved == Some(false) {
-            return refused(
-                if self.direction == Direction::In {
-                    "input"
-                } else {
-                    "output"
-                },
+            found.push(self.refused(
                 "`cancels_reserved: false`, which the protocol writes only as true, where an \
-                 arc takes and cancels what is reserved"
-                    .to_owned(),
-            );
+                     arc takes and cancels what is reserved",
+            ));
         }
         if let Some(chooser) = &self.chosen_by
             && chooser != "binding_function"
         {
-            return refused(
-                if self.direction == Direction::In {
-                    "input"
-                } else {
-                    "output"
-                },
-                format!(
-                    "`chosen_by: {chooser:?}`, where the protocol writes only \
-                     \"binding_function\""
-                ),
-            );
+            found.push(self.refused(&format!(
+                "`chosen_by: {chooser:?}`, where the protocol writes only \"binding_function\""
+            )));
         }
-        if self.direction != Direction::In {
-            if self.cancels_reserved.is_some() {
-                return refused(
-                    "output",
-                    "`cancels_reserved`, which only an arc that takes declares".to_owned(),
-                );
-            }
-            if self.chosen_by.is_some() {
-                return refused(
-                    "output",
-                    "`chosen_by`: a binding function decides only arcs that take".to_owned(),
-                );
-            }
-            if self.list_of.is_some() {
-                return refused("output", "a `list_of`".to_owned());
-            }
-            if let Some(count) = &self.count
-                && !count.is_produced()
-            {
-                return refused("output", format!("a count of {}", count.words()));
-            }
-            if let Some(AtMost::Number(0)) = self.at_most {
-                return refused("output", "a most of 0".to_owned());
-            }
-            let least = match &self.at_least {
-                Some(BindingBound::Number(least)) => Some(*least),
-                _ => None,
-            };
-            if matches!(self.at_least, Some(BindingBound::Parameter(_)))
-                || matches!(self.at_most, Some(AtMost::Parameter(_)))
-            {
-                return refused(
-                    "output",
-                    "a limit that is a net parameter: an output arc's range is of numbers"
-                        .to_owned(),
-                );
-            }
-            return match (&self.count, least, &self.at_most) {
-                (None, Some(least), Some(most)) => {
-                    most.below(least).and_then(|why| refused("output", why))
-                }
-                (Some(_), None, None) => None,
-                (Some(_), ..) => refused("output", "both a count and a range".to_owned()),
-                (None, ..) => Some(format!(
-                    "output arc {:?} of transition {:?} carries neither `count` nor both \
-                     `at_least` and `at_most`, one of which the protocol always sends there",
-                    self.name, self.transition
-                )),
-            };
+        match self.direction {
+            Direction::In => self.lacks_as_an_input(&mut found),
+            Direction::Out => self.lacks_as_an_output(&mut found),
         }
-        if let Some(Count::AsManyAs(_)) = &self.count {
-            return refused(
-                "input",
-                format!("a count of {}", self.count.as_ref()?.words()),
-            );
+        found
+    }
+
+    /// [`lacks`](TopologyArc::lacks) of an output arc, added to `found`.
+    fn lacks_as_an_output(&self, found: &mut Vec<String>) {
+        let mut refuse = |why: &str| found.push(self.refused(why));
+        if self.cancels_reserved == Some(true) {
+            refuse("`cancels_reserved`, which only an arc that takes declares");
         }
-        if let Some(why) = self.reaches.iter().find_map(|entry| {
-            entry
-                .fault()
-                .map(|fault| format!("a reach entry for {:?} with {fault}", entry.place))
-        }) {
-            return refused("input", why);
+        if self.chosen_by.as_deref() == Some("binding_function") {
+            refuse("`chosen_by`: a binding function decides only arcs that take");
         }
-        if self.cancels_reserved.is_some()
-            && let Some(does @ (Does::Read | Does::Inhibit)) = &self.does
+        if self.list_of.is_some() {
+            refuse("a `list_of`");
+        }
+        if let Some(count) = &self.count
+            && !count.is_produced()
         {
-            let does = if *does == Does::Read {
-                "reads"
-            } else {
-                "inhibits"
-            };
-            return refused(
-                "input",
-                format!(
+            refuse(&format!("a count of {}", count.words()));
+        }
+        let most_of_0 = self.at_most == Some(AtMost::Number(0));
+        if most_of_0 {
+            refuse("a most of 0");
+        }
+        let of_a_parameter = matches!(self.at_least, Some(BindingBound::Parameter(_)))
+            || matches!(self.at_most, Some(AtMost::Parameter(_)));
+        if of_a_parameter {
+            refuse("a limit that is a net parameter: an output arc's range is of numbers");
+        }
+        match (&self.count, &self.at_least, &self.at_most) {
+            (Some(_), None, None) => {}
+            (Some(_), ..) => refuse("both a count and a range"),
+            (None, Some(least), Some(most)) => {
+                if let (BindingBound::Number(least), false) = (least, most_of_0)
+                    && let Some(why) = most.below(*least)
+                {
+                    refuse(&why);
+                }
+            }
+            // An arc that carries a list is told of that.
+            (None, ..) if self.list_of.is_some() => {}
+            (None, ..) => found.push(format!(
+                "output arc {:?} of transition {:?} carries neither `count` nor both \
+                 `at_least` and `at_most`, one of which the protocol always sends there",
+                self.name, self.transition
+            )),
+        }
+    }
+
+    /// [`lacks`](TopologyArc::lacks) of an input arc, added to `found`.
+    fn lacks_as_an_input(&self, found: &mut Vec<String>) {
+        let missing = |field: &str| {
+            format!(
+                "missing field `{field}` on input arc {:?} of transition {:?}, which the \
+                 protocol always sends there",
+                self.name, self.transition
+            )
+        };
+        let follows = match &self.count {
+            Some(count @ Count::AsManyAs(_)) => Some(format!("a count of {}", count.words())),
+            _ => None,
+        };
+        let has_no_number = follows.is_some();
+        found.extend(follows.map(|why| self.refused(&why)));
+        for entry in &self.reaches {
+            let faults = entry.faults().into_iter();
+            found.extend(faults.map(|fault| {
+                self.refused(&format!("a reach entry for {:?} with {fault}", entry.place))
+            }));
+        }
+        let does = match &self.does {
+            Some(Does::Read) => Some("reads"),
+            Some(Does::Inhibit) => Some("inhibits"),
+            _ => None,
+        };
+        if let Some(does) = does {
+            if self.cancels_reserved == Some(true) {
+                found.push(self.refused(&format!(
                     "`cancels_reserved` and {does}: only an arc that takes cancels what is \
                      reserved in the nets of the tokens it takes"
-                ),
-            );
-        }
-        if self.chosen_by.is_some()
-            && let Some(does @ (Does::Read | Does::Inhibit)) = &self.does
-        {
-            let does = if *does == Does::Read {
-                "reads"
-            } else {
-                "inhibits"
-            };
-            return refused(
-                "input",
-                format!("`chosen_by` and {does}: a binding function decides only arcs that take"),
-            );
-        }
-        match (
-            &self.does,
-            &self.list_of,
-            &self.count,
-            self.at_least.as_ref(),
-        ) {
-            (None, ..) => missing("does"),
-            (Some(Does::Take | Does::Read), _, Some(_), _) => refused(
-                "input",
-                "a `count`, which an arc that takes or reads declares as `list_of`".to_owned(),
-            ),
-            (Some(Does::Take | Does::Read), Some(ListOf::All), _, None) => missing("at_least"),
-            (Some(Does::Inhibit), Some(_), ..) => refused("inhibitor", "a `list_of`".to_owned()),
-            (Some(Does::Inhibit), _, None, _) => missing("count"),
-            (Some(Does::Inhibit), _, Some(Count::AsManyAs(_)), _) => refused(
-                "inhibitor",
-                format!("a count of {}", self.count.as_ref()?.words()),
-            ),
-            (Some(Does::Take | Does::Read | Does::Inhibit), ..) => {
-                self.limits_fault().and_then(|why| refused("input", why))
+                )));
             }
-            _ => None,
+            if self.chosen_by.as_deref() == Some("binding_function") {
+                found.push(self.refused(&format!(
+                    "`chosen_by` and {does}: a binding function decides only arcs that take"
+                )));
+            }
         }
+        match &self.does {
+            None => found.push(missing("does")),
+            Some(Does::Take | Does::Read) => {
+                if self.count.is_some() && !has_no_number {
+                    found.push(self.refused(
+                        "a `count`, which an arc that takes or reads declares as `list_of`",
+                    ));
+                }
+                if self.list_of == Some(ListOf::All) && self.at_least.is_none() {
+                    found.push(missing("at_least"));
+                }
+            }
+            Some(Does::Inhibit) => {
+                if self.list_of.is_some() {
+                    found.push(self.refused_as("inhibitor", "a `list_of`"));
+                }
+                if self.count.is_none() && self.list_of.is_none() {
+                    found.push(missing("count"));
+                }
+            }
+            Some(Does::Other(_)) => return,
+        }
+        found.extend(self.limits_fault().map(|why| self.refused(&why)));
     }
 
     /// What is wrong with an input arc's `at_least` and `at_most`, or `None`: a
@@ -1348,13 +1430,26 @@ impl<'de> Deserialize<'de> for Transition {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Transition, D::Error> {
         let read = Transition::deserialize(reader)?;
         match read.runs_what_it_says() {
-            Some(why) => Err(serde::de::Error::custom(why)),
+            Some(why) => Err(refused_for(vec![why])),
             None => Ok(read),
         }
     }
 }
 
 impl Transition {
+    /// A transition as a topology carries it, or everything that is wrong with it.
+    fn read(written: Value) -> Result<Transition, Vec<String>> {
+        let read = Transition::deserialize(written);
+        let read = read.map_err(|refused: serde_json::Error| vec![refused.to_string()])?;
+        let mut faults: Vec<String> = read.runs_what_it_says().into_iter().collect();
+        faults.extend(read.lacks());
+        if faults.is_empty() {
+            Ok(read)
+        } else {
+            Err(faults)
+        }
+    }
+
     /// What it lacks of a transition with a transition function, or carries that
     /// one without cannot have (§5.1).
     fn runs_what_it_says(&self) -> Option<String> {
@@ -1385,61 +1480,57 @@ impl Transition {
         })
     }
 
-    /// What it carries that the protocol refuses (§5.1): one of
+    /// Each thing it carries that the protocol refuses (§5.1): one of
     /// `batch_at_least` and `batch_at_most` without the other, a bound of 0,
     /// one past 2^63 - 1, and a least above a numeric most.
-    fn lacks(&self) -> Option<String> {
+    fn lacks(&self) -> Vec<String> {
         let refused = |why: String, because: &str| {
-            Some(format!(
+            format!(
                 "transition {:?} carries {why}, which the protocol refuses there{because}",
                 self.name
-            ))
+            )
         };
         let missing = |field: &str, beside: &str| {
-            Some(format!(
+            format!(
                 "missing field `{field}` on transition {:?}, which the protocol always sends \
                  beside `{beside}`",
                 self.name
-            ))
+            )
         };
         let largest = i64::MAX.unsigned_abs();
-        let too_large = |field: &str, bound: u64| {
-            Some(format!(
-                "transition {:?} has {field} {bound}; it is a whole number, {largest} or less",
-                self.name
-            ))
+        let least = self.batch_at_least;
+        let most = match self.batch_at_most {
+            Some(BatchAtMost::Number(most)) => Some(most),
+            _ => None,
         };
-        let at_least_1 = ": a bound of a batch is 1 or more";
-        match (self.batch_at_least, self.batch_at_most) {
-            (None, None) => None,
-            (Some(_), None) => missing("batch_at_most", "batch_at_least"),
-            (None, Some(_)) => missing("batch_at_least", "batch_at_most"),
-            (Some(0), _) => refused("a `batch_at_least` of 0".into(), at_least_1),
-            (_, Some(BatchAtMost::Number(0))) => {
-                refused("a `batch_at_most` of 0".into(), at_least_1)
+        let mut found = Vec::new();
+        match (least, self.batch_at_most) {
+            (Some(_), None) => found.push(missing("batch_at_most", "batch_at_least")),
+            (None, Some(_)) => found.push(missing("batch_at_least", "batch_at_most")),
+            _ => {}
+        }
+        for (field, bound) in [("batch_at_least", least), ("batch_at_most", most)] {
+            match bound {
+                Some(0) => found.push(refused(
+                    format!("a `{field}` of 0"),
+                    ": a bound of a batch is 1 or more",
+                )),
+                Some(bound) if bound > largest => found.push(format!(
+                    "transition {:?} has {field} {bound}; it is a whole number, {largest} or less",
+                    self.name
+                )),
+                _ => {}
             }
-            (Some(least), _) if least > largest => too_large("batch_at_least", least),
-            (_, Some(BatchAtMost::Number(most))) if most > largest => {
-                too_large("batch_at_most", most)
-            }
-            (Some(least), Some(BatchAtMost::Number(most))) if least > most => refused(
+        }
+        if let (true, Some(least), Some(most)) = (found.is_empty(), least, most)
+            && least > most
+        {
+            found.push(refused(
                 format!("a `batch_at_least` of {least} above a `batch_at_most` of {most}"),
                 "",
-            ),
-            _ => None,
+            ));
         }
-    }
-}
-
-/// [`Topology::transitions`] read, refused where a transition carries what
-/// the protocol refuses ([`Transition::lacks`]).
-fn transitions_in_full<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> Result<Vec<Transition>, D::Error> {
-    let transitions = Vec::<Transition>::deserialize(reader)?;
-    match transitions.iter().find_map(Transition::lacks) {
-        Some(why) => Err(serde::de::Error::custom(why)),
-        None => Ok(transitions),
+        found
     }
 }
 

@@ -1050,7 +1050,7 @@ mod tests {
         declare(&mut b);
         let error = b.build().unwrap_err();
         assert!(
-            matches!(error, BuildError::SourceTransition { ref transition } if transition == "Go"),
+            matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Go"),
             "{error:?}"
         );
     }

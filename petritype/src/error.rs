@@ -18,6 +18,34 @@ use crate::transition::UnderWay;
 /// Build errors are wiring mistakes that the type system cannot catch. They
 /// are found once, before the net runs.
 ///
+/// # The faults of a net
+///
+/// A net is refused with every fault it has at once
+/// (`rules/nets-and-tokens.md` 2). The error is of the kind of the first, and
+/// its field `also` holds the others, each an error of its own whose own
+/// `also` is empty. They come in the order declared: the net's own settings, its
+/// parameters first; its places; its transitions, each with its settings,
+/// then its input arcs and then its output arcs; and a cycle. A fault of two
+/// parts is told at the later, and one that follows from a fault told is left
+/// out. [`build`](crate::NetBuilder::build) gives the order in full.
+///
+/// The message says each after its own words, `...; also, <fault>; also,
+/// <fault>`; of more than three tokens that one place refuses for one reason it
+/// says the first three and how many more there are.
+///
+/// ```
+/// use petritype::{BuildError, NetBuilder};
+///
+/// let mut b = NetBuilder::new();
+/// let shelf = b.place::<u32>("Shelf");
+/// b.capacity(shelf, 0);
+/// b.transition("Stock", (), (), || ()).tries(0);
+///
+/// let refused = b.build().unwrap_err();
+/// let BuildError::InvalidPlaceLimit { also, .. } = refused else { panic!("no capacity is 0") };
+/// assert!(matches!(also[..], [BuildError::InvalidTries { tries: 0, .. }]));
+/// ```
+///
 /// `Clone`, `PartialEq` and `Eq`, so a test compares one with
 /// `assert_eq!` and a caller keeps a copy of one it reports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -26,36 +54,40 @@ pub enum BuildError {
     /// Two places were given the same name. Names identify places to a reader
     /// and to [`Net::place_named`](crate::Net::place_named), so they must be
     /// unique.
-    #[error("duplicate place name: {name:?}")]
+    #[error("duplicate place name: {name:?}{}", told_also(self))]
     DuplicatePlaceName {
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two transitions were given the same name, which
     /// [`Net::transition_named`](crate::Net::transition_named) and every
     /// diagram would then be unable to tell apart.
-    #[error("duplicate transition name: {name:?}")]
+    #[error("duplicate transition name: {name:?}{}", told_also(self))]
     DuplicateTransitionName {
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// One transition reads one place through two reset arcs, or through
     /// two survey arcs.
     ///
-    /// Input arcs of one transition may share a place, each with tokens of
-    /// its own: the arcs of a number choose first, then a
-    /// [`ResetArc`](crate::ResetArc) takes what they leave, and then a
-    /// [`SurveyArc`](crate::SurveyArc) reads what is left. Two arcs of all
-    /// of one kind would split the tokens both accept by the order they are
-    /// declared in. Two reset arcs its
-    /// [binding function](crate::binding_function) decides may share a
-    /// place: they are handed the same candidates, and its answer gives
-    /// each token to one of them. Reported for the first place in arc order
-    /// that has a second.
+    /// Input arcs of one transition may share a place, each with tokens of its own:
+    /// the arcs of a number choose first, then a [`ResetArc`](crate::ResetArc)
+    /// takes what they leave, and then a [`SurveyArc`](crate::SurveyArc) reads what
+    /// is left. Two arcs of all of one kind would split the tokens both accept by
+    /// the order they are declared in. Two reset arcs its [binding
+    /// function](crate::binding_function) decides may share a place: they are
+    /// handed the same candidates, and its answer gives each token to one of them.
     #[error(
         "transition {transition:?} reads place {place:?} through two {}s; a transition has at \
-         most one ResetArc and one SurveyArc on a place",
-        .kind.written()
+         most one ResetArc and one SurveyArc on a place{}",
+        .kind.written(),
+        told_also(self)
     )]
     ArcCannotSharePlace {
         /// The transition whose arcs they are.
@@ -64,29 +96,32 @@ pub enum BuildError {
         place: String,
         /// The kind of the two arcs.
         kind: crate::arc::ArcKind,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// Two arcs of all of one transition that its
-    /// [binding function](crate::binding_function), if it has one, leaves
-    /// to the default have their numbers followed by output arcs into one
-    /// place with a capacity, passing their tokens on or carrying as many
-    /// new ones: how the default would share that room between them is not
-    /// settled (`rules/places.md` 11). A binding function that decides one
-    /// of them or both settles it, a standard one included:
+    /// Two arcs of all of one transition that its [binding
+    /// function](crate::binding_function), if it has one, leaves to the default
+    /// have their numbers followed by output arcs into one place with a capacity,
+    /// passing their tokens on or carrying as many new ones: how the default would
+    /// share that room between them is not settled (`rules/places.md` 11). A
+    /// binding function that decides one of them or both settles it, a standard one
+    /// included:
     /// [`BindingFunction::declaration_order`](crate::BindingFunction::declaration_order),
     /// [`even_shares`](crate::BindingFunction::even_shares) or
-    /// [`as_much_as_fits`](crate::BindingFunction::as_much_as_fits). One
-    /// arc of all followed by several output arcs into one place is not
-    /// refused. Reported for the first such place in output order and the
-    /// first two such arcs in declaration order.
+    /// [`as_much_as_fits`](crate::BindingFunction::as_much_as_fits). One arc of all
+    /// followed by several output arcs into one place is not refused. Of several
+    /// such arcs the first two are named.
     #[error(
-        "{}",
+        "{}{}",
         room_shared_words(
             .transition,
             (.arcs, *.capped),
             .place,
             *.capacity,
             .binding_function.as_deref()
-        )
+        ),
+        told_also(self)
     )]
     ArcsOfAllShareRoom {
         /// The transition.
@@ -102,20 +137,24 @@ pub enum BuildError {
         /// The name of the transition's binding function, `None` where it
         /// has none.
         binding_function: Option<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two output arcs of one transition go into one place and carry the
     /// same thing: both new tokens, or both the tokens one input arc took.
     ///
-    /// Output arcs of one transition may share a place where each carries
-    /// something else: at most one of new tokens, and at most one
-    /// [passing on](crate::OutputArc::passing_on) each input arc. One arc
-    /// carries as many tokens as it declares: a
-    /// [count](crate::OutputArc::count), or a range from a
-    /// [least](crate::OutputArc::at_least) to a
-    /// [most](crate::OutputArc::at_most). Reported for the first transition,
-    /// and of its output arcs the first that repeats an arc declared before
-    /// it.
-    #[error("{}", duplicate_output_words(.transition, .place, .arcs, .passes_on.as_deref()))]
+    /// Output arcs of one transition may share a place where each carries something
+    /// else: at most one of new tokens, and at most one [passing
+    /// on](crate::OutputArc::passing_on) each input arc. One arc carries as many
+    /// tokens as it declares: a [count](crate::OutputArc::count), or a range from a
+    /// [least](crate::OutputArc::at_least) to a [most](crate::OutputArc::at_most).
+    /// One for each output arc that repeats one declared before it.
+    #[error(
+        "{}{}",
+        duplicate_output_words(.transition, .place, .arcs, .passes_on.as_deref()),
+        told_also(self)
+    )]
     DuplicateOutputPlace {
         /// The transition whose output arcs they are.
         transition: String,
@@ -125,28 +164,31 @@ pub enum BuildError {
         arcs: [String; 2],
         /// The input arc whose tokens both pass on; `None` where both carry
         /// new tokens.
-        passes_on: Option<String>,
+        passes_on: Option<Box<str>>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// An output arc declares how many tokens it carries in a way no firing
-    /// can keep to: a [count](crate::OutputArc::count) or a
-    /// [most](crate::OutputArc::at_most) of 0, an exact count beside a
-    /// least or a most, a least above its most, a least with no most on an
-    /// arc that does not [pass on](crate::OutputArc::passing_on), on an arc
-    /// that passes on, a count, a least or a most above what the arc it
-    /// passes on takes, where that arc takes a number, or as many as another
-    /// input arc took, a count or a least above the most of the arc of every
-    /// token it follows or passes on; or, on an
-    /// arc into a place with a [capacity](crate::NetBuilder::capacity),
-    /// where each firing reserves room for its most, no most at all, or an
-    /// exact count or a most above the capacity: a number, as many as an
-    /// input arc that takes a number above it, or as many as a
-    /// [reset arc](crate::ResetArc) whose least is above it, or, with the
-    /// other output arcs of its transition into that place, mosts above the
-    /// capacity together, so that its transition could never be enabled.
-    /// Reported for the first such arc in transition order and then arc
-    /// order, of arcs refused together the first declared; `why` says what
-    /// it declares and why it is refused.
-    #[error("output arc {arc:?} of transition {transition:?} {why}")]
+    /// An output arc declares how many tokens it carries in a way no firing can
+    /// keep to: a [count](crate::OutputArc::count) or a
+    /// [most](crate::OutputArc::at_most) of 0, an exact count beside a least or a
+    /// most, a least above its most, a least with no most on an arc that does not
+    /// [pass on](crate::OutputArc::passing_on), on an arc that passes on, a count,
+    /// a least or a most above what the arc it passes on takes, where that arc
+    /// takes a number, or as many as another input arc took, a count or a least
+    /// above the most of the arc of every token it follows or passes on; or, on an
+    /// arc into a place with a [capacity](crate::NetBuilder::capacity), where each
+    /// firing reserves room for its most, no most at all, or an exact count or a
+    /// most above the capacity: a number, as many as an input arc that takes a
+    /// number above it, or as many as a [reset arc](crate::ResetArc) whose least is
+    /// above it, or, with the other output arcs of its transition into that place,
+    /// mosts above the capacity together, so that its transition could never be
+    /// enabled. Of arcs refused together the first declared is named; `why` says
+    /// what it declares and why it is refused.
+    #[error(
+        "output arc {arc:?} of transition {transition:?} {why}{}",
+        told_also(self)
+    )]
     InvalidOutputCount {
         /// The transition whose arc it is.
         transition: String,
@@ -154,12 +196,18 @@ pub enum BuildError {
         arc: String,
         /// What it declares and why it is refused, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An output arc takes its number from, or passes on the tokens of, an
     /// input arc that is not one of its transition's input arcs that take:
     /// a name no input arc has, or a read, a survey or an inhibitor arc,
     /// which takes no token.
-    #[error("output arc {arc:?} of transition {transition:?} names {named:?}, {why}")]
+    #[error(
+        "output arc {arc:?} of transition {transition:?} names {named:?}, {why}{}",
+        told_also(self)
+    )]
     OutputNamesNoTakingArc {
         /// The transition whose arc it is.
         transition: String,
@@ -169,6 +217,9 @@ pub enum BuildError {
         named: String,
         /// Why that arc cannot be named, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// The transition function's type for an output arc gives tokens the
     /// arc does not declare: one token (`T`, [`PassOn<T>`](crate::PassOn),
@@ -180,7 +231,10 @@ pub enum BuildError {
     /// where it does not. Checked where the type tells: a tuple's element
     /// or a field of a struct of outputs, not a value routed by type or a
     /// [`Placement`](crate::Placement), which the landing checks.
-    #[error("output arc {arc:?} of transition {transition:?} {why}")]
+    #[error(
+        "output arc {arc:?} of transition {transition:?} {why}{}",
+        told_also(self)
+    )]
     OutputDoesNotFit {
         /// The transition whose arc it is.
         transition: String,
@@ -189,58 +243,74 @@ pub enum BuildError {
         /// What it carries, what the type gives, and how to make them
         /// fit, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// What a [quantitative place](crate::NetBuilder::quantitative_place)
-    /// declares contradicts itself. Reported for the first such place in
-    /// declaration order, with every reason: of its minimum, its capacity,
-    /// its tolerances, its initial number and its name, in that order.
-    #[error("quantitative place {place:?}: {}", reasons.join(ALSO))]
+    /// What a [quantitative place](crate::NetBuilder::quantitative_place) declares
+    /// contradicts itself. One for each such place, with every reason: of its
+    /// minimum, its capacity, its tolerances, its initial number and its name, in
+    /// that order.
+    #[error("quantitative place {place:?}: {}{}", reasons.join(ALSO), told_also(self))]
     QuantitativePlaceRefused {
         /// The place.
         place: String,
         /// Each reason, in words.
         reasons: Vec<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Arcs on quantitative places declare what no firing could keep to
-    /// ([`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc)):
-    /// every reason of the net, transition by transition, each arc's in the
-    /// order declared and then those of its arcs together. Hidden: its name is
-    /// not settled.
+    /// ([`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc)): a
+    /// reason of one arc, or of several together, and each that follows it in the
+    /// order of the net's faults. Hidden: its name is not settled.
     #[doc(hidden)]
-    #[error("{}", reasons.join(ALSO))]
+    #[error("{}{}", reasons.join(ALSO), told_also(self))]
     AmountArcsRefused {
         /// Each reason, in words.
         reasons: Vec<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Arcs of every token declare limits no firing could keep to
     /// ([`ResetArc::at_least`](crate::ResetArc::at_least),
-    /// [`ResetArc::at_most`](crate::ResetArc::at_most)): a most of 0, a least
-    /// above a most, a parameter that is none of the net's or holds no such
-    /// number, or one that holds a most below what an output arc or a reach that
-    /// follows the arc asks for. Every reason of the net, transition by transition, arc by arc.
-    /// Hidden: its name is not settled.
+    /// [`ResetArc::at_most`](crate::ResetArc::at_most)): a most of 0, a least above
+    /// a most, a parameter that is none of the net's or holds no such number, or
+    /// one that holds a most below what an output arc or a reach that follows the
+    /// arc asks for. A reason of one arc, and each that follows it in the order of
+    /// the net's faults. Hidden: its name is not settled.
     #[doc(hidden)]
-    #[error("{}", reasons.join(ALSO))]
+    #[error("{}{}", reasons.join(ALSO), told_also(self))]
     ArcLimitsRefused {
         /// Each reason, in words.
         reasons: Vec<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A place declares a limit no net can keep to: a
     /// [capacity](crate::NetBuilder::capacity) of 0, a
-    /// [minimum](crate::NetBuilder::minimum) above its capacity, or either
-    /// on a subnet place, which holds its one net for good. Reported for the
-    /// first such place in declaration order; `why` says what it declares.
-    #[error("place {place:?} {why}")]
+    /// [minimum](crate::NetBuilder::minimum) above its capacity, or either on a
+    /// subnet place, which holds its one net for good. `why` says what it declares.
+    #[error("place {place:?} {why}{}", told_also(self))]
     InvalidPlaceLimit {
         /// The place.
         place: String,
         /// What it declares and why it is refused, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A place is [seeded](crate::NetBuilder::seed) with more tokens than
     /// its [capacity](crate::NetBuilder::capacity). A place may start
     /// below its minimum.
-    #[error("place {place:?} starts with {tokens} tokens, more than its capacity of {capacity}")]
+    #[error(
+        "place {place:?} starts with {tokens} tokens, more than its capacity of {capacity}{}",
+        told_also(self)
+    )]
     InitialMarkingOverCapacity {
         /// The place.
         place: String,
@@ -248,6 +318,9 @@ pub enum BuildError {
         capacity: u32,
         /// How many tokens it was seeded with.
         tokens: usize,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition whose function [routes](crate::RoutedOutput)
     /// its outputs by type may emit a payload of a type none of its output
@@ -257,12 +330,18 @@ pub enum BuildError {
     /// function returns a payload the net has nowhere to put. A positional
     /// function, where the position rather than the type picks the arc, has
     /// no such question to answer.
-    #[error("transition {transition:?} routes {type_name} to no output place")]
+    #[error(
+        "transition {transition:?} routes {type_name} to no output place{}",
+        told_also(self)
+    )]
     UnroutableOutput {
         /// The transition whose function it is.
         transition: String,
         /// The payload type with nowhere to go.
         type_name: &'static str,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A payload type of a routed transition function fits more than one of
     /// its transition's output arcs: their places hold that type, so the
@@ -275,8 +354,9 @@ pub enum BuildError {
     /// again.
     #[error(
         "transition {transition:?} routes type {type_name} to more than one of its output arcs, \
-         {}; a result given by type goes along exactly one",
-        names_and(.arcs)
+         {}; a result given by type goes along exactly one{}",
+        names_and(.arcs),
+        told_also(self)
     )]
     AmbiguousOutput {
         /// The transition whose output arcs they are.
@@ -285,6 +365,9 @@ pub enum BuildError {
         type_name: &'static str,
         /// The output arcs the type fits, by name, in declaration order.
         arcs: Vec<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition declares an output arc that no payload type of its
     /// routed transition function can reach.
@@ -294,7 +377,8 @@ pub enum BuildError {
     /// value that can reach it.
     #[error(
         "transition {transition:?} can route nothing along its output arc {arc:?} into place \
-         {place:?}"
+         {place:?}{}",
+        told_also(self)
     )]
     UnreachableOutput {
         /// The transition whose output arc it is.
@@ -303,6 +387,9 @@ pub enum BuildError {
         arc: String,
         /// The arc's place.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition function returns a [`Placement`](crate::Placement), on
     /// its own or in a `Result`, beside a [placement
@@ -315,11 +402,15 @@ pub enum BuildError {
     #[error(
         "the transition function of transition {transition:?} returns a Placement, which only \
          a placement function gives: have the transition function return what its placement \
-         function needs, and the placement function answer the Placement"
+         function needs, and the placement function answer the Placement{}",
+        told_also(self)
     )]
     TransitionFunctionGivesPlacement {
         /// The transition whose function it is.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc names ports it reaches
     /// ([`reaching`](crate::TakeArc::reaching)) on a place whose tokens
@@ -329,13 +420,17 @@ pub enum BuildError {
     /// names.
     #[error(
         "transition {transition:?} names ports it reaches through place {place:?}, whose \
-         tokens carry no nets"
+         tokens carry no nets{}",
+        told_also(self)
     )]
     ReachIntoNoNets {
         /// The transition whose arc it is.
         transition: String,
         /// The place it reads.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc that does not take names ports it
     /// [reaches](crate::TakeArc::reaching): only a transition function that
@@ -347,7 +442,8 @@ pub enum BuildError {
     /// place to leave it where it stands.
     #[error(
         "transition {transition:?} names ports that its arc {arc:?} on place {place:?} \
-         reaches, and only an arc that takes reaches into a token's net"
+         reaches, and only an arc that takes reaches into a token's net{}",
+        told_also(self)
     )]
     ReachOnArcThatDoesNotTake {
         /// The transition whose arc it is.
@@ -356,6 +452,9 @@ pub enum BuildError {
         arc: String,
         /// The place it reads.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc declares that it
     /// [cancels what is reserved](crate::TakeArc::cancels_reserved) on a
@@ -367,7 +466,8 @@ pub enum BuildError {
         "the input arc {arc:?} from {place:?} to transition {transition:?} declares \
          cancels_reserved, but its place holds no nets: it cancels the firings reserved in the \
          nets a nested place's tokens carry. Leave the declaration out, or take from a nested \
-         place"
+         place{}",
+        told_also(self)
     )]
     CancelsReservedInNoNets {
         /// The transition whose arc it is.
@@ -376,6 +476,9 @@ pub enum BuildError {
         arc: String,
         /// The place it takes from.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc that does not take declares that it
     /// [cancels what is reserved](crate::TakeArc::cancels_reserved). The
@@ -386,7 +489,8 @@ pub enum BuildError {
         "the input arc {arc:?} from {place:?} to transition {transition:?} does not take and \
          declares cancels_reserved: only an arc that takes consumes the tokens it is handed, so \
          only it cancels the firings reserved in the nets they carry. Take the token, or leave \
-         the declaration out"
+         the declaration out{}",
+        told_also(self)
     )]
     CancelsReservedOnArcThatDoesNotTake {
         /// The transition whose arc it is.
@@ -395,33 +499,41 @@ pub enum BuildError {
         arc: String,
         /// The place it reads.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc names a port it reaches by the empty string, which no place
     /// is called.
     #[error(
         "transition {transition:?} names a port it reaches through place {place:?} by \
-             the empty string"
+             the empty string{}",
+        told_also(self)
     )]
     EmptyReachName {
         /// The transition whose arc it is.
         transition: String,
         /// The place it reads.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// An entry of an input arc's [reach](crate::TakeArc::reaching) that
-    /// declares what no firing can keep to, as an output arc's declaration
-    /// would be refused ([`InvalidOutputCount`](BuildError::InvalidOutputCount),
-    /// [`OutputNamesNoTakingArc`](BuildError::OutputNamesNoTakingArc)), a
-    /// least alone being allowed and a most of 0 refused for every entry,
-    /// an entry where the transition function puts nothing stating a
-    /// removal alone; whose removal is an exact number with a least or a
-    /// most, of 0, with a most of 0, or with a least above its most; or
-    /// whose number follows an input arc, or that passes on, where its own
-    /// arc takes other than exactly one token; or that names a place the
-    /// reach names already. Reported for the first such entry in transition
-    /// order, then arc order, then entry order; `why` says what it declares
-    /// and why it is refused.
-    #[error("arc {arc:?} of transition {transition:?} reaches {place:?} and {why}")]
+    /// An entry of an input arc's [reach](crate::TakeArc::reaching) that declares
+    /// what no firing can keep to, as an output arc's declaration would be refused
+    /// ([`InvalidOutputCount`](BuildError::InvalidOutputCount),
+    /// [`OutputNamesNoTakingArc`](BuildError::OutputNamesNoTakingArc)), a least
+    /// alone being allowed and a most of 0 refused for every entry, an entry where
+    /// the transition function puts nothing stating a removal alone; whose removal
+    /// is an exact number with a least or a most, of 0, with a most of 0, or with a
+    /// least above its most; or whose number follows an input arc, or that passes
+    /// on, where its own arc takes other than exactly one token; or that names a
+    /// place the reach names already. `why` says what it declares and why it is
+    /// refused.
+    #[error(
+        "arc {arc:?} of transition {transition:?} reaches {place:?} and {why}{}",
+        told_also(self)
+    )]
     InvalidReach {
         /// The transition whose arc it is.
         transition: String,
@@ -431,6 +543,9 @@ pub enum BuildError {
         place: String,
         /// What it declares and why it is refused, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A token of the initial marking carries a net with a
     /// [capacity](crate::NetBuilder::capacity) at a place that an arc taking
@@ -440,8 +555,9 @@ pub enum BuildError {
     /// are asked of the arcs of both nets that take from the port.
     #[error(
         "place {place:?} starts with a token whose net has a capacity of {capacity} at \
-         {reached:?}, and {}",
-        reach_without_most(.transition, .arc, .reached)
+         {reached:?}, and {}{}",
+        reach_without_most(.transition, .arc, .reached),
+        told_also(self)
     )]
     ReachWithoutMost {
         /// The place the token starts in.
@@ -454,13 +570,20 @@ pub enum BuildError {
         reached: String,
         /// That place's capacity.
         capacity: u32,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A token of the initial marking carries a net with a quantitative place
     /// that an arc taking from the token's place reaches:
     /// [`NetError::ReachesAnAmount`], refused when the net is built. Hidden: its
     /// name is not settled.
     #[doc(hidden)]
-    #[error("{}", reaches_an_amount_words(.place, .net, .transition, .arc, .reached))]
+    #[error(
+        "{}{}",
+        reaches_an_amount_words(.place, .net, .transition, .arc, .reached),
+        told_also(self)
+    )]
     ReachesAnAmount {
         /// The place the token starts in.
         place: Box<str>,
@@ -473,44 +596,53 @@ pub enum BuildError {
         arc: String,
         /// The quantitative place it reaches, in the token's net.
         reached: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A token of the initial marking whose
     /// [`Nested::nets`](crate::Nested::nets) gives one name to two nets:
     /// [`NetError::NetsShareName`], refused when the net is built.
-    #[error("{}", nets_share_name_words(.place, .name))]
+    #[error("{}{}", nets_share_name_words(.place, .name), told_also(self))]
     NetsShareName {
         /// The place the token starts in.
         place: String,
         /// The name two of its nets share.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A name was given as the empty string, which no name may be: a name
-    /// has at least one character, any character, a space included.
-    /// Reported, before every other check but a port's, for the first such
-    /// name in this order: the places and subnet places, the keys of each
-    /// place, the transitions, their arcs, the designer's filters and guards,
-    /// priority functions, timing functions and net-time deadline functions,
-    /// in transition order, the selector, the groups, the controls, the
-    /// parameters and the templates registered for the net's tokens. A
-    /// port's name is its subnet's place's, already refused there.
+    /// A name was given as the empty string, which no name may be: a name has at
+    /// least one character, any character, a space included. Told where it is
+    /// given, of a place, a subnet place, a key, a transition, an arc, a designer's
+    /// function, a group, a control, a parameter or a template registered for the
+    /// net's tokens. A port's name is its subnet's place's, already refused there.
     ///
     /// Two names keep `""`, each with a meaning: the name
     /// [`Nested::nets`](crate::Nested::nets) gives a bare [`Net`](crate::Net)
     /// carried as a token, which is its own unnamed inner net, and a
     /// reach's port names, which [`EmptyReachName`](BuildError::EmptyReachName)
     /// refuses.
-    #[error("{what} is named by the empty string: a name has at least one character")]
+    #[error(
+        "{what} is named by the empty string: a name has at least one character{}",
+        told_also(self)
+    )]
     EmptyName {
         /// What was named.
         what: Named,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// Two input arcs of one transition have one name, or two output arcs.
-    /// An arc is known by its transition, its direction and its name, so a
-    /// name is unique among a transition's inputs and among its outputs;
-    /// an input and an output may share one. Reported for the first
-    /// transition, inputs before outputs, and the first name in arc order
-    /// that an arc after it repeats.
-    #[error("transition {transition:?} has two {direction} arcs named {name:?}")]
+    /// Two input arcs of one transition have one name, or two output arcs. An arc
+    /// is known by its transition, its direction and its name, so a name is unique
+    /// among a transition's inputs and among its outputs; an input and an output
+    /// may share one. One for each name given twice.
+    #[error(
+        "transition {transition:?} has two {direction} arcs named {name:?}{}",
+        told_also(self)
+    )]
     DuplicateArcName {
         /// The transition whose arcs they are.
         transition: String,
@@ -518,20 +650,24 @@ pub enum BuildError {
         direction: &'static str,
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// An input arc declares a weight it cannot have: 0, on a take or a read
-    /// arc ([`TakeArc::list_of`](crate::TakeArc::list_of),
+    /// An input arc declares a weight it cannot have: 0, on a take or a read arc
+    /// ([`TakeArc::list_of`](crate::TakeArc::list_of),
     /// [`ReadArc::list_of`](crate::ReadArc::list_of)) or as the count of an
-    /// [`InhibitorArc`](crate::InhibitorArc), which no place could ever hold
-    /// fewer tokens than; or one its place never holds, so that its
-    /// transition could never be enabled: on a read arc, more than its
-    /// place's [capacity](crate::NetBuilder::capacity), and on a take arc,
-    /// more than the capacity less the place's
-    /// [minimum](crate::NetBuilder::minimum), alone or with the take arcs
-    /// before it on that place, which no firing could take. Reported for the
-    /// first such arc in transition order and then arc order, beside
-    /// [`InvalidAtLeast`](BuildError::InvalidAtLeast).
-    #[error("arc {arc:?} of transition {transition:?} has a weight of {count}: {why}")]
+    /// [`InhibitorArc`](crate::InhibitorArc), which no place could ever hold fewer
+    /// tokens than; or one its place never holds, so that its transition could
+    /// never be enabled: on a read arc, more than its place's
+    /// [capacity](crate::NetBuilder::capacity), and on a take arc, more than the
+    /// capacity less the place's [minimum](crate::NetBuilder::minimum), alone or
+    /// with the take arcs before it on that place, which no firing could take.
+    /// [`InvalidAtLeast`](BuildError::InvalidAtLeast) is its like.
+    #[error(
+        "arc {arc:?} of transition {transition:?} has a weight of {count}: {why}{}",
+        told_also(self)
+    )]
     InvalidCount {
         /// The transition whose arc it is.
         transition: String,
@@ -543,17 +679,21 @@ pub enum BuildError {
         /// Why it is refused, in words: "a take or a read arc's list_of is 1
         /// or more".
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An arc of every token declares a least
     /// ([`ResetArc::at_least`](crate::ResetArc::at_least),
-    /// [`SurveyArc::at_least`](crate::SurveyArc::at_least)) its place never
-    /// holds, so that its transition could never be enabled: more than the
-    /// place's [capacity](crate::NetBuilder::capacity), and on a reset arc,
-    /// which leaves the place's [minimum](crate::NetBuilder::minimum), more
-    /// than the capacity less the minimum. Reported for the first such arc in
-    /// transition order and then arc order, beside
-    /// [`InvalidCount`](BuildError::InvalidCount).
-    #[error("arc {arc:?} of transition {transition:?} has a least of {at_least}: {why}")]
+    /// [`SurveyArc::at_least`](crate::SurveyArc::at_least)) its place never holds,
+    /// so that its transition could never be enabled: more than the place's
+    /// [capacity](crate::NetBuilder::capacity), and on a reset arc, which leaves
+    /// the place's [minimum](crate::NetBuilder::minimum), more than the capacity
+    /// less the minimum. [`InvalidCount`](BuildError::InvalidCount) is its like.
+    #[error(
+        "arc {arc:?} of transition {transition:?} has a least of {at_least}: {why}{}",
+        told_also(self)
+    )]
     InvalidAtLeast {
         /// The transition whose arc it is.
         transition: String,
@@ -563,6 +703,9 @@ pub enum BuildError {
         at_least: u32,
         /// Why it is refused, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A real-time limit that is no limit: zero, which no firing could
     /// keep to, or a duration the clock cannot count to from now, which
@@ -574,8 +717,9 @@ pub enum BuildError {
     /// known time`.
     #[error(
         "{} has a real-time limit of {limit:?}: a limit is more than zero and finite, so that \
-         every firing ends in a known time",
-        limit_of(.transition)
+         every firing ends in a known time{}",
+        limit_of(.transition),
+        told_also(self)
     )]
     InvalidRealTimeLimit {
         /// The transition whose own limit it is, or `None` for the net's
@@ -583,93 +727,128 @@ pub enum BuildError {
         transition: Option<String>,
         /// The limit given.
         limit: std::time::Duration,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A number of tries that is no number of tries: 0, with which no
     /// firing's function would ever start
     /// ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries),
     /// [`NetBuilder::tries`](crate::NetBuilder::tries)).
-    #[error("{} has {tries} tries: a firing has 1 try or more", limit_of(.transition))]
+    #[error(
+        "{} has {tries} tries: a firing has 1 try or more{}",
+        limit_of(.transition),
+        told_also(self)
+    )]
     InvalidTries {
         /// The transition whose own tries they are, or `None` for the
         /// net's.
         transition: Option<String>,
         /// The tries given.
         tries: u32,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A wait between tries where no firing tries again: on a transition
     /// of 1 try, or on a net none of whose transitions has more
     /// ([`TransitionBuilder::wait_between_tries`](crate::TransitionBuilder::wait_between_tries),
     /// [`NetBuilder::wait_between_tries`](crate::NetBuilder::wait_between_tries)).
     #[error(
-        "{} declares a wait between tries, and {} more than 1 try",
+        "{} declares a wait between tries, and {} more than 1 try{}",
         limit_of(.transition),
-        if .transition.is_some() { "has no" } else { "no transition of the net has" }
+        if .transition.is_some() { "has no" } else { "no transition of the net has" },
+        told_also(self)
     )]
     WaitWithoutTries {
         /// The transition that declares it, or `None` for the net.
         transition: Option<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A wait between tries that cannot be one: an argument it cannot have,
     /// a parameter the net lacks or has at another type, a designer's
     /// function handed no number of the try or asking for what the net's
     /// parameters cannot hand it.
-    #[error("the wait between tries of {} is refused: {refusal}", limit_of(.transition))]
+    #[error(
+        "the wait between tries of {} is refused: {refusal}{}",
+        limit_of(.transition),
+        told_also(self)
+    )]
     WaitRefused {
         /// The transition whose own wait it is, or `None` for the net's.
         transition: Option<String>,
         /// Why.
         refusal: Box<crate::timing::TimingRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition that reads external state and asks to be asked again
     /// after an interval of zero, or one the clock cannot count to
     /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)).
     #[error(
         "transition {transition:?} asks to be rechecked every {interval:?}: an interval is more \
-         than zero, and finite"
+         than zero, and finite{}",
+        told_also(self)
     )]
     InvalidRecheckInterval {
         /// The transition.
         transition: String,
         /// The interval given.
         interval: std::time::Duration,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A clock whose rate is not a finite number 0 or more, or the real
     /// clock given a rate, which only a simulated clock has
     /// ([`Clock::rate`](crate::Clock::rate)).
     #[error(
         "the net's clock is given a rate it cannot run at: a simulated clock's rate is a finite \
-         number, 0 or more, and the real clock has none"
+         number, 0 or more, and the real clock has none{}",
+        told_also(self)
     )]
-    InvalidClockRate,
+    InvalidClockRate {
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
+    },
     /// A simulated clock to start before 1970-01-01T00:00:00Z, or after
     /// 9999-12-31T23:59:59.999Z, which no instant on the wire can name
     /// ([`Clock::simulated`](crate::Clock::simulated)).
     #[error(
-        "the net's simulated clock starts at {}: a clock {}",
+        "the net's simulated clock starts at {}: a clock {}{}",
         crate::clock::written(*.start),
-        kept_instants(*.start)
+        kept_instants(*.start),
+        told_also(self)
     )]
     InvalidClockStart {
         /// The start given.
         start: crate::SystemTime,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// An auto-concurrency of 0, which would never let the
-    /// transition fire
+    /// An auto-concurrency of 0, which would never let the transition fire
     /// ([`TransitionBuilder::auto_concurrency`](crate::TransitionBuilder::auto_concurrency)).
-    /// Reported for the first such transition in declaration order.
     #[error(
         "transition {transition:?} has an auto-concurrency of 0: at least one firing must be \
-         allowed in flight"
+         allowed in flight{}",
+        told_also(self)
     )]
     InvalidAutoConcurrency {
         /// The transition.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A [batch firing](crate::TransitionBuilder::batch) whose bounds no
-    /// firing can keep to: a least or a most of 0 or above 2^63 - 1, or a
-    /// least above the most. Reported for the first such transition in
-    /// declaration order.
-    #[error("{}", batch_bounds_words(.transition, *.at_least, *.at_most))]
+    /// A [batch firing](crate::TransitionBuilder::batch) whose bounds no firing can
+    /// keep to: a least or a most of 0 or above 2^63 - 1, or a least above the
+    /// most.
+    #[error("{}{}", batch_bounds_words(.transition, *.at_least, *.at_most), told_also(self))]
     InvalidBatch {
         /// The transition.
         transition: String,
@@ -677,14 +856,18 @@ pub enum BuildError {
         at_least: u64,
         /// The most declared, `None` for any.
         at_most: Option<u64>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition that [fires in batches](crate::TransitionBuilder::batch)
     /// declares what a batch firing cannot do: an arc that takes all, a
-    /// [reach](crate::TakeArc::reaching), an arc that takes one token and
-    /// declares no list, or no arc that takes a number at all. Reported for
-    /// the first such transition in declaration order, and of its arcs the
-    /// first in declaration order.
-    #[error("transition {transition:?} fires in batches, and {why}")]
+    /// [reach](crate::TakeArc::reaching), an arc that takes one token and declares
+    /// no list, or no arc that takes a number at all.
+    #[error(
+        "transition {transition:?} fires in batches, and {why}{}",
+        told_also(self)
+    )]
     BatchRefused {
         /// The transition.
         transition: String,
@@ -693,14 +876,16 @@ pub enum BuildError {
         arc: Option<String>,
         /// Why, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition whose function is async
     /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
-    /// declares what such a function cannot be: inline, a `per_thread`
-    /// other than 1, or an arc that reaches into the nets of the tokens it
-    /// takes or cancels what is reserved there. Reported for the first such
-    /// transition in declaration order, and of its arcs the first.
-    #[error("transition {transition:?} is async, and {why}")]
+    /// declares what such a function cannot be: inline, a `per_thread` other than
+    /// 1, or an arc that reaches into the nets of the tokens it takes or cancels
+    /// what is reserved there.
+    #[error("transition {transition:?} is async, and {why}{}", told_also(self))]
     AsyncRefused {
         /// The transition.
         transition: String,
@@ -708,95 +893,126 @@ pub enum BuildError {
         arc: Option<String>,
         /// Why, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A `per_thread` of 0, which would give one transition function more
-    /// than every thread a run has
+    /// A `per_thread` of 0, which would give one transition function more than
+    /// every thread a run has
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
-    /// Reported for the first such transition in declaration order.
     #[error(
         "transition {transition:?} has a per_thread of 0: it is how many calls of its transition \
-         function count as one thread against the thread limit, at least 1"
+         function count as one thread against the thread limit, at least 1{}",
+        told_also(self)
     )]
     InvalidPerThread {
         /// The transition.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A `per_thread` other than 1 on an inline transition: an inline
-    /// transition function runs on the thread that runs its firing and
-    /// counts for none of a run's threads
+    /// A `per_thread` other than 1 on an inline transition: an inline transition
+    /// function runs on the thread that runs its firing and counts for none of a
+    /// run's threads
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread),
     /// [`TransitionBuilder::inline`](crate::TransitionBuilder::inline)).
-    /// Reported for the first such transition in declaration order.
     #[error(
         "transition {transition:?} is inline and declares {per_thread} per thread: an inline \
-         transition function counts for none of a run's threads; leave per_thread at 1"
+         transition function counts for none of a run's threads; leave per_thread at 1{}",
+        told_also(self)
     )]
     PerThreadInline {
         /// The transition.
         transition: String,
         /// The `per_thread` it declared.
         per_thread: u32,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A declared priority that is not a finite number, `NaN` or an
-    /// infinity ([`Priority::number`](crate::priority::Priority::number)).
-    /// Reported for the first such transition in declaration order.
+    /// A declared priority that is not a finite number, `NaN` or an infinity
+    /// ([`Priority::number`](crate::priority::Priority::number)).
     #[error(
         "transition {transition:?} has a priority that is not a finite number: a priority is a \
-         finite number, or a function that answers one"
+         finite number, or a function that answers one{}",
+        told_also(self)
     )]
     InvalidPriority {
         /// The transition.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A transition's priority function asks what cannot be asked of its
-    /// arcs and the net's parameters: see [`FunctionRefusal`], which
-    /// says what. Reported for the first such transition, after its
-    /// guard.
-    #[error("the priority of transition {transition:?}: {refusal}")]
+    /// A transition's priority function asks what cannot be asked of its arcs and
+    /// the net's parameters: see [`FunctionRefusal`], which says what.
+    #[error(
+        "the priority of transition {transition:?}: {refusal}{}",
+        told_also(self)
+    )]
     PriorityRefused {
         /// The transition.
         transition: String,
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<FunctionRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// The net's selector asks for what the net's parameters cannot hand
     /// it: see [`FunctionRefusal`], which says what.
-    #[error("the selector: {refusal}")]
+    #[error("the selector: {refusal}{}", told_also(self))]
     SelectorRefused {
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<FunctionRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A transition's [timing](crate::timing) has an argument it cannot
-    /// have, reads a parameter the net lacks or has at another type, or is
-    /// a designer's function that asks for what the net's parameters cannot
-    /// hand it: see [`TimingRefusal`](crate::TimingRefusal), which says
-    /// what. Reported for the first such transition in declaration order.
-    #[error("the timing of transition {transition:?}: {refusal}")]
+    /// A transition's [timing](crate::timing) has an argument it cannot have, reads
+    /// a parameter the net lacks or has at another type, or is a designer's
+    /// function that asks for what the net's parameters cannot hand it: see
+    /// [`TimingRefusal`](crate::TimingRefusal), which says what.
+    #[error(
+        "the timing of transition {transition:?}: {refusal}{}",
+        told_also(self)
+    )]
     TimingRefused {
         /// The transition.
         transition: String,
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<crate::timing::TimingRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A transition's
-    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) is
-    /// refused as a [timing](BuildError::TimingRefused) is. Reported for
-    /// the first such transition in declaration order, its timing first.
-    #[error("the net_time_deadline of transition {transition:?}: {refusal}")]
+    /// A transition's [net-time
+    /// deadline](crate::TransitionBuilder::net_time_deadline) is refused as a
+    /// [timing](BuildError::TimingRefused) is.
+    #[error(
+        "the net_time_deadline of transition {transition:?}: {refusal}{}",
+        told_also(self)
+    )]
     DeadlineRefused {
         /// The transition.
         transition: String,
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<crate::timing::TimingRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An input arc's filter asks what cannot be asked of its place: see
-    /// [`FilterRefusal`], which says what. Reported for the first such arc
-    /// in transition order and then arc order.
-    #[error("arc {arc:?} of transition {transition:?}: {refusal}")]
+    /// [`FilterRefusal`], which says what.
+    #[error(
+        "arc {arc:?} of transition {transition:?}: {refusal}{}",
+        told_also(self)
+    )]
     FilterRefused {
         /// The transition whose arc it is.
         transition: String,
@@ -805,36 +1021,42 @@ pub enum BuildError {
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<FilterRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition's guard asks what cannot be asked of its arcs: see
-    /// [`GuardRefusal`], which says what. Reported for the
-    /// first such transition, after its arcs.
-    #[error("the guard of transition {transition:?}: {refusal}")]
+    /// [`GuardRefusal`], which says what.
+    #[error("the guard of transition {transition:?}: {refusal}{}", told_also(self))]
     GuardRefused {
         /// The transition.
         transition: String,
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<GuardRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A transition's [binding function](crate::binding_function) cannot
-    /// be asked as it asks of the transition's arcs and the net's
-    /// parameters, or is declared where none may be: see
-    /// [`BindingFunctionRefusal`], which says what. Reported for the first
-    /// such transition, after its guard; one on a transition that fires in
-    /// batches as its batch is checked.
-    #[error("{}", .refusal.sentence(Some(.transition)))]
+    /// A transition's [binding function](crate::binding_function) cannot be asked
+    /// as it asks of the transition's arcs and the net's parameters, or is declared
+    /// where none may be: see [`BindingFunctionRefusal`], which says what. One on a
+    /// transition that fires in batches is refused with its batch.
+    #[error("{}{}", .refusal.sentence(Some(.transition)), told_also(self))]
     BindingFunctionRefused {
         /// The transition.
         transition: String,
         /// What is refused, boxed to keep every `Result` with a
         /// `BuildError` small.
         refusal: Box<BindingFunctionRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A token [seeded](crate::NetBuilder::seed) in a place has a key its
     /// place refuses: a number with a fraction that is not finite, or a
     /// key function that panics. See [`KeyRefused`].
-    #[error("{}", key_refused_sentence(.place, .key, &None, .why))]
+    #[error("{}{}", followed(self, key_refused_sentence(.place, .key, &None, .why)), told_also(self))]
     SeedKeyRefused {
         /// The place.
         place: String,
@@ -842,6 +1064,9 @@ pub enum BuildError {
         key: String,
         /// Why the place refuses it.
         why: KeyFault,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A net given to a place, as a [subnet](crate::NetBuilder::subnet_place)
     /// or carried by a [seed](crate::NetBuilder::seed), has a firing
@@ -850,7 +1075,7 @@ pub enum BuildError {
     /// are of the clock it went by, so it is refused, as
     /// [`Net::set_clock`](crate::Net::set_clock) is
     /// ([`NetError::InFlight`]).
-    #[error("{}", own_words(&build_in_flight_pieces(self)))]
+    #[error("{}{}", own_words(&build_in_flight_pieces(self)), told_also(self))]
     InFlight {
         /// The place.
         place: String,
@@ -873,6 +1098,9 @@ pub enum BuildError {
         between_tries: bool,
         /// The way's places and nets by name, as [`NetError::InFlight`]'s.
         names: Option<Box<CarrierNames>>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A control no widget can show. Never returned by
     /// [`build`](crate::NetBuilder::build), since a
@@ -884,33 +1112,43 @@ pub enum BuildError {
     /// A place that holds no nets was given a
     /// [`stepping`](crate::NetBuilder::stepping) rule.
     ///
-    /// The rule says how the nets in a place take their turns beside the
-    /// net around them ([`Stepping`](crate::Stepping)), and an ordinary
-    /// place has none, so the rule would say nothing. Nor does a port of a
-    /// subnet place ([`port_of`](crate::NetBuilder::port_of)): the nets its
-    /// tokens carry are the subnet's to step, under the rule the subnet's
-    /// definition gives the port. Declare the place with
-    /// [`place_nested`](crate::NetBuilder::place_nested), give the rule to a
-    /// [`subnet_place`](crate::NetBuilder::subnet_place), or drop it.
-    /// Reported for the first such place given one.
-    #[error("place {place:?} is given a stepping rule but holds no nets")]
+    /// The rule says how the nets in a place take their turns beside the net around
+    /// them ([`Stepping`](crate::Stepping)), and an ordinary place has none, so the
+    /// rule would say nothing. Nor does a port of a subnet place
+    /// ([`port_of`](crate::NetBuilder::port_of)): the nets its tokens carry are the
+    /// subnet's to step, under the rule the subnet's definition gives the port.
+    /// Declare the place with [`place_nested`](crate::NetBuilder::place_nested),
+    /// give the rule to a [`subnet_place`](crate::NetBuilder::subnet_place), or
+    /// drop it.
+    #[error(
+        "place {place:?} is given a stepping rule but holds no nets{}",
+        told_also(self)
+    )]
     NotNested {
         /// The place that was given the rule.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A place declares two keys of one name with
     /// [`key`](crate::NetBuilder::key).
     ///
-    /// A token has one value per key, and a filter asks for a key by name,
-    /// so two keys of one name would make a filter ambiguous. Rename one, or
-    /// drop it. Reported for the first name declared again; the first key
-    /// of that name is the one kept until then.
-    #[error("place {place:?} declares the key {name:?} more than once")]
+    /// A token has one value per key, and a filter asks for a key by name, so two
+    /// keys of one name would make a filter ambiguous. Rename one, or drop it. The
+    /// first key of that name is the one kept until then.
+    #[error(
+        "place {place:?} declares the key {name:?} more than once{}",
+        told_also(self)
+    )]
     DuplicateKeyName {
         /// The place the keys were declared on.
         place: String,
         /// The name given more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition asks for a parameter by a name
     /// ([`Param::<T>::named`](crate::Param::named)) that the net was not
@@ -922,25 +1160,25 @@ pub enum BuildError {
     /// cannot supply one is refused rather than left to fail at its first
     /// firing. The reverse, a parameter no transition asks for, is fine: it
     /// is a value the net carries, for a guard, a filter or a reader.
-    ///
-    /// Reported for the first transition in declaration order that asks for
-    /// one, and within it for the first such input in the order the inputs
-    /// were written.
     #[error(
-        "transition {transition:?} asks for a parameter named {name:?}, which the net does not have"
+        "transition {transition:?} asks for a parameter named {name:?}, which the net does not have{}",
+        told_also(self)
     )]
     MissingParam {
         /// The transition that asked for it.
         transition: String,
         /// The name it asked for.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// A transition asks for a parameter by a name the net has, at another
-    /// type than the parameter's. Reported as
-    /// [`MissingParam`](BuildError::MissingParam) is.
+    /// A transition asks for a parameter by a name the net has, at another type
+    /// than the parameter's.
     #[error(
         "transition {transition:?} asks for parameter {name:?} as {asked}, but it is of type \
-         {has}"
+         {has}{}",
+        told_also(self)
     )]
     ParamTypeMismatch {
         /// The transition that asked for it.
@@ -951,13 +1189,16 @@ pub enum BuildError {
         asked: &'static str,
         /// The parameter's own type.
         has: &'static str,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// The value a parameter was given is none a save keeps: it cannot be
     /// written as JSON, or does not read back as itself. A parameter is data
     /// ([`param`](crate::NetBuilder::param)). A value set later is refused so
     /// by [`NetError::ParamNotSerializable`]. Nothing here tells the value.
     #[cfg(feature = "serde")]
-    #[error("{}", param_not_kept_words(.name, .why))]
+    #[error("{}{}", param_not_kept_words(.name, .why), told_also(self))]
     ParamNotSerializable {
         /// The net being built, by its id's `Debug` form.
         net: String,
@@ -965,16 +1206,22 @@ pub enum BuildError {
         name: String,
         /// Why, in words.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two parameters were given one name, with
     /// [`param`](crate::NetBuilder::param).
     ///
     /// The name is how a transition, a filter and a command pick a
     /// parameter out, as a place's name is how they pick a place.
-    #[error("duplicate parameter name: {name:?}")]
+    #[error("duplicate parameter name: {name:?}{}", told_also(self))]
     DuplicateParamName {
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two different designer's functions are given one name in one net,
     /// which is all the wire and a drawing show of either: among its filters,
@@ -986,7 +1233,7 @@ pub enum BuildError {
     /// capture aside. One function given as functions of two kinds is two, a
     /// filter of one token and one over all included, and so are two guards
     /// of one function that ask for different names.
-    #[error("{}", one_name_words(.name, .given, .first, .why))]
+    #[error("{}{}", one_name_words(.name, .given, .first, .why), told_also(self))]
     DuplicateFunctionName {
         /// The name given to more than one function.
         name: String,
@@ -999,6 +1246,9 @@ pub enum BuildError {
         /// given as functions of two kinds, which are handed other things,
         /// or asks for or gives other names.
         why: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A designer's function takes the name of a standard function (`equal`
     /// and the other comparisons, `one_of`, `all_of`, `absent`, `present`,
@@ -1007,23 +1257,33 @@ pub enum BuildError {
     /// or a designer's binding function that of a standard binding function
     /// (`as_much_as_fits`, `declaration_order`, `even_shares`), which a
     /// reader would take for that function.
-    #[error("a designer's function is named {name:?}, as a standard function is")]
+    #[error(
+        "a designer's function is named {name:?}, as a standard function is{}",
+        told_also(self)
+    )]
     StandardFunctionName {
         /// The name.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// An input arc is named as one of the net's parameters is: an
     /// input's name and a parameter's are both names a
     /// transition's definition lists its inputs by, as Python's transition
     /// function arguments are. Rename the arc or the parameter.
     #[error(
-        "transition {transition:?} has an input arc named {name:?}, as a parameter of the net is"
+        "transition {transition:?} has an input arc named {name:?}, as a parameter of the net is{}",
+        told_also(self)
     )]
     InputNamedAsParam {
         /// The transition whose arc it is.
         transition: String,
         /// The name the arc and the parameter share.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition consumes nothing, in a net built with
     /// [`assert_no_source_transitions`](crate::NetBuilder::assert_no_source_transitions).
@@ -1040,10 +1300,16 @@ pub enum BuildError {
     /// [`at_least(1)`](crate::ResetArc::at_least), or drop the assertion:
     /// generators and transitions fed from outside the net are deliberate
     /// sources, and are bounded while the net runs instead.
-    #[error("transition {transition:?} consumes nothing, so it could fire forever")]
+    #[error(
+        "transition {transition:?} consumes nothing, so it could fire forever{}",
+        told_also(self)
+    )]
     SourceTransition {
-        /// The offending transition: the first one, in declaration order.
+        /// The transition.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// The net's token flow has a cycle, in a net built with
     /// [`assert_acyclic`](crate::NetBuilder::assert_acyclic).
@@ -1051,7 +1317,7 @@ pub enum BuildError {
     /// Tokens can go round it for ever, so the net has no finish line the
     /// marking is working towards. Break the loop, or drop the assertion: a
     /// net that legitimately runs for ever is bounded while it runs instead.
-    #[error("the net's token flow has a cycle: {}", path.join(" -> "))]
+    #[error("the net's token flow has a cycle: {}{}", path.join(" -> "), told_also(self))]
     Cycle {
         /// The nodes of the cycle by name, from the node the walk closed on
         /// round to itself: the first and the last name are the same one,
@@ -1061,56 +1327,74 @@ pub enum BuildError {
         /// own names, `S/In` and `S/Out`, with `(inside subnet place "S")`
         /// between them.
         path: Vec<String>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two controls were given the same name, which
     /// [`Net::press`](crate::Net::press) would then be unable to tell
     /// apart.
-    #[error("duplicate control name: {name:?}")]
+    #[error("duplicate control name: {name:?}{}", told_also(self))]
     DuplicateControlName {
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A [launch control](crate::control::Control::launch) whose node is
     /// not a transition of the net that
     /// [waits for its launch](crate::TransitionBuilder::waits_for_launch):
     /// its press could never launch anything.
     #[error(
-        "control {control:?} launches {transition}, which is not a transition that waits for its launch"
+        "control {control:?} launches {transition}, which is not a transition that waits for its launch{}",
+        told_also(self)
     )]
     LaunchControlNode {
         /// The control.
         control: String,
         /// Its transition, by name, or by id for one the net does not have.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A [cancel control](crate::control::Control::cancel) whose node is
     /// not a transition of the net that
     /// [waits for its launch](crate::TransitionBuilder::waits_for_launch):
     /// its press could never cancel anything.
     #[error(
-        "control {control:?} cancels {transition}, which is not a transition that waits for its launch"
+        "control {control:?} cancels {transition}, which is not a transition that waits for its launch{}",
+        told_also(self)
     )]
     CancelControlNode {
         /// The control.
         control: String,
         /// Its transition, by name, or by id for one the net does not have.
         transition: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// Two [groups](crate::NetBuilder::group) were given the same name. A
     /// group is known to a reader, and to
     /// [`PlaceInfo::group`](crate::PlaceInfo::group), by its name alone, so
     /// names are unique among a net's groups.
-    #[error("duplicate group name: {name:?}")]
+    #[error("duplicate group name: {name:?}{}", told_also(self))]
     DuplicateGroupName {
         /// The name used more than once.
         name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A place was put in a second group with
-    /// [`in_group`](crate::NetBuilder::in_group). A node is in one group or
-    /// in none, so that a drawing has one frame to draw it in. Reported for
-    /// the first such node, places and transitions alike, in the order
-    /// they were put in groups.
-    #[error("place {place:?} is put in group {second:?}, but it is in group {first:?} already")]
+    /// [`in_group`](crate::NetBuilder::in_group). A node is in one group or in
+    /// none, so that a drawing has one frame to draw it in.
+    #[error(
+        "place {place:?} is put in group {second:?}, but it is in group {first:?} already{}",
+        told_also(self)
+    )]
     PlaceInTwoGroups {
         /// The place.
         place: String,
@@ -1118,13 +1402,17 @@ pub enum BuildError {
         first: String,
         /// The group it was put in after that.
         second: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition was put in a second group with
     /// [`TransitionBuilder::group`](crate::TransitionBuilder::group), as
     /// [`PlaceInTwoGroups`](BuildError::PlaceInTwoGroups) for a place.
     #[error(
         "transition {transition:?} is put in group {second:?}, but it is in group {first:?} \
-         already"
+         already{}",
+        told_also(self)
     )]
     TransitionInTwoGroups {
         /// The transition.
@@ -1133,6 +1421,9 @@ pub enum BuildError {
         first: String,
         /// The group it was put in after that.
         second: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A port of one of the net's subnet places, the handle
     /// [`port_of`](crate::NetBuilder::port_of) gave out, was put in a group
@@ -1142,7 +1433,8 @@ pub enum BuildError {
     /// ordinary place of the subnet's, and may be in one of its groups.
     #[error(
         "place {place:?} is a port of subnet place {subnet:?}, so it cannot be put in group \
-         {group:?}: it is drawn in its subnet place's box"
+         {group:?}: it is drawn in its subnet place's box{}",
+        told_also(self)
     )]
     PortInGroup {
         /// The port.
@@ -1151,23 +1443,30 @@ pub enum BuildError {
         subnet: String,
         /// The group it was put in.
         group: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
-    /// [`port_of`](crate::NetBuilder::port_of) named a port the subnet does
-    /// not have: no place of that name, or one its definition did not mark
-    /// with [`port`](crate::NetBuilder::port). Only ports can be reached
-    /// from outside. Reported, as every port problem is, before anything
-    /// else the build checks.
-    #[error("subnet place {subnet:?} has no port {port:?}")]
+    /// [`port_of`](crate::NetBuilder::port_of) named a port the subnet does not
+    /// have: no place of that name, or one its definition did not mark with
+    /// [`port`](crate::NetBuilder::port). Only ports can be reached from outside.
+    #[error("subnet place {subnet:?} has no port {port:?}{}", told_also(self))]
     NoSuchPort {
         /// The subnet place asked.
         subnet: String,
         /// The port name that matched no port.
         port: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// [`port_of`](crate::NetBuilder::port_of) asked for a port as one type
     /// and the port holds another. The handle's type is what the outer
     /// net's arcs are checked against, so it has to be the port's.
-    #[error("port {port:?} of subnet place {subnet:?} holds {expected}, not {found}")]
+    #[error(
+        "port {port:?} of subnet place {subnet:?} holds {expected}, not {found}{}",
+        told_also(self)
+    )]
     PortTypeMismatch {
         /// The subnet place asked.
         subnet: String,
@@ -1177,6 +1476,9 @@ pub enum BuildError {
         expected: &'static str,
         /// The type it was asked for as.
         found: &'static str,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// [`port`](crate::NetBuilder::port) was given a port of one of this
     /// net's own subnet places. A port is a place of the net that marks it,
@@ -1184,26 +1486,31 @@ pub enum BuildError {
     /// crosses two borders: a net around this one reaches a subnet's port
     /// through a port of this net and a transition of this net between the
     /// two.
-    #[error("place {place:?} is a port of subnet place {subnet:?}, so it cannot be a port here")]
+    #[error(
+        "place {place:?} is a port of subnet place {subnet:?}, so it cannot be a port here{}",
+        told_also(self)
+    )]
     PortIsSubnetPlace {
         /// The port that was marked.
         place: String,
         /// The subnet place it belongs to.
         subnet: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A port of one of the net's subnet places, the handle
-    /// [`port_of`](crate::NetBuilder::port_of) gave out, was given an option
-    /// that says what the place is: a [`key`](crate::NetBuilder::key),
-    /// a [`style`](crate::NetBuilder::style) or
+    /// [`port_of`](crate::NetBuilder::port_of) gave out, was given an option that
+    /// says what the place is: a [`key`](crate::NetBuilder::key), a
+    /// [`style`](crate::NetBuilder::style) or
     /// [`styled`](crate::NetBuilder::styled), a
-    /// [`place_style`](crate::NetBuilder::place_style), or `serializable`
-    /// (with the `serde` feature). What a port is, beyond its tokens, is said
-    /// by its subnet's definition, where the port is an ordinary place: give it
-    /// the option there. Reported, as every port problem is, before anything
-    /// else the build checks.
+    /// [`place_style`](crate::NetBuilder::place_style), or `serializable` (with the
+    /// `serde` feature). What a port is, beyond its tokens, is said by its subnet's
+    /// definition, where the port is an ordinary place: give it the option there.
     #[error(
         "place {place:?} is a port of subnet place {subnet:?}, so `{method}` is not called on it \
-         here: what a port is, beyond its tokens, is declared in its subnet's definition"
+         here: what a port is, beyond its tokens, is declared in its subnet's definition{}",
+        told_also(self)
     )]
     PortOption {
         /// The method called: `"key"`, `"style"`, `"styled"`,
@@ -1213,18 +1520,27 @@ pub enum BuildError {
         place: String,
         /// The subnet place it belongs to.
         subnet: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
     /// A transition has an arc on a subnet place, which holds no tokens of
     /// its own. Only the subnet's ports are reached from outside. The typed
     /// API already refuses this when it compiles, since a
     /// [`SubnetRef`](crate::SubnetRef) is no [`PlaceRef`](crate::PlaceRef);
     /// this is the check behind that.
-    #[error("transition {transition:?} has an arc on subnet place {place:?}")]
+    #[error(
+        "transition {transition:?} has an arc on subnet place {place:?}{}",
+        told_also(self)
+    )]
     ArcOnSubnetPlace {
         /// The transition whose arc it is.
         transition: String,
         /// The subnet place.
         place: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
     },
 }
 
@@ -6984,7 +7300,7 @@ pub enum KeyFault {
 /// tokens are back in their places.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", pass_on_sentence(.name, .transition, .why))]
+#[error("{}{}", pass_on_sentence(.name, .transition, .why), beside(.also))]
 pub struct PassOnRefused {
     /// The transition whose firing passed the token on.
     pub transition: TransitionId,
@@ -6992,6 +7308,8 @@ pub struct PassOnRefused {
     pub name: String,
     /// What was wrong with it.
     pub why: PassOnFault,
+    /// Why the result is refused besides: see [`OutputRefused::also`].
+    pub also: Vec<ResultRefusal>,
 }
 
 /// What was wrong with a token passed on: [`PassOnRefused::why`].
@@ -7027,7 +7345,7 @@ pub enum PassOnFault {
 /// before any of its outputs land, and its tokens are back in their places.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", output_sentence(.name, .arc, .why))]
+#[error("{}{}", output_sentence(.name, .arc, .why), beside(.also))]
 pub struct OutputRefused {
     /// The transition whose firing it was.
     pub transition: TransitionId,
@@ -7037,6 +7355,71 @@ pub struct OutputRefused {
     pub arc: String,
     /// What the result did that the arc does not allow.
     pub why: OutputFault,
+    /// Why the result is refused besides (`rules/arcs.md` 23), each an error of its
+    /// own whose own `also` is empty. A result is refused with every reason at
+    /// once, and its error is of the kind of the first: each name that is no
+    /// output arc of the transition, then of each output arc the first, in the
+    /// order declared. The message says each after its own words, `...; also,
+    /// <reason>`.
+    pub also: Vec<ResultRefusal>,
+}
+
+/// A reason a firing's result is refused, told beside another
+/// ([`OutputRefused::also`]). Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ResultRefusal {
+    /// A token placed along what is no output arc of the transition, or of
+    /// another type than the arc's place.
+    #[error(transparent)]
+    Placement(crate::PlacementError),
+    /// What an output arc does not allow.
+    #[error(transparent)]
+    Output(OutputRefused),
+    /// A token passed on that the firing may not pass on.
+    #[error(transparent)]
+    PassOn(PassOnRefused),
+}
+
+impl ResultRefusal {
+    /// The error that tells `reasons`, those of one result in their order: the
+    /// first, with the others beside it; `None` for none.
+    pub(crate) fn told(
+        reasons: Vec<ResultRefusal>,
+    ) -> Option<Box<dyn std::error::Error + Send + Sync>> {
+        use crate::PlacementError as P;
+        let mut reasons = reasons.into_iter();
+        let first = reasons.next()?;
+        let others = reasons.collect();
+        Some(match first {
+            ResultRefusal::Placement(mut refused) => {
+                match &mut refused {
+                    P::ForeignArc { also, .. }
+                    | P::NotAnOutputArc { also, .. }
+                    | P::WrongType { also, .. } => *also = others,
+                }
+                Box::new(refused)
+            }
+            ResultRefusal::Output(refused) => Box::new(OutputRefused {
+                also: others,
+                ..refused
+            }),
+            ResultRefusal::PassOn(refused) => Box::new(PassOnRefused {
+                also: others,
+                ..refused
+            }),
+        })
+    }
+}
+
+/// What a message says of the reasons told beside its own.
+pub(crate) fn beside(also: &[ResultRefusal]) -> String {
+    let mut text = String::new();
+    for reason in also {
+        let _ = write!(text, "{ALSO}{reason}");
+    }
+    text
 }
 
 /// What a firing's result did that its output arc does not allow:
@@ -8618,6 +9001,233 @@ fn reasons_said<K: PartialEq>(kinds: &[K]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The other faults a [`BuildError`] tells, by reference or to be changed as the
+/// error itself is given; `None` for one no build makes.
+macro_rules! also_of {
+    ($error:expr) => {
+        match $error {
+            BuildError::DuplicatePlaceName { also, .. } => Some(also),
+            BuildError::DuplicateTransitionName { also, .. } => Some(also),
+            BuildError::ArcCannotSharePlace { also, .. } => Some(also),
+            BuildError::ArcsOfAllShareRoom { also, .. } => Some(also),
+            BuildError::DuplicateOutputPlace { also, .. } => Some(also),
+            BuildError::InvalidOutputCount { also, .. } => Some(also),
+            BuildError::OutputNamesNoTakingArc { also, .. } => Some(also),
+            BuildError::OutputDoesNotFit { also, .. } => Some(also),
+            BuildError::QuantitativePlaceRefused { also, .. } => Some(also),
+            BuildError::AmountArcsRefused { also, .. } => Some(also),
+            BuildError::ArcLimitsRefused { also, .. } => Some(also),
+            BuildError::InvalidPlaceLimit { also, .. } => Some(also),
+            BuildError::InitialMarkingOverCapacity { also, .. } => Some(also),
+            BuildError::UnroutableOutput { also, .. } => Some(also),
+            BuildError::AmbiguousOutput { also, .. } => Some(also),
+            BuildError::UnreachableOutput { also, .. } => Some(also),
+            BuildError::TransitionFunctionGivesPlacement { also, .. } => Some(also),
+            BuildError::ReachIntoNoNets { also, .. } => Some(also),
+            BuildError::ReachOnArcThatDoesNotTake { also, .. } => Some(also),
+            BuildError::CancelsReservedInNoNets { also, .. } => Some(also),
+            BuildError::CancelsReservedOnArcThatDoesNotTake { also, .. } => Some(also),
+            BuildError::EmptyReachName { also, .. } => Some(also),
+            BuildError::InvalidReach { also, .. } => Some(also),
+            BuildError::ReachWithoutMost { also, .. } => Some(also),
+            BuildError::ReachesAnAmount { also, .. } => Some(also),
+            BuildError::NetsShareName { also, .. } => Some(also),
+            BuildError::EmptyName { also, .. } => Some(also),
+            BuildError::DuplicateArcName { also, .. } => Some(also),
+            BuildError::InvalidCount { also, .. } => Some(also),
+            BuildError::InvalidAtLeast { also, .. } => Some(also),
+            BuildError::InvalidRealTimeLimit { also, .. } => Some(also),
+            BuildError::InvalidTries { also, .. } => Some(also),
+            BuildError::WaitWithoutTries { also, .. } => Some(also),
+            BuildError::WaitRefused { also, .. } => Some(also),
+            BuildError::InvalidRecheckInterval { also, .. } => Some(also),
+            BuildError::InvalidClockRate { also, .. } => Some(also),
+            BuildError::InvalidClockStart { also, .. } => Some(also),
+            BuildError::InvalidAutoConcurrency { also, .. } => Some(also),
+            BuildError::InvalidBatch { also, .. } => Some(also),
+            BuildError::BatchRefused { also, .. } => Some(also),
+            BuildError::AsyncRefused { also, .. } => Some(also),
+            BuildError::InvalidPerThread { also, .. } => Some(also),
+            BuildError::PerThreadInline { also, .. } => Some(also),
+            BuildError::InvalidPriority { also, .. } => Some(also),
+            BuildError::PriorityRefused { also, .. } => Some(also),
+            BuildError::SelectorRefused { also, .. } => Some(also),
+            BuildError::TimingRefused { also, .. } => Some(also),
+            BuildError::DeadlineRefused { also, .. } => Some(also),
+            BuildError::FilterRefused { also, .. } => Some(also),
+            BuildError::GuardRefused { also, .. } => Some(also),
+            BuildError::BindingFunctionRefused { also, .. } => Some(also),
+            BuildError::SeedKeyRefused { also, .. } => Some(also),
+            BuildError::InFlight { also, .. } => Some(also),
+            BuildError::NotNested { also, .. } => Some(also),
+            BuildError::DuplicateKeyName { also, .. } => Some(also),
+            BuildError::MissingParam { also, .. } => Some(also),
+            BuildError::ParamTypeMismatch { also, .. } => Some(also),
+            #[cfg(feature = "serde")]
+            BuildError::ParamNotSerializable { also, .. } => Some(also),
+            BuildError::DuplicateParamName { also, .. } => Some(also),
+            BuildError::DuplicateFunctionName { also, .. } => Some(also),
+            BuildError::StandardFunctionName { also, .. } => Some(also),
+            BuildError::InputNamedAsParam { also, .. } => Some(also),
+            BuildError::SourceTransition { also, .. } => Some(also),
+            BuildError::Cycle { also, .. } => Some(also),
+            BuildError::DuplicateControlName { also, .. } => Some(also),
+            BuildError::LaunchControlNode { also, .. } => Some(also),
+            BuildError::CancelControlNode { also, .. } => Some(also),
+            BuildError::DuplicateGroupName { also, .. } => Some(also),
+            BuildError::PlaceInTwoGroups { also, .. } => Some(also),
+            BuildError::TransitionInTwoGroups { also, .. } => Some(also),
+            BuildError::PortInGroup { also, .. } => Some(also),
+            BuildError::NoSuchPort { also, .. } => Some(also),
+            BuildError::PortTypeMismatch { also, .. } => Some(also),
+            BuildError::PortIsSubnetPlace { also, .. } => Some(also),
+            BuildError::PortOption { also, .. } => Some(also),
+            BuildError::ArcOnSubnetPlace { also, .. } => Some(also),
+            BuildError::Control(_) => None,
+        }
+    };
+}
+
+impl BuildError {
+    /// Each fault of the net, this error first.
+    ///
+    /// Hidden: for the runner crate, which words each for its readers.
+    #[doc(hidden)]
+    pub fn reasons(&self) -> impl Iterator<Item = &BuildError> {
+        std::iter::once(self).chain(also_of!(self).into_iter().flat_map(|also| also.iter()))
+    }
+
+    /// The message, each fault it says worded by `say`, which is handed the fault
+    /// and its own words.
+    ///
+    /// Hidden: for the runner crate, which names a net and a transition as its
+    /// readers know them.
+    #[doc(hidden)]
+    pub fn message_by(&self, say: impl Fn(&BuildError, String) -> String) -> String {
+        let faults: Vec<&BuildError> = self.reasons().collect();
+        let words = faults.iter().map(|fault| say(fault, fault.alone()));
+        told_together(fault_kinds(&faults).into_iter().zip(words).collect())
+    }
+
+    /// The error that tells `faults`, those of one net in their order: the
+    /// first, with the others beside it; `None` for none.
+    pub(crate) fn of_faults(faults: impl IntoIterator<Item = BuildError>) -> Option<BuildError> {
+        let mut faults = faults.into_iter();
+        let mut first = faults.next()?;
+        if let Some(also) = also_of!(&mut first) {
+            also.extend(faults);
+        }
+        Some(first)
+    }
+
+    /// This fault alone, in its own words.
+    fn alone(&self) -> String {
+        let mut alone = self.clone();
+        if let Some(also) = also_of!(&mut alone) {
+            also.clear();
+        }
+        alone.to_string()
+    }
+
+    /// Whether it is of a token that a net starts with, of which several may be
+    /// refused for one reason.
+    pub(crate) fn is_of_a_token(&self) -> bool {
+        self.token_reason().is_some()
+    }
+
+    /// The reason a place refuses a token that the net starts with: the place,
+    /// and the arc whose reach cannot enter the token's net.
+    fn token_reason(&self) -> Option<(&str, Option<[&str; 3]>)> {
+        match self {
+            BuildError::SeedKeyRefused { place, .. }
+            | BuildError::InFlight { place, .. }
+            | BuildError::NetsShareName { place, .. } => Some((place, None)),
+            BuildError::ReachWithoutMost {
+                place,
+                transition,
+                arc,
+                reached,
+                ..
+            } => Some((place, Some([transition, arc, reached]))),
+            BuildError::ReachesAnAmount {
+                place,
+                transition,
+                arc,
+                reached,
+                ..
+            } => Some((place, Some([transition, arc, reached]))),
+            _ => None,
+        }
+    }
+}
+
+/// What kind of fault each of `faults`, those of one net in their order, is among
+/// the others: each its own, but those of the tokens that one place refuses for one
+/// reason are of one, of which the first three are said.
+fn fault_kinds<'a>(faults: &[&'a BuildError]) -> Vec<impl PartialEq + use<'a>> {
+    let kind = |(at, fault): (usize, &&'a BuildError)| match fault.token_reason() {
+        Some(reason) => (0, Some((std::mem::discriminant(*fault), reason))),
+        None => (at + 1, None),
+    };
+    faults.iter().enumerate().map(kind).collect()
+}
+
+/// What the message of `error` says after its first fault: `; also, <fault>`
+/// for each other.
+fn told_also(error: &BuildError) -> String {
+    let faults: Vec<&BuildError> = error.reasons().collect();
+    let words = faults.iter().enumerate().map(|(at, fault)| match at {
+        0 => String::new(), // said before this
+        _ => fault.alone(),
+    });
+    told_together(fault_kinds(&faults).into_iter().zip(words).collect())
+}
+
+/// `words`, those of the first fault of `error`, less a full stop that ends them
+/// where another follows.
+fn followed(error: &BuildError, words: String) -> String {
+    match error.reasons().nth(1) {
+        Some(_) => leading(&words).to_owned(),
+        None => words,
+    }
+}
+
+/// The pieces of the message of `error`, with every other fault it tells.
+pub(crate) fn build_pieces(error: &BuildError) -> Vec<Piece> {
+    let faults: Vec<&BuildError> = error.reasons().collect();
+    let mut pieces = Vec::new();
+    for (at, more) in reasons_said(&fault_kinds(&faults)) {
+        if at > 0 {
+            without_full_stop(&mut pieces);
+            pieces.push(Piece::text(ALSO));
+        }
+        pieces.extend(match faults[at] {
+            fault @ BuildError::InFlight { .. } => build_in_flight_pieces(fault),
+            // A control's transition the net does not have, by its id.
+            fault @ (BuildError::LaunchControlNode { transition, .. }
+            | BuildError::CancelControlNode { transition, .. })
+                if transition.starts_with("TransitionId(") =>
+            {
+                let words = fault.alone();
+                let (before, after) = words
+                    .rsplit_once(transition.as_str())
+                    .expect("it names the transition");
+                vec![
+                    Piece::text(before),
+                    Piece::ids(transition, "a transition this net does not have"),
+                    Piece::text(after),
+                ]
+            }
+            fault => vec![Piece::text(fault.alone())],
+        });
+        if more > 0 {
+            without_full_stop(&mut pieces);
+            pieces.push(Piece::text(format!(", and {more} more")));
+        }
+    }
+    pieces
+}
+
 /// The message of a write refused for `reasons`, each of a kind and in its
 /// words, the first in the words it has alone and each other without the
 /// act refused: `<first>; also, <reason>; also, <reason>`, of one kind the
@@ -10018,17 +10628,21 @@ fn batch_bounds_words(transition: &str, at_least: u64, at_most: Option<u64>) -> 
         ("batch_at_least", Some(at_least)),
         ("batch_at_most", at_most),
     ];
-    for (declares, bound) in bounds {
+    let refused = bounds.into_iter().filter_map(|(declares, bound)| {
         let range = match bound {
             Some(0) => "of 1 or more".to_owned(),
             Some(bound) if bound > largest => format!("of {largest} or less"),
-            _ => continue,
+            _ => return None,
         };
-        return format!(
+        Some(format!(
             "transition {transition:?} declares {declares}({}): a bound of a batch is a whole \
              number {range}",
             bound.unwrap_or_default()
-        );
+        ))
+    });
+    let refused: Vec<String> = refused.collect();
+    if !refused.is_empty() {
+        return refused.join(ALSO);
     }
     match at_most {
         Some(most) => format!(
@@ -10053,6 +10667,7 @@ mod tests {
     #[test]
     fn an_error_of_the_net_is_small() {
         assert!(size_of::<super::NetError>() <= 120);
+        assert!(size_of::<super::BuildError>() <= 120);
         assert!(size_of::<Result<(), super::NetError>>() <= 120);
         #[cfg(feature = "serde")]
         assert!(size_of::<super::CommandError>() <= 120);

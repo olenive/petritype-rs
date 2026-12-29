@@ -40,6 +40,7 @@ use crate::amount_writes::{most_words, under_way_words};
 use crate::arc::{ArcKind, Count, Does, InputArc, InputSpec, NamedArc, Reads, owned_token};
 use crate::arc_limits::Contradiction;
 use crate::binding_function::{BindingBound, Level};
+use crate::builder::faults::{OfTransition, Part};
 use crate::erased::ErasedCursor;
 use crate::error::{AmountReadBy, CarrierNames, NotEnabledReason, PathStep};
 use crate::guard::AskedInput;
@@ -815,6 +816,13 @@ pub(crate) struct NamedAmount {
     /// The arcs that move it, by their index in [`Amounts::arcs`], input arcs
     /// first, each in the order declared.
     pub(crate) arcs: Vec<usize>,
+}
+
+impl NamedAmount {
+    /// The last arc that moves it.
+    fn last(&self) -> Part {
+        Part::Amount(self.arcs[self.arcs.len() - 1])
+    }
 }
 
 /// What the arcs of one transition do at one place.
@@ -1747,11 +1755,6 @@ impl Amounts {
         &self.at
     }
 
-    /// The name of each of its arcs.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
-        self.arcs.iter().map(|arc| &arc.name)
-    }
-
     /// Each place it has an arc on.
     pub(crate) fn places(&self) -> impl Iterator<Item = PlaceId> + '_ {
         self.at.0.iter().map(|at| of_its_type!(at, at => at.place))
@@ -2463,26 +2466,21 @@ pub(crate) fn amount_arcs_of(
 
 // ----- what a net may declare -----------------------------------------------------
 
-/// Finds the place of each arc of `transitions` on a quantitative place, and
-/// settles its number as the place keeps it; or tells why the arcs on
-/// quantitative places are refused, every reason, in words, transition by
-/// transition, each one's arcs in the order declared, inputs first, and then
-/// its arcs together.
-pub(crate) fn settle_all(
-    transitions: &mut [TransitionSlot],
-    places: &[PlaceSlot],
-    params: &[ParamSlot],
-) -> Result<(), Vec<String>> {
-    let mut found = Vec::new();
-    for slot in transitions {
-        found.extend(settle(slot, places, params));
-    }
-    if found.is_empty() { Ok(()) } else { Err(found) }
-}
+/// Why an arc of a transition is refused, in words, with what it is of: the
+/// arc, the later of several.
+pub(crate) type Refused = (Part, String);
 
-/// [`settle_all`] of one transition: its reasons, none for one that may be
-/// built.
-fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot]) -> Vec<String> {
+/// Finds the place of each arc of `slot` on a quantitative place, and
+/// settles its number as the place keeps it; or tells why the arcs on
+/// quantitative places are refused, every reason, in words, those of each arc
+/// in the order declared, inputs first, and then those of its arcs together:
+/// none for a transition that may be built. The limits of an arc that reads one from
+/// a parameter named among `unkept`, whose value is refused, are not told of.
+pub(crate) fn settle(
+    slot: &mut TransitionSlot,
+    places: &[PlaceSlot],
+    (params, unkept): (&[ParamSlot], &[String]),
+) -> Vec<Refused> {
     let mut amounts = slot.amounts.take();
     let mut found = Vec::new();
     let said = |way: &str, arc: &str, place: PlaceId| {
@@ -2491,11 +2489,16 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
     };
     // An arc of tokens there: the typed API cannot make one, so this is the
     // check behind it.
-    let of_tokens = |way: &'static str, arcs: Vec<(&PlaceId, &String)>| -> Vec<String> {
+    let of_tokens = |way: &'static str, arcs: Vec<(&PlaceId, &String)>| -> Vec<Refused> {
         arcs.into_iter()
-            .filter(|(place, _)| places[place.0 as usize].meta.quantity.is_some())
-            .map(|(&place, arc)| {
-                format!(
+            .enumerate()
+            .filter(|(_, (place, _))| places[place.0 as usize].meta.quantity.is_some())
+            .map(|(at, (&place, arc))| {
+                let of = match way {
+                    "input" => Part::Input(at),
+                    _ => Part::Output(at),
+                };
+                let why = format!(
                     "{}: it declares no amount, and the place holds a number and no tokens: \
                      declare one, with {} on the place's handle",
                     said(way, arc, place),
@@ -2504,7 +2507,8 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
                     } else {
                         "put"
                     }
-                )
+                );
+                (of, why)
             })
             .collect()
     };
@@ -2534,14 +2538,21 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
             let kind = places[arc.place.0 as usize].meta.quantity;
             let kind = kind.expect(HOLDS_A_NUMBER);
             let refused = settled(arc, places, slot.batch, stands);
-            let told = |reason| format!("{}: {reason}", said(way, &arc.name, arc.place));
+            let told = |reason| {
+                let why = format!("{}: {reason}", said(way, &arc.name, arc.place));
+                (Part::Amount(at), why)
+            };
             let refused = match refused {
                 Ok(()) => {
                     let left = arc.is_left();
                     let refused = left.then(|| crate::amount_given::refused_result(slot));
                     refused.flatten().into_iter().collect()
                 }
-                Err(reasons) => {
+                Err(mut reasons) => {
+                    let mut read = arc.chosen.iter().flat_map(|chosen| chosen.parameters());
+                    if read.any(|name| unkept.iter().any(|refused| refused == name)) {
+                        reasons.clear();
+                    }
                     unsound.push(arc.place);
                     // Its amount is judged by the limits of no other arc.
                     named.retain(|named| !named.arcs.contains(&at));
@@ -2570,15 +2581,16 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
     };
     found.extend(refused_amounts(slot, (arcs, all_named), params));
     for named in &named {
-        found.extend(refused_gift(slot, named, arcs, places));
+        let gift = refused_gift(slot, named, arcs, places);
+        found.extend(gift.map(|why| (named.last(), why)));
         let stand = |arc: &DeclaredAmount| Some(arc.chosen.as_ref()?.stand);
         let shared = refused_together(slot, named, arcs, stand);
-        found.extend(shared.map(|broken| broken.why));
+        found.extend(shared.map(|broken| (broken.of, broken.why)));
     }
     found.extend(refused_names(slot, arcs, places));
-    if found.is_empty()
-        && let Some(amounts) = &mut amounts
-    {
+    // Where one is refused too, since the checks of the functions that ask for
+    // them come after.
+    if let Some(amounts) = &mut amounts {
         amounts.at = Moves(places_of(&amounts.arcs, &amounts.named, places).into());
     }
     slot.amounts = amounts;
@@ -2586,21 +2598,19 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
 }
 
 /// Why the batch transition `slot`, whose arcs on quantitative places are
-/// `arcs`, may not name their amounts, told with the refusal of its binding
-/// function where it has one, or name one of them in its guard. A standard guard
+/// `arcs`, may not name their amounts, or name one of them in its guard. Its
+/// binding function, where it has one, is refused with its batch. A standard guard
 /// that pairs such an arc by its key is refused as the arc is settled, since an
 /// amount has no key.
-fn refused_on_a_batch(slot: &TransitionSlot, arcs: &[DeclaredAmount]) -> Vec<String> {
+fn refused_on_a_batch(slot: &TransitionSlot, arcs: &[DeclaredAmount]) -> Vec<Refused> {
     let fires = format!("transition {:?} fires in batches, and", slot.name);
     let mut found = Vec::new();
-    let naming = arcs.iter().filter(|arc| arc.amount_name().is_some());
-    let (inputs, outputs): (Vec<_>, Vec<_>) = naming.partition(|arc| arc.does.is_input());
-    let named = inputs.iter().chain(&outputs);
-    let named: Vec<String> = named.map(|arc| way_words(arc)).collect();
-    if !named.is_empty() {
-        let binding = crate::binding_function::refused_on_batch(slot);
-        found.extend(binding.map(|refusal| refusal.sentence(Some(&slot.name))));
-        found.push(format!(
+    let naming = (0..arcs.len()).filter(|&at| arcs[at].amount_name().is_some());
+    let (inputs, outputs): (Vec<_>, Vec<_>) = naming.partition(|&at| arcs[at].does.is_input());
+    let naming = [inputs, outputs].concat();
+    let named: Vec<String> = naming.iter().map(|&at| way_words(&arcs[at])).collect();
+    if let Some(&last) = naming.last() {
+        let why = format!(
             "{fires} {} {} amount: a batch firing moves what each arc declares, multiplied by its \
              times, and no binding function gives it an amount. Declare a number, take(n) or \
              put(n)",
@@ -2610,30 +2620,34 @@ fn refused_on_a_batch(slot: &TransitionSlot, arcs: &[DeclaredAmount]) -> Vec<Str
             } else {
                 "name their"
             }
-        ));
+        );
+        found.push((Part::Amount(last), why));
     }
     let Some(guard) = &slot.guard else {
         return found;
     };
-    let mut asked = None;
+    let mut asked = Vec::new();
     guard.visit(&mut |part| {
         let crate::guard::GuardInfo::Function(function) = part else {
             return;
         };
-        let of_an_amount = |name: &&String| {
+        let of_an_amount = |name: &String| {
             let mut arcs = arcs.iter();
-            arcs.any(|arc| arc.name == **name && arc.does.is_input())
+            arcs.position(|arc| arc.name == *name && arc.does.is_input())
         };
-        let arc = function.asks().iter().find(of_an_amount);
-        asked = asked.or(arc.map(|arc| (function.name(), arc)));
+        asked.extend(function.asks().iter().find_map(|name| {
+            let at = of_an_amount(name)?;
+            Some((function.name(), name, at))
+        }));
     });
-    found.extend(asked.map(|(guard, arc)| {
-        format!(
+    found.extend(asked.into_iter().map(|(guard, arc, at)| {
+        let why = format!(
             "{fires} its guard {guard:?} names input arc {arc:?}, of an amount: a guard is asked \
              of each time of a batch firing on its own, and what it would be handed of an amount \
              there is not settled. Declare at_least on an arc that surveys the place, or a minimum \
              on the place"
-        )
+        );
+        (Part::Amount(at), why)
     }));
     found
 }
@@ -2651,26 +2665,29 @@ fn refused_with_no_function(
     slot: &TransitionSlot,
     amounts: Option<&Amounts>,
     said: &impl Fn(&str, &str, PlaceId) -> String,
-) -> Vec<String> {
+) -> Vec<Refused> {
     let moves = |arc: &DeclaredAmount| matches!(arc.does, AmountArcDoes::Take | AmountArcDoes::Put);
     let moves_none = !amounts.is_some_and(|amounts| amounts.arcs.iter().any(moves));
     let moves_none = moves_none.then(|| {
-        format!(
+        let why = format!(
             "transition {:?} has no transition function, and none of its arcs takes or puts an \
              amount: only one that moves an amount may have none",
             slot.name
-        )
+        );
+        (Part::Setting(OfTransition::Function), why)
     });
     let arcs = slot.inputs.iter().zip(&slot.input_names);
     let reaches = arcs
         .zip(slot.reaches.iter())
-        .filter(|(_, reaches)| !reaches.is_empty())
-        .map(|(((place, _), arc), _)| {
-            format!(
+        .enumerate()
+        .filter(|(_, (_, reaches))| !reaches.is_empty())
+        .map(|(at, (((place, _), arc), _))| {
+            let why = format!(
                 "{} declares a reach, and the transition has no transition function to change a \
                  net it takes",
                 said("input", arc, *place)
-            )
+            );
+            (Part::Input(at), why)
         });
     moves_none.into_iter().chain(reaches).collect()
 }
@@ -2757,8 +2774,9 @@ pub(crate) fn limits_broken<'v>(
         return found;
     };
     let (inputs, outputs): (Vec<_>, Vec<_>) =
-        (amounts.arcs.iter()).partition(|arc| arc.does.is_input());
-    for arc in inputs.into_iter().chain(outputs) {
+        (0..amounts.arcs.len()).partition(|&at| amounts.arcs[at].does.is_input());
+    for at in inputs.into_iter().chain(outputs) {
+        let arc = &amounts.arcs[at];
         let chosen = arc.chosen.as_deref();
         let Some(chosen) = chosen.filter(|chosen| chosen.parameters().next().is_some()) else {
             continue;
@@ -2769,6 +2787,7 @@ pub(crate) fn limits_broken<'v>(
         };
         let said = arc_words(slot, arc, places);
         found.extend(reasons.into_iter().map(|reason| Contradiction {
+            of: Part::Amount(at),
             parameters: chosen.parameters().map(str::to_owned).collect(),
             why: format!("{said}: {reason}"),
         }));
@@ -2828,24 +2847,38 @@ fn refused_amounts(
     slot: &TransitionSlot,
     (arcs, named): (&[DeclaredAmount], &[NamedAmount]),
     params: &[ParamSlot],
-) -> Vec<String> {
+) -> Vec<Refused> {
     let mut found = Vec::new();
-    for NamedAmount { name, arcs: movers } in named {
-        let input = arcs.iter().filter(|arc| arc.does.is_input());
-        let mut inputs = slot.input_names.iter().chain(input.map(|arc| &arc.name));
+    for named_amount in named {
+        let NamedAmount { name, arcs: movers } = named_amount;
+        let of = named_amount.last();
+        let of_tokens = slot.input_names.iter().position(|input| input == name);
+        let of_amounts = (arcs.iter()).position(|arc| arc.does.is_input() && arc.name == *name);
+        // An input arc of an amount may be declared after the last that moves it.
+        let last = movers[movers.len() - 1];
+        let of_input = match of_amounts {
+            Some(arc) if of_tokens.is_none() && arcs[last].does.is_input() && arc > last => {
+                Part::Amount(arc)
+            }
+            _ => of,
+        };
         let taken = [
-            (inputs.any(|input| input == name)).then(|| format!("its input arc {name:?}")),
-            param_slot(params, name).map(|_| format!("the net parameter {name:?}")),
+            of_tokens
+                .or(of_amounts)
+                .map(|_| (of_input, format!("its input arc {name:?}"))),
+            param_slot(params, name).map(|_| (of, format!("the net parameter {name:?}"))),
             (name == FIRING).then(|| {
-                "the argument by which a transition function asks for its firing".to_owned()
+                let by = "the argument by which a transition function asks for its firing";
+                (of, by.to_owned())
             }),
         ];
-        found.extend(taken.into_iter().flatten().map(|by| {
-            format!(
+        found.extend(taken.into_iter().flatten().map(|(of, by)| {
+            let why = format!(
                 "transition {:?} names an amount {name:?} as {by} is named: a function is handed \
                  one argument by that name. Name one of them otherwise",
                 slot.name
-            )
+            );
+            (of, why)
         }));
         let movers: Vec<String> = movers.iter().map(|&arc| way_words(&arcs[arc])).collect();
         let said = format!(
@@ -2854,10 +2887,11 @@ fn refused_amounts(
             movers.join(" and ")
         );
         let Some(binding) = slot.binding_function.as_deref() else {
-            found.push(format!(
+            let why = format!(
                 "{said}, and has no binding function to give it: declare one, \
                  BindingFunction::function(name, asks, gives, f), whose answer gives it by name"
-            ));
+            );
+            found.push((of, why));
             continue;
         };
         // "As much as fits" gives one amount.
@@ -2866,9 +2900,10 @@ fn refused_amounts(
             && named.iter().any(|named| named.name == fits)
         {
             let function = binding.own_name();
-            found.push(format!(
+            let why = format!(
                 "{said}, and its binding function {function:?} gives the amount {fits:?} alone"
-            ));
+            );
+            found.push((of, why));
             continue;
         }
         let gives_none = if binding.is_standard() {
@@ -2881,7 +2916,10 @@ fn refused_amounts(
         };
         found.extend(gives_none.map(|why| {
             let function = binding.own_name();
-            format!("{said}, and its binding function {function:?} gives no such amount: {why}")
+            let why = format!(
+                "{said}, and its binding function {function:?} gives no such amount: {why}"
+            );
+            (of, why)
         }));
     }
     found
@@ -2995,6 +3033,7 @@ fn refused_together(
         .into_iter()
         .filter_map(|arc| arc.chosen.as_deref());
     Some(Contradiction {
+        of: named.last(),
         parameters: read
             .flat_map(ChosenAmount::parameters)
             .map(str::to_owned)
@@ -3213,34 +3252,39 @@ fn refused_arguments(
     arcs: &[DeclaredAmount],
     places: &[PlaceSlot],
     said: &impl Fn(&str, &str, PlaceId) -> String,
-) -> Vec<String> {
+) -> Vec<Refused> {
     let refused = |source: &ArgSource| {
         let ArgSource::Amount { name, kind } = source else {
             return None;
         };
-        let mut named = arcs.iter().filter(|arc| arc.name == *name);
-        let Some(arc) = named.clone().find(|arc| arc.does.hands()) else {
-            let why = if named.any(|arc| arc.does == AmountArcDoes::Inhibit) {
-                "an inhibitor arc, which hands nothing"
-            } else {
-                "and no arc of that name takes, reads or surveys an amount"
+        let mut named = (arcs.iter().enumerate()).filter(|(_, arc)| arc.name == *name);
+        let Some((at, arc)) = named.clone().find(|(_, arc)| arc.does.hands()) else {
+            let inhibits = named.find(|(_, arc)| arc.does == AmountArcDoes::Inhibit);
+            let (of, why) = match inhibits {
+                Some((at, _)) => (Part::Amount(at), "an inhibitor arc, which hands nothing"),
+                None => (
+                    Part::Setting(OfTransition::Function),
+                    "and no arc of that name takes, reads or surveys an amount",
+                ),
             };
-            return Some(format!(
+            let why = format!(
                 "the transition function of transition {:?} asks for the amount of input arc \
                  {name:?}, {why}",
                 slot.name
-            ));
+            );
+            return Some((of, why));
         };
         let holds = places[arc.place.0 as usize].meta.quantity?;
         (holds != *kind).then(|| {
-            format!(
+            let why = format!(
                 "{}: the transition function asks for it as Amount::<{}>, and the place holds a \
                  {} number: ask with Amount::<{}>",
                 said("input", name, arc.place),
                 kind.number_type(),
                 holds.word(),
                 holds.number_type()
-            )
+            );
+            (Part::Amount(at), why)
         })
     };
     slot.args.iter().filter_map(refused).collect()
@@ -3255,20 +3299,22 @@ fn refused_at_one_place(
     arcs: &[DeclaredAmount],
     places: &[PlaceSlot],
     unsound: &[PlaceId],
-) -> Vec<String> {
-    let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.iter().partition(|arc| arc.does.is_input());
-    let in_order: Vec<&DeclaredAmount> = inputs.into_iter().chain(outputs).collect();
+) -> Vec<Refused> {
+    let arcs = arcs.iter().enumerate();
+    let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.partition(|(_, arc)| arc.does.is_input());
+    let in_order: Vec<(usize, &DeclaredAmount)> = inputs.into_iter().chain(outputs).collect();
     let mut found = Vec::new();
-    for place in first_of_each(in_order.iter().map(|arc| arc.place)) {
-        let here = || in_order.iter().filter(move |arc| arc.place == place);
+    for place in first_of_each(in_order.iter().map(|(_, arc)| arc.place)) {
+        let here = || in_order.iter().filter(move |(_, arc)| arc.place == place);
         let on = place_words(places, place);
         let mut sound = !unsound.contains(&place);
-        for does in first_of_each(here().map(|arc| arc.does)) {
-            let named = here().filter(|arc| arc.does == does);
-            let named: Vec<String> = named.map(|arc| format!("{:?}", arc.name)).collect();
-            if named.len() == 1 {
+        for does in first_of_each(here().map(|(_, arc)| arc.does)) {
+            let alike = || here().filter(|(_, arc)| arc.does == does);
+            let named: Vec<String> = alike().map(|(_, arc)| format!("{:?}", arc.name)).collect();
+            let last = alike().next_back().filter(|_| named.len() > 1);
+            let Some(&(last, _)) = last else {
                 continue;
-            }
+            };
             sound = false;
             let (words, of) = match does {
                 AmountArcDoes::Take => ("take from", ", of the whole amount"),
@@ -3277,16 +3323,20 @@ fn refused_at_one_place(
                 AmountArcDoes::Survey => ("survey", ""),
                 AmountArcDoes::Inhibit => ("are inhibited by", ", of the smallest amount"),
             };
-            found.push(format!(
+            let why = format!(
                 "transition {:?} has {} arcs that {words} {on}, {}: one transition has one such \
                  arc there{of}",
                 slot.name,
                 named.len(),
                 named.join(", ")
-            ));
+            );
+            found.push((Part::Amount(last), why));
         }
         if sound {
-            let of_kind = |does| here().find(|arc| arc.does == does).copied();
+            let of_kind = |does| {
+                let mut arcs = here().map(|&(_, arc)| arc);
+                arcs.find(|arc| arc.does == does)
+            };
             let [taking, reading, surveying] = [
                 AmountArcDoes::Take,
                 AmountArcDoes::Read,
@@ -3298,11 +3348,17 @@ fn refused_at_one_place(
                 &*on,
                 slot.batch.map_or(1, |batch| batch.at_least),
             );
-            found.extend(match quantity_at(places, place) {
+            let refused = match quantity_at(places, place) {
                 Some(AnyQuantity::Whole(at)) => too_much(said, at, [taking, reading, surveying]),
                 Some(AnyQuantity::Real(at)) => too_much(said, at, [taking, reading, surveying]),
                 None => None,
-            });
+            };
+            let last = here().rfind(|(_, arc)| arc.does.hands());
+            found.extend(
+                refused
+                    .zip(last)
+                    .map(|(why, &(at, _))| (Part::Amount(at), why)),
+            );
         }
     }
     found
@@ -3365,29 +3421,31 @@ fn refused_names(
     slot: &TransitionSlot,
     arcs: &[DeclaredAmount],
     places: &[PlaceSlot],
-) -> Vec<String> {
+) -> Vec<Refused> {
     let of = |input| {
-        arcs.iter()
-            .filter(move |arc| arc.does.is_input() == input)
-            .map(|arc| (&arc.name, arc.place, true))
+        (arcs.iter().enumerate())
+            .filter(move |(_, arc)| arc.does.is_input() == input)
+            .map(|(at, arc)| (&arc.name, arc.place, Part::Amount(at)))
     };
-    let inputs = slot.input_names.iter().zip(&slot.inputs);
-    let inputs = inputs.map(|(name, (place, _))| (name, *place, false));
-    let outputs = slot.output_names.iter().zip(&slot.outputs);
-    let outputs = outputs.map(|(name, place)| (name, *place, false));
+    let inputs = slot.input_names.iter().zip(&slot.inputs).enumerate();
+    let inputs = inputs.map(|(at, (name, (place, _)))| (name, *place, Part::Input(at)));
+    let outputs = slot.output_names.iter().zip(&slot.outputs).enumerate();
+    let outputs = outputs.map(|(at, (name, place))| (name, *place, Part::Output(at)));
     let outputs: Vec<_> = outputs.chain(of(false)).collect();
     inputs
         .chain(of(true))
-        .filter_map(|(name, taken, moves)| {
-            let &(_, put, puts) = outputs.iter().find(|(other, ..)| *other == name)?;
-            (put != taken && (moves || puts)).then(|| {
-                format!(
+        .filter_map(|(name, taken, input)| {
+            let &(_, put, output) = outputs.iter().find(|(other, ..)| *other == name)?;
+            let moves = |arc| matches!(arc, Part::Amount(_));
+            (put != taken && (moves(input) || moves(output))).then(|| {
+                let why = format!(
                     "transition {:?} names {name:?} an input arc on {} and an output arc on {}: \
                      where an arc moves an amount, two arcs of one name share their place",
                     slot.name,
                     place_words(places, taken),
                     place_words(places, put)
-                )
+                );
+                (output, why)
             })
         })
         .collect()

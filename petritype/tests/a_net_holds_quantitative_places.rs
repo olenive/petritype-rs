@@ -166,7 +166,7 @@ fn a_name_is_unique_among_the_places_of_both_kinds() {
         other(&mut b);
         let refused = b.build().expect_err("two of one name");
         assert!(
-            matches!(&refused, BuildError::DuplicatePlaceName { name } if name == "Keg"),
+            matches!(&refused, BuildError::DuplicatePlaceName { name, .. } if name == "Keg"),
             "{refused}"
         );
     }

@@ -1166,7 +1166,7 @@ fn the_source_rule_does_not_count_a_reset_arc() {
     );
     assert!(matches!(
         b.build(),
-        Err(BuildError::SourceTransition { ref transition }) if transition == "Wave Through"
+        Err(BuildError::SourceTransition { ref transition, .. }) if transition == "Wave Through"
     ));
 
     let mut b = NetBuilder::new();
@@ -1181,7 +1181,7 @@ fn the_source_rule_does_not_count_a_reset_arc() {
     );
     assert!(matches!(
         b.build(),
-        Err(BuildError::SourceTransition { ref transition }) if transition == "Look"
+        Err(BuildError::SourceTransition { ref transition, .. }) if transition == "Look"
     ));
 
     // Left to run, the reset arc alone fires on an empty place, and again.
@@ -1212,7 +1212,7 @@ fn the_source_rule_does_not_count_a_reset_arc() {
         declare_light(&mut b, go);
         let error = b.build().unwrap_err();
         assert!(
-            matches!(error, BuildError::SourceTransition { ref transition } if transition == "Go"),
+            matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Go"),
             "{error:?}"
         );
     }
@@ -1222,7 +1222,7 @@ fn the_source_rule_does_not_count_a_reset_arc() {
     declare_light(&mut b, AS_BUILT);
     let error = b.build().unwrap_err();
     assert!(
-        matches!(error, BuildError::Cycle { ref path }
+        matches!(error, BuildError::Cycle { ref path, .. }
             if path == &["Change", "Light", "Change"]),
         "{error:?}"
     );
@@ -1283,7 +1283,7 @@ fn the_acyclicity_walk_leaves_reset_and_survey_arcs_out() {
     );
     assert!(matches!(
         b.build(),
-        Err(BuildError::Cycle { ref path }) if path == &["Churn", "Bin", "Churn"]
+        Err(BuildError::Cycle { ref path, .. }) if path == &["Churn", "Bin", "Churn"]
     ));
 }
 

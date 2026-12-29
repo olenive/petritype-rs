@@ -571,7 +571,7 @@ fn a_name_declared_twice_is_refused() {
     b.key(inbox, "kind", |p: &Parcel| p.fragile);
     let error = b.build().expect_err("kind twice");
     assert!(
-        matches!(&error, BuildError::DuplicateKeyName { place, name } if place == "Inbox" && name == "kind"),
+        matches!(&error, BuildError::DuplicateKeyName { place, name, .. } if place == "Inbox" && name == "kind"),
         "{error:?}"
     );
     assert_eq!(
@@ -618,7 +618,7 @@ fn keys_are_listed_in_the_order_of_their_calls() {
     b.key(inbox, "fragile", |p: &Parcel| p.kind.clone());
     let error = b.build().expect_err("fragile twice");
     assert!(
-        matches!(&error, BuildError::DuplicateKeyName { place, name } if place == "Inbox" && name == "fragile"),
+        matches!(&error, BuildError::DuplicateKeyName { place, name, .. } if place == "Inbox" && name == "fragile"),
         "{error:?}"
     );
 }

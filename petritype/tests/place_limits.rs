@@ -158,6 +158,7 @@ fn a_limit_no_net_can_keep_to_is_refused_at_build() {
             place: "Shelf".into(),
             capacity: 2,
             tokens: 3,
+            also: Box::default()
         }
     );
     // Below its minimum it may start.
@@ -210,6 +211,7 @@ fn a_subnet_place_and_a_port_seen_from_outside_declare_no_limit() {
             place: "Lobby".into(),
             capacity: 2,
             tokens: 3,
+            also: Box::default()
         }
     );
     let mut b = NetBuilder::new();

@@ -98,7 +98,7 @@ fn an_auto_concurrency_of_zero_is_refused_at_build() {
     .auto_concurrency(0);
     let refused = b.build().expect_err("no firing could ever start");
     assert!(
-        matches!(&refused, BuildError::InvalidAutoConcurrency { transition } if transition == "Cook"),
+        matches!(&refused, BuildError::InvalidAutoConcurrency { transition, .. } if transition == "Cook"),
         "{refused:?}"
     );
     assert!(refused.to_string().contains("\"Cook\""), "{refused}");

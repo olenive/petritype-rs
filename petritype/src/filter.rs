@@ -777,18 +777,20 @@ impl Filter {
     /// What is refused in this filter whatever place it is asked of: a
     /// filter over all anywhere but alone on its arc (`alone` says whether
     /// it may stand here, at the top), a key that is the empty string, `one_of`
-    /// with no values and `all_of` with none.
+    /// with no values and `all_of` with none; the first of them.
     pub(crate) fn refusal(&self, alone: bool) -> Result<(), FilterRefusal> {
+        self.refusals(alone).into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Every [`refusal`](Filter::refusal), in the order written.
+    pub(crate) fn refusals(&self, alone: bool) -> Vec<FilterRefusal> {
+        let mut refused = Vec::new();
         if alone && matches!(self, Filter::OverAll(_)) {
-            return Ok(());
+            return refused;
         }
-        let mut refused = Ok(());
         self.visit(&mut |filter| {
-            if refused.is_err() {
-                return;
-            }
-            refused = match filter {
-                Filter::OverAll(over_all) => Err(FilterRefusal::OverAllMisplaced {
+            refused.extend(match filter {
+                Filter::OverAll(over_all) => Some(FilterRefusal::OverAllMisplaced {
                     name: over_all.name.clone(),
                 }),
                 Filter::Compare { key, .. }
@@ -797,16 +799,16 @@ impl Filter {
                 | Filter::Present { key }
                     if key.is_empty() =>
                 {
-                    Err(FilterRefusal::EmptyKey {
+                    Some(FilterRefusal::EmptyKey {
                         function: filter.name().to_owned(),
                     })
                 }
                 Filter::OneOf { key, values } if values.is_empty() => {
-                    Err(FilterRefusal::EmptyOneOf { key: key.clone() })
+                    Some(FilterRefusal::EmptyOneOf { key: key.clone() })
                 }
-                Filter::AllOf { filters } if filters.is_empty() => Err(FilterRefusal::EmptyAllOf),
-                _ => Ok(()),
-            };
+                Filter::AllOf { filters } if filters.is_empty() => Some(FilterRefusal::EmptyAllOf),
+                _ => None,
+            });
         });
         refused
     }
@@ -845,13 +847,18 @@ impl Filter {
         meta: &PlaceMeta,
         params: &[ParamSlot],
     ) -> Result<(), FilterRefusal> {
+        let refused = self.refusals_on(meta, params);
+        refused.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Every [`refusal_on`](Filter::refusal_on), in the order written: of each
+    /// filter in this one its first, but each value of another kind than its key.
+    /// A key that is the empty string is refused for itself.
+    pub(crate) fn refusals_on(&self, meta: &PlaceMeta, params: &[ParamSlot]) -> Vec<FilterRefusal> {
         let place = || meta.name.clone();
-        let mut refused = Ok(());
+        let mut refused = Vec::new();
         self.visit(&mut |filter| {
-            if refused.is_err() {
-                return;
-            }
-            refused = (|| {
+            let found = (|| {
                 let function = match filter {
                     Filter::Function(function) => {
                         Some((function.name(), function.type_id, function.type_name))
@@ -881,6 +888,9 @@ impl Filter {
                     | Filter::Present { key } => key.as_str(),
                     _ => return Ok(()),
                 };
+                if key.is_empty() {
+                    return Ok(());
+                }
                 let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(key)) else {
                     return Err(FilterRefusal::KeyNotDeclared {
                         place: place(),
@@ -928,14 +938,13 @@ impl Filter {
                         }
                     }
                     Filter::OneOf { values, .. } => {
-                        if let Some(value) = values.iter().find(|value| !fits(value.kind())) {
-                            return Err(FilterRefusal::ValueOfAnotherKind {
-                                place: place(),
-                                key: key.to_owned(),
-                                kind,
-                                value: value.clone(),
-                            });
-                        }
+                        let unfit = values.iter().filter(|value| !fits(value.kind()));
+                        refused.extend(unfit.map(|value| FilterRefusal::ValueOfAnotherKind {
+                            place: place(),
+                            key: key.to_owned(),
+                            kind,
+                            value: value.clone(),
+                        }));
                     }
                     Filter::Compare {
                         operand: Operand::Parameter(name),
@@ -966,6 +975,7 @@ impl Filter {
                 }
                 Ok(())
             })();
+            refused.extend(found.err());
         });
         refused
     }

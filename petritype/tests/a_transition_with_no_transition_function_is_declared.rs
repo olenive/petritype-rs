@@ -134,7 +134,10 @@ fn a_net_whose_only_transitions_have_no_function_declares_no_wait_between_tries(
     b.tries(3).wait_between_tries(hour());
     assert!(matches!(
         b.build(),
-        Err(BuildError::WaitWithoutTries { transition: None })
+        Err(BuildError::WaitWithoutTries {
+            transition: None,
+            ..
+        })
     ));
 }
 

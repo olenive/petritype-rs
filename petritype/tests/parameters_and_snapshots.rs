@@ -146,7 +146,7 @@ fn a_declared_parameter_with_no_value_is_refused() {
     assert!(
         matches!(
             error,
-            BuildError::MissingParam { ref transition, ref name }
+            BuildError::MissingParam { ref transition, ref name, .. }
                 if transition == "Fetch" && name == "api_token"
         ),
         "{error:?}",
@@ -173,7 +173,7 @@ fn a_parameter_asked_for_at_another_type_is_refused() {
     assert!(
         matches!(
             error,
-            BuildError::ParamTypeMismatch { ref transition, ref name, asked, has }
+            BuildError::ParamTypeMismatch { ref transition, ref name, asked, has, .. }
                 if transition == "Fetch"
                     && name == "api_token"
                     && asked.ends_with("ApiToken")
@@ -191,7 +191,7 @@ fn two_parameters_given_one_name_are_refused() {
 
     let error = b.build().expect_err("one name, two parameters");
     assert!(
-        matches!(error, BuildError::DuplicateParamName { ref name } if name == "scale"),
+        matches!(error, BuildError::DuplicateParamName { ref name, .. } if name == "scale"),
         "{error:?}",
     );
 }
@@ -218,7 +218,7 @@ fn an_input_arc_named_as_a_parameter_is_refused() {
     assert!(
         matches!(
             error,
-            BuildError::InputNamedAsParam { ref transition, ref name }
+            BuildError::InputNamedAsParam { ref transition, ref name, .. }
                 if transition == "Scale" && name == "scale"
         ),
         "{error:?}",
@@ -586,7 +586,7 @@ fn a_transition_whose_only_input_is_a_parameter_is_a_source() {
 
     let error = b.build().expect_err("a parameter consumes nothing");
     assert!(
-        matches!(error, BuildError::SourceTransition { ref transition } if transition == "Spawn"),
+        matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Spawn"),
         "{error:?}",
     );
 }
@@ -1139,7 +1139,7 @@ mod json {
 
         let error = b.build().expect_err("one name, two types");
         assert!(
-            matches!(error, BuildError::DuplicateParamName { ref name } if name == "api_token"),
+            matches!(error, BuildError::DuplicateParamName { ref name, .. } if name == "api_token"),
             "{error:?}",
         );
     }

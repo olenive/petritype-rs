@@ -638,6 +638,7 @@ fn a_filter_on_a_parameter_of_another_type_or_kind_is_refused() {
                 transition,
                 arc,
                 refusal,
+                ..
             }) if transition == "Fetch" && arc == "barn" => *refusal,
             other => panic!("a refused filter, not {other:?}"),
         }
@@ -1019,6 +1020,7 @@ fn key_not_declared(transition: &str, arc: &str, place: &str, key: &str) -> Buil
             place: place.to_owned(),
             key: key.to_owned(),
         }),
+        also: Box::default(),
     }
 }
 
@@ -1134,7 +1136,7 @@ fn the_opt_in_checks_see_a_keyed_take_as_consuming() {
     );
     assert!(matches!(
         b.build(),
-        Err(BuildError::SourceTransition { transition }) if transition == "Groom"
+        Err(BuildError::SourceTransition { transition, .. }) if transition == "Groom"
     ));
 }
 

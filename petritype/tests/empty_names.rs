@@ -11,7 +11,7 @@ use petritype::{BuildError, Command, Lent, Named, Net, NetBuilder, TakeArc};
 
 fn empty(b: NetBuilder) -> Named {
     match b.build() {
-        Err(BuildError::EmptyName { what }) => what,
+        Err(BuildError::EmptyName { what, .. }) => what,
         other => panic!("expected EmptyName, got {other:?}"),
     }
 }
@@ -115,7 +115,11 @@ fn a_priority_a_timing_a_deadline_and_a_selector_are_refused_the_empty_name() {
         }
     );
     assert_eq!(
-        BuildError::EmptyName { what }.to_string(),
+        BuildError::EmptyName {
+            what,
+            also: Box::default()
+        }
+        .to_string(),
         "the priority function of transition \"Work\" is named by the empty string: a name has \
          at least one character"
     );
@@ -124,7 +128,11 @@ fn a_priority_a_timing_a_deadline_and_a_selector_are_refused_the_empty_name() {
     });
     let what = empty(b);
     assert_eq!(
-        BuildError::EmptyName { what }.to_string(),
+        BuildError::EmptyName {
+            what,
+            also: Box::default()
+        }
+        .to_string(),
         "the timing function of transition \"Work\" is named by the empty string: a name has at \
          least one character"
     );
@@ -139,7 +147,11 @@ fn a_priority_a_timing_a_deadline_and_a_selector_are_refused_the_empty_name() {
         }
     );
     assert_eq!(
-        BuildError::EmptyName { what }.to_string(),
+        BuildError::EmptyName {
+            what,
+            also: Box::default()
+        }
+        .to_string(),
         "the net-time deadline function of transition \"Work\" is named by the empty string: a \
          name has at least one character"
     );
@@ -150,7 +162,11 @@ fn a_priority_a_timing_a_deadline_and_a_selector_are_refused_the_empty_name() {
     let what = empty(b);
     assert_eq!(what, Named::NetSelector);
     assert_eq!(
-        BuildError::EmptyName { what }.to_string(),
+        BuildError::EmptyName {
+            what,
+            also: Box::default()
+        }
+        .to_string(),
         "the net's selector is named by the empty string: a name has at least one character"
     );
 }

@@ -219,7 +219,7 @@ pub struct Net {
     pub(crate) holds_nets: bool,
     /// The entries with no most of the reaches of the net around's arcs
     /// that take from this net's ports, for the check on a net arriving at
-    /// a port ([`admit_reach`](Net::admit_reach)). Filled as the net around
+    /// a port ([`admit_reaching`](Net::admit_reaching)). Filled as the net around
     /// is built, for the subnet's whole life there; empty for a net that is
     /// no subnet.
     pub(crate) reached_around: Vec<crate::reach::ReachedAround>,
@@ -1594,53 +1594,6 @@ impl Net {
             .map_or_else(|| String::from(UNKNOWN_NAME), |slot| slot.name.clone())
     }
 
-    /// The one insertion path: mint an id, check the type, push the token.
-    ///
-    /// Everything that adds a token (the typed methods here, the seeds in
-    /// [`build`](crate::NetBuilder::build), the erased
-    /// [`Command`](crate::Command) form and the output side of a firing)
-    /// goes through this function, so
-    /// id minting and the type check are written once. It deliberately does
-    /// *not* log: the caller decides whether the insertion is a change an
-    /// observer should hear about ([`push_checked`](Net::push_checked)) or part
-    /// of setting the net up ([`build`](crate::NetBuilder::build)).
-    ///
-    /// `found` is the type name to blame in a [`NetError::TypeMismatch`]: the
-    /// typed callers pass `type_name::<T>()`, an erased caller passes whatever
-    /// it knows.
-    pub(crate) fn insert_erased(
-        &mut self,
-        place: PlaceId,
-        value: ErasedToken,
-        found: &'static str,
-    ) -> Result<TokenId, NetError> {
-        let index = place.0 as usize;
-        let slot = self
-            .places
-            .get(index)
-            .ok_or(NetError::NoSuchPlace { place })?;
-        // `(*value).type_id()` and not `value.type_id()`: the latter would ask
-        // the `Arc` for *its* type, since `Arc<dyn Any + ..>` is itself `Any`.
-        if (*value).type_id() != slot.meta.type_id {
-            return Err(NetError::TypeMismatch {
-                place,
-                name: slot.meta.name.clone(),
-                expected: slot.meta.type_name,
-                found,
-                also: Box::default(),
-            });
-        }
-        self.check_room(place, 1, 0)?;
-        self.admit_nets(place, &value)?;
-        // Its keys before anything moves: a value its place refuses, or a
-        // key function that panics, is not written, and the token id is not
-        // spent. A window's keys are its port's, so the refusal names the
-        // place the caller named.
-        let values =
-            checked_keys(self.id, place, &slot.meta, &*value).map_err(|refused| *refused)?;
-        Ok(self.insert_read(place, value, values))
-    }
-
     /// Refuses a token for `place` whose nets would come under this net's
     /// clock from another while a firing is reserved or in flight in one of
     /// them, or in a net inside it, as [`set_clock`](Net::set_clock) is
@@ -1665,7 +1618,7 @@ impl Net {
         self.admit_reaching(place, &nets)
     }
 
-    /// Refuses a token for `place` whose nets share a name
+    /// Refuses a token for `place`, which carries `nets`, whose nets share a name
     /// ([`NetError::NetsShareName`]), or that carries a net with a capacity
     /// at a place that an arc taking from `place` reaches with no most, so
     /// that no firing could reserve room for what its transition function
@@ -1678,18 +1631,6 @@ impl Net {
     /// token arrives by: the subnet's first, in transition order, then arc
     /// order, then entry order, then the net around's in the same order. A
     /// place that holds no nets, and an arc with no reach, ask nothing.
-    pub(crate) fn admit_reach(&self, place: PlaceId, value: &ErasedToken) -> Result<(), NetError> {
-        let Some(nested) = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.meta.nested)
-        else {
-            return Ok(());
-        };
-        self.admit_reaching(place, &(nested.nets)(&**value))
-    }
-
-    /// [`admit_reach`](Net::admit_reach) for a token that carries `nets`.
     fn admit_reaching(&self, place: PlaceId, nets: &[(&str, &Net)]) -> Result<(), NetError> {
         let mut first = None;
         self.reach_reasons(place, nets, &mut |refused| {
@@ -1698,7 +1639,7 @@ impl Net {
         first.map_or(Ok(()), Err)
     }
 
-    /// Hands `found` each refusal of [`admit_reach`](Net::admit_reach) for a
+    /// Hands `found` each refusal of [`admit_reaching`](Net::admit_reaching) for a
     /// token that carries `nets`, in order: a name two of its nets share, each
     /// such name once; then, by arc and by the arc's entries, each net with a
     /// quantitative place where the arc reaches, whatever the entry declares, or
@@ -1713,49 +1654,22 @@ impl Net {
         let Some(slot) = net.places.get(place.0 as usize) else {
             return;
         };
-        // Its nets are known by their names, as `nets` answers now.
-        for (at, (name, _)) in nets.iter().enumerate() {
-            if nets[..at]
-                .iter()
-                .filter(|(before, _)| before == name)
-                .count()
-                == 1
-            {
-                found(NetError::NetsShareName {
-                    place: slot.meta.name.clone(),
-                    name: (*name).to_owned(),
-                    also: Box::default(),
-                });
-            }
-        }
-        let mut refuse = |transition: &str, arc: &str, reached: &str, no_most: bool| {
-            for (_, inner) in nets {
-                let Some(at) = inner.place_named(reached) else {
-                    continue;
-                };
-                let meta = &inner.places[at.0 as usize].meta;
-                if meta.quantity.is_some() {
-                    found(NetError::ReachesAnAmount {
-                        arriving: slot.meta.name.as_str().into(),
-                        net: inner.display_name().into(),
-                        transition: transition.to_owned(),
-                        arc: arc.to_owned(),
-                        reached: reached.to_owned(),
-                        also: Box::default(),
-                    });
-                } else if let Some(capacity) = meta.capacity.filter(|_| no_most) {
-                    found(NetError::ReachWithoutMost {
-                        arriving: Some(slot.meta.name.clone()),
-                        transition: transition.to_owned(),
-                        arc: arc.to_owned(),
-                        reached: reached.to_owned(),
-                        capacity,
-                        also: Box::default(),
-                    });
-                }
-            }
-        };
-        for transition in &net.transitions {
+        names_shared(&slot.meta.name, nets, found);
+        net.reach_refusals(place, nets, found);
+    }
+
+    /// Hands `found` each refusal of [`admit_reaching`](Net::admit_reaching) but for a
+    /// shared name, for a token that carries `nets` and arrives in `place`, a place
+    /// of this net's own: by the arcs of this net that take from it, and then by
+    /// those of the net around that take from it as a port.
+    pub(crate) fn reach_refusals(
+        &self,
+        place: PlaceId,
+        nets: &[(&str, &Net)],
+        found: &mut dyn FnMut(NetError),
+    ) {
+        let arriving = &self.places[place.0 as usize].meta.name;
+        for transition in &self.transitions {
             for (arc, &(from, kind)) in transition.inputs.iter().enumerate() {
                 if from != place || !kind.consumes() {
                     continue;
@@ -1766,31 +1680,40 @@ impl Net {
                     continue;
                 };
                 for (reach, rule) in reaches.iter().zip(rules.iter()) {
-                    let arc = &transition.input_names[arc];
-                    let no_most = rule.at_most.is_none();
-                    refuse(&transition.name, arc, &reach.place, no_most);
+                    let reached = Reached {
+                        transition: &transition.name,
+                        arc: &transition.input_names[arc],
+                        place: &reach.place,
+                        no_most: rule.at_most.is_none(),
+                    };
+                    reached.refusals(arriving, nets, found);
                 }
             }
         }
-        for around in net
+        for around in self
             .reached_around
             .iter()
             .filter(|around| around.port == place)
         {
-            refuse(
-                &around.transition,
-                &around.arc,
-                &around.place,
-                around.no_most,
-            );
+            let reached = Reached {
+                transition: &around.transition,
+                arc: &around.arc,
+                place: &around.place,
+                no_most: around.no_most,
+            };
+            reached.refusals(arriving, nets, found);
         }
     }
 
     /// The insertion proper, the token's type and keys checked and its key
     /// values worked out already ([`checked_keys`]): mint an id, index the
-    /// token, push it with its key values beside it. Written once for
-    /// [`insert_erased`](Net::insert_erased) and a firing's outputs, which
-    /// work each token's keys out once.
+    /// token, push it with its key values beside it. Everything that adds a token
+    /// goes through this function, so that ids are minted in one place: the typed
+    /// methods, the seeds in [`build`](crate::NetBuilder::build), the erased
+    /// [`Command`](crate::Command) form and a firing's outputs, each of which works
+    /// a token's keys out once. It does *not* log: the caller decides whether the
+    /// insertion is a change an observer should hear about or part of setting the
+    /// net up.
     pub(crate) fn insert_read(
         &mut self,
         place: PlaceId,
@@ -1955,7 +1878,7 @@ impl Net {
     /// The output side of a firing: mint an id and push a token whose type
     /// was checked when the transition was declared.
     ///
-    /// [`insert_erased`](Net::insert_erased) without the two things stage
+    /// [`insert_read`](Net::insert_read) without the two things stage
     /// three does not need. There is nothing to blame in a type mismatch,
     /// because the transition function's return type was matched against
     /// the output place's type at compile time; and there is no
@@ -2378,6 +2301,71 @@ pub(crate) fn refused_key(
         crate::KeyFault::NotFinite(value),
         None,
     ))
+}
+
+/// Hands `found` a refusal for each name two of `nets` share, those of a token that
+/// arrives in the place named `arriving`: they are known by their names, as the
+/// token answers now.
+pub(crate) fn names_shared(arriving: &str, nets: &[(&str, &Net)], found: &mut dyn FnMut(NetError)) {
+    for (at, (name, _)) in nets.iter().enumerate() {
+        let before = nets[..at].iter().filter(|(before, _)| before == name);
+        if before.count() == 1 {
+            found(NetError::NetsShareName {
+                place: arriving.to_owned(),
+                name: (*name).to_owned(),
+                also: Box::default(),
+            });
+        }
+    }
+}
+
+/// An entry of the reach of an arc that takes: the place it names in the nets
+/// of the tokens it takes, and whether it declares no most for what the
+/// transition function puts there.
+pub(crate) struct Reached<'a> {
+    pub(crate) transition: &'a str,
+    pub(crate) arc: &'a str,
+    pub(crate) place: &'a str,
+    pub(crate) no_most: bool,
+}
+
+impl Reached<'_> {
+    /// Hands `found` a refusal for each of `nets`, those of a token that arrives in
+    /// the place named `arriving`, that the entry cannot enter: one where the place
+    /// is quantitative, whatever the entry declares, or has a capacity and the
+    /// entry no most.
+    pub(crate) fn refusals(
+        &self,
+        arriving: &str,
+        nets: &[(&str, &Net)],
+        found: &mut dyn FnMut(NetError),
+    ) {
+        for (_, inner) in nets {
+            let Some(at) = inner.place_named(self.place) else {
+                continue;
+            };
+            let meta = &inner.places[at.0 as usize].meta;
+            if meta.quantity.is_some() {
+                found(NetError::ReachesAnAmount {
+                    arriving: arriving.into(),
+                    net: inner.display_name().into(),
+                    transition: self.transition.to_owned(),
+                    arc: self.arc.to_owned(),
+                    reached: self.place.to_owned(),
+                    also: Box::default(),
+                });
+            } else if let Some(capacity) = meta.capacity.filter(|_| self.no_most) {
+                found(NetError::ReachWithoutMost {
+                    arriving: Some(arriving.to_owned()),
+                    transition: self.transition.to_owned(),
+                    arc: self.arc.to_owned(),
+                    reached: self.place.to_owned(),
+                    capacity,
+                    also: Box::default(),
+                });
+            }
+        }
+    }
 }
 
 /// A token's key values for a place, `None` for a place without keys, or

@@ -69,6 +69,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arity::for_each_arity;
+use crate::builder::faults::OfArcs;
 use crate::error::{FunctionRefusal, GuardRefusal};
 use crate::filter::FunctionId;
 use crate::keys::KeyKind;
@@ -412,62 +413,69 @@ pub(crate) struct Checked {
 ///
 /// # Errors
 ///
-/// The first [`GuardRefusal`]: an `all_of` with no guards; then each part
-/// of the guard in the order written: for a designer's guard, one that asks
-/// for nothing, a name asked for twice, then for each name, one that is no
-/// input arc and no parameter, an inhibitor arc, and a type that is not
-/// what the input hands a guard; for a `same_key`, an arc that is no input
-/// arc, one arc on both sides, an inhibitor arc, an arc that hands a list,
-/// an arc whose place another arc reads, a key not declared,
-/// a key with a fraction, and keys of two kinds; and last an arc paired on
-/// and paired from, and an arc paired on by two arcs.
+/// Every [`GuardRefusal`], each with the input arcs it is of: an `all_of` with
+/// no guards; then each part of the guard in the order written: of a designer's
+/// guard, one that asks for nothing, and each name asked for twice or that it
+/// cannot be handed ([`find_asked`]); of a `same_key`, for each side an arc that
+/// is no input arc, an inhibitor arc, an arc that hands a list, a key not
+/// declared or one with a fraction, and for the two one arc on both sides and
+/// keys of two kinds; and last each arc paired on and paired from, and each
+/// paired on by two arcs, of the pairs that are sound alone.
 pub(crate) fn check(
     transition: &TransitionSlot,
     places: &[PlaceSlot],
     params: &[ParamSlot],
-) -> Result<Checked, GuardRefusal> {
+) -> Result<Checked, OfArcs<GuardRefusal>> {
     let Some(guard) = &transition.guard else {
         return Ok(Checked::default());
     };
-    let mut empty = false;
-    guard.visit(&mut |guard| {
-        empty |= matches!(guard, GuardInfo::AllOf { guards } if guards.is_empty());
-    });
-    if empty {
-        return Err(GuardRefusal::EmptyAllOf);
-    }
+    let mut refused: OfArcs<GuardRefusal> = Vec::new();
     let mut checked = Checked::default();
     let mut parts = Vec::new();
     guard.visit(&mut |guard| parts.push(guard));
     for part in parts {
         match part {
-            GuardInfo::Function(function) => {
-                checked
-                    .asked
-                    .push(asked(function, transition, places, params)?);
+            GuardInfo::Function(function) => match asked(function, transition, places, params) {
+                Ok(asked) => checked.asked.push(asked),
+                Err(refusals) => refused.extend(refusals),
+            },
+            GuardInfo::SameKey { arcs } => match pin(arcs, transition, places) {
+                Ok(pin) => checked.pins.push(pin),
+                Err(refusals) => refused.extend(refusals),
+            },
+            GuardInfo::AllOf { guards } if guards.is_empty() => {
+                refused.push((Vec::new(), GuardRefusal::EmptyAllOf));
             }
-            GuardInfo::SameKey { arcs } => checked.pins.push(pin(arcs, transition, places)?),
             GuardInfo::AllOf { .. } => {}
         }
     }
     let pins = &checked.pins;
-    if let Some(pin) = pins
-        .iter()
-        .find(|pin| pins.iter().any(|other| other.from == pin.arc))
-    {
-        return Err(GuardRefusal::Chain {
-            arc: transition.input_names[pin.arc].clone(),
-        });
+    // Each arc looked up by another, once.
+    let first_of = |at: usize| pins[..at].iter().all(|pin| pin.arc != pins[at].arc);
+    let once = || {
+        (0..pins.len())
+            .filter(|&at| first_of(at))
+            .map(|at| &pins[at])
+    };
+    let arc_name = |pin: &Pin| transition.input_names[pin.arc].clone();
+    for pin in once() {
+        if pins.iter().any(|other| other.from == pin.arc) {
+            let arc = arc_name(pin);
+            refused.push((vec![arc.clone()], GuardRefusal::Chain { arc }));
+        }
     }
-    if let Some(pin) = pins.iter().find(|pin| {
-        pins.iter()
-            .any(|other| other.arc == pin.arc && other.from != pin.from)
-    }) {
-        return Err(GuardRefusal::PairedOnTwice {
-            arc: transition.input_names[pin.arc].clone(),
-        });
+    for pin in once() {
+        let twice = |other: &Pin| other.arc == pin.arc && other.from != pin.from;
+        if pins.iter().any(twice) {
+            let arc = arc_name(pin);
+            refused.push((vec![arc.clone()], GuardRefusal::PairedOnTwice { arc }));
+        }
     }
-    Ok(checked)
+    if refused.is_empty() {
+        Ok(checked)
+    } else {
+        Err(refused)
+    }
 }
 
 /// A designer's guard with each name it asks for found, and checked
@@ -477,11 +485,10 @@ fn asked(
     transition: &TransitionSlot,
     places: &[PlaceSlot],
     params: &[ParamSlot],
-) -> Result<Asked, GuardRefusal> {
+) -> Result<Asked, OfArcs<GuardRefusal>> {
     if function.asks.is_empty() {
-        return Err(GuardRefusal::HandedNothing {
-            name: function.name.clone(),
-        });
+        let name = function.name.clone();
+        return Err(vec![(Vec::new(), GuardRefusal::HandedNothing { name })]);
     }
     let inputs = find_asked(
         &function.name,
@@ -491,7 +498,10 @@ fn asked(
         places,
         params,
     )
-    .map_err(GuardRefusal::from)?;
+    .map_err(|refused| {
+        let of_a_guard = |(arcs, refusal)| (arcs, GuardRefusal::from(refusal));
+        refused.into_iter().map(of_a_guard).collect::<Vec<_>>()
+    })?;
     Ok(Asked {
         function: function.clone(),
         inputs,
@@ -505,9 +515,9 @@ fn asked(
 ///
 /// # Errors
 ///
-/// The first [`FunctionRefusal`]: a name asked for twice, then for each
-/// name, one that is no input arc and no parameter, an inhibitor arc, and a
-/// type that is not what the input hands.
+/// Each [`FunctionRefusal`], with the arc it is of: a name asked for twice,
+/// once for each such name; then for each name, one that is no input arc and no
+/// parameter, an inhibitor arc, or a type that is not what the input hands.
 pub(crate) fn find_asked(
     function: &str,
     asks: &[String],
@@ -515,21 +525,17 @@ pub(crate) fn find_asked(
     transition: Option<&TransitionSlot>,
     places: &[PlaceSlot],
     params: &[ParamSlot],
-) -> Result<Vec<AskedInput>, FunctionRefusal> {
+) -> Result<Vec<AskedInput>, OfArcs<FunctionRefusal>> {
     let named = || function.to_owned();
-    if let Some((_, name)) = asks
-        .iter()
-        .enumerate()
-        .find(|&(at, name)| asks[..at].contains(name))
-    {
-        return Err(FunctionRefusal::AskedTwice {
-            function: named(),
-            name: name.clone(),
-        });
+    let mut refused: OfArcs<FunctionRefusal> = Vec::new();
+    let before = |at: usize| asks[..at].iter().filter(|name| **name == asks[at]).count();
+    for at in (0..asks.len()).filter(|&at| before(at) == 1) {
+        let (function, name) = (named(), asks[at].clone());
+        refused.push((Vec::new(), FunctionRefusal::AskedTwice { function, name }));
     }
     let amounts = transition.and_then(|transition| transition.amounts.as_deref());
     let mut inputs = Vec::with_capacity(asks.len());
-    for (name, wants) in asks.iter().zip(handed) {
+    let one = |name: &String, wants: &Handed| {
         let arc = transition.and_then(|transition| {
             let at = transition.input_names.iter().position(|arc| arc == name)?;
             Some((at, transition.inputs[at]))
@@ -583,38 +589,51 @@ pub(crate) fn find_asked(
                 asked: wants.written(),
             });
         }
-        inputs.push(input);
+        Ok(input)
+    };
+    for (at, (name, wants)) in asks.iter().zip(handed).enumerate() {
+        match one(name, wants) {
+            Ok(input) => inputs.push(input),
+            Err(refusal) if before(at) == 0 => refused.push((vec![name.clone()], refusal)),
+            Err(_) => {}
+        }
     }
-    Ok(inputs)
+    if refused.is_empty() {
+        Ok(inputs)
+    } else {
+        Err(refused)
+    }
 }
 
 /// One `same_key`, its arcs found by name and checked: its later arc
-/// looked up by its earlier arc's value.
+/// looked up by its earlier arc's value; or each reason they cannot be paired
+/// ([`check`]).
 fn pin(
     [first, second]: &[ArcKey; 2],
     transition: &TransitionSlot,
     places: &[PlaceSlot],
-) -> Result<Pin, GuardRefusal> {
-    let mut found = Vec::with_capacity(2);
-    for side in [first, second] {
-        let Some(arc) = transition
-            .input_names
-            .iter()
-            .position(|name| *name == side.arc)
-        else {
-            return Err(GuardRefusal::NoSuchArc {
-                arc: side.arc.clone(),
-            });
-        };
-        found.push(arc);
+) -> Result<Pin, OfArcs<GuardRefusal>> {
+    let found = [first, second].map(|side| {
+        let mut names = transition.input_names.iter();
+        names.position(|name| *name == side.arc)
+    });
+    let missing: OfArcs<GuardRefusal> = [first, second]
+        .into_iter()
+        .zip(found)
+        .filter(|(_, found)| found.is_none())
+        .map(|(side, _)| {
+            let arc = side.arc.clone();
+            (Vec::new(), GuardRefusal::NoSuchArc { arc })
+        })
+        .collect();
+    if found[0].is_some() && found[0] == found[1] {
+        let arc = first.arc.clone();
+        return Err(vec![(
+            vec![arc.clone()],
+            GuardRefusal::SameArcTwice { arc },
+        )]);
     }
-    if found[0] == found[1] {
-        return Err(GuardRefusal::SameArcTwice {
-            arc: first.arc.clone(),
-        });
-    }
-    let mut kinds = Vec::with_capacity(2);
-    for (side, &arc) in [first, second].into_iter().zip(&found) {
+    let kind_of = |side: &ArcKey, arc: usize| {
         let (place, kind) = transition.inputs[arc];
         let arc_name = || side.arc.clone();
         let meta = &places[place.0 as usize].meta;
@@ -647,37 +666,57 @@ fn pin(
                 key: side.key.clone(),
             });
         }
-        kinds.push(info.kind);
+        Ok(info.kind)
+    };
+    let mut refused = missing;
+    let mut kinds = Vec::with_capacity(2);
+    for (side, arc) in [first, second].into_iter().zip(found) {
+        let Some(arc) = arc else {
+            continue;
+        };
+        match kind_of(side, arc) {
+            Ok(kind) => kinds.push(kind),
+            Err(refusal) => refused.push((vec![side.arc.clone()], refusal)),
+        }
     }
+    let ([Some(one), Some(other)], [one_kind, other_kind]) = (found, &kinds[..]) else {
+        return Err(refused);
+    };
+    let both = || vec![first.arc.clone(), second.arc.clone()];
     // Of a batch transition, one of the two takes a list of 1.
     if transition.batch.is_some()
-        && found
+        && [one, other]
             .iter()
             .all(|&arc| transition.inputs[arc].1.gives_one())
     {
-        return Err(GuardRefusal::NoListOfOne {
+        let refusal = GuardRefusal::NoListOfOne {
             first: first.arc.clone(),
             second: second.arc.clone(),
-        });
+        };
+        refused.push((both(), refusal));
     }
-    if kinds[0] != kinds[1] {
-        return Err(GuardRefusal::KindsDiffer {
+    if one_kind != other_kind {
+        let refusal = GuardRefusal::KindsDiffer {
             first: first.key.clone(),
-            first_kind: kinds[0],
+            first_kind: *one_kind,
             second: second.key.clone(),
-            second_kind: kinds[1],
-        });
+            second_kind: *other_kind,
+        };
+        refused.push((both(), refusal));
+    }
+    if !refused.is_empty() {
+        return Err(refused);
     }
     // The arc declared later is looked up by the earlier one's value.
-    let (earlier, later) = if found[0] < found[1] {
+    let (earlier, later) = if one < other {
         (first, second)
     } else {
         (second, first)
     };
     Ok(Pin {
-        arc: found[0].max(found[1]),
+        arc: one.max(other),
         key: later.key.clone(),
-        from: found[0].min(found[1]),
+        from: one.min(other),
         from_key: earlier.key.clone(),
     })
 }

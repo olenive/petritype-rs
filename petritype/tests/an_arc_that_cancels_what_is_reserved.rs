@@ -283,7 +283,7 @@ fn the_build_refuses_it_on_a_place_that_holds_no_nets() {
     );
     let refused = b.build().unwrap_err();
     assert!(
-        matches!(&refused, BuildError::CancelsReservedInNoNets { transition, arc, place }
+        matches!(&refused, BuildError::CancelsReservedInNoNets { transition, arc, place, .. }
             if transition == "Eat" && arc == "m" && place == "Crates"),
         "{refused:?}"
     );

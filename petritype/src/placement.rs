@@ -95,6 +95,7 @@ use std::fmt;
 
 use crate::arc::OutputArcRef;
 use crate::erased::{ArcAddress, ErasedOutput, OutputTarget, Produced};
+use crate::error::{ResultRefusal, beside};
 use crate::ids::{NetId, PlaceId, TransitionId};
 use crate::lent::Out;
 
@@ -380,7 +381,8 @@ pub enum PlacementError {
     /// it is not named.
     #[error(
         "transition {transition_name:?} ({transition:?}) placed a token along arc {arc:?} \
-         into a place of another net"
+         into a place of another net{}",
+        beside(.also)
     )]
     ForeignArc {
         /// The transition whose firing it was.
@@ -392,6 +394,9 @@ pub enum PlacementError {
         arc: String,
         /// The net whose place the arc goes into.
         from: NetId,
+        /// Why the result is refused besides: see
+        /// [`OutputRefused::also`](crate::OutputRefused::also).
+        also: Vec<ResultRefusal>,
     },
     /// A token was sent along an arc that is not one of the transition's
     /// output arcs: no output arc of it has that name and goes into that
@@ -403,7 +408,8 @@ pub enum PlacementError {
     /// draws, so a firing is not allowed to write outside them.
     #[error(
         "transition {transition_name:?} ({transition:?}) placed a token along arc {arc:?} \
-         into place {name:?} ({place:?}), which is not one of its output arcs"
+         into place {name:?} ({place:?}), which is not one of its output arcs{}",
+        beside(.also)
     )]
     NotAnOutputArc {
         /// The transition whose firing it was.
@@ -418,6 +424,9 @@ pub enum PlacementError {
         /// The place's name, for the message; the id is the field to match
         /// on.
         name: String,
+        /// Why the result is refused besides: see
+        /// [`OutputRefused::also`](crate::OutputRefused::also).
+        also: Vec<ResultRefusal>,
     },
     /// A token of the wrong type was sent along one of the transition's own
     /// output arcs.
@@ -428,7 +437,8 @@ pub enum PlacementError {
     /// cheap beside the others.
     #[error(
         "transition {transition_name:?} ({transition:?}) placed a token along output arc \
-         {arc:?} into place {name:?} ({place:?}), which holds {expected}"
+         {arc:?} into place {name:?} ({place:?}), which holds {expected}{}",
+        beside(.also)
     )]
     WrongType {
         /// The transition whose firing it was.
@@ -445,6 +455,9 @@ pub enum PlacementError {
         name: String,
         /// The type that place holds.
         expected: &'static str,
+        /// Why the result is refused besides: see
+        /// [`OutputRefused::also`](crate::OutputRefused::also).
+        also: Vec<ResultRefusal>,
     },
 }
 

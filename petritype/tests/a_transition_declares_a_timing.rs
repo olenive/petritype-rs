@@ -55,6 +55,7 @@ fn refused(b: NetBuilder) -> (String, TimingRefusal) {
         Err(BuildError::TimingRefused {
             transition,
             refusal,
+            ..
         }) => (transition, *refusal),
         other => panic!("a timing refused, not {other:?}"),
     }
@@ -479,7 +480,7 @@ fn one_name_names_one_function_timings_included() {
     );
     assert!(matches!(
         b.build(),
-        Err(BuildError::StandardFunctionName { name }) if name == "one_of"
+        Err(BuildError::StandardFunctionName { name, .. }) if name == "one_of"
     ));
 }
 
@@ -498,7 +499,7 @@ fn the_standard_timings_names_are_theirs() {
         assert!(
             matches!(
                 b.build(),
-                Err(BuildError::StandardFunctionName { name: said }) if said == name
+                Err(BuildError::StandardFunctionName { name: said, .. }) if said == name
             ),
             "{name}"
         );

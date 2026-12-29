@@ -125,7 +125,9 @@ fn a_rate_a_clock_cannot_run_at_is_refused_at_build() {
         b.clock(Clock::simulated(start()).rate(rate));
         assert_eq!(
             b.build().err(),
-            Some(BuildError::InvalidClockRate),
+            Some(BuildError::InvalidClockRate {
+                also: Box::default()
+            }),
             "{rate}"
         );
     }
@@ -133,7 +135,9 @@ fn a_rate_a_clock_cannot_run_at_is_refused_at_build() {
     b.clock(Clock::real().rate(1.0));
     assert_eq!(
         b.build().err(),
-        Some(BuildError::InvalidClockRate),
+        Some(BuildError::InvalidClockRate {
+            also: Box::default()
+        }),
         "the real clock"
     );
     let net = on(Clock::simulated(start()).rate(-0.0));
@@ -153,7 +157,10 @@ fn a_simulated_clock_starts_in_1970_or_later() {
     b.clock(Clock::simulated(before));
     assert_eq!(
         b.build().err(),
-        Some(BuildError::InvalidClockStart { start: before })
+        Some(BuildError::InvalidClockStart {
+            start: before,
+            also: Box::default()
+        })
     );
     let mut net = on(Clock::simulated(SystemTime::UNIX_EPOCH));
     assert_eq!(net.now(), SystemTime::UNIX_EPOCH, "1970 itself");
@@ -176,7 +183,13 @@ fn a_clock_keeps_no_instant_after_9999() {
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(past));
     let refused = b.build().err();
-    assert_eq!(refused, Some(BuildError::InvalidClockStart { start: past }));
+    assert_eq!(
+        refused,
+        Some(BuildError::InvalidClockStart {
+            start: past,
+            also: Box::default()
+        })
+    );
     assert_eq!(
         refused.unwrap().to_string(),
         "the net's simulated clock starts at 10000-01-01T00:00:00.000Z: a clock reads \

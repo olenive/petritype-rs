@@ -596,7 +596,7 @@ fn the_source_rule_counts_only_the_always_consuming_arcs_inside_a_struct() {
     assert!(declare(true).is_ok(), "the take inside the struct counts");
     assert!(matches!(
         declare(false),
-        Err(BuildError::SourceTransition { ref transition }) if transition == "Read"
+        Err(BuildError::SourceTransition { ref transition, .. }) if transition == "Read"
     ));
 }
 

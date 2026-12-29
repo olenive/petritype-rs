@@ -385,6 +385,7 @@ fn duplicate_output(result: Result<Net, BuildError>) -> (String, String, [String
             place,
             arcs,
             passes_on: None,
+            ..
         }) => (transition, place, arcs),
         other => panic!("a refusal of the second arc of new tokens, not {other:?}"),
     }
@@ -544,12 +545,12 @@ fn two_output_arcs_passing_on_one_input_arc_into_one_place_are_refused_at_build(
         "T",
         (TakeArc::new(inbox).list_of(2).named("x"),),
         (
-            out.named("a").passing_on("x").at_most(1),
+            out.named("a").passing_on("x").at_least(0).at_most(1),
             out.named("b").passing_on("x").at_least(0),
         ),
         |x: Vec<Lent<u32>>| {
             let mut x = x.into_iter().map(Lent::pass_on);
-            (x.next().unwrap(), x.collect::<Vec<_>>())
+            (x.next(), x.collect::<Vec<_>>())
         },
     );
     let error = b.build().unwrap_err();
@@ -560,6 +561,7 @@ fn two_output_arcs_passing_on_one_input_arc_into_one_place_are_refused_at_build(
             place: "Out".into(),
             arcs: ["a".into(), "b".into()],
             passes_on: Some("x".into()),
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -864,6 +866,7 @@ fn a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_naming_t
         ref transition,
         type_name,
         ref arcs,
+        ..
     } = error
     else {
         panic!("an ambiguous output, not {error:?}");
@@ -894,7 +897,7 @@ fn a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_naming_t
 struct Stray(u32);
 
 /// Where no result by type reaches two output arcs into one place, the
-/// build refuses naming the first of them and its place.
+/// build refuses naming each of them and its place.
 #[test]
 fn an_output_arc_into_a_shared_place_that_no_result_by_type_reaches_is_named() {
     let mut b = NetBuilder::new();
@@ -918,10 +921,17 @@ fn an_output_arc_into_a_shared_place_that_no_result_by_type_reaches_is_named() {
             transition: "T".to_owned(),
             arc: "a".to_owned(),
             place: "Out".to_owned(),
+            also: Box::new(vec![BuildError::UnreachableOutput {
+                transition: "T".to_owned(),
+                arc: "b".to_owned(),
+                place: "Out".to_owned(),
+                also: Box::default()
+            }])
         }
     );
     assert_eq!(
         error.to_string(),
-        "transition \"T\" can route nothing along its output arc \"a\" into place \"Out\""
+        "transition \"T\" can route nothing along its output arc \"a\" into place \"Out\"; also, \
+         transition \"T\" can route nothing along its output arc \"b\" into place \"Out\""
     );
 }

@@ -820,6 +820,7 @@ fn refused(d: Depot, transition: &str) -> GuardRefusal {
         Err(BuildError::GuardRefused {
             transition: refused,
             refusal,
+            ..
         }) => {
             assert_eq!(refused, transition);
             *refusal
@@ -846,6 +847,7 @@ fn an_arc_the_transition_does_not_have_is_refused() {
             refusal: Box::new(GuardRefusal::NoSuchArc {
                 arc: "orders".to_owned()
             }),
+            also: Box::default()
         }
     );
     assert_eq!(

@@ -1564,7 +1564,7 @@ fn declarations_that_cannot_hold_are_refused_at_build() {
         refused(nothing, |charge| {
             charge.wait_between_tries(Timing::after(secs(1)));
         }),
-        BuildError::WaitWithoutTries { transition: Some(name) } if name == "Charge"
+        BuildError::WaitWithoutTries { transition: Some(name), .. } if name == "Charge"
     ));
     assert!(matches!(
         refused(
@@ -1573,13 +1573,16 @@ fn declarations_that_cannot_hold_are_refused_at_build() {
             },
             |_| {}
         ),
-        BuildError::WaitWithoutTries { transition: None }
+        BuildError::WaitWithoutTries {
+            transition: None,
+            ..
+        }
     ));
     assert!(matches!(
         refused(nothing, |charge| {
             charge.tries(0);
         }),
-        BuildError::InvalidTries { transition: Some(name), tries: 0 } if name == "Charge"
+        BuildError::InvalidTries { transition: Some(name), tries: 0, .. } if name == "Charge"
     ));
     assert!(matches!(
         refused(
@@ -1590,7 +1593,8 @@ fn declarations_that_cannot_hold_are_refused_at_build() {
         ),
         BuildError::InvalidTries {
             transition: None,
-            tries: 0
+            tries: 0,
+            ..
         }
     ));
     let refusal = |error: BuildError| match error {
@@ -1668,12 +1672,13 @@ fn wait_refused(name: &str, on_charge: bool) -> BuildError {
 fn a_wait_named_by_the_empty_string_is_refused_at_build() {
     assert!(matches!(
         wait_refused("", true),
-        BuildError::EmptyName { what: Named::WaitOf { transition } } if transition == "Charge"
+        BuildError::EmptyName { what: Named::WaitOf { transition }, .. } if transition == "Charge"
     ));
     assert!(matches!(
         wait_refused("", false),
         BuildError::EmptyName {
-            what: Named::NetWait
+            what: Named::NetWait,
+            ..
         }
     ));
 }
@@ -1730,7 +1735,7 @@ fn a_wait_named_as_a_standard_function_is_refused_at_build() {
             assert!(
                 matches!(
                     wait_refused(name, on_charge),
-                    BuildError::StandardFunctionName { name: said } if said == name
+                    BuildError::StandardFunctionName { name: said, .. } if said == name
                 ),
                 "{name}, on Charge: {on_charge}"
             );

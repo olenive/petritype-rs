@@ -560,6 +560,7 @@ fn the_build_checks_hold_for_read_arcs() {
                 place: "Asks".to_owned(),
                 key: "name".to_owned(),
             }),
+            also: Box::default()
         }
     );
 }
@@ -585,7 +586,7 @@ fn the_read_api_reports_the_kinds() {
     );
     p.b.assert_no_source_transitions();
     assert!(
-        matches!(p.b.build(), Err(BuildError::SourceTransition { transition }) if transition == "Look"),
+        matches!(p.b.build(), Err(BuildError::SourceTransition { transition, .. }) if transition == "Look"),
         "read arcs consume nothing"
     );
 

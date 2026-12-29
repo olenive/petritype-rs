@@ -307,8 +307,8 @@ written only at its ports, so a drawing shows every way in. A transition functio
 at the places its arc names in `.reaching([..])`, and the program writes no net inside an encapsulated net. A write
 refused is `NetError::EncapsulatedNet`, whose message says how to put it right; `put`, `extend` and `set_tokens` panic
 with it, and `try_put` and the rest return it. A write refused for several reasons at once, a transition function's too,
-tells them all: the error is the first, and its field `also` holds the others (`rules/from-outside.md` 2). The rules are
-in `rules/nets-inside-nets.md`.
+tells them all: the error is the first, and its field `also` holds the others (`rules/from-outside.md` 2), as `build`
+tells every fault of a net it refuses. The rules are in `rules/nets-inside-nets.md`.
 
 A transition that only passes a token on moves it while a function runs in the net it carries. To wait for that work,
 put `.filter(Filter::nothing_in_flight_inside())` on its arc.

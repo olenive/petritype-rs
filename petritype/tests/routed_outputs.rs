@@ -591,7 +591,7 @@ fn a_payload_type_with_no_output_place_is_named_by_build() {
     let error = b.build().unwrap_err();
     assert!(matches!(
         error,
-        BuildError::UnroutableOutput { ref transition, type_name }
+        BuildError::UnroutableOutput { ref transition, type_name, .. }
             if transition == "Interpret" && type_name.ends_with("UncertainScrapeResult")
     ));
 }
@@ -612,7 +612,7 @@ fn two_output_places_of_one_type_are_named_by_build() {
     let error = b.build().unwrap_err();
     assert!(matches!(
         error,
-        BuildError::AmbiguousOutput { ref transition, type_name, ref arcs }
+        BuildError::AmbiguousOutput { ref transition, type_name, ref arcs, .. }
             if transition == "Receipt" && type_name.ends_with("Receipt") && arcs == &["here", "there"]
     ));
 }
@@ -640,7 +640,7 @@ fn an_output_arc_nothing_can_reach_is_named_by_build() {
     );
     assert!(matches!(
         error,
-        BuildError::UnreachableOutput { ref transition, ref arc, ref place }
+        BuildError::UnreachableOutput { ref transition, ref arc, ref place, .. }
             if transition == "Receipt" && arc == "filed" && place == "Complaints"
     ));
 }

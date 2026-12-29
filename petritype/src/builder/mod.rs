@@ -2,8 +2,8 @@
 //! type of each place is still known, so it is where the per-place vtable is
 //! filled in.
 //!
-//! It is also where the net is checked. Most checks always run (duplicate
-//! names, an arc's name repeated, two reset or two survey arcs of one
+//! It is also where the net is checked, every fault told at once. Most checks
+//! always run (duplicate names, an arc's name repeated, two reset or two survey arcs of one
 //! transition on one place, two output arcs of one transition into one place
 //! that carry the same, a copy or a restore of a place that cannot clone, an output no payload
 //! type can reach), because each one is a wiring mistake with no sensible
@@ -46,6 +46,7 @@
 //! however many tokens a reset arc carries round meanwhile.
 
 mod cycles;
+pub(crate) mod faults;
 mod outputs;
 mod validate;
 
@@ -59,7 +60,7 @@ use crate::arc::{InputArcs, InputSpec, OutputSpec};
 use crate::control::Control;
 use crate::erased::Function;
 use crate::erased::RoutingProblem;
-use crate::error::BuildError;
+use crate::error::{BuildError, Named};
 use crate::firing::TieBreak;
 use crate::ids::{
     GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TransitionId,
@@ -82,32 +83,18 @@ use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
 use crate::transition_fn::{AsyncTransitionFn, OutputPlaces, TransitionFn};
 
 use cycles::Node;
+use faults::{At, Faults, OfPlace, OfTransition};
+
+/// The refusal of the empty string as the name of `what`.
+fn empty_name(what: Named) -> BuildError {
+    BuildError::EmptyName {
+        what,
+        also: Box::default(),
+    }
+}
 
 /// How many characters a label keeps by default, as in Python petritype.
 const DEFAULT_LABEL_LIMIT: usize = 100;
-
-/// A key declared with [`key`](NetBuilder::key) under a name its place
-/// already has a key by, kept until [`build`](NetBuilder::build) reports it
-/// as [`BuildError::DuplicateKeyName`]: the per-place options are
-/// infallible.
-#[derive(Debug, Clone, Copy)]
-struct DuplicateKey {
-    place: PlaceId,
-    name: &'static str,
-}
-
-/// What was wrong with putting a node in a group, kept until
-/// [`build`](NetBuilder::build) reports it: [`in_group`](NetBuilder::in_group)
-/// and [`TransitionBuilder::group`] are infallible.
-#[derive(Debug, Clone, Copy)]
-enum GroupProblem {
-    /// A node put in a second group: [`BuildError::PlaceInTwoGroups`] or
-    /// [`BuildError::TransitionInTwoGroups`]. The groups are positions in
-    /// the declared order.
-    Twice { node: Node, first: u32, second: u32 },
-    /// A port's place put in a group: [`BuildError::PortInGroup`].
-    Port { place: PlaceId, group: u32 },
-}
 
 /// Declares the places of a net and builds it.
 ///
@@ -145,7 +132,7 @@ pub struct NetBuilder {
     /// half-built net never hands out ids the net will not have.
     seeds: Vec<Vec<ErasedToken>>,
     /// What resolving each transition's routed outputs found, parallel to
-    /// `transitions`, and `None` for the transitions that had nothing to
+    /// `transitions`, and nothing for the transitions that had nothing to
     /// resolve.
     ///
     /// Routing itself lives in the erased transition function, which
@@ -154,7 +141,7 @@ pub struct NetBuilder {
     /// [`build`](NetBuilder::build) is where a wiring mistake is reported.
     /// It stays on the builder rather than on the transition so that the
     /// net carries nothing that was only ever a question at build time.
-    routing: Vec<Option<RoutingProblem>>,
+    routing: Vec<Vec<RoutingProblem>>,
     /// One entry per transition, beside `routing`: what each output arc
     /// declares, as written, checked and resolved by
     /// [`build`](NetBuilder::build).
@@ -207,26 +194,13 @@ pub struct NetBuilder {
     /// of its own, as set by
     /// [`switched_off_when_failed`](NetBuilder::switched_off_when_failed).
     switched_off_when_failed: Option<bool>,
-    /// The first place given a [`stepping`](NetBuilder::stepping) rule that
-    /// holds no nets, kept until [`build`](NetBuilder::build) reports it as
-    /// [`BuildError::NotNested`]: the per-place options are infallible.
-    not_nested: Option<PlaceId>,
-    /// The first key declared under a name its place has already, kept
-    /// until [`build`](NetBuilder::build) reports it.
-    duplicate_key: Option<DuplicateKey>,
-    /// The first place given a [`key`](NetBuilder::key) named by the empty
-    /// string, reported with the other empty names.
-    empty_key: Option<PlaceId>,
-    /// The first thing wrong with a port: a [`port_of`](NetBuilder::port_of)
-    /// that named no port or the wrong type, a [`port`](NetBuilder::port)
-    /// given a port of a subnet place, or an option such a port takes only
-    /// from its subnet's definition. Kept until
-    /// [`build`](NetBuilder::build) reports it, which it does before
-    /// anything else.
-    port_problem: Option<BuildError>,
-    /// The first limit declared on a subnet place, kept until
-    /// [`build`](NetBuilder::build) reports it.
-    limit_problem: Option<BuildError>,
+    /// What the calls so far declared wrongly, each kept until
+    /// [`build`](NetBuilder::build) tells it with the net's other faults: the
+    /// calls themselves are infallible.
+    faults: Faults,
+    /// The places [`port_of`](NetBuilder::port_of) handed out for a port that is
+    /// not there or holds another type, by which nothing else is judged.
+    stand_ins: Vec<PlaceId>,
     /// The controls declared with [`control`](NetBuilder::control), in
     /// order; names are checked by [`build`](NetBuilder::build).
     controls: Vec<Control>,
@@ -235,9 +209,6 @@ pub struct NetBuilder {
     /// [`GroupRef`] carries. Names are checked by
     /// [`build`](NetBuilder::build).
     groups: Vec<String>,
-    /// The first node put in a group wrongly, kept until
-    /// [`build`](NetBuilder::build) reports it.
-    group_problem: Option<GroupProblem>,
     /// The registry the net will restore its nested tokens from, as given
     /// to [`template`](NetBuilder::template) and
     /// [`templates`](NetBuilder::templates).
@@ -270,14 +241,10 @@ impl NetBuilder {
             tries: None,
             wait_between_tries: None,
             switched_off_when_failed: None,
-            not_nested: None,
-            duplicate_key: None,
-            empty_key: None,
-            port_problem: None,
-            limit_problem: None,
+            faults: Faults::default(),
+            stand_ins: Vec::new(),
             controls: Vec::new(),
             groups: Vec::new(),
-            group_problem: None,
             #[cfg(feature = "serde")]
             templates: crate::template::Templates::new(),
         }
@@ -527,8 +494,10 @@ impl NetBuilder {
             let problem = BuildError::PortIsSubnetPlace {
                 place: meta.name.clone(),
                 subnet: self.places[window.subnet.0 as usize].meta.name.clone(),
+                also: Box::default(),
             };
-            self.port_problem.get_or_insert(problem);
+            let at = At::Place(index as u32, OfPlace::Port);
+            self.faults.add(at, problem);
             return;
         }
         self.places[index].meta.port = true;
@@ -679,7 +648,11 @@ impl NetBuilder {
             Some(window) => PlaceRef::new(self.net, window),
             // A stand-in of the asked-for type, so that the typed options work
             // on the handle until the build refuses the net.
-            None => self.insert::<T>(name.to_owned(), None),
+            None => {
+                let stand_in = self.insert::<T>(name.to_owned(), None);
+                self.stand_ins.push(stand_in.id());
+                stand_in
+            }
         }
     }
 
@@ -733,7 +706,11 @@ impl NetBuilder {
         let asked = (subnet, "quantitative_port_of");
         match self.window_on(asked, name, holds, Q::KIND.type_name()) {
             Some(window) => QuantityRef::new(self.net, window),
-            None => self.quantitative_place(name),
+            None => {
+                let stand_in = self.quantitative_place(name);
+                self.stand_ins.push(stand_in.id());
+                stand_in
+            }
         }
     }
 
@@ -763,13 +740,16 @@ impl NetBuilder {
                 port: name.to_owned(),
                 expected: self.places[index].meta.type_name,
                 found,
+                also: Box::default(),
             },
             None => BuildError::NoSuchPort {
                 subnet: self.places[at].meta.name.clone(),
                 port: name.to_owned(),
+                also: Box::default(),
             },
         };
-        self.port_problem.get_or_insert(problem);
+        self.faults
+            .add(At::Place(at as u32, OfPlace::Port), problem);
         None
     }
 
@@ -833,7 +813,14 @@ impl NetBuilder {
         if meta.holds_nets() {
             meta.stepping = stepping;
         } else {
-            self.not_nested.get_or_insert(place);
+            let place = meta.name.clone();
+            self.faults.add(
+                At::Place(index as u32, OfPlace::Stepping),
+                BuildError::NotNested {
+                    place,
+                    also: Box::default(),
+                },
+            );
         }
     }
 
@@ -1063,8 +1050,14 @@ impl NetBuilder {
                     "is a subnet place, which holds its one net for good, and declares a \
                      {method}: declare limits on the subnet's own places"
                 ),
+                also: Box::default(),
             };
-            self.limit_problem.get_or_insert(problem);
+            let of = if method == "minimum" {
+                OfPlace::Minimum
+            } else {
+                OfPlace::Capacity
+            };
+            self.faults.add(At::Place(index as u32, of), problem);
             return None;
         }
         Some(index)
@@ -1159,18 +1152,22 @@ impl NetBuilder {
         if !self.own_place(index, "key") {
             return;
         }
-        // A key named by the empty string is refused at build, with the
-        // empty names.
+        let at = At::Place(index as u32, OfPlace::Keys);
+        let meta = &mut self.places[index].meta;
+        let place = meta.name.clone();
         if name.is_empty() {
-            self.empty_key.get_or_insert(place.id());
+            let what = Named::Key { place };
+            self.faults.add(at, empty_name(what));
             return;
         }
-        let keys = self.places[index].meta.keys.get_or_insert_default();
+        let keys = meta.keys.get_or_insert_default();
         if keys.names.contains(&name) {
-            self.duplicate_key.get_or_insert(DuplicateKey {
-                place: place.id(),
-                name,
-            });
+            let problem = BuildError::DuplicateKeyName {
+                place,
+                name: name.to_owned(),
+                also: Box::default(),
+            };
+            self.faults.add(at, problem);
             return;
         }
         Arc::make_mut(keys).add(name, f);
@@ -1357,9 +1354,16 @@ impl NetBuilder {
         let index = self.index_of_erased(place, net, "in_group");
         let node = Node::Place(place.0);
         let group = self.group_index(group, "in_group", node);
-        if self.places[index].meta.window.is_some() {
-            self.group_problem
-                .get_or_insert(GroupProblem::Port { place, group });
+        let meta = &self.places[index].meta;
+        if let Some(window) = meta.window {
+            let problem = BuildError::PortInGroup {
+                place: meta.name.clone(),
+                subnet: self.places[window.subnet.0 as usize].meta.name.clone(),
+                group: self.groups[group as usize].clone(),
+                also: Box::default(),
+            };
+            let at = At::Place(index as u32, OfPlace::Group);
+            self.faults.add(at, problem);
             return;
         }
         self.put_in_group(node, group);
@@ -1695,14 +1699,14 @@ impl NetBuilder {
         let shapes = <F as TransitionFnSealed<Arcs, Outputs, Marker>>::shapes();
         let placement = TransitionFnSealed::placement_function(&function);
         // Wrapping the transition function also resolves its routing, if it
-        // has any; the problem it may find is kept until `build`.
-        let (function, problem) = TransitionFnSealed::into_erased(function);
+        // has any; the problems it may find are kept until `build`.
+        let (function, problems) = TransitionFnSealed::into_erased(function);
         self.declare(
             name.into(),
             &inputs,
             &outputs,
             (shapes, placement),
-            (Function::Called(function), problem),
+            (Function::Called(function), problems),
         )
     }
 
@@ -1781,13 +1785,13 @@ impl NetBuilder {
     {
         let shapes = <F as AsyncTransitionFnSealed<Arcs, Outputs, Marker>>::shapes();
         let placement = AsyncTransitionFnSealed::placement_function(&function);
-        let (function, problem) = AsyncTransitionFnSealed::into_erased_async(function);
+        let (function, problems) = AsyncTransitionFnSealed::into_erased_async(function);
         self.declare(
             name.into(),
             &inputs,
             &outputs,
             (shapes, placement),
-            (Function::Awaited(function), problem),
+            (Function::Awaited(function), problems),
         )
     }
 
@@ -1838,7 +1842,7 @@ impl NetBuilder {
             &(),
             &(),
             (Vec::new(), None),
-            (Function::None, None),
+            (Function::None, Vec::new()),
         );
         declared.builder.transition_slot(declared.id).inline = true;
         declared
@@ -1858,7 +1862,7 @@ impl NetBuilder {
             Vec<crate::transition_fn::Shape>,
             Option<(String, std::any::TypeId)>,
         ),
-        (function, problem): (Function, Option<crate::erased::RoutingProblem>),
+        (function, problems): (Function, Vec<RoutingProblem>),
     ) -> TransitionBuilder<'_, F> {
         let mut described = Vec::new();
         ArcTupleSealed::describe(inputs, &mut described);
@@ -1944,7 +1948,7 @@ impl NetBuilder {
             declared.push(declares);
         }
         let id = TransitionId::of(self.net, self.transitions.len());
-        self.routing.push(problem);
+        self.routing.push(problems);
         self.declared.push(declared);
         // The shape of an amount says nothing of tokens.
         let mut of_tokens = positions
@@ -2364,7 +2368,7 @@ impl NetBuilder {
     /// b.transition("Spawn", (), (out.named("out"),), || (1_u32,));
     ///
     /// let error = b.build().expect_err("Spawn consumes nothing");
-    /// assert!(matches!(error, BuildError::SourceTransition { ref transition } if transition == "Spawn"));
+    /// assert!(matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Spawn"));
     /// ```
     ///
     /// A reset arc with no least does not count either, although it
@@ -2382,7 +2386,7 @@ impl NetBuilder {
     /// b.transition("Wave Through", (ResetArc::new(waiting).named("waiting"),), (passed.named("passed").passing_on("waiting"),), |cars: Vec<Lent<String>>| (cars.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),));
     ///
     /// let error = b.build().expect_err("Wave Through fires on an empty place");
-    /// assert!(matches!(error, BuildError::SourceTransition { ref transition } if transition == "Wave Through"));
+    /// assert!(matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Wave Through"));
     /// ```
     ///
     /// Beside a [`TakeArc`](crate::TakeArc) the transition is no source:
@@ -2518,11 +2522,29 @@ impl NetBuilder {
             None => *current = Some(group),
             Some(first) if first == group => {}
             Some(first) => {
-                self.group_problem.get_or_insert(GroupProblem::Twice {
-                    node,
-                    first,
-                    second: group,
-                });
+                let [first, second] =
+                    [first, group].map(|group| self.groups[group as usize].clone());
+                let (at, problem) = match node {
+                    Node::Place(place) => (
+                        At::Place(place, OfPlace::Group),
+                        BuildError::PlaceInTwoGroups {
+                            place: self.places[place as usize].meta.name.clone(),
+                            first,
+                            second,
+                            also: Box::default(),
+                        },
+                    ),
+                    Node::Transition(transition) => (
+                        At::Transition(transition, OfTransition::Group),
+                        BuildError::TransitionInTwoGroups {
+                            transition: self.transitions[transition as usize].name.clone(),
+                            first,
+                            second,
+                            also: Box::default(),
+                        },
+                    ),
+                };
+                self.faults.add(at, problem);
             }
         }
     }
@@ -2594,8 +2616,10 @@ impl NetBuilder {
             method,
             place: self.places[index].meta.name.clone(),
             subnet: self.places[window.subnet.0 as usize].meta.name.clone(),
+            also: Box::default(),
         };
-        self.port_problem.get_or_insert(problem);
+        self.faults
+            .add(At::Place(index as u32, OfPlace::Port), problem);
         false
     }
 
@@ -2632,7 +2656,7 @@ impl fmt::Debug for NetBuilder {
             .field("params", &self.params)
             .field(
                 "routing problems",
-                &self.routing.iter().filter(|p| p.is_some()).count(),
+                &self.routing.iter().filter(|p| !p.is_empty()).count(),
             )
             .field("label_limit", &self.label_limit)
             .field("assert_acyclic", &self.assert_acyclic)
@@ -2640,12 +2664,9 @@ impl fmt::Debug for NetBuilder {
             .field("selector", &self.selector)
             .field("resettable", &self.resettable)
             .field("exposed", &self.exposed)
-            .field("not_nested", &self.not_nested)
-            .field("duplicate_key", &self.duplicate_key)
-            .field("empty_key", &self.empty_key)
-            .field("port_problem", &self.port_problem)
+            .field("faults", &self.faults)
+            .field("stand_ins", &self.stand_ins)
             .field("groups", &self.groups)
-            .field("group_problem", &self.group_problem)
             .field(
                 "controls",
                 &self

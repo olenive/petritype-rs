@@ -90,6 +90,7 @@ fn refused(built: Result<Net, BuildError>) -> (BindingFunctionRefusal, String) {
             let BuildError::BindingFunctionRefused {
                 transition,
                 refusal,
+                ..
             } = error
             else {
                 unreachable!()
@@ -848,7 +849,7 @@ fn a_binding_function_named_by_the_empty_string_is_refused() {
         Err(error @ BuildError::EmptyName { .. }) => {
             assert!(matches!(
                 &error,
-                BuildError::EmptyName { what: Named::BindingFunctionOf { transition } } if transition == "T"
+                BuildError::EmptyName { what: Named::BindingFunctionOf { transition }, .. } if transition == "T"
             ));
         }
         other => panic!("{other:?}"),

@@ -108,8 +108,19 @@ fn a_net_whose_parameters_give_no_such_limits_is_refused_telling_every_reason() 
         refusal!(f64, None, .at_least(few()).at_most(1.0), {few: 1.5}),
         "the at_least from parameter \"few\" is 1.5, above the at_most 1.0"
     );
+    // With `serde` the parameter itself is refused, which no save could hold, and
+    // no limit is judged by it.
+    let Err(refused) = dissolving!(f64, None, .at_most(load()), {load: f64::NAN}) else {
+        panic!("the net was built")
+    };
+    #[cfg(feature = "serde")]
+    assert!(
+        matches!(&refused, BuildError::ParamNotSerializable { also, .. } if also.is_empty()),
+        "{refused:?}"
+    );
+    #[cfg(not(feature = "serde"))]
     assert_eq!(
-        refusal!(f64, None, .at_most(load()), {load: f64::NAN}),
+        refused.to_string().replace(ARC, ""),
         "the at_most from parameter \"load\" is nan: a real number is finite"
     );
     assert_eq!(

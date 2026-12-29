@@ -231,7 +231,8 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: Some("Work".to_owned()),
-                limit
+                limit,
+                also: Box::default()
             })
         );
         assert_eq!(
@@ -253,7 +254,8 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: None,
-                limit
+                limit,
+                also: Box::default()
             })
         );
         assert_eq!(

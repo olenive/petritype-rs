@@ -446,7 +446,7 @@ fn duplicate_transition_names_are_a_build_error() {
     );
 
     match b.build() {
-        Err(BuildError::DuplicateTransitionName { name }) => assert_eq!(name, "Same"),
+        Err(BuildError::DuplicateTransitionName { name, .. }) => assert_eq!(name, "Same"),
         other => panic!("expected a duplicate transition name error, got {other:?}"),
     }
 }

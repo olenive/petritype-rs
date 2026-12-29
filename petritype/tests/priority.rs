@@ -458,7 +458,8 @@ fn a_declared_priority_is_a_finite_number() {
         assert_eq!(
             b.build().unwrap_err(),
             BuildError::InvalidPriority {
-                transition: "Odd".into()
+                transition: "Odd".into(),
+                also: Box::default()
             },
             "{number}"
         );
@@ -484,6 +485,7 @@ fn a_priority_function_is_refused_what_its_transition_and_the_net_cannot_hand_it
         Err(BuildError::PriorityRefused {
             transition,
             refusal,
+            ..
         }) => {
             assert_eq!(transition, "Take");
             *refusal
@@ -551,6 +553,7 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
                 transition: "Take".into()
             }),
             why: "is another function".into(),
+            also: Box::default()
         }
     );
 
@@ -570,6 +573,7 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
             }),
             first: Box::new(FunctionUse::NetSelector),
             why: "is another function".into(),
+            also: Box::default()
         }
     );
 
@@ -595,7 +599,7 @@ fn a_selector_asks_for_parameters_alone() {
         b.build()
     };
     let refusal = |selector| match built(selector) {
-        Err(BuildError::SelectorRefused { refusal }) => *refusal,
+        Err(BuildError::SelectorRefused { refusal, .. }) => *refusal,
         other => panic!("refused: {other:?}"),
     };
     assert_eq!(

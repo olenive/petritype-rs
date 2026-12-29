@@ -1253,8 +1253,9 @@ reader of the net should know about.
 ## 12. Build-time checks
 
 `NetBuilder::build() -> Result<Net, BuildError>`. The builder's per-node
-options stay infallible and record what is wrong; `build` reports the
-first offender, and `BuildError`'s variants say what each check refuses: a
+options stay infallible and record what is wrong; `build` reports every
+fault at once, in the order declared, the first with the others in its
+`also`. `BuildError`'s variants say what each check refuses: a
 declaration no firing could keep is refused here rather than found by
 watching a net that never moves. What the types carry needs no check:
 arcs against parameter types, positional return types and counts, a

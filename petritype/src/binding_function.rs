@@ -215,6 +215,7 @@ use std::sync::Arc;
 
 use crate::arc::Count;
 use crate::arity::for_each_arity;
+use crate::builder::faults::OfArcs;
 use crate::error::{BindingFunctionRefusal, LevelRefusal, LevelRefused};
 use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
@@ -1363,15 +1364,16 @@ pub(crate) struct Checked {
 ///
 /// # Errors
 ///
-/// The first [`BindingFunctionRefusal`], in the order its documentation
-/// gives; a binding function on a transition that fires in batches is
-/// refused before, with its batch ([`refused_on_batch`]).
+/// Every [`BindingFunctionRefusal`], in the order its documentation gives, each
+/// with the arcs it is of; of each name it asks for the first. A binding function
+/// on a transition that fires in batches is refused with its batch
+/// ([`refused_on_batch`]).
 pub(crate) fn check(
     transition: &TransitionSlot,
     places: &[PlaceSlot],
     params: &[ParamSlot],
     reach_rules: &[Vec<OutputRule>],
-) -> Result<Option<Box<Checked>>, BindingFunctionRefusal> {
+) -> Result<Option<Box<Checked>>, OfArcs<BindingFunctionRefusal>> {
     use BindingFunctionRefusal as R;
     let Some(function) = transition.binding_function.as_ref() else {
         return Ok(None);
@@ -1382,18 +1384,15 @@ pub(crate) fn check(
     }
     let named = || function.name.clone();
     if function.asks.is_empty() {
-        return Err(R::HandedNothing { function: named() });
+        let function = named();
+        return Err(vec![(Vec::new(), R::HandedNothing { function })]);
     }
-    if let Some((_, name)) = function
-        .asks
-        .iter()
-        .enumerate()
-        .find(|&(at, name)| function.asks[..at].contains(name))
-    {
-        return Err(R::AskedTwice {
-            function: named(),
-            name: name.clone(),
-        });
+    let mut refused: OfArcs<R> = Vec::new();
+    let asks = &function.asks;
+    let before = |at: usize| asks[..at].iter().filter(|name| **name == asks[at]).count();
+    for at in (0..asks.len()).filter(|&at| before(at) == 1) {
+        let (function, name) = (named(), asks[at].clone());
+        refused.push((Vec::new(), R::AskedTwice { function, name }));
     }
     let meta = |place: PlaceId| &places[place.0 as usize].meta;
     // The names it asks for as candidates: the arcs it decides, where they
@@ -1405,8 +1404,7 @@ pub(crate) fn check(
         .filter(|(_, handed)| handed.candidates)
         .map(|(name, _)| name)
         .collect();
-    let mut inputs = Vec::with_capacity(function.asks.len());
-    for (name, handed) in function.asks.iter().zip(&function.handed) {
+    let one = |name: &String, handed: &BindingHanded| {
         let input = transition.input_names.iter().position(|arc| arc == name);
         let output = transition.output_names.iter().position(|arc| arc == name);
         let param = param_slot(params, name);
@@ -1421,17 +1419,9 @@ pub(crate) fn check(
                         as_candidates: candidates,
                     });
                 }
-                if let Some((arc, hands)) = amounts.and_then(|all| all.asked_by_binding(name)) {
-                    let handed = BindingHanded {
-                        candidates: false,
-                        handed: hands,
-                    };
-                    inputs.push(Asked::Amount(arc));
-                    debug_assert_eq!(
-                        handed.handed.type_id,
-                        function.handed[inputs.len() - 1].handed.type_id
-                    );
-                    continue;
+                // What it is handed there is judged with the arc (`amount_arcs`).
+                if let Some((arc, _)) = amounts.and_then(|all| all.asked_by_binding(name)) {
+                    return Ok(Asked::Amount(arc));
                 }
                 if amounts.is_some_and(|amounts| amounts.asked_as_given(name).is_some()) {
                     return Err(R::AsksForItsAmount {
@@ -1560,7 +1550,10 @@ pub(crate) fn check(
                             arc: name.clone(),
                         });
                     }
-                    decidable(transition, &function.name, arc, reach_rules)?;
+                    let mut refused = decidable(transition, &function.name, arc, reach_rules);
+                    if !refused.is_empty() {
+                        return Err(refused.remove(0).1);
+                    }
                     (
                         Asked::Decided(arc),
                         BindingHanded {
@@ -1582,7 +1575,20 @@ pub(crate) fn check(
                 asked: written(handed),
             });
         }
-        inputs.push(asked);
+        Ok(asked)
+    };
+    // What each name is, `None` for one refused, by which nothing else is judged.
+    let mut inputs: Vec<Option<Asked>> = Vec::with_capacity(asks.len());
+    for (at, (name, handed)) in asks.iter().zip(&function.handed).enumerate() {
+        match one(name, handed) {
+            Ok(asked) => inputs.push(Some(asked)),
+            Err(refusal) => {
+                if before(at) == 0 {
+                    refused.push((arcs_of(&refusal, name), refusal));
+                }
+                inputs.push(None);
+            }
+        }
     }
     // An arc it decides is paired by no `same_key`, whose partner the
     // engine would look up before the function picks it: each pair as
@@ -1598,15 +1604,16 @@ pub(crate) fn check(
     for [first, second] in pairs {
         for (side, other) in [(first, second), (second, first)] {
             let decided = inputs.iter().any(|input| {
-                matches!(input, Asked::Decided(arc) if transition.input_names[*arc] == side.arc)
+                matches!(input, Some(Asked::Decided(arc)) if transition.input_names[*arc] == side.arc)
             });
             if decided {
-                return Err(R::PairedBySameKey {
+                let refusal = R::PairedBySameKey {
                     function: named(),
                     arc: side.arc.clone(),
                     key: side.key.clone(),
                     other: other.arc.clone(),
-                });
+                };
+                refused.push((vec![side.arc.clone(), other.arc.clone()], refusal));
             }
         }
     }
@@ -1616,7 +1623,7 @@ pub(crate) fn check(
         .asks
         .iter()
         .zip(&inputs)
-        .filter(|(_, input)| matches!(input, Asked::Decided(_)))
+        .filter(|(_, input)| matches!(input, Some(Asked::Decided(_))))
         .map(|(name, _)| name.clone())
         .collect();
     let amounts = transition.amounts.as_deref();
@@ -1629,11 +1636,18 @@ pub(crate) fn check(
     });
     let mut gives = Vec::with_capacity(function.gives.len());
     for (at, (name, given)) in function.gives.iter().zip(&function.given).enumerate() {
-        if function.gives[..at].contains(name) {
-            return Err(R::GivesTwice {
-                function: named(),
-                name: name.clone(),
-            });
+        match function.gives[..at]
+            .iter()
+            .filter(|given| *given == name)
+            .count()
+        {
+            0 => {}
+            1 => {
+                let (function, name) = (named(), name.clone());
+                refused.push((Vec::new(), R::GivesTwice { function, name }));
+                continue;
+            }
+            _ => continue,
         }
         // An amount that arcs of the transition name, of whose type the number is
         // (`amount_arcs`).
@@ -1647,15 +1661,22 @@ pub(crate) fn check(
             .asks
             .iter()
             .zip(&inputs)
-            .position(|(asked, input)| asked == name && matches!(input, Asked::Decided(_)));
+            .position(|(asked, input)| {
+                asked == name && matches!(input, None | Some(Asked::Decided(_)))
+            });
         let Some(asked) = asked else {
-            return Err(R::GivesUndecided {
+            let refusal = R::GivesUndecided {
                 function: named(),
                 name: name.clone(),
-                decides: decided,
-                amounts,
-            });
+                decides: decided.clone(),
+                amounts: amounts.clone(),
+            };
+            refused.push((vec![name.clone()], refusal));
+            continue;
         };
+        if inputs[asked].is_none() {
+            continue;
+        }
         let holds = &function.handed[asked].handed;
         let gives_as = match given {
             Gives::Tokens(tokens) if tokens.type_id == holds.type_id => None,
@@ -1663,21 +1684,28 @@ pub(crate) fn check(
             Gives::Amount(kind) => Some(kind.number_type().to_owned()),
         };
         if let Some(gives) = gives_as {
-            return Err(R::GivesTypeMismatch {
+            let refusal = R::GivesTypeMismatch {
                 function: named(),
                 arc: name.clone(),
                 gives,
                 holds: holds.type_name.to_owned(),
-            });
+            };
+            refused.push((vec![name.clone()], refusal));
+            continue;
         }
         gives.push(GivenFor::Tokens(asked));
     }
-    if let Some(arc) = decided.iter().find(|arc| !function.gives.contains(arc)) {
-        return Err(R::NotGiven {
+    for arc in decided.iter().filter(|arc| !function.gives.contains(arc)) {
+        let refusal = R::NotGiven {
             function: named(),
             arc: arc.clone(),
             decides: decided.clone(),
-        });
+        };
+        refused.push((vec![arc.clone()], refusal));
+    }
+    let inputs: Vec<Asked> = inputs.into_iter().flatten().collect();
+    if !refused.is_empty() {
+        return Err(refused);
     }
     let mut decides: Vec<usize> = inputs
         .iter()
@@ -1695,6 +1723,17 @@ pub(crate) fn check(
     })))
 }
 
+/// The arcs `refusal`, of the name `asked` for, is of.
+fn arcs_of(refusal: &BindingFunctionRefusal, asked: &str) -> Vec<String> {
+    let mut arcs = vec![asked.to_owned()];
+    match refusal {
+        BindingFunctionRefusal::SurveyBesideTake { takes, .. } => arcs.push(takes.clone()),
+        BindingFunctionRefusal::FollowedByReach { reaching, .. } => arcs.push(reaching.clone()),
+        _ => {}
+    }
+    arcs
+}
+
 /// [`check`] for a standard binding function: the arcs it names, each
 /// once, each an input arc of `transition` that takes all; the arcs it
 /// decides, those named or every one of the transition's, of which it has
@@ -1703,7 +1742,7 @@ fn check_standard(
     transition: &TransitionSlot,
     standard: &Standard,
     reach_rules: &[Vec<OutputRule>],
-) -> Result<Checked, BindingFunctionRefusal> {
+) -> Result<Checked, OfArcs<BindingFunctionRefusal>> {
     use BindingFunctionRefusal as R;
     let function = standard.kind.name();
     let named = || function.to_owned();
@@ -1721,41 +1760,47 @@ fn check_standard(
             standard: Some(standard.clone()),
         });
     }
-    if let Some((_, arc)) = standard
-        .arcs
-        .iter()
-        .enumerate()
-        .find(|&(at, arc)| standard.arcs[..at].contains(arc))
-    {
-        return Err(R::NamedTwice {
-            function: named(),
-            arc: arc.clone(),
-        });
+    let mut refused: OfArcs<R> = Vec::new();
+    let names = &standard.arcs;
+    let before = |at: usize| {
+        names[..at]
+            .iter()
+            .filter(|name| **name == names[at])
+            .count()
+    };
+    for at in (0..names.len()).filter(|&at| before(at) == 1) {
+        let (function, arc) = (named(), names[at].clone());
+        refused.push((vec![arc.clone()], R::NamedTwice { function, arc }));
     }
-    for name in &standard.arcs {
+    let first = (0..names.len()).filter(|&at| before(at) == 0);
+    for name in first.map(|at| &names[at]) {
         let arc = transition.input_names.iter().position(|arc| arc == name);
         let of_an_amount = || transition.amounts.as_deref()?.kind_of(name);
         let kind = arc.map(|arc| transition.inputs[arc].1);
         let Some(kind) = kind.or_else(of_an_amount) else {
-            return Err(R::NoSuchArc {
-                function: named(),
-                name: name.clone(),
-            });
+            let (function, name) = (named(), name.clone());
+            refused.push((Vec::new(), R::NoSuchArc { function, name }));
+            continue;
         };
         if !kind.takes_every() {
-            return Err(R::NotAnArcOfAll {
-                function: named(),
-                arc: name.clone(),
+            let (function, arc) = (named(), name.clone());
+            let refusal = R::NotAnArcOfAll {
+                function,
+                arc: arc.clone(),
                 kind,
-            });
+            };
+            refused.push((vec![arc], refusal));
         }
     }
     let decides = decided_by_standard(transition, standard);
-    if decides.is_empty() {
-        return Err(R::NoArcOfAll { function: named() });
+    if decides.is_empty() && refused.is_empty() {
+        refused.push((Vec::new(), R::NoArcOfAll { function: named() }));
     }
     for &arc in &decides {
-        decidable(transition, function, arc, reach_rules)?;
+        refused.extend(decidable(transition, function, arc, reach_rules));
+    }
+    if !refused.is_empty() {
+        return Err(refused);
     }
     Ok(Checked {
         inputs: Vec::new(),
@@ -1784,39 +1829,43 @@ fn decided_by_standard(transition: &TransitionSlot, standard: &Standard) -> Vec<
 /// Refuses an arc of all at `arc` of `transition` that the binding function
 /// `function` decides where it has a filter over all, which would choose
 /// its tokens too, or where a reach entry's number follows it, which no
-/// level the function is handed judges. `reach_rules` are its arcs' reach
-/// entries, as the build resolved them.
+/// level the function is handed judges: each such reason. `reach_rules` are its
+/// arcs' reach entries, as the build resolved them.
 fn decidable(
     transition: &TransitionSlot,
     function: &str,
     arc: usize,
     reach_rules: &[Vec<OutputRule>],
-) -> Result<(), BindingFunctionRefusal> {
+) -> OfArcs<BindingFunctionRefusal> {
+    let mut refused = Vec::new();
     let name = &transition.input_names[arc];
     if let Some(filter) = transition.filters[arc]
         .as_ref()
         .and_then(crate::filter::Filter::over_all)
     {
-        return Err(BindingFunctionRefusal::FilterOverAll {
+        let refusal = BindingFunctionRefusal::FilterOverAll {
             function: function.to_owned(),
             arc: name.clone(),
             filter: filter.name().to_owned(),
-        });
+        };
+        refused.push((vec![name.clone()], refusal));
     }
     for (reaching, rules) in reach_rules.iter().enumerate() {
         if let Some(entry) = rules
             .iter()
             .position(|rule| rule.at_most == Some(Amount::Took(arc)))
         {
-            return Err(BindingFunctionRefusal::FollowedByReach {
+            let reaching_arc = transition.input_names[reaching].clone();
+            let refusal = BindingFunctionRefusal::FollowedByReach {
                 function: function.to_owned(),
                 arc: name.clone(),
                 reach: transition.reaches[reaching][entry].place.clone(),
-                reaching: transition.input_names[reaching].clone(),
-            });
+                reaching: reaching_arc.clone(),
+            };
+            refused.push((vec![name.clone(), reaching_arc], refusal));
         }
     }
-    Ok(())
+    refused
 }
 
 /// The input arcs of `transition` that take and that its binding function

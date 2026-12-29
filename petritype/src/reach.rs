@@ -451,7 +451,7 @@ pub(crate) fn declared_count(declared: &Declared) -> Option<OutputCount> {
 /// a subnet that takes from one of the subnet's ports: kept by the subnet,
 /// so that a net arriving at the port, by whichever net, is checked against
 /// it as against an arc of the subnet's own
-/// ([`Net::admit_reach`](crate::Net::admit_reach)).
+/// ([`Net::admit_reaching`](crate::Net::admit_reaching)).
 #[derive(Debug, Clone)]
 pub(crate) struct ReachedAround {
     /// The port, as a place of the subnet.

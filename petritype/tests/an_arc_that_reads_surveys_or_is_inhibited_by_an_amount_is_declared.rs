@@ -219,8 +219,8 @@ fn what_arcs_need_together_is_judged_only_of_arcs_that_may_stand_there() {
     assert!(!refused.contains("; also, "), "{refused}");
 }
 
-/// Each arc in the order declared, then its places together, and then the
-/// next transition's.
+/// Each arc in the order declared, what several there do together at the last
+/// of them, and then the next transition's.
 #[test]
 fn every_reason_is_told_at_once() {
     let mut b = NetBuilder::new();
@@ -245,11 +245,11 @@ fn every_reason_is_told_at_once() {
              reads more than 0",
             "input arc \"full\" of transition \"Look\" on place \"Vat\": the amount is -1: an \
              inhibitor arc's amount is above 0",
+            "transition \"Look\" has 2 arcs that read a number at place \"Vat\", \"low\", \
+             \"high\": one transition has one such arc there, of the largest amount",
             "output arc \"back\" of transition \"Look\" on place \"Keg\": the amount is 7, more \
              than the capacity 6 less the minimum 0: it would fit only while the place stands \
              below its minimum",
-            "transition \"Look\" has 2 arcs that read a number at place \"Vat\", \"low\", \
-             \"high\": one transition has one such arc there, of the largest amount",
             "transition \"Taste\" surveys at least 3 at place \"Keg\", along arc \"rest\", where \
              its other arcs there leave no more than 2 of the capacity 6: no firing could do both",
         ]

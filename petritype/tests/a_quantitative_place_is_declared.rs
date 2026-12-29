@@ -250,7 +250,7 @@ fn a_stepping_rule_on_one_is_refused() {
     let keg = b.quantitative_place::<f64>("Keg");
     b.stepping(keg, petritype::Stepping::Passive);
     let refused = b.build().expect_err("it holds no nets");
-    assert!(matches!(refused, BuildError::NotNested { place } if place == "Keg"));
+    assert!(matches!(refused, BuildError::NotNested { place, .. } if place == "Keg"));
 }
 
 #[test]

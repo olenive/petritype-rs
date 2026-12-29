@@ -252,7 +252,7 @@ fn a_loop_in_the_token_flow_is_refused() {
 
     let error = b.build().expect_err("Rework feeds Weigh's input place");
     assert!(
-        matches!(error, BuildError::Cycle { ref path } if path == &["Weigh", "Heavy", "Rework", "Inbox", "Weigh"]),
+        matches!(error, BuildError::Cycle { ref path, .. } if path == &["Weigh", "Heavy", "Rework", "Inbox", "Weigh"]),
         "unexpected error: {error:?}",
     );
     assert_eq!(
@@ -345,7 +345,7 @@ fn a_transition_that_feeds_its_own_input_place_is_a_cycle() {
         .build()
         .expect_err("Loop writes to the place it takes from");
     assert!(
-        matches!(error, BuildError::Cycle { ref path } if path == &["Loop", "Inbox", "Loop"]),
+        matches!(error, BuildError::Cycle { ref path, .. } if path == &["Loop", "Inbox", "Loop"]),
         "unexpected error: {error:?}",
     );
 }
@@ -361,7 +361,7 @@ fn a_transition_with_no_inputs_is_a_source() {
 
     let error = b.build().expect_err("Spawn consumes nothing");
     assert!(
-        matches!(error, BuildError::SourceTransition { ref transition } if transition == "Spawn"),
+        matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Spawn"),
         "unexpected error: {error:?}",
     );
 }
@@ -402,7 +402,7 @@ fn a_transition_that_only_reads_is_a_source() {
 
     let error = b.build().expect_err("Watch consumes nothing");
     assert!(
-        matches!(error, BuildError::SourceTransition { ref transition } if transition == "Watch"),
+        matches!(error, BuildError::SourceTransition { ref transition, .. } if transition == "Watch"),
         "unexpected error: {error:?}",
     );
 }
@@ -521,7 +521,7 @@ fn a_duplicate_name_is_reported_before_a_cycle() {
 
     let error = b.build().expect_err("the net has both problems");
     assert!(
-        matches!(error, BuildError::DuplicatePlaceName { ref name } if name == "Inbox"),
+        matches!(error, BuildError::DuplicatePlaceName { ref name, .. } if name == "Inbox"),
         "unexpected error: {error:?}",
     );
 }

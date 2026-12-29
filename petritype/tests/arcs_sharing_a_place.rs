@@ -594,6 +594,7 @@ fn refused_as(declare: Declare) -> ArcKind {
             transition,
             place,
             kind,
+            ..
         }) => {
             assert_eq!((transition.as_str(), place.as_str()), ("T", "P"));
             kind

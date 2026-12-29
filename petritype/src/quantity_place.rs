@@ -707,10 +707,11 @@ pub(crate) fn slot_for<Q: Quantity>(name: String) -> PlaceSlot {
     slot
 }
 
-/// The first of `places` whose declaration contradicts itself, telling every
-/// reason, its name's among them.
-pub(crate) fn settle_all(places: &mut [PlaceSlot]) -> Result<(), BuildError> {
-    for slot in places {
+/// Each of `places` whose declaration contradicts itself, by its index, telling
+/// every reason, its name's among them.
+pub(crate) fn settle_all(places: &mut [PlaceSlot]) -> Vec<(usize, BuildError)> {
+    let mut refused = Vec::new();
+    for (index, slot) in places.iter_mut().enumerate() {
         let Some(quantity) = slot.quantity.as_deref_mut() else {
             continue;
         };
@@ -721,13 +722,26 @@ pub(crate) fn settle_all(places: &mut [PlaceSlot]) -> Result<(), BuildError> {
             );
         }
         if !reasons.is_empty() {
-            return Err(BuildError::QuantitativePlaceRefused {
+            let refusal = BuildError::QuantitativePlaceRefused {
                 place: slot.meta.name.clone(),
                 reasons,
-            });
+                also: Box::default(),
+            };
+            refused.push((index, refusal));
         }
     }
-    Ok(())
+    refused
+}
+
+/// Takes away what the quantitative place in `slot` declares of its limits and its
+/// tolerances, which are refused, so that nothing else is judged by them.
+pub(crate) fn without_limits(slot: &mut PlaceSlot) {
+    slot.quantity = slot.meta.quantity.map(|kind| {
+        Box::new(match kind {
+            QuantityKind::Whole => AnyQuantity::new::<i64>(),
+            QuantityKind::Real => AnyQuantity::new::<f64>(),
+        })
+    });
 }
 
 /// The place at `place` in words, `place "Till"` or `port "Keg" of subnet

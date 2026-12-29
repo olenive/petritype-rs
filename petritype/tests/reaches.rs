@@ -892,7 +892,7 @@ fn a_reach_is_refused_on_a_place_of_no_nets_and_for_an_empty_name() {
     );
     let error = b.build().expect_err("orders carry no nets");
     assert!(
-        matches!(&error, BuildError::ReachIntoNoNets { transition, place }
+        matches!(&error, BuildError::ReachIntoNoNets { transition, place, .. }
             if transition == "Hand Over" && place == "Orders"),
         "{error:?}"
     );

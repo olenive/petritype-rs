@@ -92,6 +92,7 @@ mod with_serde {
                 net,
                 name,
                 why: told,
+                ..
             }) => {
                 assert_eq!((net, name.as_str(), told.as_str()), (id, "p", why));
             }

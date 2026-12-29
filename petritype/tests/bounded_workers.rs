@@ -676,13 +676,13 @@ fn per_thread_is_one_unless_declared_and_is_checked_at_build() {
     };
     let zero = refused(0, false).expect("no function could ever start");
     assert!(
-        matches!(&zero, BuildError::InvalidPerThread { transition } if transition == "Cook"),
+        matches!(&zero, BuildError::InvalidPerThread { transition, .. } if transition == "Cook"),
         "{zero:?}"
     );
     assert!(zero.to_string().contains("\"Cook\""), "{zero}");
     let inline = refused(10, true).expect("an inline function shares no thread");
     assert!(
-        matches!(&inline, BuildError::PerThreadInline { transition, per_thread: 10 } if transition == "Cook"),
+        matches!(&inline, BuildError::PerThreadInline { transition, per_thread: 10, .. } if transition == "Cook"),
         "{inline:?}"
     );
     assert!(inline.to_string().contains("inline"), "{inline}");

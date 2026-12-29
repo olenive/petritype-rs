@@ -17,7 +17,7 @@
 //! index is kept by those values, and every reader reads them there, so a
 //! key function is asked once of a token as it stands:
 //!
-//! - a token **enters** a place through `insert_erased` (seeds, `put`,
+//! - a token **enters** a place through `insert_read` (seeds, `put`,
 //!   `extend`, `set_tokens`, the outputs of a firing, an import), its keys
 //!   worked out first, and through a failed firing that puts back what it
 //!   took, with the keys it was taken with;

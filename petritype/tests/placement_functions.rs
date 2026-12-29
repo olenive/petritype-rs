@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
     BuildError, Does, Event, FailureKind, FiringId, FunctionUse, Guard, InputToken, Launch, Lent,
-    Loan, Named, Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault,
-    OutputRefused, Outputs, Panicked, PassOn, PlaceId, PlaceRef, PlacedToken, Placement,
-    PlacementError, PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
+    Loan, Named, Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputRefused,
+    Outputs, Panicked, PassOn, PlaceId, PlaceRef, PlacedToken, Placement, PlacementError,
+    PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -716,6 +716,7 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
                 arc: String::from(arc),
                 place,
                 name: String::from(name),
+                also: Vec::new()
             }),
             "{stray:?}"
         );
@@ -800,22 +801,20 @@ fn a_handle_from_another_net_fails_the_firing_too() {
     match net.fire_and_wait(make) {
         Err(NetError::FiringFailed(failure)) => {
             let error = failure.error.downcast_ref::<PlacementError>();
-            assert_eq!(
-                error,
-                Some(&PlacementError::ForeignArc {
-                    transition: make,
-                    transition_name: String::from("Make"),
-                    arc: String::from("red"),
-                    from: foreign.place().net(),
-                })
+            let error = error.expect("the arc is of another net");
+            // Its own arc of that name is left out.
+            assert!(
+                matches!(error, PlacementError::ForeignArc { transition, transition_name, arc, from, also, .. }
+                    if *transition == make && transition_name == "Make" && arc == "red"
+                        && *from == foreign.place().net() && also.len() == 1),
+                "{error:?}"
             );
-            assert_eq!(
-                error.unwrap().to_string(),
-                format!(
-                    "transition \"Make\" ({make:?}) placed a token along arc \"red\" into a \
-                     place of another net"
-                )
+            let words = format!(
+                "transition \"Make\" ({make:?}) placed a token along arc \"red\" into a place of \
+                 another net; also, output arc \"red\" of transition \"Make\" carries exactly 1 \
+                 token, and the firing produced 0: "
             );
+            assert!(error.to_string().starts_with(&words), "{error}");
         }
         other => panic!("expected a firing failure, got {other:?}"),
     }
@@ -843,7 +842,8 @@ fn a_handle_from_another_net_fails_the_firing_too() {
 enum Faults {
     /// Two along arcs declared on no transition, `two` given before `one`.
     TwoStrays,
-    /// New tokens along `b` and then `a`, which pass tokens on.
+    /// New tokens along `b` and then two along `a`, which pass one token on each:
+    /// of `a` the first reason alone is told.
     TwoNew,
     /// A new token along `a`, then a pair along `two`.
     NewThenStray,
@@ -855,13 +855,13 @@ enum Faults {
 
 /// `Weigh` takes x from `X` and y from `Y`, and its transition function
 /// passes both on; its output arcs `a`, passing x on into `X`, and `b`,
-/// passing y on into `Y`, are declared in that order. Of two pairs at
-/// fault, an arc that is not the transition's is found first, in the order
-/// of the list; then a token along an arc that does not pass it on, in the
-/// order of the list; then the number each arc allows, arc by arc as
-/// declared. The firing fails and x and y are back.
+/// passing y on into `Y`, are declared in that order. Each pair at fault
+/// is told: an arc that is not the transition's first, in the order
+/// of the list; then of each output arc, as declared, a token along it that it
+/// does not pass on, or else the number it allows. The firing fails and x and y
+/// are back.
 #[test]
-fn of_two_pairs_at_fault_the_one_named_is_found_in_a_fixed_order() {
+fn each_pair_at_fault_is_told_in_a_fixed_order() {
     for faults in [
         Faults::TwoStrays,
         Faults::TwoNew,
@@ -887,7 +887,9 @@ fn of_two_pairs_at_fault_the_one_named_is_found_in_a_fixed_order() {
                     "at_fault",
                     move |(x, y): (PassOn<u32>, PassOn<u32>)| match faults {
                         Faults::TwoStrays => Placement::new().along(&two, 5).along(&one, 6),
-                        Faults::TwoNew => Placement::new().along(&b_arc, 7).along(&a, 8),
+                        Faults::TwoNew => {
+                            Placement::new().along(&b_arc, 7).along(&a, 8).along(&a, 9)
+                        }
                         Faults::NewThenStray => Placement::new().along(&a, 8).along(&two, 5),
                         Faults::Crossed => Placement::new().along(&b_arc, x).along(&a, y),
                         Faults::Nothing => Placement::new(),
@@ -907,47 +909,37 @@ fn of_two_pairs_at_fault_the_one_named_is_found_in_a_fixed_order() {
             arc: String::from(arc),
             place: strays.id(),
             name: String::from("Strays"),
+            also: Vec::new(),
         };
-        let refused = || {
-            let refused = failure
-                .error
-                .downcast_ref::<OutputRefused>()
-                .expect("an output arc's refusal");
-            (refused.arc.clone(), refused.why.clone())
+        // Its token, and then its number.
+        let of =
+            |arc: &str, words: &str| format!("output arc {arc:?} of transition \"Weigh\" {words}");
+        let token = |arc: &str| of(arc, "passes on");
+        let number = |arc: &str| of(arc, "carries as many tokens");
+        let expected = match faults {
+            Faults::TwoStrays => vec![
+                stray("two").to_string(),
+                stray("one").to_string(),
+                number("a"),
+                number("b"),
+            ],
+            Faults::NewThenStray => vec![stray("two").to_string(), token("a"), number("b")],
+            Faults::TwoNew | Faults::Crossed => vec![token("a"), token("b")],
+            Faults::Nothing => vec![number("a"), number("b")],
         };
-        match faults {
-            Faults::TwoStrays | Faults::NewThenStray => assert_eq!(
-                failure.error.downcast_ref::<PlacementError>(),
-                Some(&stray("two")),
-                "{faults:?}"
-            ),
-            Faults::TwoNew => assert_eq!(
-                refused(),
-                (
-                    String::from("b"),
-                    OutputFault::New {
-                        passes_on: String::from("y")
-                    }
-                )
-            ),
-            Faults::Crossed => assert_eq!(
-                refused(),
-                (
-                    String::from("b"),
-                    OutputFault::FromAnotherArc {
-                        passes_on: String::from("y"),
-                        from: String::from("x"),
-                    }
-                )
-            ),
-            Faults::Nothing => {
-                let (arc, why) = refused();
-                assert_eq!(arc, "a");
-                assert!(
-                    matches!(why, OutputFault::Count { produced: 0, .. }),
-                    "{why:?}"
-                );
-            }
+        let told = failure.error.to_string();
+        let told: Vec<&str> = told.split("; also, ").collect();
+        assert_eq!(told.len(), expected.len(), "{faults:?}: {told:#?}");
+        for (told, expected) in told.iter().zip(&expected) {
+            assert!(
+                told.starts_with(expected),
+                "{faults:?}: {told:?}, not {expected:?}"
+            );
+        }
+        // The error is the first's own.
+        match failure.error.downcast_ref::<OutputRefused>() {
+            Some(first) => assert_eq!((first.arc.as_str(), first.also.len()), ("a", 1)),
+            None => assert!(failure.error.is::<PlacementError>(), "{faults:?}"),
         }
         assert_eq!((net.count(xs.id()), net.count(ys.id())), (1, 1));
         assert_eq!(net.count(strays.id()), 0);
@@ -1108,6 +1100,7 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
                 transition: String::from("Split")
             }),
             why: String::from("is another function"),
+            also: Box::default()
         }
     );
     let empty = split("", "positive").unwrap_err();
@@ -1116,7 +1109,8 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
         BuildError::EmptyName {
             what: Named::PlacementOf {
                 transition: String::from("Split")
-            }
+            },
+            also: Box::default()
         }
     );
     assert_eq!(
@@ -1127,7 +1121,8 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
     assert_eq!(
         split("equal", "positive").unwrap_err(),
         BuildError::StandardFunctionName {
-            name: String::from("equal")
+            name: String::from("equal"),
+            also: Box::default()
         }
     );
 
@@ -1178,6 +1173,7 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
                 transition: String::from("First")
             }),
             why: String::from("is another function"),
+            also: Box::default()
         }
     );
 }
@@ -1280,7 +1276,8 @@ fn a_transition_function_that_returns_a_placement_to_its_placement_function_is_r
         assert_eq!(
             refused,
             BuildError::TransitionFunctionGivesPlacement {
-                transition: String::from("Split")
+                transition: String::from("Split"),
+                also: Box::default()
             },
             "{returns:?}"
         );

@@ -468,7 +468,7 @@ fn an_arc_named_as_a_parameter_is_refused_before_its_guard() {
     .guard(Guard::function("fits", ("margin",), |_: &f64| true));
     assert!(matches!(
         b.build(),
-        Err(BuildError::InputNamedAsParam { transition, name })
+        Err(BuildError::InputNamedAsParam { transition, name, .. })
             if transition == "Load" && name == "margin"
     ));
 }
@@ -635,6 +635,7 @@ fn what_same_key_cannot_pair_is_refused() {
             Err(BuildError::GuardRefused {
                 transition,
                 refusal,
+                ..
             }) => {
                 assert_eq!(transition, "T");
                 *refusal
@@ -868,6 +869,7 @@ fn a_name_given_twice_is_refused_with_where_and_why() {
         given,
         first,
         why,
+        ..
     } = same
     else {
         panic!("{same:?}");
@@ -955,8 +957,7 @@ fn a_guard_named_by_the_empty_string_is_refused() {
     assert!(matches!(
         b.build(),
         Err(BuildError::EmptyName {
-            what: petritype::Named::Function { transition }
-        }) if transition == "T"
+            what: petritype::Named::Function { transition }, .. }) if transition == "T"
     ));
 }
 
@@ -1060,7 +1061,7 @@ fn two_pairings_on_one_arc_and_a_standard_name_are_refused() {
         assert!(
             matches!(
                 b.build(),
-                Err(BuildError::StandardFunctionName { name: ref named }) if named == name
+                Err(BuildError::StandardFunctionName { name: ref named, .. }) if named == name
             ),
             "{name}"
         );

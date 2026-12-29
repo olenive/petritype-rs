@@ -116,6 +116,42 @@ fn the_room_beside_a_count_at_the_end_of_the_range_is_the_most_it_may_be() {
     assert!(far.room(0).build().is_ok());
 }
 
+/// In reals too: and where what is present is the lower end of the range,
+/// which stands for less, there may be more room than these figures leave.
+#[test]
+fn the_room_in_reals_beside_a_figure_at_an_end_of_the_range_may_differ() {
+    const END: f64 = f64::MAX;
+    let place = |amount| Level::of(amount).minimum(-END).capacity(END);
+    let far = place(-1e308).out(END);
+    let most = far.build().expect("a place far below 0").room;
+    assert!(
+        (most.expect("a capacity") - 1e308).abs() < 1e294,
+        "{most:?}"
+    );
+    assert!(far.room(5e307).build().is_ok());
+    let refused = far.room(1.1e308).build().expect_err("more than is left");
+    assert!(refused.to_string().contains("a level has a room of"));
+    let lowest = place(-END).out(1.5e308).coming(1.5e308);
+    assert!(lowest.room(1e308).build().is_ok());
+    assert!(lowest.room(0.0).build().is_err());
+    assert!(place(-1e308).out(1e308).room(5e307).build().is_err());
+    let whole = Level::of(i64::MIN).minimum(i64::MIN).capacity(i64::MIN + 5);
+    assert!(whole.room(6).build().is_err());
+}
+
+#[test]
+fn a_room_whose_steps_pass_the_range_is_worked_out() {
+    let made = Level::of(-1e308)
+        .coming(9e307)
+        .minimum(-1e308)
+        .capacity(1e308);
+    let room = made.build().expect("its figures agree").room;
+    assert!(
+        (room.expect("a capacity") - 1.1e308).abs() < 1e294,
+        "{room:?}"
+    );
+}
+
 /// A refusal is of a figure that was stated, and never of one worked out
 /// from it.
 #[test]

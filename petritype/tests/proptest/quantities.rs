@@ -143,6 +143,9 @@ trait Plain: Copy + PartialOrd + Default {
     fn add_up_past(first: Self, second: Self, most: Self) -> bool;
     /// Whether it is the end of the range, which stands for more.
     fn stands_for_more(self) -> bool;
+    /// Whether it is a present amount that stands for less, a real at the
+    /// lower end of the range.
+    fn stands_for_less(self) -> bool;
     /// Why no place has it for a relative tolerance.
     fn no_relative_tolerance(self) -> Option<LevelRefusal<Self>>;
     /// Why no place of these limits has both, each of which one may have.
@@ -167,6 +170,10 @@ impl Plain for i64 {
         self == i64::MAX
     }
 
+    fn stands_for_less(self) -> bool {
+        false
+    }
+
     fn no_relative_tolerance(self) -> Option<LevelRefusal<i64>> {
         unreachable!("no tolerance in whole numbers")
     }
@@ -182,8 +189,14 @@ impl Plain for f64 {
     }
 
     fn less(top: f64, gone: &[f64]) -> f64 {
-        let step = |left: f64, gone: &f64| (left - gone).clamp(f64::MIN, f64::MAX);
-        gone.iter().fold(top, step).max(0.0)
+        let left = gone.iter().fold(top, |left, gone| left - gone);
+        if left.is_finite() {
+            return left.max(0.0);
+        }
+        // On halves the first step stays within the range, and a later one that
+        // passes it leaves less than nothing.
+        let half = gone.iter().fold(top / 2.0, |left, gone| left - gone / 2.0);
+        (half * 2.0).clamp(0.0, f64::MAX)
     }
 
     fn add_up_past(_: f64, _: f64, _: f64) -> bool {
@@ -191,7 +204,11 @@ impl Plain for f64 {
     }
 
     fn stands_for_more(self) -> bool {
-        false
+        self == f64::MAX
+    }
+
+    fn stands_for_less(self) -> bool {
+        self == f64::MIN
     }
 
     fn no_relative_tolerance(self) -> Option<LevelRefusal<f64>> {
@@ -271,6 +288,7 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
     let leaves = Q::less(amount, &[floor]);
     let room_left = capacity.map(|capacity| Q::less(capacity, &[amount, out, coming]));
     let more = out.stands_for_more() || coming.stands_for_more();
+    let less = amount.stands_for_less();
     let of_reals = absolute.zip(relative);
     let no_share = relative.filter(|_| !refused.contains(&"relative_tolerance"));
     let no_share = no_share.and_then(Q::no_relative_tolerance);
@@ -333,7 +351,7 @@ fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
         (
             &["room", "amount", "out", "coming", "capacity"],
             room.zip(room_left)
-                .filter(|&(room, left)| if more { room > left } else { room != left })
+                .filter(|&(room, left)| (room > left && !less) || (room < left && !more))
                 .map(|_| LevelRefusal::RoomDiffers {
                     room,
                     expected: room_left,

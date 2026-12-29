@@ -421,10 +421,15 @@ impl<Q: Quantity> Level<Q> {
                     let expected = room_of(amount, out, coming, Some(capacity));
                     // What is out or coming is handed as the end of the range
                     // where it is more, and the room is then less than these
-                    // figures leave.
-                    let more = Q::ADDS_EXACTLY && (out == Q::HIGHEST || coming == Q::HIGHEST);
+                    // figures leave. A tolerance may let a take bring what is
+                    // present at a real place below the range, and the room is
+                    // then more.
+                    let less = out == Q::HIGHEST || coming == Q::HIGHEST;
+                    let more = !Q::ADDS_EXACTLY && amount == Q::LOWEST;
                     let agrees = match (room, expected) {
-                        (Some(room), Some(expected)) if more => room <= expected,
+                        (Some(room), Some(expected)) => {
+                            room == expected || if room < expected { less } else { more }
+                        }
                         (room, expected) => room == expected,
                     };
                     if !agrees {

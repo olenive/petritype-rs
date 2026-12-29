@@ -12,10 +12,13 @@
 //! - a whole number is reckoned exactly, in an `i128`, and only a figure
 //!   handed on is brought within the range of an `i64`;
 //! - a real is reckoned in `f64`, one operation after another, in the order
-//!   the function states. A difference, or a sum that ends at a place's
-//!   number, that passes the range is taken as its end before the next
-//!   operation. No multiply and add is fused, and no sum compensates for
-//!   rounding.
+//!   the function states. Where one passes the range in the reckoning of a
+//!   figure of the level, or of a sum of what firings hold, the same
+//!   operations are done on halves of the numbers and the outcome doubled, so
+//!   that only the figure is cut to the range ([`QuantityHalves`]). In any
+//!   other reckoning a difference, or a sum that ends at a place's number,
+//!   that passes the range is taken as its end before the next operation. No
+//!   multiply and add is fused, and no sum compensates for rounding.
 //!
 //! Two numbers of a place are compared with its two tolerances in one place
 //! ([`QuantityLimits::no_more`]), and only what ends at the place's number is
@@ -74,6 +77,8 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     const ONE: Self;
     /// The upper end of the range.
     const HIGHEST: Self;
+    /// The lower end of the range.
+    const LOWEST: Self;
     /// Whether sums are reckoned exactly: of whole numbers, and not of
     /// reals, which round.
     const ADDS_EXACTLY: bool;
@@ -96,6 +101,15 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
 
     /// `figure`, or the end of the range where it would pass it.
     fn within(figure: Self::Reckoned) -> Self;
+
+    /// Whether `figure`, the outcome of operations on numbers of this type,
+    /// has passed the range on the way, and so is an infinity. Never true of
+    /// whole numbers, which are exact whatever their size.
+    fn passed(figure: Self::Reckoned) -> bool;
+
+    /// Half of a real `figure`. No whole number is halved, since none has
+    /// [`passed`](Self::passed) the range.
+    fn half(figure: Self::Reckoned) -> Self::Reckoned;
 
     /// `times` times this amount, one multiplication, so not what as many
     /// additions give in reals. It may pass the range.
@@ -205,6 +219,7 @@ impl QuantitySealed for i64 {
     const ZERO: Self = 0;
     const ONE: Self = 1;
     const HIGHEST: Self = i64::MAX;
+    const LOWEST: Self = i64::MIN;
     const ADDS_EXACTLY: bool = true;
     const TOLERANCES: Option<Tolerances<Self>> = None;
 
@@ -223,6 +238,14 @@ impl QuantitySealed for i64 {
     fn within(figure: i128) -> Self {
         // Clamped to the range of an `i64`, so the cast loses nothing.
         figure.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+
+    fn passed(_: i128) -> bool {
+        false
+    }
+
+    fn half(figure: i128) -> i128 {
+        figure / 2
     }
 
     fn multiplied(self, times: u64) -> i128 {
@@ -276,6 +299,7 @@ impl QuantitySealed for f64 {
     const ZERO: Self = 0.0;
     const ONE: Self = 1.0;
     const HIGHEST: Self = f64::MAX;
+    const LOWEST: Self = f64::MIN;
     const ADDS_EXACTLY: bool = false;
     const TOLERANCES: Option<Tolerances<Self>> = Some(Tolerances {
         absolute: 0.0,
@@ -297,6 +321,14 @@ impl QuantitySealed for f64 {
 
     fn within(figure: f64) -> Self {
         figure.clamp(f64::MIN, f64::MAX)
+    }
+
+    fn passed(figure: f64) -> bool {
+        figure.is_infinite()
+    }
+
+    fn half(figure: f64) -> f64 {
+        figure / 2.0
     }
 
     fn multiplied(self, times: u64) -> f64 {
@@ -430,16 +462,55 @@ pub(crate) fn above<Q: Quantity>(amount: Q::Reckoned, floor: Q) -> Q {
 
 /// `top`, the most a place may hold, less what is present, less what is out,
 /// less what is coming, in that order, within the range, 0 where that is
-/// below 0.
+/// below 0. Each is a number of the type, and where a step passes the range
+/// the steps are made on halves ([`QuantityHalves::room`]).
 pub(crate) fn room<Q: Quantity>(
     top: Q,
     amount: Q::Reckoned,
     out: Q::Reckoned,
     coming: Q::Reckoned,
 ) -> Q {
-    let room = Q::step(top.reckoned() - amount);
-    let room = Q::step(room - out);
-    larger(Q::within(room - coming), Q::ZERO)
+    let room = top.reckoned() - amount - out - coming;
+    if Q::passed(room) {
+        return QuantityHalves::<Q>::of(amount, out, coming).room(top);
+    }
+    larger(Q::within(room), Q::ZERO)
+}
+
+/// Half of what is present at a real place, `amount`, of what is `out` and of
+/// what is `coming`, where a step of the reckoning of one of them has passed
+/// the range. A step on halves reaches twice as far, and gives half of what the
+/// step on the numbers would. `amount` is within the range; `out` and `coming`
+/// are an infinity where a sum of halves passes the range too.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct QuantityHalves<Q: QuantitySealed> {
+    amount: Q::Reckoned,
+    out: Q::Reckoned,
+    coming: Q::Reckoned,
+}
+
+impl<Q: Quantity> QuantityHalves<Q> {
+    /// Half of each of these.
+    fn of(amount: Q::Reckoned, out: Q::Reckoned, coming: Q::Reckoned) -> Self {
+        let [amount, out, coming] = [amount, out, coming].map(Q::half);
+        Self {
+            amount,
+            out,
+            coming,
+        }
+    }
+
+    /// [`room`] at the place of whose figures these are the halves.
+    fn room(&self, top: Q) -> Q {
+        let room = Q::step(Q::half(top.reckoned()) - self.amount);
+        let room = Q::step(room - self.out);
+        larger(doubled(room - self.coming), Q::ZERO)
+    }
+}
+
+/// The figure that `half` is the half of, within the range.
+fn doubled<Q: Quantity>(half: Q::Reckoned) -> Q {
+    Q::within(half + half)
 }
 
 /// `amount`, to reckon with, 0 where there is none.
@@ -980,16 +1051,19 @@ impl<Q: Quantity> QuantityLimits<Q> {
     where
         Q: 'a,
     {
-        let taken = holds.into_iter().filter(|hold| hold.before_set);
-        let taken = taken.map(|hold| hold.take).filter(|take| *take != Q::ZERO);
-        let taken: Vec<Q> = taken.collect();
-        if taken.is_empty() {
+        let before = holds.into_iter().filter(|hold| hold.before_set);
+        let before: Vec<_> = before.filter(|hold| hold.take != Q::ZERO).collect();
+        if before.is_empty() {
             return number;
         }
-        let total = total(taken.iter().copied());
-        let moves: Vec<Q::Reckoned> = taken.into_iter().map(Q::reckoned).collect();
+        let totals = QuantityTotals::of(before.iter().copied());
+        let moves: Vec<_> = before.iter().map(|hold| hold.take.reckoned()).collect();
         let number = number.reckoned();
-        self.at_rest(number + total, [number, total], &moves, false)
+        let mut whole = number + totals.out;
+        if Q::passed(whole) {
+            whole = doubled::<Q>(Q::half(number) + totals.halves().out).reckoned();
+        }
+        self.at_rest(whole, [number, totals.out], &moves, false)
     }
 
     /// The refusal of an `amount` added or removed, `change` of the `number`
@@ -1082,7 +1156,8 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// or the limit it is the same amount as, what firings had taken staying
     /// out beside it ([`QuantityHold::as_a_set_leaves`]). `PlaceFull` where
     /// `value`, plus what is out, plus what is coming, added in that order,
-    /// passes the capacity: that sum was asked. `BelowMinimum` where `value` is
+    /// passes the capacity ([`QuantityStanding::comes_to`]): that sum was asked,
+    /// compared before it is cut to the range. `BelowMinimum` where `value` is
     /// less than is present, compared exactly, and less than the minimum.
     /// `AmountBeingRead` while any firing reads the place. A `value` that is the
     /// same amount as what is present is set like any other: it says what is
@@ -1099,7 +1174,7 @@ impl<Q: Quantity> QuantityLimits<Q> {
         let standing = QuantityStanding::new(*self, number, holds);
         let (out, coming) = (standing.out, standing.coming);
         let (asked, minimum) = (value.reckoned(), self.minimum.reckoned());
-        let in_all = asked + out + coming;
+        let in_all = standing.comes_to(asked);
         let mut refused = Vec::new();
         let numbers = [asked, out, coming, or_zero(self.capacity)];
         if !self.no_more(in_all, self.top().reckoned(), numbers, None) {
@@ -1183,8 +1258,7 @@ fn reserved<Q: Quantity>(take: Option<Q>, put: Option<Q>) -> Q::Reckoned {
 
 /// `amounts` added up: from 0, in the order given, one addition after
 /// another. Not `Iterator::sum`, whose start for reals may be minus zero. A
-/// real total past the range is an infinity, which a difference then takes
-/// to the end of the range ([`QuantitySealed::step`]).
+/// real total past the range is an infinity.
 pub(crate) fn total<Q: Quantity>(amounts: impl IntoIterator<Item = Q>) -> Q::Reckoned {
     amounts
         .into_iter()
@@ -1209,6 +1283,17 @@ pub(crate) struct QuantityTotals<Q: QuantitySealed> {
     coming: Q::Reckoned,
     /// The most that any of them reads, `None` where none does.
     reading: Option<Q>,
+    /// The first three added up from halves, `None` until one of them has
+    /// passed the range of a real, and so is an infinity.
+    on_halves: Option<HalfTotals<Q>>,
+}
+
+/// The sums of a [`QuantityTotals`] of a real place, on halves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HalfTotals<Q: QuantitySealed> {
+    taken: Q::Reckoned,
+    out: Q::Reckoned,
+    coming: Q::Reckoned,
 }
 
 impl<Q: Quantity> QuantityTotals<Q> {
@@ -1222,30 +1307,52 @@ impl<Q: Quantity> QuantityTotals<Q> {
             out: Q::ZERO.reckoned(),
             coming: Q::ZERO.reckoned(),
             reading: None,
+            on_halves: None,
         };
         holds.into_iter().fold(nothing, Self::and_one_more)
     }
 
-    /// These with `hold`, which comes after every hold in them.
+    /// These sums on halves: as they were added up, or, where none has passed
+    /// the range, half of each.
+    fn halves(&self) -> HalfTotals<Q> {
+        self.on_halves.unwrap_or_else(|| HalfTotals {
+            taken: Q::half(self.taken),
+            out: Q::half(self.out),
+            coming: Q::half(self.coming),
+        })
+    }
+
+    /// These with `hold`, which comes after every hold in them. From the hold
+    /// with which a sum passes the range all three are added up on halves too.
     pub(crate) fn and_one_more(self, hold: &QuantityHold<Q>) -> Self {
-        Self {
-            taken: if hold.before_set {
-                self.taken
-            } else {
-                self.taken + hold.take.reckoned()
-            },
-            out: self.out + hold.take.reckoned(),
-            coming: self.coming + hold.coming.reckoned(),
+        let (take, coming) = (hold.take.reckoned(), hold.coming.reckoned());
+        let still_in = |taken, take| if hold.before_set { taken } else { taken + take };
+        let mut sums = Self {
+            taken: still_in(self.taken, take),
+            out: self.out + take,
+            coming: self.coming + coming,
             reading: self.reading.into_iter().chain(hold.read).reduce(larger),
+            on_halves: None,
+        };
+        // What is taken is among what is out, and no sum comes back.
+        if Q::passed(sums.out) || Q::passed(sums.coming) {
+            let (half, take) = (self.halves(), Q::half(take));
+            sums.on_halves = Some(HalfTotals {
+                taken: still_in(half.taken, take),
+                out: half.out + take,
+                coming: half.coming + Q::half(coming),
+            });
         }
+        sums
     }
 }
 
 // ----- the level ------------------------------------------------------------------
 
 /// What stands at a quantitative place, as its limits judge it. `out` and
-/// `coming` may be past the range, and `coming` is counted also where no
-/// capacity is declared, since the range then bounds the place.
+/// `coming` may be past the range, a real one an infinity, and a real `amount`
+/// past it is its end. `coming` is counted also where no capacity is declared,
+/// since the range then bounds the place.
 /// [`level`](Self::level) gives the figures to hand on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityStanding<Q: Quantity> {
@@ -1260,6 +1367,9 @@ pub(crate) struct QuantityStanding<Q: Quantity> {
     pub(crate) coming: Q::Reckoned,
     /// The most that is being read, `None` where nothing is.
     pub(crate) reading: Option<Q>,
+    /// Half of what is present, out and coming at a real place where one of them
+    /// has passed the range, else `None`.
+    halves: Option<QuantityHalves<Q>>,
 }
 
 impl<Q: Quantity> QuantityStanding<Q> {
@@ -1288,14 +1398,35 @@ impl<Q: Quantity> QuantityStanding<Q> {
         number: Q,
         totals: &QuantityTotals<Q>,
     ) -> Self {
+        let mut amount = number.reckoned() - totals.taken;
+        let mut halves = None;
+        if totals.on_halves.is_some() || Q::passed(amount) {
+            let half = totals.halves();
+            let left = Q::step(Q::half(number.reckoned()) - half.taken);
+            if Q::passed(amount) {
+                amount = doubled::<Q>(left).reckoned();
+            }
+            halves = Some(QuantityHalves {
+                amount: left,
+                out: half.out,
+                coming: half.coming,
+            });
+        }
         Self {
             limits,
             number,
-            amount: Q::step(number.reckoned() - totals.taken),
+            amount,
             out: totals.out,
             coming: totals.coming,
             reading: totals.reading,
+            halves,
         }
+    }
+
+    /// Half of what is present, out and coming at a real place.
+    fn halves(&self) -> QuantityHalves<Q> {
+        self.halves
+            .unwrap_or_else(|| QuantityHalves::of(self.amount, self.out, self.coming))
     }
 
     /// This as a transition's own fixed amounts there leave it: its `take`
@@ -1309,10 +1440,23 @@ impl<Q: Quantity> QuantityStanding<Q> {
         put: Option<Q>,
         read: Option<Q>,
     ) -> Self {
+        let (take, reserved) = (or_zero(take), reserved(take, put));
+        let (amount, coming) = (self.amount - take, self.coming + reserved);
+        let passed = self.halves.is_some() || Q::passed(amount) || Q::passed(coming);
+        let halves = passed.then(|| {
+            let half = self.halves();
+            QuantityHalves {
+                amount: Q::step(half.amount - Q::half(take)),
+                out: half.out,
+                coming: half.coming + Q::half(reserved),
+            }
+        });
         Self {
-            amount: Q::step(self.amount - or_zero(take)),
-            coming: self.coming + reserved(take, put),
+            // Only ever past the lower end of the range, where it is that end.
+            amount: Q::step(amount),
+            coming,
             reading: self.reading.into_iter().chain(read).reduce(larger),
+            halves,
             ..*self
         }
     }
@@ -1336,7 +1480,24 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// below 0. Where no capacity is declared the upper end of the range
     /// bounds the place as a capacity does.
     pub(crate) fn room(&self) -> Q {
-        room(self.limits.top(), self.amount, self.out, self.coming)
+        let top = self.limits.top();
+        match &self.halves {
+            Some(halves) => halves.room(top),
+            None => room(top, self.amount, self.out, self.coming),
+        }
+    }
+
+    /// `value`, plus what is out, plus what is coming, added in that order: an
+    /// infinity where the sum itself, and not only a step to it, is past the
+    /// range of a real.
+    pub(crate) fn comes_to(&self, value: Q::Reckoned) -> Q::Reckoned {
+        let whole = value + self.out + self.coming;
+        if !Q::passed(whole) {
+            return whole;
+        }
+        let half = self.halves();
+        let whole = Q::half(value) + half.out + half.coming;
+        whole + whole
     }
 
     /// The figures as they are handed on, one that would pass the range as
@@ -2815,6 +2976,215 @@ mod tests {
         let lowest = standing(place, -LARGEST, &[]);
         let left = lowest.as_own_arcs_leave(Some(LARGEST), None, None);
         assert_eq!(left.level().amount, -LARGEST);
+    }
+
+    // ----- a step past the range -----
+
+    /// Whether `told` is `right` but for rounding.
+    fn about(told: f64, right: f64) -> bool {
+        (told - right).abs() <= 1e-13 * right.abs()
+    }
+
+    fn before_a_set<Q: Quantity, const N: usize>(
+        holds: [QuantityHold<Q>; N],
+    ) -> [QuantityHold<Q>; N] {
+        holds.map(QuantityHold::as_a_set_leaves)
+    }
+
+    /// Of numbers that are each some times 2^1000, so that no step rounds, each
+    /// figure is what exact arithmetic gives, cut to the range: with what
+    /// firings hold, a transition's own amounts, a set and a save.
+    #[test]
+    fn a_real_figure_is_cut_only_at_its_end() {
+        const MOST: i128 = (1 << 24) - 1;
+        let unit = 2.0_f64.powi(1000);
+        let real = |units: i128| f64::within(units as f64 * unit);
+        let mut state = 83_u64;
+        let mut below = |most: i128| {
+            // splitmix64
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut drawn = state;
+            drawn = (drawn ^ (drawn >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            drawn = (drawn ^ (drawn >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            i128::from(drawn ^ (drawn >> 31)) % (most + 1)
+        };
+        let mut past = 0;
+        for _ in 0..4000 {
+            let (minimum, capacity) = (-MOST, below(2 * MOST) - MOST);
+            let number = minimum + below(capacity - minimum);
+            let place = limits(real(minimum), Some(real(capacity)));
+            let (mut taken, mut out, mut coming) = (0, 0, 0);
+            let mut holds = Vec::new();
+            for _ in 0..below(4) {
+                let (take, put, set) = (below(MOST), below(MOST), below(2) == 0);
+                let hold = QuantityHold::of_firing(Some(real(take)), Some(real(put)), None);
+                holds.push(QuantityHold {
+                    before_set: set,
+                    ..hold
+                });
+                taken += if set { 0 } else { take };
+                out += take;
+                coming += (put - take).max(0);
+            }
+            let there = standing(place, real(number), &holds);
+            let (take, put) = (below(MOST), below(MOST));
+            let left = there.as_own_arcs_leave(Some(real(take)), Some(real(put)), None);
+            let amount = number - taken;
+            for (told, amount, coming) in [
+                (there, amount, coming),
+                (left, amount - take, coming + (put - take).max(0)),
+            ] {
+                if amount < -MOST {
+                    continue; // no takes that fitted leave so little
+                }
+                let level = told.level();
+                let room = (capacity - amount - out - coming).max(0);
+                let right = [amount, amount - minimum, out, coming, room].map(real);
+                let told = [level.amount, level.available, level.out, level.coming];
+                assert_eq!(told[..], right[..4], "{level:?}");
+                assert_eq!(level.room, Some(right[4]), "{level:?}");
+                past += usize::from((capacity - amount - out).abs() > MOST);
+            }
+            let value = below(2 * MOST) - MOST;
+            let full = place.set_to(real(number), &holds, real(value)).err();
+            let mut full = full.unwrap_or_default().into_iter();
+            let full = full.find(|refusal| refusal.reason == PlaceFull);
+            let whole = value + out + coming;
+            // The difference allowed is less than one unit.
+            let right = (whole > capacity).then(|| (real(whole), real(capacity)));
+            assert_eq!(full.map(|full| (full.asked, full.had)), right);
+            let saved = place.saved(real(number), &holds);
+            assert_eq!(saved, real((number + out - taken).min(capacity)));
+        }
+        assert!(past > 200, "{past}");
+    }
+
+    /// Those added to one by one, those added up afresh, and in any mix of
+    /// numbers too small for a half of them to be exact.
+    #[test]
+    fn a_sum_that_has_passed_the_range_is_kept_on_halves_from_the_hold_that_passes_it() {
+        let holds = [
+            take(0.1),
+            take(1e308),
+            take(5e-324),
+            take(1.5e308),
+            put(3.0),
+        ];
+        let totals = QuantityTotals::of(&holds);
+        let half = totals.on_halves.expect("a sum past the range");
+        assert_eq!(half.out, (0.1 + 1e308 + 5e-324) / 2.0 + 1.5e308 / 2.0);
+        assert_eq!((half.taken, half.coming), (half.out, 1.5));
+        assert_eq!(QuantityTotals::of(&holds[..3]).on_halves, None);
+        let whole = QuantityTotals::of(&[take(i64::MAX), take(i64::MAX)]);
+        assert_eq!(whole.on_halves, None, "a whole number is exact");
+    }
+
+    #[test]
+    fn a_figure_whose_steps_stay_within_the_range_is_what_plain_steps_give() {
+        let place = limits(-LARGEST, Some(LARGEST));
+        let holds = [take(0.1), take(0.2), put(0.3), take(1e308), put(1.7e308)];
+        let there = level(place, 0.7, &holds);
+        let (out, coming) = (0.1 + 0.2 + 1e308, 0.3 + 1.7e308);
+        assert_eq!((there.amount, there.out), (0.7 - out, out));
+        assert_eq!(there.coming, coming);
+        assert_eq!(there.available, 0.7 - out + LARGEST);
+        // LARGEST - (0.7 - out) passes the range, and the others above do not.
+        let room = there.room.expect("a capacity");
+        assert!(about(room, LARGEST - 1.7e308), "{room}");
+        // The least there is, which has no half.
+        let least = f64::from_bits(1);
+        let there = level(place, least, &before_a_set([take(1e308), take(1e308)]));
+        assert_eq!((there.amount, there.out), (least, LARGEST));
+    }
+
+    #[test]
+    fn what_fits_by_exact_arithmetic_is_not_held_back() {
+        let place = limits(-LARGEST, Some(LARGEST));
+        let drawn = standing(place, LARGEST, &[take(1e308), take(1e308)]);
+        assert_eq!(drawn.judge_take(1.5e308, None, None), []);
+        assert_eq!(
+            drawn.judge_take(1.7e308, None, None),
+            [back(QuantityBound::Minimum, 1.7e308, drawn.available())]
+        );
+        let low = standing(limits(-1e308, Some(1e308)), -1e308, &[put(9e307)]);
+        assert_eq!(low.judge_put(1e308, None, None), None);
+        assert!(low.judge_put(1.2e308, None, None).is_some());
+        let batch = |standing, take, put| BatchAmountsAt {
+            standing,
+            take,
+            put,
+            read: None,
+            at_least: None,
+        };
+        let times = |at| most_times(&[AnyBatchAmounts::Real(at)], 100, 1);
+        assert_eq!(times(batch(drawn, Some(1e307), None)), 15);
+        assert_eq!(times(batch(low, None, Some(1e307))), 11);
+    }
+
+    #[test]
+    fn a_put_beside_a_take_is_judged_by_the_room_that_take_leaves_past_the_range_too() {
+        let [set_before] = before_a_set([take(5e307)]);
+        let place = limits(-LARGEST, Some(1e308));
+        let there = standing(place, 0.0, &[set_before, put(5e307)]);
+        assert_eq!(there.room(), 0.0);
+        let left = there.as_own_arcs_leave(Some(1.5e308), None, None).room();
+        assert!(about(left, 1.5e308), "{left}");
+        assert_eq!(there.judge_put(left, Some(1.5e308), None), None);
+    }
+
+    /// What is present is then below the range, and is told as its end.
+    #[test]
+    fn a_take_that_a_tolerance_lets_past_the_range_is_counted_whole_in_the_room() {
+        let mut place = limits(-LARGEST, Some(0.0));
+        place.declare_absolute_tolerance(1e307);
+        let there = standing(place, -1e308, &[put(3e307)]);
+        assert_eq!(there.judge_take(8.5e307, None, None), []);
+        let left = there.as_own_arcs_leave(Some(8.5e307), None, None);
+        assert_eq!(left.level().amount, -LARGEST);
+        assert!(about(left.room(), 1.55e308), "{}", left.room());
+        let gone = level(place, -1e308, &[take(8.5e307)]);
+        assert_eq!(gone.amount, -LARGEST);
+        assert!(about(gone.room.expect("a capacity"), 1e308), "{gone:?}");
+        assert_eq!(gone.contradictions(), []);
+    }
+
+    #[test]
+    fn a_set_is_judged_by_its_sum_before_that_is_cut() {
+        let holds = before_a_set([take(1e308), take(1e308)]);
+        for (capacity, value, asked) in [
+            (None, 0.0, LARGEST),
+            (Some(LARGEST), LARGEST, LARGEST),
+            (None, -1e307, LARGEST),
+            (Some(1e307), -1e308, 1e308),
+            (Some(5e307), -1.4e308, 6e307),
+        ] {
+            let place = limits(-LARGEST, capacity);
+            let refused = place.set_to(-1e308, &holds, value).expect_err("too much");
+            let [refused] = refused[..] else {
+                panic!("{refused:?}")
+            };
+            assert_eq!((refused.reason, refused.had), (PlaceFull, place.top()));
+            assert!(about(refused.asked, asked), "{refused:?}");
+        }
+        // One past the range by less than the difference allowed never fits.
+        let much = limits(0.0, None).set_to(LARGEST, &[take(1e299)], LARGEST);
+        assert_eq!(much, refused([(PlaceFull, LARGEST, LARGEST)]));
+        let place = limits(-LARGEST, None);
+        assert_eq!(place.set_to(-LARGEST, &holds, -1e308), Ok(-1e308));
+        // Any other is compared by the difference allowed.
+        let place = limits(-LARGEST, Some(1e308));
+        let near = -9.999_999_999e307;
+        assert_eq!(place.set_to(-1e308, &holds, near), Ok(near));
+    }
+
+    #[test]
+    fn a_save_adds_what_was_taken_before_a_set_past_the_range_too() {
+        let place = limits(-LARGEST, None);
+        let holds = before_a_set([take(1e308), take(1e308)]);
+        for (number, right) in [(-1e308, 1e308), (-1.7e308, 3e307), (0.0, LARGEST)] {
+            let saved = place.saved(number, &holds);
+            assert!(about(saved, right), "{saved}");
+        }
     }
 
     // ----- judging -----
@@ -5211,29 +5581,29 @@ mod vectors {
 
         // How many of each question, whole and real, the file is known to hold.
         let expected = [
-            ("add", 7, 89),
+            ("add", 7, 93),
             ("arc_limits", 3, 14),
-            ("as_much_as_fits", 8, 47),
+            ("as_much_as_fits", 8, 51),
             ("compare", 3, 36),
             ("declaration", 8, 48),
             ("fail", 7, 21),
             ("fixed_amount", 1, 15),
             ("hold", 7, 14),
-            ("inhibitor", 9, 50),
+            ("inhibitor", 9, 52),
             ("land", 7, 141),
-            ("level", 20, 44),
-            ("level_by_hand", 56, 55),
+            ("level", 20, 59),
+            ("level_by_hand", 56, 62),
             ("moves_nothing", 3, 18),
             ("number", 7, 11),
-            ("put", 9, 97),
-            ("read", 7, 44),
-            ("remove", 10, 94),
-            ("save", 7, 22),
-            ("set", 9, 64),
-            ("survey", 10, 45),
-            ("take", 12, 61),
+            ("put", 9, 107),
+            ("read", 7, 46),
+            ("remove", 10, 96),
+            ("save", 7, 25),
+            ("set", 9, 75),
+            ("survey", 10, 48),
+            ("take", 12, 65),
             ("text", 1, 18),
-            ("times", 21, 82),
+            ("times", 21, 85),
             ("total", 7, 14),
         ];
         let expected = expected.into_iter().flat_map(|(question, whole, real)| {
@@ -5241,7 +5611,7 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 1383);
+        assert_eq!(replayed.values().sum::<usize>(), 1453);
         assert_eq!(does_not_compile, 1);
     }
 }
@@ -5257,8 +5627,6 @@ mod properties {
 
     /// A number the properties draw and step through.
     trait Drawn: Quantity + 'static {
-        const LOWEST: Self;
-
         /// Numbers to a million either way: small ones, and for a real tenths,
         /// where rounding shows most, beside any.
         fn near() -> BoxedStrategy<Self>;
@@ -5282,8 +5650,6 @@ mod properties {
     }
 
     impl Drawn for i64 {
-        const LOWEST: Self = i64::MIN;
-
         fn near() -> BoxedStrategy<Self> {
             prop_oneof![-30_i64..=30, -1_000_000_i64..=1_000_000].boxed()
         }
@@ -5310,8 +5676,6 @@ mod properties {
     }
 
     impl Drawn for f64 {
-        const LOWEST: Self = f64::MIN;
-
         fn near() -> BoxedStrategy<Self> {
             prop_oneof![
                 2 => (-30_i32..=30).prop_map(|tenths| f64::from(tenths) / 10.0),

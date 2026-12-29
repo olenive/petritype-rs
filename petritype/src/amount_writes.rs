@@ -479,28 +479,26 @@ impl Net {
                 }
             }
             QuantityRefusalReason::PlaceFull => {
-                let stays = standing.out + standing.coming;
                 let under_way = under_way_words(standing);
                 let (most, ends) = most_words(standing.limits);
-                let (held, words) = if !sets {
-                    let holds = format!(
+                let there = if sets { Q::ZERO } else { present };
+                let words = if !sets {
+                    format!(
                         "{most}{ends} and holds {}{under_way}, so it has room for {had_words} and \
                          not for {asked}",
                         present.text()
-                    );
-                    let held = present.reckoned() + standing.out + standing.coming;
-                    (held, holds)
+                    )
                 } else if under_way.is_empty() {
-                    (stays, format!("{most}, and {} is above it", amount.text()))
+                    format!("{most}, and {} is above it", amount.text())
                 } else {
                     let sum = format!("{}{under_way}, comes to {asked}", amount.text());
-                    (stays, format!("{most}, and {sum}"))
+                    format!("{most}, and {sum}")
                 };
                 NetError::AmountPastCapacity {
                     place,
                     name: name.into(),
                     capacity: standing.limits.top().any(),
-                    held: Q::within(held).any(),
+                    held: Q::within(standing.comes_to(there.reckoned())).any(),
                     present: present.any(),
                     adding: amount.any(),
                     why: words.into(),
@@ -879,6 +877,46 @@ mod tests {
         (told, held.try_into().expect("two writes"))
     }
 
+    /// `held` is what is present, out and coming, right where what is out has
+    /// passed the range.
+    #[test]
+    fn a_refusal_is_told_what_a_place_holds_past_a_step_that_passes_the_range() {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place("Vat");
+        b.minimum(vat, -f64::MAX);
+        b.port(vat);
+        let mut net = b.build().expect("a vat");
+        hold(&mut net, vat, [take(1e308).as_a_set_leaves(), take(1e308)]);
+        net.add_amount(vat, 5e307).expect("room for it");
+        assert_eq!(net.level(vat).amount, -5e307);
+        let mut held = |write: fn(&mut Net, QuantityRef<f64>, f64) -> _, amount| {
+            let refused: Result<(), NetError> = write(&mut net, vat, amount);
+            let refused = refused.expect_err("no room");
+            let words = refused.to_string();
+            let NetError::AmountPastCapacity {
+                held: AnyAmount::Real(held),
+                ..
+            } = refused
+            else {
+                panic!("{refused}")
+            };
+            (held, words)
+        };
+        let (added, words) = held(Net::add_amount, 5e307);
+        assert!((added - 1.5e308).abs() < 1e294, "{added}");
+        assert!(
+            words.contains("so it has room for 2.976931348623"),
+            "{words}"
+        );
+        assert!(words.ends_with("e+307 and not for 5e+307"), "{words}");
+        let (set, words) = held(Net::set_amount, 0.0);
+        assert_eq!(set, f64::MAX);
+        assert!(
+            words.ends_with("comes to 1.7976931348623157e+308"),
+            "{words}"
+        );
+    }
+
     /// What it adds up to is no number of the place's kind.
     #[test]
     fn what_firings_hold_past_the_range_is_told_as_its_end() {
@@ -898,7 +936,9 @@ mod tests {
         let out = told_of_what_firings_hold([END, -END], [take(1e308); 3], [1e308, 1.0]);
         assert_eq!(out, told(format!("{end} out and 0.0 coming"), [end; 2]));
         let coming = told_of_what_firings_hold([-END; 2], [put(1e308); 3], [1e308, 1.0]);
-        assert_eq!(coming, told(format!("0.0 out and {end} coming"), [end; 2]));
+        // -1.7976931348623157e+308 and 3e+308.
+        let held = ["1.2023068651376843e+308", end];
+        assert_eq!(coming, told(format!("0.0 out and {end} coming"), held));
     }
 
     #[test]

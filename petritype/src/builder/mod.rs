@@ -1405,7 +1405,10 @@ impl NetBuilder {
     /// A save keeps each token as it is or is refused: a token is written, read
     /// back and compared with itself by what its `Serialize` tells. So one variant
     /// of an untagged enum whose JSON an earlier variant takes is not saved: put
-    /// the variant that asks for more first.
+    /// the variant that asks for more first. Two variants of the same fields are
+    /// told apart where the enum is `T` itself, or where they hold types of two
+    /// names, and the later is not saved; elsewhere inside a token it is, and
+    /// comes back as the earlier.
     ///
     /// Serialisation is opt-in per place: most tokens are never inspected
     /// structurally, and requiring `Serialize` on every token type would tax

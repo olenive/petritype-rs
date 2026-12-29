@@ -374,3 +374,82 @@ fn a_token_whose_json_reads_as_nothing_is_shown_still() {
         assert_eq!(net.json(shelf, id), Some(Ok(json!({"is": is}))));
     }
 }
+
+// ----- two variants of the same fields --------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Twin {
+    id: u32,
+}
+
+/// A place of an untagged enum tells its own variants apart, however each is
+/// written: by a type of its own, by fields of its own, as one type for both, as
+/// a plain value, and with nothing in it.
+#[test]
+fn a_variant_that_comes_back_as_another_of_the_same_fields_is_not_saved() {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Slip {
+        Order(Order),
+        Twin(Twin),
+        Again(Order),
+        Bare { id: u32 },
+        Count(u32),
+        Other(u32),
+        Nothing,
+        Gone,
+    }
+    for (first, later) in [
+        (Slip::Order(Order { id: 1 }), Slip::Twin(Twin { id: 1 })),
+        (Slip::Order(Order { id: 1 }), Slip::Again(Order { id: 1 })),
+        (Slip::Order(Order { id: 1 }), Slip::Bare { id: 1 }),
+        (Slip::Count(1), Slip::Other(1)),
+        (Slip::Nothing, Slip::Gone),
+    ] {
+        assert_eq!(there_and_back(first.clone()).unwrap().1, first);
+        assert_eq!(there_and_back(later.clone()), Err(ANOTHER.to_owned()));
+        let net = holding(later);
+        let shelf = net.place_named("Shelf").unwrap();
+        let (token, _) = net.tokens(shelf).next().unwrap();
+        let none = net.json(shelf, token).expect("of a serializable place");
+        assert_eq!(none.unwrap_err().message, ANOTHER, "nor given out");
+    }
+}
+
+/// Inside a token two variants are told apart by the names of the types they hold,
+/// and not where those are alike: the token is saved and comes back as the first.
+#[test]
+fn inside_a_token_two_variants_are_told_apart_by_the_types_they_hold() {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Slip {
+        Order(Order),
+        Twin(Twin),
+        Again(Order),
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Bare {
+        Order { id: u32 },
+        Twin { id: u32 },
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Basket {
+        slips: Vec<Slip>,
+        bare: Option<Bare>,
+    }
+    let basket = |slip, bare| Basket {
+        slips: vec![Slip::Order(Order { id: 1 }), slip],
+        bare,
+    };
+    let sound = basket(Slip::Order(Order { id: 2 }), Some(Bare::Order { id: 3 }));
+    assert_eq!(there_and_back(sound.clone()).unwrap().1, sound);
+    assert_eq!(
+        there_and_back(basket(Slip::Twin(Twin { id: 2 }), None)),
+        Err(format!("{ANOTHER} at slips[1]"))
+    );
+    // What no save can see: recorded in dev-docs/LIBRARY_DIFFERENCES.md.
+    let unseen = basket(Slip::Again(Order { id: 2 }), Some(Bare::Twin { id: 3 }));
+    let (_, back) = there_and_back(unseen).unwrap();
+    assert_eq!(back, sound);
+}

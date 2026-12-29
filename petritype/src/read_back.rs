@@ -9,7 +9,10 @@
 //! whole, where JSON leaves things out. JSON has one `null` for a `None`, a
 //! `Some(None)` and a `()`, and a parameter's [`Duration`](std::time::Duration)
 //! is a number of seconds and its instant whole milliseconds. What a type's
-//! `Serialize` does not tell, a field it skips, cannot be seen to be lost.
+//! `Serialize` does not tell, a field it skips, cannot be seen to be lost. An
+//! untagged enum does not tell its variant: two that hold types of two names are
+//! told apart by those, and the one a token itself is by its discriminant; inside
+//! a token two of the same type or of fields of their own are not.
 
 use std::fmt::Display;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -106,11 +109,17 @@ where
         Err(panic) => return ReadBack::Panicked(panic),
     };
     let ((told, told_back), _) = nets_aside(|| (token.serialize(Teller), back.serialize(Teller)));
-    let (Ok(told), Ok(back)) = (told, told_back) else {
+    let (Ok(told), Ok(told_back)) = (told, told_back) else {
         return ReadBack::Nothing(serde_json::Error::custom(NotKept::untold().why));
     };
-    let Some(lost) = told.lost(&back) else {
-        return ReadBack::Itself;
+    let Some(lost) = told.lost(&told_back) else {
+        // An untagged enum does not tell its variant. Which one the token itself
+        // is can be seen all the same: a type that is no enum has one alone.
+        let same = std::mem::discriminant(token) == std::mem::discriminant(&back);
+        return match same {
+            true => ReadBack::Itself,
+            false => ReadBack::Another(serde_json::Error::custom(NotKept::another_at("").why)),
+        };
     };
     let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
     let not_kept = match read_as.and_then(Told::text_of_a_real) {
@@ -142,7 +151,12 @@ impl NotKept {
     }
 
     /// Another value reads back.
-    fn another(Lost { at, .. }: &Lost) -> NotKept {
+    fn another(lost: &Lost) -> NotKept {
+        NotKept::another_at(&lost.at)
+    }
+
+    /// Another value reads back, which differs `at` this place in it.
+    fn another_at(at: &str) -> NotKept {
         NotKept {
             why: if at.is_empty() {
                 "it is written as JSON and reads back as another value".to_owned()
@@ -226,6 +240,9 @@ enum Told {
     Entries(Vec<(Told, Told)>),
     /// An enum's variant, with what it holds.
     Variant(&'static str, Box<Told>),
+    /// A struct, by its name: two variants of an untagged enum may differ in that
+    /// alone.
+    Struct(&'static str, Box<Told>),
 }
 
 impl Told {
@@ -245,8 +262,10 @@ impl Told {
     /// A `NaN` or an infinity in words and as the text that stands for it; `None`
     /// for anything else.
     fn text_of_a_real(&self) -> Option<(&'static str, &'static str)> {
-        let Told::Number(bits) = self else {
-            return None;
+        let bits = match self {
+            Told::Number(bits) => bits,
+            Told::Struct(_, inner) => return inner.text_of_a_real(),
+            _ => return None,
         };
         let text = text_of(f64::from_bits(*bits))?;
         Some(match text {
@@ -270,7 +289,10 @@ impl Told {
         let here = || (String::new(), self, back);
         match (self, back) {
             (Told::Some(one), Told::Some(other)) => one.differs(other),
-            (Told::Variant(name, one), Told::Variant(named, other)) if name == named => {
+            (Told::Variant(name, one), Told::Variant(named, other))
+            | (Told::Struct(name, one), Told::Struct(named, other))
+                if name == named =>
+            {
                 one.differs(other)
             }
             (Told::Sequence(ones), Told::Sequence(others)) if ones.len() == others.len() => ones
@@ -298,6 +320,7 @@ impl Told {
         match self {
             Told::Some(inner) => Told::Some(Box::new(inner.in_no_order())),
             Told::Variant(name, inner) => Told::Variant(name, Box::new(inner.in_no_order())),
+            Told::Struct(name, inner) => Told::Struct(name, Box::new(inner.in_no_order())),
             Told::Sequence(items) => {
                 let mut items: Vec<Told> = items.into_iter().map(Told::in_no_order).collect();
                 items.sort_unstable();
@@ -340,15 +363,24 @@ struct Teller;
 
 /// Several values being told.
 struct Several {
-    variant: Option<&'static str>,
+    of: Of,
     items: Vec<Told>,
     entries: Vec<(Told, Told)>,
 }
 
+/// What several values are told of.
+#[derive(Debug, Clone, Copy)]
+enum Of {
+    /// Nothing with a name.
+    Nameless,
+    Variant(&'static str),
+    Struct(&'static str),
+}
+
 impl Several {
-    fn new(variant: Option<&'static str>) -> Several {
+    fn new(of: Of) -> Several {
         Several {
-            variant,
+            of,
             items: Vec::new(),
             entries: Vec::new(),
         }
@@ -366,19 +398,22 @@ impl Several {
     }
 
     fn sequence(self) -> Result<Told, Refused> {
-        Ok(in_variant(self.variant, Told::Sequence(self.items)))
+        Ok(self.of.told(Told::Sequence(self.items)))
     }
 
     fn map(mut self) -> Result<Told, Refused> {
         self.entries.sort_unstable();
-        Ok(in_variant(self.variant, Told::Entries(self.entries)))
+        Ok(self.of.told(Told::Entries(self.entries)))
     }
 }
 
-fn in_variant(variant: Option<&'static str>, told: Told) -> Told {
-    match variant {
-        Some(name) => Told::Variant(name, Box::new(told)),
-        None => told,
+impl Of {
+    fn told(self, told: Told) -> Told {
+        match self {
+            Of::Nameless => told,
+            Of::Variant(name) => Told::Variant(name, Box::new(told)),
+            Of::Struct(name) => Told::Struct(name, Box::new(told)),
+        }
     }
 }
 
@@ -451,8 +486,8 @@ impl ser::Serializer for Teller {
     fn serialize_unit(self) -> Result<Told, Refused> {
         Ok(Told::Unit)
     }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<Told, Refused> {
-        Ok(Told::Unit)
+    fn serialize_unit_struct(self, name: &'static str) -> Result<Told, Refused> {
+        Ok(Of::Struct(name).told(Told::Unit))
     }
     fn serialize_unit_variant(
         self,
@@ -464,10 +499,10 @@ impl ser::Serializer for Teller {
     }
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        _: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Told, Refused> {
-        value.serialize(Teller)
+        Ok(Of::Struct(name).told(value.serialize(Teller)?))
     }
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
         self,
@@ -479,13 +514,13 @@ impl ser::Serializer for Teller {
         Ok(Told::Variant(variant, Box::new(value.serialize(Teller)?)))
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<Several, Refused> {
-        Ok(Several::new(None))
+        Ok(Several::new(Of::Nameless))
     }
     fn serialize_tuple(self, _: usize) -> Result<Several, Refused> {
-        Ok(Several::new(None))
+        Ok(Several::new(Of::Nameless))
     }
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Several, Refused> {
-        Ok(Several::new(None))
+    fn serialize_tuple_struct(self, name: &'static str, _: usize) -> Result<Several, Refused> {
+        Ok(Several::new(Of::Struct(name)))
     }
     fn serialize_tuple_variant(
         self,
@@ -494,13 +529,13 @@ impl ser::Serializer for Teller {
         variant: &'static str,
         _: usize,
     ) -> Result<Several, Refused> {
-        Ok(Several::new(Some(variant)))
+        Ok(Several::new(Of::Variant(variant)))
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Several, Refused> {
-        Ok(Several::new(None))
+        Ok(Several::new(Of::Nameless))
     }
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Several, Refused> {
-        Ok(Several::new(None))
+    fn serialize_struct(self, name: &'static str, _: usize) -> Result<Several, Refused> {
+        Ok(Several::new(Of::Struct(name)))
     }
     fn serialize_struct_variant(
         self,
@@ -509,7 +544,7 @@ impl ser::Serializer for Teller {
         variant: &'static str,
         _: usize,
     ) -> Result<Several, Refused> {
-        Ok(Several::new(Some(variant)))
+        Ok(Several::new(Of::Variant(variant)))
     }
 }
 

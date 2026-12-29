@@ -583,3 +583,21 @@ fn a_parameter_and_an_amount_stay_finite() {
         assert!(net.set_param("rate", number).is_err());
     }
 }
+
+/// Also where the real is held by a type of its own.
+#[test]
+fn a_number_held_by_a_type_that_reads_back_as_a_text_is_told_as_one() {
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Reading {
+        Depth(Metres),
+        Said(String),
+    }
+    let net = holding(vec![Reading::Depth(Metres(f64::NAN))]);
+    let shelf = net.place_named("Shelf").unwrap();
+    let (token, _) = net.tokens(shelf).next().unwrap();
+    assert_eq!(
+        net.json(shelf, token).unwrap().unwrap_err().message,
+        "its nan would be written \"NaN\", which is read back as a text there"
+    );
+}

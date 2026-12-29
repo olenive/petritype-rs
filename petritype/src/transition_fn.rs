@@ -1628,7 +1628,10 @@ mod several_arcs_per_position {
             .iter()
             .map(|spec| match spec {
                 InputSpec::Arc { kind, .. } => Some(*kind),
-                InputSpec::Param { .. } | InputSpec::Amount { .. } | InputSpec::Firing => None,
+                InputSpec::Param { .. }
+                | InputSpec::Amount { .. }
+                | InputSpec::AmountByName { .. }
+                | InputSpec::Firing => None,
             })
             .collect();
         assert_eq!(kinds, [Some(TAKE), Some(TAKE), None, Some(READ)]);

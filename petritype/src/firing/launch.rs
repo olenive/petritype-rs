@@ -1040,6 +1040,18 @@ fn binding(
                 )));
                 continue;
             }
+            ArgSource::AmountByName { ref name, .. } => {
+                let amounts = transition.amounts.as_deref();
+                let (amounts, (named, _)) = amounts
+                    .and_then(|amounts| Some((amounts, amounts.asked_as_given(name)?)))
+                    .expect("the build checked that an arc names this amount");
+                let moves = found.moves.as_ref().unwrap_or(amounts.moves());
+                let given = amounts.of_a_firing(moves).given_as(named);
+                bound.push(Bound::Amount(crate::amount_arcs::AnyAmountArc::Given(
+                    given,
+                )));
+                continue;
+            }
             ArgSource::Firing => {
                 bound.push(Bound::Firing);
                 continue;

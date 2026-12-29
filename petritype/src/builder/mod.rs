@@ -1921,6 +1921,9 @@ impl NetBuilder {
                     });
                 }
                 InputSpec::Amount { name, kind } => args.push(ArgSource::Amount { name, kind }),
+                InputSpec::AmountByName { name, kind } => {
+                    args.push(ArgSource::AmountByName { name, kind });
+                }
                 InputSpec::Firing => args.push(ArgSource::Firing),
             }
         }

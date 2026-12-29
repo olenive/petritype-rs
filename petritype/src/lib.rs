@@ -656,8 +656,8 @@ pub mod wiring;
 pub use amount_arcs::{Amount, AmountArc};
 #[doc(hidden)]
 pub use amount_arcs::{
-    AmountArcDoes, AmountArcInfo, AmountDoes, AmountSurveyArc, FiringAmount, FixedAmountArc,
-    NamedAmountArc,
+    AmountArcDoes, AmountArcInfo, AmountByName, AmountDoes, AmountSurveyArc, FiringAmount,
+    FixedAmountArc, NamedAmountArc,
 };
 #[doc(hidden)]
 pub use amount_given::{

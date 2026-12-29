@@ -232,6 +232,106 @@ impl<'a, Q: Quantity> Extract<'a, AmountArc<Q>> for Amount<Q> {
     }
 }
 
+/// Asks, among a transition function's inputs, for an amount that its
+/// transition's [binding function](crate::BindingFunction) gives, by the
+/// amount's name: the function is handed the number, an `i64` or an `f64`, the
+/// same in every try. Hidden: its name is not settled.
+///
+/// Written `AmountByName::<f64>::named("extent")` beside the arcs of tokens. A
+/// function that wants the level of a place, or an arc's limits, asks for an arc
+/// that moves the amount, with [`Amount`].
+///
+/// ```
+/// use petritype::{AmountArc, AmountByName, BindingFunction, NetBuilder};
+///
+/// let mut b = NetBuilder::new();
+/// let vat = b.quantitative_place::<f64>("Vat");
+/// b.seed_amount(vat, 1.5);
+/// let notes = b.place::<String>("Notes");
+/// b.transition(
+///     "Pour",
+///     (AmountByName::<f64>::named("extent"),),
+///     (notes.named("note"),),
+///     |extent: f64| (format!("{extent} poured"),),
+/// )
+/// .amount_arc(vat.take_named("extent").named("vat"))
+/// .binding_function(BindingFunction::function(
+///     "half",
+///     ("vat",),
+///     ("extent",),
+///     |vat: &AmountArc<f64>| Some((vat.level.available / 2.0,)),
+/// ));
+/// # b.build()?;
+/// # Ok::<(), petritype::BuildError>(())
+/// ```
+///
+/// A name that is no amount of the transition, or the other type of number, is
+/// refused as the net is built.
+#[doc(hidden)]
+pub struct AmountByName<Q> {
+    name: String,
+    of: PhantomData<fn() -> Q>,
+}
+
+impl<Q: Quantity> AmountByName<Q> {
+    /// Asks for the amount named `name`, a `Q`.
+    pub fn named(name: impl Into<String>) -> Self {
+        AmountByName {
+            name: name.into(),
+            of: PhantomData,
+        }
+    }
+}
+
+impl<Q> Clone for AmountByName<Q> {
+    fn clone(&self) -> Self {
+        AmountByName {
+            name: self.name.clone(),
+            of: PhantomData,
+        }
+    }
+}
+
+impl<Q> fmt::Debug for AmountByName<Q> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AmountByName<{}>({:?})", type_name::<Q>(), self.name)
+    }
+}
+
+impl<Q: Quantity> ArcSealed for AmountByName<Q> {
+    type Arg<'a> = Q;
+
+    fn extract(inputs: &mut ErasedCursor<'_, '_>) -> Q {
+        owned_token::<Q>(inputs.next())
+    }
+
+    fn describe(&self, out: &mut Vec<InputSpec>) {
+        out.push(InputSpec::AmountByName {
+            name: self.name.clone(),
+            kind: Q::KIND,
+        });
+    }
+}
+
+impl<Q: Quantity> InputArc for AmountByName<Q> {}
+
+impl<Q: Quantity> crate::sealed::AsyncArcSealed for AmountByName<Q> {
+    type Owned = Q;
+
+    fn extract_owned(inputs: &mut crate::erased::OwnedCursor<'_>) -> Q {
+        crate::arc::owned_value::<Q>(inputs.take())
+    }
+}
+
+/// It fills a field of a struct of inputs: `litres: AmountByName::named("extent")`.
+impl<Q: Quantity> Reads<Q> for AmountByName<Q> {}
+
+impl<'a, Q: Quantity> Extract<'a, Q> for AmountByName<Q> {
+    fn extract(inputs: &mut ErasedCursor<'a, '_>) -> Q {
+        <AmountByName<Q> as ArcSealed>::extract(inputs)
+    }
+}
+
 /// What a firing does with an amount an event tells of it: takes it, reads it
 /// and holds it until it ends, or puts it. A survey holds nothing and is not
 /// told. Hidden: its name is not settled.
@@ -3389,9 +3489,10 @@ fn refused_askers(
     found
 }
 
-/// Why the transition function of `slot` cannot be handed what it asks for
-/// with [`Amount`]: no arc of that name hands an amount, or its place holds the
-/// other type of number.
+/// Why the transition function of `slot` cannot be handed what it asks for:
+/// with [`Amount`], no arc of that name hands an amount, or its place holds the
+/// other type of number; with [`AmountByName`], no arc names such an amount, or
+/// its places hold the other type of number.
 fn refused_arguments(
     slot: &TransitionSlot,
     arcs: &[DeclaredAmount],
@@ -3399,8 +3500,12 @@ fn refused_arguments(
     said: &impl Fn(&str, &str, PlaceId) -> String,
 ) -> Vec<Refused> {
     let refused = |source: &ArgSource| {
-        let ArgSource::Amount { name, kind } = source else {
-            return None;
+        let (name, kind) = match source {
+            ArgSource::Amount { name, kind } => (name, kind),
+            ArgSource::AmountByName { name, kind } => {
+                return refused_name(slot, arcs, places, (name, *kind));
+            }
+            _ => return None,
         };
         let mut named = (arcs.iter().enumerate()).filter(|(_, arc)| arc.name == *name);
         let Some((at, arc)) = named.clone().find(|(_, arc)| arc.does.hands()) else {
@@ -3433,6 +3538,43 @@ fn refused_arguments(
         })
     };
     slot.args.iter().filter_map(refused).collect()
+}
+
+/// Why the transition function of `slot` cannot be handed the amount named `name`
+/// as a number of the type `kind`. One whose arcs move it between places of both
+/// types is refused for that.
+fn refused_name(
+    slot: &TransitionSlot,
+    arcs: &[DeclaredAmount],
+    places: &[PlaceSlot],
+    (name, kind): (&str, QuantityKind),
+) -> Option<Refused> {
+    let movers = arcs.iter().enumerate();
+    let movers: Vec<_> = (movers.filter(|(_, arc)| arc.amount_name() == Some(name))).collect();
+    let Some(&(last, _)) = movers.last() else {
+        let why = format!(
+            "the transition function of transition {:?} asks for the amount {name:?} by its name, \
+             and no arc of the transition names an amount so",
+            slot.name
+        );
+        return Some((Part::Setting(OfTransition::Function), why));
+    };
+    let holds = |arc: &DeclaredAmount| places[arc.place.0 as usize].meta.quantity;
+    let other = holds(movers[0].1).filter(|other| *other != kind)?;
+    if movers.iter().any(|(_, arc)| holds(arc) != Some(other)) {
+        return None;
+    }
+    let movers: Vec<String> = movers.iter().map(|(_, arc)| way_words(arc)).collect();
+    let why = format!(
+        "transition {:?} names the amount {name:?}, along {}: the transition function asks for it \
+         as AmountByName::<{}>, and it is a {} number: ask with AmountByName::<{}>",
+        slot.name,
+        movers.join(" and "),
+        kind.number_type(),
+        other.word(),
+        other.number_type()
+    );
+    Some((Part::Amount(last), why))
 }
 
 /// Why `slot` may not have its `arcs` at one place together, place by place in

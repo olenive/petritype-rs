@@ -417,6 +417,14 @@ pub enum InputSpec {
         /// The type of its place's number.
         kind: crate::quantity_place::QuantityKind,
     },
+    /// An [`AmountByName<Q>`](crate::AmountByName): an amount that the
+    /// binding function of the transition gives, by the amount's name.
+    AmountByName {
+        /// The amount's name.
+        name: String,
+        /// The type of its number.
+        kind: crate::quantity_place::QuantityKind,
+    },
     /// [`AskFiring`](crate::AskFiring): the transition function's own
     /// firing, no place and no parameter.
     Firing,

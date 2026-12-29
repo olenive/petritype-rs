@@ -60,6 +60,15 @@ pub(crate) enum ArgSource {
         /// against.
         kind: crate::quantity_place::QuantityKind,
     },
+    /// The number that the binding function gave this firing for an amount.
+    AmountByName {
+        /// The amount's name, which the build checks an arc of the transition
+        /// names.
+        name: String,
+        /// The type of number asked for, which the build checks against its
+        /// places'.
+        kind: crate::quantity_place::QuantityKind,
+    },
     /// The transition function's own firing
     /// ([`AskFiring`](crate::AskFiring)).
     Firing,

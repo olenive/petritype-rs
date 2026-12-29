@@ -271,11 +271,10 @@
 //!   launch consumes anything, naming its transition and where its net is.
 //!   It is the guard against a net that will not stop.
 //!
-//! Both are **per call**. This is a deliberate difference from Python
-//! petritype, where the fuse lived on a `RunContext` shared between calls:
-//! here `Limits` is a plain `Copy` argument, so there is no hidden state to
-//! carry a half-spent fuse from one run into the next. A budget that spans
-//! calls is the caller's to keep.
+//! Both are **per call**: each run counts its own launches alone, from none
+//! (`rules/firing.md` 4). `Limits` is a plain `Copy` argument, so there is
+//! no hidden state to carry a half-spent fuse from one run into the next. A
+//! count kept across runs is the caller's to keep.
 //!
 //! ```
 //! # use petritype::drivers::{self, Limits, Mode};

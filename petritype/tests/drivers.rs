@@ -265,6 +265,43 @@ fn fuse_at_exactly_the_firings_needed_does_not_trip() {
     assert_eq!(values::<u32>(&net, out.id()), [2, 4, 6]);
 }
 
+/// The fuse counts a run's own launches, from none at each run
+/// (`rules/firing.md` 4): what two runs launched before does not blow the
+/// third's.
+#[test]
+fn fuse_counts_within_one_run() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (mut net, inbox, out, _double) = straight([1, 2, 3, 4, 5, 6]);
+        let one_launch = Limits {
+            stop_after_n_firings: Some(1),
+            error_after_n_firings: Some(2),
+            ..Limits::default()
+        };
+        for run in 1..=2 {
+            let summary = drivers::run(&mut net, mode, one_launch).expect("one launch of two");
+            assert_eq!(summary.counts.landed, 1, "{mode:?}, run {run}");
+        }
+        let error = drivers::run(
+            &mut net,
+            mode,
+            Limits {
+                stop_after_n_firings: None,
+                ..one_launch
+            },
+        )
+        .expect_err("its own third launch is one too many");
+        let DriverError::TooManyFirings { summary, .. } = error else {
+            panic!("expected TooManyFirings");
+        };
+        assert_eq!(
+            summary.counts.launched, 2,
+            "{mode:?}: the third launches two"
+        );
+        assert_eq!(net.count(inbox.id()), 2, "{mode:?}");
+        assert_eq!(net.count(out.id()), 4, "{mode:?}");
+    }
+}
+
 #[test]
 fn fuse_trips_mid_run() {
     let (mut net, inbox, out, _double) = straight([1, 2, 3, 4, 5]);

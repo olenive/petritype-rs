@@ -1288,10 +1288,9 @@ whoever launched the firing, a cancel excepted.
   may remain or the run went as far as it could, which `waiting` says.
   It subsumes Python's `execute_graph`, `Runner.run` and
   `run_to_completion`, which differed only in limits and return type.
-- **Limits are per call and count launches**, failures included. Python's
-  fuse lives on a `RunContext` shared between calls; `Limits` is a plain
-  `Copy` argument, so no half-spent fuse is carried from one call to the
-  next. The fuse raises `TooManyFirings` before the offending firing
+- **Limits are per call and count launches**, failures included. `Limits`
+  is a plain `Copy` argument, so no half-spent fuse is carried from one
+  call to the next. The fuse raises `TooManyFirings` before the offending firing
   consumes anything.
 - **A failure stops the run** with the first one. There is no policy to
   switch off or go on, since a failed firing's tokens are back and it

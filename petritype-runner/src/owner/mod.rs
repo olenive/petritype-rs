@@ -918,12 +918,14 @@ impl Owner {
             .filter_map(|(&key, flight)| Some((key, flight.ends_by?, flight.deadline_at)));
         // One past a limit whose executor let go of its task in time, the
         // task still being dropped, is ended by no limit: the end of the
-        // drop wakes the runner.
+        // drop wakes the runner. One in a net a firing has with its token, or
+        // whose abandoned function keeps it, fails once that lets go, whose
+        // own end or return wakes the runner.
         let out: Vec<(Duration, Option<SystemTime>)> = own
             .chain(inner)
             .filter(|&((id, firing), ends_by, deadline_at)| {
                 let passed = ends_by <= elapsed || deadline_at.is_some_and(|at| at <= net.now());
-                !(passed && net.waits_for_a_drop(id, firing))
+                !(passed && (net.waits_for_a_drop(id, firing) || net.lands_nothing_in(id)))
             })
             .map(|(_, ends_by, deadline_at)| (ends_by, deadline_at))
             .collect();

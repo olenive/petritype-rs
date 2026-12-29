@@ -441,14 +441,14 @@ impl Net {
         over
     }
 
-    /// Whether a cancel left a firing waiting ([`Flight::is_left`]) in this
+    /// Whether a cancel left a firing under way ([`Flight::is_left`]) in this
     /// net or in a net inside it, at any depth. Read afresh, since a cancel
     /// leaves one under a function that still reads its net, which marks
     /// nothing there but the tree's clock
     /// ([`cancel_asked`](crate::clock::SharedClock::cancel_asked)), asked
-    /// first; a net where nothing waits is not walked into.
+    /// first; a net where nothing is under way is not walked into.
     pub(crate) fn has_left(&self) -> bool {
-        if self.summary().waiting() == 0 {
+        if !self.summary().is_under_way() {
             return false;
         }
         let own = self
@@ -475,9 +475,10 @@ impl Net {
 
     /// The firing `firing` of `transition`, of this net, lets go of `tokens`,
     /// which it took or read, or its function does, `abandoned` for that
-    /// reason: each firing between tries in the nets they carry, at any
-    /// depth, whose net-time deadline the clock reads or has passed, notes
-    /// that it held its net, the last to let go kept, for its failure to say
+    /// reason: each firing in the nets they carry, at any depth, between tries
+    /// with its net-time deadline read by the clock or passed, or in flight
+    /// past that or its real-time limit, its function returned late or
+    /// running still, notes that it held its net, the last to let go kept, for its failure to say
     /// (`nets-inside-nets.md` 20).
     pub(crate) fn lets_go(
         &self,
@@ -502,14 +503,21 @@ impl Net {
         }
     }
 
-    /// [`lets_go`](Net::lets_go) for the firings between tries of this net
-    /// and of each net inside it.
+    /// [`lets_go`](Net::lets_go) for the firings of this net and of each net
+    /// inside it.
     fn note_held_late(&self, held: &dyn Fn() -> HeldLate) {
-        if self.summary().between_tries == 0 {
+        let summary = self.summary();
+        if summary.between_tries + summary.flights == 0 {
             return;
         }
         for (_, id, transition) in self.deadlines_passed_by(self.now()) {
             if let Some(flight) = self.transitions[transition.0 as usize].flight(id) {
+                flight.watch.note_held_late(held());
+            }
+        }
+        let flights = self.transitions.iter().flat_map(|slot| &slot.flights);
+        for flight in flights.filter(|flight| !flight.is_waiting()) {
+            if flight.watch.is_late() {
                 flight.watch.note_held_late(held());
             }
         }

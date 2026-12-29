@@ -1154,7 +1154,8 @@ impl Net {
     /// The nets of tokens this net holds still now: while a firable
     /// transition waits for a token an input arc of it needs free, a take,
     /// a reset, a read or a survey alike, whose nets have a firing in
-    /// flight, at any depth, the nets of every token its oldest binding
+    /// flight, at any depth, but for an arc that moves such a token
+    /// ([`TransitionSlot::moves`]), the nets of every token its oldest binding
     /// counting tokens in use would take or read (for a survey, every token
     /// it would read), and of every token a reset arc's filter over all
     /// would be handed, busy or free ([`looked_at`]). The concurrent driver
@@ -1202,17 +1203,19 @@ impl Net {
                     .filter(|(_, (_, kind))| !kind.inhibits())
                     .filter_map(|(arc, &(place, kind))| {
                         let holder = slot_of(&self.places, place)?;
-                        Some((place, kind, holder, looked_at(slot, &binding, arc, holder)))
+                        let positions = looked_at(slot, &binding, arc, holder);
+                        Some((arc, (place, kind, holder, positions)))
                     })
             };
             let waits =
-                free || looked().any(|(_, _, holder, positions)| {
+                free || looked().any(|(arc, (_, _, holder, positions))| {
                     holder.meta.nested.is_some()
+                        && !slot.moves(arc)
                         && positions
                             .into_iter()
                             .any(|at| Busy::nets().holds(holder, at))
                 }) || before
-                    && looked().any(|(place, kind, holder, positions)| {
+                    && looked().any(|(_, (place, kind, holder, positions))| {
                         kind.consumes()
                             && positions.into_iter().any(|at| {
                                 holder.tokens.get(at).is_some_and(|(token, value)| {
@@ -1223,7 +1226,7 @@ impl Net {
             if !waits {
                 continue;
             }
-            for (_, _, holder, positions) in looked() {
+            for (_, (_, _, holder, positions)) in looked() {
                 let Some(nested) = holder.meta.nested else {
                     continue;
                 };
@@ -1435,7 +1438,8 @@ impl Net {
     /// arc at `arc` of `slot`, each with what it is to the transition, that
     /// is in use to that arc ([`cannot_launch`](Net::cannot_launch)): being read,
     /// to an arc that takes a token of its binding or one its filter would
-    /// be handed; carrying a net with a firing in flight, at any depth; or,
+    /// be handed; carrying a net with a firing in flight, at any depth, to an
+    /// arc that does not move such a token ([`TransitionSlot::moves`]); or,
     /// to an arc that takes and neither passes on every token it takes nor
     /// cancels what is reserved, one with a firing reserved or between tries.
     fn first_token_in_use(
@@ -1458,7 +1462,7 @@ impl Net {
                 if kind.consumes() && role != Role::AtPlace && is_read(value) {
                     return Some(Held::Read(place, *token, role == Role::Chosen));
                 }
-                let nested = holder.meta.nested?;
+                let nested = holder.meta.nested.filter(|_| !slot.moves(arc))?;
                 let nets = (nested.nets)(&**value);
                 let in_flight = nets
                     .iter()

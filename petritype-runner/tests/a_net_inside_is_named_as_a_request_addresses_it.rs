@@ -587,10 +587,10 @@ fn named(template: Option<&str>, nested_id: &str) -> String {
 /// Who holds the ship `Unload` would take at `place`, and why it waits.
 fn carrier_busy(net: &str, place: &str) -> String {
     format!(
-        "a firing of transition \"Inspect\" is in flight in {net}, which a token it would take at \
-         {place} carries, until it lands, and every arc passes over a token whose net, at any \
-         depth, has a firing in flight, so that the firing lands in a net no firing of the net \
-         around it has. Fire it again once that firing has landed"
+        "a firing of transition \"Inspect\" is in flight in {net}, which a token it would take \
+         at {place} carries, until it lands, and a token whose net, at any depth, has a firing \
+         in flight is taken only by an arc that only passes its tokens on, of a transition that \
+         has one try and does not wait for its launch. Fire it again once that firing has landed"
     )
 }
 

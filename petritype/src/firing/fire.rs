@@ -17,9 +17,10 @@ use crate::error::{
     ThreadUnavailable, WaitWouldBlock, WaitingForThread,
 };
 use crate::ids::{FiringId, NetId, TransitionId};
-use crate::net::Net;
+use crate::net::{Net, slot_of};
 use crate::observe::resume;
 use crate::one_call::Part;
+use crate::place::Arrival;
 use crate::thread_limit::{Call, Counted, ThreadLimit};
 
 use super::tries::{Again, Went, along};
@@ -1353,12 +1354,27 @@ impl Net {
             // A try due that waits for a thread waits for every call on a
             // thread in the tree, here or inside: each tells the wait once
             // its thread is done with it, its result or its return then
-            // with its net, and wakes it at its real-time limit.
+            // with its net, and wakes it at its real-time limit. A call in a
+            // net a firing has with its token gives its thread back only once
+            // that firing, wherever in the tree it is, has let go.
             if threads {
+                let mut held = Vec::new();
+                self.watches_held(false, &mut held);
                 for (_, watch) in &self.summary().on_threads {
+                    if held.iter().any(|each| Arc::ptr_eq(each, watch)) {
+                        continue;
+                    }
                     returned |= watch.arm_return(&tell);
                     if !watch.returned() && watch.is_launched() {
                         sooner(watch.ends_in());
+                    }
+                }
+                if !held.is_empty() {
+                    returned |= self.arm_flights_within(&tell, now, &mut sooner);
+                    let mut keepers = Vec::new();
+                    self.may_keep_tokens(&mut keepers);
+                    for watch in keepers {
+                        returned |= watch.arm_return(&tell);
                     }
                 }
             }
@@ -1473,6 +1489,25 @@ impl Net {
             returned |= inside.net.arm_flights_within(tell, now, sooner);
         });
         returned
+    }
+
+    /// The watch of each firing in flight in a net inside this one, at any
+    /// depth, that a firing has with its token or an abandoned function
+    /// keeps, this one `held` so or not.
+    fn watches_held(&self, held: bool, found: &mut Vec<Arc<super::FunctionWatch>>) {
+        self.each_at_work(&mut |inside, summary| {
+            let by_token = matches!(inside.step, PathStep::Token { .. });
+            let held = held || (by_token && (inside.held || !inside.at_rest));
+            if summary.flights == 0 {
+                return;
+            }
+            if held {
+                let flights = inside.net.transitions.iter().flat_map(|slot| &slot.flights);
+                let in_flight = flights.filter(|flight| !flight.is_waiting());
+                found.extend(in_flight.map(|flight| Arc::clone(&flight.watch)));
+            }
+            inside.net.watches_held(held, found);
+        });
     }
 
     /// The watch of the try in flight of `firing`, of a net inside this
@@ -1989,6 +2024,39 @@ impl Net {
             };
             Counted::new(&self.clock.shared(), call)
         })
+    }
+
+    /// Notes where each net inside this one, at any depth, that has a call on
+    /// a thread stands in the walk down the tree now, this one standing where
+    /// it did, on the net and on the calls it counts: a landing here may have
+    /// moved it. A token out with a firing stands where it was taken from.
+    pub(crate) fn restand(&self) {
+        let own = self.clock.stands();
+        self.each_at_work(&mut |inside, summary| {
+            if summary.on_threads.is_empty() || !inside.at_rest {
+                return;
+            }
+            let step = match inside.step {
+                PathStep::Subnet { place } => Some((place, Arrival(0), 0)),
+                PathStep::Token { place, token, .. } => {
+                    slot_of(&self.places, place).and_then(|slot| {
+                        let at = slot.position(token)?;
+                        let nets = (slot.meta.nested?.nets)(&*slot.tokens[at].1);
+                        let which = nets.iter().position(|(_, net)| net.id == inside.net.id)?;
+                        Some((place, slot.tokens.arrival_at(at), which))
+                    })
+                }
+            };
+            let Some(step) = step else {
+                return;
+            };
+            inside.net.clock.stands_in(&own, step);
+            let flights = inside.net.transitions.iter().flat_map(|slot| &slot.flights);
+            for counted in flights.filter_map(|flight| flight.counted.as_ref()) {
+                counted.stand(&inside.net.clock.stands());
+            }
+            inside.net.restand();
+        });
     }
 
     /// What a launching call here that states the thread limit `limit` is

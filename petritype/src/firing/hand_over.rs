@@ -276,6 +276,9 @@ struct Phase {
     /// The transition function's thread is done with the firing
     /// ([`release`](FunctionWatch::release)).
     released: bool,
+    /// The engine stopped its async function between two of its steps as it
+    /// abandoned the firing ([`FunctionWatch::abandon`]): nothing runs on.
+    stopped: bool,
     /// The executor of an async function let go of its task unfinished:
     /// the firing fails, whatever tries remain, as cancelled, or by the
     /// limit it had run out of by then, which marks the function returned.
@@ -408,7 +411,7 @@ impl FunctionWatch {
     }
 
     /// Notes that `held`, letting go of its net now, held it as its deadline
-    /// had passed, the firing between tries: what it says as it then fails.
+    /// or its real-time limit had passed: what it says as it then fails.
     pub(crate) fn note_held_late(&self, held: HeldLate) {
         *self
             .held_late
@@ -673,6 +676,7 @@ impl FunctionWatch {
                     limit: self.limit,
                     begun,
                     abandoned,
+                    held_by: self.held_late(),
                     stopped,
                     failure,
                 }),
@@ -689,7 +693,7 @@ impl FunctionWatch {
                     begun,
                     abandoned,
                     between,
-                    held_by: between.then(|| self.held_late()).flatten(),
+                    held_by: self.held_late(),
                     // Its transition function never started, on whatever
                     // seat: the launch ended the firing.
                     at_launch: !begun && self.refused_at_launch(),
@@ -1052,6 +1056,18 @@ impl FunctionWatch {
         matches!(self.phase().returned, Some(Some(_)))
     }
 
+    /// Whether the firing is out of a limit now: for one whose function has
+    /// returned, whether it was as it returned. Abandons nothing.
+    pub(crate) fn is_late(&self) -> bool {
+        let returned = self.phase().returned;
+        returned.map_or_else(|| self.ran_out().is_some(), |late| late.is_some())
+    }
+
+    /// Whether the function has returned, the firing out of no limit then.
+    pub(crate) fn returned_in_time(&self) -> bool {
+        matches!(self.phase().returned, Some(None))
+    }
+
     /// Whether the function has returned.
     pub(crate) fn returned(&self) -> bool {
         self.phase().returned.is_some()
@@ -1155,12 +1171,15 @@ impl FunctionWatch {
             // on: the function runs no more.
             Stopped::InStep => running || !returned,
             Stopped::Dropped => {
+                self.phase().stopped = true;
                 self.release();
                 false
             }
             // Ended since it was abandoned, it runs no more but is told
-            // returned; a task its executor let go of runs nothing on.
-            Stopped::Over => running && !self.let_go(),
+            // returned; a task its executor let go of runs nothing on, nor
+            // does one stopped here before, by a cancel that left the firing
+            // in a net an abandoned function kept.
+            Stopped::Over => running && !self.let_go() && !self.phase().stopped,
         }
     }
 

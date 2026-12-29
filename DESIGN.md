@@ -496,8 +496,8 @@ reserved, in flight or between tries than its auto-concurrency, its firing fits 
 places' limits, and a binding exists that the arcs' filters and its guard
 accept. Its **enabling degree** is how many firings a `step` would start.
 Only free tokens count, so a transition whose arcs are met only by tokens
-in use (read by a firing, carrying a net with a firing in flight, or kept
-by an abandoned function) is enabled with degree 0, *waiting for a free
+in use (read by a firing, carrying a net with a firing in flight, unless
+the arc only passes it on, or kept by an abandoned function) is enabled with degree 0, *waiting for a free
 token*.
 
 **What a net keeps.** Per transition, the answer it last worked out
@@ -1328,8 +1328,10 @@ tree's one thread limit, a firing landed in its net by its way down.
 - **Busy tokens.** A token one of whose nets has a firing in flight, at
   any depth, is busy until every one has landed: an arc that takes or reads
   passes it over, and a reset arc waits until none is busy. This keeps a
-  net with a firing in flight out of a transition function's hands and a
-  reader's.
+  net with a firing in flight out of a reader's hands and those of a
+  transition function that would use it up or change it. An arc that only
+  passes its tokens on takes it (`rules/enabling.md` 8): nothing lands in
+  the net meanwhile, and the run finds the way to it anew.
 - **A waiting transition holds the nets of its tokens still**: one firable
   but for busy tokens holds the nets of every token its oldest binding
   would use, so nothing new launches inside them until it has had its

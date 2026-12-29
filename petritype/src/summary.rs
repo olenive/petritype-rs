@@ -349,6 +349,17 @@ impl Summary {
     }
 }
 
+/// Which firings in flight count where the deadlines of a net are looked at,
+/// beside those between tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InFlight {
+    None,
+    Every,
+    /// But for one whose function returned in time, which its deadline no
+    /// longer fails, whenever it lands.
+    NotInTime,
+}
+
 /// A net directly inside another, as the summary walks them.
 pub(crate) struct Inside<'n> {
     /// The step to it, its token's net named.
@@ -867,7 +878,11 @@ impl Net {
     /// nothing itself.
     pub(crate) fn first_due_of(&self, in_flight: bool, rechecks: bool) -> Option<Due> {
         let wanted = |kind| rechecks || kind != DueKind::Recheck;
-        let mut due = self.own_due(in_flight, &wanted);
+        let flights = match in_flight {
+            true => InFlight::Every,
+            false => InFlight::None,
+        };
+        let mut due = self.own_due(flights, &wanted);
         self.each_inside(&mut |inside| {
             if let Some(inner) = inside.net.first_due_of(in_flight, rechecks)
                 && due.as_ref().is_none_or(|due| inner.at < due.at)
@@ -885,8 +900,12 @@ impl Net {
 
     /// The earliest thing due of this net's own, of a kind `wanted`: among
     /// instants alike, in the order [`first_due`](Net::first_due) gives.
-    /// Without `in_flight`, no deadline of a firing in flight.
-    pub(crate) fn own_due(&self, in_flight: bool, wanted: &dyn Fn(DueKind) -> bool) -> Option<Due> {
+    /// `in_flight` says of which firings in flight the deadline counts.
+    pub(crate) fn own_due(
+        &self,
+        in_flight: InFlight,
+        wanted: &dyn Fn(DueKind) -> bool,
+    ) -> Option<Due> {
         let fires = self
             .earliest_wait()
             .map(|(at, index)| (at, index, DueKind::Fire));
@@ -940,7 +959,7 @@ impl Net {
         self.over_waits(|each| own.extend(each.map(kinds(DueKind::Fire))));
         self.over_rechecks(|each| own.extend(each.map(kinds(DueKind::Recheck))));
         own.extend(
-            self.deadlines(true)
+            self.deadlines(InFlight::Every)
                 .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing))),
         );
         own.extend(
@@ -1031,10 +1050,10 @@ impl Net {
     }
 
     /// The earliest net-time deadline of a firing of this net's own between
-    /// tries, or with `in_flight` in flight too, with its transition's index
+    /// tries, or in flight as `in_flight` says, with its transition's index
     /// and its id, but for one whose cancel was asked: the lowest id among
     /// those alike.
-    fn earliest_deadline(&self, in_flight: bool) -> Option<(SystemTime, usize, FiringId)> {
+    fn earliest_deadline(&self, in_flight: InFlight) -> Option<(SystemTime, usize, FiringId)> {
         self.deadlines(in_flight)
             .min_by_key(|&(at, _, firing)| (at, firing.0))
     }
@@ -1043,15 +1062,23 @@ impl Net {
     /// first of, transition by transition.
     fn deadlines(
         &self,
-        in_flight: bool,
+        in_flight: InFlight,
     ) -> impl Iterator<Item = (SystemTime, usize, FiringId)> + '_ {
+        let counts = move |flight: &&crate::transition::Flight| {
+            flight.is_between_tries()
+                || match in_flight {
+                    InFlight::None => false,
+                    InFlight::Every => true,
+                    InFlight::NotInTime => !flight.watch.returned_in_time(),
+                }
+        };
         self.transitions
             .iter()
             .enumerate()
             .flat_map(move |(index, slot)| {
                 slot.flights
                     .iter()
-                    .filter(move |flight| in_flight || flight.is_between_tries())
+                    .filter(counts)
                     .filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
             })
     }

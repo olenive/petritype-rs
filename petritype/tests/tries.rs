@@ -3465,7 +3465,8 @@ fn a_try_due_in_a_subnet_held_at_a_port_waits_until_the_hold_ends() {
 /// A try due in a net held still for a firable transition of the net around
 /// that waits for its token waits until a choice of the net around ends the
 /// hold, as everything new there does. `Move` takes the till from `Yard` to
-/// `Moved`, both passive, and waits while `Work` is in flight there; an
+/// `Moved`, both passive, and waits while `Work` is in flight there, since
+/// it has two tries; an
 /// unnamed fire that finds it waiting holds the till. A run of the net
 /// around fires `Move` once `Work` has landed and launches the try only
 /// then, and its `catch_up_deep` leaves it until a choice has fired `Move`
@@ -3534,7 +3535,8 @@ fn a_try_due_in_a_net_held_for_a_waiting_transition_waits_until_the_hold_ends() 
                 (till.pass_on(),)
             },
         )
-        .inline();
+        .inline()
+        .tries(2);
         let mut net = b.build().unwrap();
         let token = net.tokens(yard.id()).next().unwrap().0;
         let (working, firing) = net

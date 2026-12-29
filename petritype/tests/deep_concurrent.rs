@@ -668,13 +668,8 @@ fn busy_net(kind: Kind, waits: bool) -> (Net, Arc<Handed>, Arc<AtomicUsize>) {
 }
 
 #[test]
-fn a_token_with_a_firing_in_flight_inside_is_passed_over_by_takes_and_those_that_pass_it_on() {
-    for kind in [
-        Kind::Take,
-        Kind::TakeFiltered,
-        Kind::PassOn,
-        Kind::PassOnFiltered,
-    ] {
+fn a_token_with_a_firing_in_flight_inside_is_passed_over_by_takes_that_consume_it() {
+    for kind in [Kind::Take, Kind::TakeFiltered] {
         let (mut net, handed, watched) = busy_net(kind, true);
         let summary = run(&mut net, threads(4));
         assert!(summary.quiesced, "{kind:?}");
@@ -684,25 +679,51 @@ fn a_token_with_a_firing_in_flight_inside_is_passed_over_by_takes_and_those_that
             "{kind:?}: never handed a unit with a firing in flight"
         );
         let at_rest = handed.at_rest.lock().unwrap().clone();
-        if matches!(kind, Kind::TakeFiltered | Kind::PassOnFiltered) {
+        if kind == Kind::TakeFiltered {
             // Only `a` passes the filter: the transition waited for its
             // firing to land.
             assert_eq!(at_rest.first().map(String::as_str), Some("a"), "{kind:?}");
-            // A take has nothing left once `a` is gone; one that passes it
-            // back on keeps it.
-            let fired = if kind == Kind::TakeFiltered { 1 } else { 2 };
-            assert_eq!(handed.fired.load(Ordering::SeqCst), fired, "{kind:?}");
+            // Nothing is left once `a` is gone.
+            assert_eq!(handed.fired.load(Ordering::SeqCst), 1, "{kind:?}");
         } else {
             // The front token, passing `a` over as if it were not there
-            // while it was busy: `b` first. A take that passes `b` back on
-            // leaves it where it was, so it may well have been handed `b`
-            // both times.
+            // while it was busy: `b` first.
             assert_eq!(
                 at_rest.first().map(String::as_str),
                 Some("b"),
                 "{kind:?}: {at_rest:?}"
             );
         }
+        assert_eq!(
+            watched.load(Ordering::SeqCst),
+            0,
+            "{kind:?}: a read arc passed `a` over while it was busy"
+        );
+        assert!(nothing_in_flight(&net), "{kind:?}");
+    }
+}
+
+/// `a`, the front token, is taken with its `Work` in flight, which lands in
+/// it once it is back in its place (`rules/enabling.md` 8).
+#[test]
+fn a_token_with_a_firing_in_flight_inside_is_taken_by_an_arc_that_only_passes_it_on() {
+    for kind in [Kind::PassOn, Kind::PassOnFiltered] {
+        let (mut net, handed, watched) = busy_net(kind, true);
+        let summary = run(&mut net, threads(4));
+        assert!(summary.quiesced, "{kind:?}");
+        assert!(
+            handed.in_flight.load(Ordering::SeqCst) >= 1,
+            "{kind:?}: handed `a` with its firing in flight"
+        );
+        assert_eq!(handed.fired.load(Ordering::SeqCst), 2, "{kind:?}");
+        let units = net.place_named("Units").unwrap();
+        let (front, unit) = net.tokens(units).next().unwrap();
+        let unit = unit.downcast_ref::<Unit>().unwrap();
+        assert_eq!(unit.name, "a", "{kind:?}: back where it stood");
+        let inside = net.nested(units, front).unwrap()[0].1;
+        assert_eq!(count(inside, "Done"), 1, "{kind:?}: its work landed");
+        // `Tick` three times, `Under test` twice, and `Work`.
+        assert_eq!(summary.counts.landed, 6, "{kind:?}");
         assert_eq!(
             watched.load(Ordering::SeqCst),
             0,

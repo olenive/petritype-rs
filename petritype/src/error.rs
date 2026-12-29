@@ -3961,7 +3961,9 @@ pub enum NetError {
     },
     /// A transition that is enabled and cannot launch now because every
     /// binding it has takes or reads a token whose carried net has a firing
-    /// in flight, at any depth, whoever launched it, or takes, by an arc that
+    /// in flight, at any depth, whoever launched it, by an arc that does more
+    /// than pass its tokens on, or of a transition that waits for its launch
+    /// or has more tries than one, or takes, by an arc that
     /// does not pass on every token it takes and does not
     /// [cancel what is reserved](crate::TakeArc::cancels_reserved), one whose
     /// carried net has a firing reserved or between tries, at any depth; or,
@@ -3970,9 +3972,11 @@ pub enum NetError {
     /// leave. Where none of those is in use and it cannot launch all the
     /// same, as where a survey arc's filter over all answers otherwise once a
     /// busy carrier is left out, it names the first token at one of its
-    /// places whose nets have such a firing. A landing inside never waits for
-    /// an arc of the net around it, so every arc but an inhibitor arc passes
-    /// the token over until the firing lands; and a firing reserved or between
+    /// places whose nets have such a firing. An arc that only passes its
+    /// tokens on, of a transition of one try that does not wait for its
+    /// launch, moves such a token with the work inside; every other arc but
+    /// an inhibitor arc passes it over until the firing lands; and a firing
+    /// reserved or between
     /// tries lands in the tree it was made in, so an arc that would take it
     /// out of the tree passes it over until it lands or is cancelled, or,
     /// between tries, fails for good. It stays
@@ -5521,6 +5525,10 @@ fn threads_in_use_said(in_use: &std::collections::BTreeMap<std::num::NonZeroU32,
     }
 }
 
+/// What a limit's words say of a function that failed as it returned late,
+/// and of a firing held up past the limit.
+const FAILED_LATE: &str = "it failed late";
+
 /// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`], and of
 /// those of a cancel that stopped an async function, in the
 /// Python library's words where it has them: what became of the firing's
@@ -5541,7 +5549,7 @@ pub(crate) fn function_after_its_time(
     } else if stopped {
         "its async function was stopped, and nothing runs on"
     } else if raised {
-        "it failed late"
+        FAILED_LATE
     } else if begun {
         "it ended late, and its result is refused"
     } else {
@@ -5558,7 +5566,10 @@ pub(crate) fn function_after_its_time(
 /// until it returns`, `...: it ended late, and its result is refused`,
 /// `...: it failed late` for a function that failed as it returned late, or
 /// whose placement function did, or `...: its transition function had not
-/// begun, and never runs`.
+/// begun, and never runs`; and where another firing held its net as the limit
+/// passed, `...; its limit passed 0.05 s after its launch, and it failed
+/// late, since firing 1 of transition "Assign" of net "hall" held its net`,
+/// or `...: it failed late, since firing 1 ...` for a function that failed.
 ///
 /// Its [`source`](std::error::Error::source) is what the function failed
 /// with as it returned late, its own `Err` or panic or its placement
@@ -5586,6 +5597,9 @@ pub struct TimedOut {
     /// it had returned, late, had not begun, or was an async function
     /// stopped.
     pub abandoned: bool,
+    /// The firing that held its net with a token as its limit passed, the
+    /// last to let go: what the words say.
+    pub(crate) held_by: Option<HeldLate>,
     /// Whether it was an async function the engine stopped before it
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
@@ -5605,7 +5619,7 @@ pub struct TimedOut {
 /// abandoned, has not returned, and no net launches beside it until it
 /// returns`, and as a [`TimedOut`] ends, `...: it ended late, and its result
 /// is refused` and so on; for a firing between tries, `...: it was between
-/// tries, and its next try never runs`, and where another firing held its net
+/// tries, and its next try never runs`; where another firing held its net
 /// as the deadline passed, `...; it failed late, since firing 1 of transition
 /// "Look" of net "yard" held its net`; and for one whose deadline the
 /// clock read already at its launch, `...: its deadline was its launch, so
@@ -5635,7 +5649,7 @@ pub struct DeadlinePassed {
     /// launched: what the words say.
     pub(crate) between: bool,
     /// The firing that held its net with a token as its deadline passed, the
-    /// last to let go, for one between tries: what the words say.
+    /// last to let go: what the words say.
     pub(crate) held_by: Option<HeldLate>,
     /// Whether the clock read its deadline already at its launch, so that
     /// its transition function never started: what the words say.
@@ -5650,8 +5664,9 @@ pub struct DeadlinePassed {
     pub(crate) failure: Option<std::sync::Arc<dyn std::error::Error + Send + Sync>>,
 }
 
-/// The firing that held the net of a firing between tries as the deadline of
-/// that one passed, or whose abandoned function did, and has let it go.
+/// The firing that held the net of another as the deadline or the real-time
+/// limit of that one passed, or whose abandoned function did, and has let it
+/// go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeldLate {
     /// The firing, and its transition's name, in its net.
@@ -5665,6 +5680,20 @@ pub(crate) struct HeldLate {
 }
 
 impl HeldLate {
+    /// Why a firing failed late, in words that follow `after`, which says
+    /// what became of its function, and says already that it failed late
+    /// where the function failed; `when` says when the limit passed.
+    fn late(&self, after: &str, when: &str) -> Vec<Piece> {
+        let why = match after == FAILED_LATE {
+            true => String::from(", since "),
+            false => format!("; {when}{FAILED_LATE}, since "),
+        };
+        let mut pieces = vec![Piece::text(why)];
+        pieces.extend(self.pieces());
+        pieces.push(Piece::text(" held its net"));
+        pieces
+    }
+
     /// `firing 1 of transition "Look" of net "yard"`, or `the function of
     /// ..., abandoned when its firing ran out of time,`.
     fn pieces(&self) -> Vec<Piece> {
@@ -5697,21 +5726,38 @@ fn same_failure(
     }
 }
 
+impl TimedOut {
+    /// The pieces of its message, which names a net where another firing
+    /// held the net of this one.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let after = function_after_its_time(
+            self.begun,
+            self.abandoned,
+            false,
+            self.stopped,
+            self.failure.is_some(),
+        );
+        let limit = seconds_g(self.limit);
+        let mut pieces = vec![Piece::text(format!(
+            "{} ran out of its real_time_limit of {limit} s: {after}",
+            firing_of(self.firing, &self.name),
+        ))];
+        if let Some(held) = &self.held_by {
+            let when = format!("its limit passed {limit} s after its launch, and ");
+            pieces.extend(held.late(after, &when));
+        }
+        pieces
+    }
+
+    /// Whether its message names a net.
+    pub(crate) fn names_a_net(&self) -> bool {
+        self.held_by.is_some()
+    }
+}
+
 impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} ran out of its real_time_limit of {} s: {}",
-            firing_of(self.firing, &self.name),
-            seconds_g(self.limit),
-            function_after_its_time(
-                self.begun,
-                self.abandoned,
-                false,
-                self.stopped,
-                self.failure.is_some()
-            )
-        )
+        f.write_str(&own_words(&self.pieces()))
     }
 }
 
@@ -5746,9 +5792,7 @@ impl DeadlinePassed {
             crate::clock::written(self.deadline_at),
         ))];
         if let Some(held) = &self.held_by {
-            pieces.push(Piece::text("; it failed late, since "));
-            pieces.extend(held.pieces());
-            pieces.push(Piece::text(" held its net"));
+            pieces.extend(held.late(after, ""));
         }
         pieces
     }
@@ -5780,6 +5824,7 @@ impl PartialEq for TimedOut {
             == (other.firing, other.transition, &other.name, other.limit)
             && (self.begun, self.abandoned, self.stopped)
                 == (other.begun, other.abandoned, other.stopped)
+            && self.held_by == other.held_by
             && same_failure(self.failure.as_ref(), other.failure.as_ref())
     }
 }
@@ -8396,8 +8441,9 @@ fn carrier_pieces(
     let why = match (token_use, under_way) {
         (TokenUse::Handed, _) => HANDED_WHY.to_owned(),
         (_, UnderWay::InFlight) => {
-            "every arc passes over a token whose net, at any depth, has a firing in flight, so \
-             that the firing lands in a net no firing of the net around it has"
+            "a token whose net, at any depth, has a firing in flight is taken only by an arc \
+             that only passes its tokens on, of a transition that has one try and does not wait \
+             for its launch"
                 .to_owned()
         }
         (_, UnderWay::Reserved | UnderWay::BetweenTries) => format!(
@@ -10079,6 +10125,7 @@ mod tests {
             limit: Duration::from_secs(5),
             begun: true,
             abandoned: false,
+            held_by: None,
             stopped: false,
             failure,
         };
@@ -10274,6 +10321,7 @@ mod tests {
                 limit: std::time::Duration::from_secs(5),
                 begun: true,
                 abandoned: true,
+                held_by: None,
                 stopped: false,
                 failure: None,
             };

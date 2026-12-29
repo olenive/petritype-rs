@@ -214,8 +214,8 @@ fn chain(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
     b.transition(
         "Use",
         (TakeArc::new(lot).named("net"),),
-        (lot.named("net").passing_on("net"),),
-        |net: Lent<Net>| (net.pass_on(),),
+        (),
+        |_: Lent<Net>| {},
     )
     .inline();
     b.exposed();
@@ -931,7 +931,7 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
 // ----- rule 6: the `enabled` of every net whose entries changed -------------------
 
 /// A firing in a net two levels down changes the entries of the net around
-/// it, whose own transition takes the token that carries it: busy while
+/// it, whose own transition consumes the token that carries it: busy while
 /// the firing is in flight, free once it lands. That net is told so, before
 /// the net inside it, though nothing happened in it.
 #[test]

@@ -899,9 +899,10 @@ fn harbour(b: &mut NetBuilder, reads: bool) -> Harbour {
 
 /// Why an arc passes over a carrier whose net has a firing in flight, as
 /// the words end it.
-const BUSY_WHY: &str = "every arc passes over a token whose net, at any depth, has a firing in \
-                        flight, so that the firing lands in a net no firing of the net around it \
-                        has. Fire it again once that firing has landed";
+const BUSY_WHY: &str = "a token whose net, at any depth, has a firing in flight is taken only by \
+                        an arc that only passes its tokens on, of a transition that has one try \
+                        and does not wait for its launch. Fire it again once that firing has \
+                        landed";
 
 /// A token whose net has a firing in flight is told with the firing in
 /// it, the way down to that firing through the token, and that it is in

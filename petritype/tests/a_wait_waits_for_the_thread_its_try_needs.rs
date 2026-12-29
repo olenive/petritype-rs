@@ -432,15 +432,13 @@ fn a_wait_on_a_net_held_still_whose_try_is_due_answers_at_once() {
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()).source(hand.clone()));
     let desk = b.place_nested::<Net>("Desk");
-    let taken = b.place_nested::<Net>("Taken");
     b.seed(desk, [inner.build().unwrap()]);
     b.stepping(desk, petritype::Stepping::Passive);
-    b.stepping(taken, petritype::Stepping::Passive);
     b.transition(
         "Take",
         (TakeArc::new(desk).named("desk"),),
-        (taken.named("taken").passing_on("desk"),),
-        |desk: Lent<Net>| (desk.pass_on(),),
+        (),
+        |_: Lent<Net>| {},
     );
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);

@@ -604,14 +604,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": true,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": [
@@ -700,14 +693,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 1,
-        "waiting_for_free_token": false,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": []
@@ -1288,14 +1274,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": true,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": [
@@ -1351,14 +1330,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 1,
-        "waiting_for_free_token": false,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": []
@@ -2249,14 +2221,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": true,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": [
@@ -2345,14 +2310,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Sail": {
-        "enabling_degree": 1,
-        "waiting_for_free_token": false,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": []

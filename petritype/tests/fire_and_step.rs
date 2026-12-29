@@ -836,8 +836,6 @@ fn yard(held: Gate) -> Yard {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     b.stepping(desk, Stepping::Passive);
-    let shipped = b.place_nested::<Net>("Shipped");
-    b.stepping(shipped, Stepping::Passive);
     let pots = b.place::<u32>("Pots");
     let painted = b.place::<u32>("Painted");
     b.seed(desk, [inner]);
@@ -846,8 +844,8 @@ fn yard(held: Gate) -> Yard {
         .transition(
             "Ship",
             (TakeArc::new(desk).named("desk"),),
-            (shipped.named("shipped").passing_on("desk"),),
-            |net: Lent<Net>| (net.pass_on(),),
+            (),
+            |_: Lent<Net>| {},
         )
         .id();
     let paint = b
@@ -983,17 +981,15 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         let mut b = NetBuilder::new();
         let dock = b.place_nested::<Net>("Dock");
         let bay = b.place::<u32>("Bay");
-        let gone = b.place_nested::<Net>("Gone");
         b.stepping(dock, Stepping::Passive);
-        b.stepping(gone, Stepping::Passive);
         b.seed(dock, [inner]);
         b.seed(bay, [1]);
         let eat = b
             .transition(
                 "Eat",
                 (TakeArc::new(dock).named("m"), TakeArc::new(bay).named("n")),
-                (gone.named("m").passing_on("m"),),
-                |m: Lent<Net>, _: Lent<u32>| (m.pass_on(),),
+                (),
+                |_: Lent<Net>, _: Lent<u32>| {},
             )
             .inline()
             .id();

@@ -297,6 +297,11 @@ impl Net {
         swept: &mut Vec<Firing>,
     ) -> Option<Firing> {
         let handle = self.firing_in_flight(firing)?;
+        if handle.end.cancel_asked() {
+            // Whichever call lands it ends it as the cancel would.
+            swept.extend(self.sweep_firings());
+            return Some(handle);
+        }
         let completed = handle.end.take()?;
         // Its failure is kept in its outcome.
         self.one_call(
@@ -315,6 +320,7 @@ impl Net {
     pub(crate) fn land_alone(&mut self, firing: FiringId) {
         let returned = self
             .firing_in_flight(firing)
+            .filter(|handle| !handle.end.cancel_asked())
             .and_then(|handle| handle.end.take());
         if let Some(completed) = returned {
             // Its failure is kept in its outcome.
@@ -835,6 +841,13 @@ impl Net {
             }
         }
         drop(kept);
+        // Work in flight in a net moved here stands elsewhere in the walk now.
+        if self.transitions[transition.0 as usize]
+            .whole
+            .contains(&true)
+        {
+            self.restand();
+        }
 
         // What the transition function wrote into a nested token that
         // landed is logged before the event that ends the firing, under the

@@ -27,8 +27,9 @@ const STOPS: Observing = Observing {
 };
 
 /// A yard whose `Drive`, inline, takes an order and the car that stands on
-/// `Yard`, and puts the car on `Road`. In the car `Sit` is in flight and
-/// `Rest`, inline, can fire.
+/// `Yard`, and puts the car on `Road` by an arc that says how many it passes
+/// on, so that `Drive` waits for the work in the car. In the car `Sit` is in
+/// flight and `Rest`, inline, can fire.
 struct Yard {
     net: Net,
     orders: PlaceRef<u32>,
@@ -92,10 +93,10 @@ fn waiting(
                 TakeArc::new(orders).named("order"),
                 TakeArc::new(yard).named("car"),
             ),
-            (road.named("gone").passing_on("car"),),
+            (road.named("gone").passing_on("car").count(1),),
             move |_: Lent<u32>, car: Lent<Net>| {
                 drives();
-                (car.pass_on(),)
+                (vec![car.pass_on()],)
             },
         )
         .inline()

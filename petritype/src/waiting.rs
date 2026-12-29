@@ -18,6 +18,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 use crate::quantity_place::AnyAmount;
+use crate::summary::InFlight;
 use crate::thread_limit::{InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
 
@@ -441,7 +442,7 @@ struct NetHolder {
 /// Whether something of `kind`, once due in a net `held` so, waits until the
 /// firing that holds the net lets go: a timed transition and a try do
 /// (`nets-inside-nets.md` 5, 20), and the deadline of a firing between tries
-/// in a net held by its token, where one held at a port fails its firing at
+/// or in flight in a net held by its token, where one held at a port fails its firing at
 /// the next call. A recheck is made as the net is read.
 fn waits_until_let_go(kind: DueKind, held: HeldAs) -> bool {
     match kind {
@@ -480,7 +481,8 @@ impl Net {
     ///   or held at a port of its subnet, or that its abandoned function
     ///   keeps ([`ClockWaiting`], its [`holder`](ClockWaiting::holder) that
     ///   firing), whatever is in flight: a timed transition, a try or, but
-    ///   at a port, the deadline of a firing between tries, which waits until
+    ///   at a port, the deadline of a firing between tries, or in flight
+    ///   unless its function returned in time, which waits until
     ///   that firing lets go. A firing of a net around this one that holds
     ///   it is not seen from here: ask the net around;
     /// - in a net inside another, all that would launch, a due try among it,
@@ -1334,7 +1336,7 @@ impl Net {
     ) {
         if held != HeldAs::Free
             && let Some(due) = self
-                .own_due(false, &|kind| waits_until_let_go(kind, held))
+                .own_due(InFlight::NotInTime, &|kind| waits_until_let_go(kind, held))
                 .filter(|due| due.at <= now)
         {
             let path = path.clone();

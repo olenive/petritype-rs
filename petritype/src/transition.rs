@@ -145,7 +145,9 @@ pub(crate) struct TransitionSlot {
     pub(crate) chosen_by_binding_function: Vec<bool>,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
     /// whether every token the arc takes is passed on, so that a token
-    /// whose net has a firing reserved is not passed over for it; set when
+    /// whose net has a firing reserved is not passed over for it, nor one
+    /// whose net has a firing in flight where the arc
+    /// [`moves`](TransitionSlot::moves) such a token; set when
     /// the net is built, from the declarations of its output arcs and
     /// reaches.
     pub(crate) whole: Vec<bool>,
@@ -449,6 +451,22 @@ impl TransitionSlot {
         self.tries.unwrap_or(1)
     }
 
+    /// Whether the input arc at `arc` only passes its tokens on, once the net
+    /// is built, and so takes a token while a firing is in flight in a net it
+    /// carries (`enabling.md` 8): every token it takes is passed on
+    /// ([`whole`](TransitionSlot::whole)), it declares no reach and it
+    /// cancels nothing reserved. Not where the transition waits for its
+    /// launch or has more tries than one: the firing that moves such a token
+    /// is then always under way, so what waits for it to end waits no longer
+    /// than it runs.
+    pub(crate) fn moves(&self, arc: usize) -> bool {
+        self.whole.get(arc).copied().unwrap_or(false)
+            && !self.waits_for_launch
+            && (self.tries() == 1 || self.function.is_none())
+            && self.reaches.get(arc).is_none_or(Vec::is_empty)
+            && !self.cancels_reserved.get(arc).copied().unwrap_or(false)
+    }
+
     /// Whether its firing's failure switches it off, once the net is built.
     pub(crate) fn switches_off_when_failed(&self) -> bool {
         self.switched_off_when_failed.unwrap_or(false)
@@ -641,6 +659,15 @@ impl Flight {
         !matches!(self.stage, Stage::Launched(_))
     }
 
+    /// Whether a cancel lands it, or fails it by a limit, rather than end it:
+    /// in flight, its function has returned or is out of a limit, and its
+    /// cancel was not asked before (`firing.md` 23).
+    pub(crate) fn ends_before_a_cancel(&self) -> bool {
+        !self.is_waiting()
+            && !self.cancel_asked()
+            && (self.end.has_returned() || self.watch.is_late())
+    }
+
     /// Which of the three it is.
     pub(crate) fn under_way(&self) -> UnderWay {
         match self.stage {
@@ -668,12 +695,12 @@ impl Flight {
         self.end.cancel_asked()
     }
 
-    /// Whether a cancel of all under way asked its cancel and it waits: it
-    /// never launches, a next try included, and where its net was held by its
-    /// token then, the first call that lands once the token is let go ends it
-    /// as cancelled (`firing.md` 23).
+    /// Whether a cancel of all under way asked its cancel and has not ended
+    /// it: it never launches, a next try included, its result is refused, and
+    /// where its net was held by its token then, the first call that lands
+    /// once the token is let go ends it as cancelled (`firing.md` 23).
     pub(crate) fn is_left(&self) -> bool {
-        self.is_waiting() && self.cancel_asked()
+        self.cancel_asked()
     }
 
     /// When it was launched, its first try, or `None` while it is

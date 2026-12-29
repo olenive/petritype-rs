@@ -17,9 +17,12 @@
 //! A token whose nets have a firing of the driver in flight, at any depth,
 //! is *busy* ([`Busy`]) until every one of them has landed: a take or a
 //! read arc passes it over, and a reset arc, which takes
-//! every token of its place, waits for it, so that the way stays good and
-//! the nets in flight are never handed to a transition function or held by
-//! a reader. A firable transition that waits so on any arc that needs its
+//! every token of its place, waits for it. An arc that only passes its
+//! tokens on takes it all the same
+//! ([`moves`](TransitionSlot::moves)): the functions inside run on, nothing
+//! lands or fails in its nets until the firing that has it lets go
+//! ([`Net::lands_along`]), and the driver finds the way anew where the token
+//! then is. A firable transition that waits so on any arc that needs its
 //! token free, one that takes or reads, holds the nets of its binding's
 //! tokens still ([`NetHeld`](crate::NetHeld)): they launch nothing until it
 //! has been offered to the selector, is no longer firable or waits only for
@@ -31,6 +34,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::error::{KeyRefused, PathStep};
 use crate::event::Event;
+use crate::firing::FunctionWatch;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::{At, Member, Stepping};
 use crate::net::Net;
@@ -51,6 +55,20 @@ pub(crate) struct Level {
 /// The way down from the net a driver runs to one of the nets inside it,
 /// outer to inner; empty for the net itself.
 pub(crate) type Way = Vec<Level>;
+
+/// Whether what is in flight in the net a way leads to lands there now
+/// ([`Net::lands_along`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Along {
+    /// It does: each token on the way is in its place, held by nothing.
+    Lands,
+    /// Not until the firing that took or reads a token on the way, or its
+    /// abandoned function, lets go of it (`nets-inside-nets.md` 20).
+    Held,
+    /// The way leads there no more: a token on it has moved, or has left the
+    /// tree.
+    Astray,
+}
 
 impl Level {
     /// The level to the net `net`, whose id is `id`, of the token `token` in
@@ -163,7 +181,8 @@ pub(crate) struct FiringInside {
 /// flight or reserved, is in its place. For whether it can launch now, and
 /// for the binding a launch takes ([`launching`](Busy::launching)), an arc
 /// that takes passes over a token being read ([`is_read`]), choosing the
-/// oldest free token instead; an arc that takes or reads passes over a
+/// oldest free token instead; an arc that takes or reads, but one that only
+/// passes its tokens on ([`TransitionSlot::moves`]), passes over a
 /// token that carries a net with a firing in flight, at any depth, whoever
 /// launched it; and an arc that takes, unless every token it takes is passed
 /// on ([`TransitionSlot::whole`]) or it cancels what is reserved
@@ -254,7 +273,8 @@ impl Busy {
     /// an inhibitor arc, for one that counts the tokens in use
     /// ([`free_up_to`](Busy::free_up_to)), and when the arc passes over nothing there. A place
     /// that holds no nets is never asked about firings in flight or
-    /// reserved.
+    /// reserved, nor is one an arc moves such tokens from
+    /// ([`TransitionSlot::moves`]).
     pub(crate) fn for_arc(
         self,
         transition: &TransitionSlot,
@@ -266,7 +286,9 @@ impl Busy {
             return None;
         }
         let reads = self.reads && kind.consumes();
-        let nets = self.nets && slot.is_some_and(|slot| slot.meta.nested.is_some());
+        let nets = self.nets
+            && slot.is_some_and(|slot| slot.meta.nested.is_some())
+            && !transition.moves(arc);
         // An arc whose tokens are all passed on, or that cancels what is
         // reserved, is not held back by a reservation.
         let through = transition.whole.get(arc).copied().unwrap_or(false)
@@ -673,10 +695,52 @@ impl Net {
         }
     }
 
+    /// Whether what is in flight in the net `way` leads down to from this one
+    /// lands there now, a look at each level of the way and no further. A
+    /// subnet held at a port alone lands what is in flight in it.
+    pub(crate) fn lands_along(&self, way: &[Level]) -> Along {
+        let mut at = self;
+        let mut held = false;
+        for level in way {
+            if let PathStep::Token { place, token, .. } = &level.step {
+                let slot = crate::net::slot_of(&at.places, *place);
+                held |= slot.is_some_and(|slot| {
+                    slot.position(*token)
+                        .is_none_or(|at| is_read(&slot.tokens[at].1))
+                });
+            }
+            match at.step_into(&level.step).filter(|net| net.id == level.id) {
+                Some(net) => at = net,
+                None => return Along::Astray,
+            }
+        }
+        if held { Along::Held } else { Along::Lands }
+    }
+
+    /// Whether nothing lands or fails now in the net `id`, inside this one at
+    /// any depth, since a firing has a token that carries it, or an abandoned
+    /// function keeps one (`nets-inside-nets.md` 20).
+    ///
+    /// Hidden: for the runner crate, whose timer waits for no limit there.
+    #[doc(hidden)]
+    pub fn lands_nothing_in(&self, id: NetId) -> bool {
+        self.find_way_in_hold(id)
+            .is_some_and(|way| self.lands_along(&way) == Along::Held)
+    }
+
+    /// The functions here and in every net inside, at any depth, that may
+    /// keep a token of an ended firing: each the engine abandoned, and each
+    /// whose thread is not done with a firing that failed.
+    pub(crate) fn may_keep_tokens(&self, found: &mut Vec<std::sync::Arc<FunctionWatch>>) {
+        found.extend(self.abandoned.iter().map(|each| each.watch.clone()));
+        found.extend(self.unreleased.iter().map(|each| each.watch.clone()));
+        self.each_net_within(&mut |_, inner| inner.may_keep_tokens(found));
+    }
+
     /// The way down to the net whose id is `id`, at any depth, passive
     /// places included: where a completion lands whose way no longer leads
-    /// to its net, because the program moved the token it rides in between
-    /// two rounds. `None` when the net is in no place of the tree any more.
+    /// to its net, because a firing or the program moved the token it rides
+    /// in. `None` when the net is in no place of the tree any more.
     pub(crate) fn find_way(&self, id: NetId) -> Option<Way> {
         let mut way = Vec::new();
         self.find_into(id, false, &mut way).then_some(way)

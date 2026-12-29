@@ -2064,13 +2064,12 @@ fn a_cancel_is_not_refused_for_what_starting_a_transition_function_needs() {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     b.stepping(desk, Stepping::Passive);
-    let shipped = b.place_nested::<Net>("Shipped");
     b.seed(desk, [inner]);
     b.transition(
         "Ship",
         (TakeArc::new(desk).named("desk"),),
-        (shipped.named("shipped").passing_on("desk"),),
-        |net: Lent<Net>| (net.pass_on(),),
+        (),
+        |_: Lent<Net>| {},
     );
     let mut net = b.build().unwrap();
     let token = net.tokens(desk.id()).next().unwrap().0;

@@ -214,7 +214,13 @@
 //! ([`ReadArc`](crate::ReadArc), [`SurveyArc`](crate::SurveyArc)) passes it
 //! over, as if it were not in its place, so that a landing inside never
 //! waits for a reader, and a transition that could only use busy tokens is
-//! enabled and cannot launch for now. A [`ResetArc`](crate::ResetArc) takes
+//! enabled and cannot launch for now. An arc that only passes its tokens on
+//! takes it, where its transition has one try and does not wait for its
+//! launch: the functions inside run on, and what they come to lands, or fails,
+//! in the net where the token then is, once the firing that took it has ended
+//! and an abandoned function of it has returned. A run waits for that, but one
+//! that ends waits for no abandoned function, and leaves such a firing in
+//! flight for the first call that lands once that has returned. A [`ResetArc`](crate::ResetArc) takes
 //! every token of its place, as it is
 //! drawn, so its transition cannot launch while any of them is busy, and
 //! fires once they have all landed. A firable transition that waits so for
@@ -391,7 +397,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::clock::{RealTime, SharedClock, SystemTime};
-use crate::deep::{Level, Turn, Way};
+use crate::deep::{Along, Level, Turn, Way};
 use crate::error::{
     FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
     SelectionFailed, StepError, ThreadUnavailable, WaitWouldBlock,
@@ -2776,6 +2782,13 @@ struct Airborne {
     /// Whether its transition function has come home, or it ended, its
     /// result waiting to be landed or accounted for.
     home: bool,
+    /// Whether it is among [`Crew::home`], come home and held by nothing.
+    queued: bool,
+    /// Whether a firing has a token that carries its net, or an abandoned
+    /// function keeps one, as the run last looked ([`Crew::look`]): it then
+    /// neither lands nor fails until that is let go of, and tells the run
+    /// nothing (`nets-inside-nets.md` 20).
+    held: bool,
 }
 
 /// The idle workers of a crew, each by the sender of a channel of its own
@@ -2849,6 +2862,10 @@ struct Crew {
     /// The wait the run came to and did not make, for an async function
     /// whose executor runs on the calling thread: the run ends with it.
     blocked: Option<WaitWouldBlock>,
+    /// While a firing airborne is held, the functions that may keep the token
+    /// that carries its net once the firing that had it has ended
+    /// ([`Net::may_keep_tokens`]): the return of one wakes the run.
+    keepers: Vec<Arc<FunctionWatch>>,
 }
 
 /// What starts a worker's thread, running what it is handed, or says why
@@ -2893,6 +2910,7 @@ impl Crew {
             wake: net.wake_in_force(),
             went_on_at: None,
             blocked: None,
+            keepers: Vec::new(),
         };
         crew.take_over(net);
         crew
@@ -2909,6 +2927,49 @@ impl Crew {
     fn take_over(&mut self, net: &Net) {
         self.let_go_of_tries_over();
         self.take_over_in(net, &mut Way::new());
+        self.look(net);
+    }
+
+    /// Looks where the net of each firing airborne inside `net` is: the way
+    /// to one whose token was moved is found anew, and one a firing has with
+    /// its token, or an abandoned function keeps, is noted as held. A net in
+    /// no place of the tree any more stays as it was, for its landing to
+    /// find gone. A look at each level of each way, and through the tree
+    /// only for a net that has moved.
+    fn look(&mut self, net: &Net) {
+        let mut held = false;
+        for each in self.airborne.values_mut() {
+            let mut along = net.lands_along(&each.way);
+            if along == Along::Astray
+                && let Some(target) = each.way.last().map(|level| level.id)
+                && let Some(found) = net
+                    .find_way(target)
+                    .or_else(|| net.find_way_in_hold(target))
+            {
+                along = net.lands_along(&found);
+                each.way = found;
+            }
+            each.held = along == Along::Held;
+            each.queued &= !each.held;
+            held |= each.held;
+        }
+        self.keepers.clear();
+        if held {
+            net.may_keep_tokens(&mut self.keepers);
+            let airborne = &self.airborne;
+            self.home
+                .retain(|key| airborne.get(key).is_none_or(|each| !each.held));
+        }
+    }
+
+    /// Puts each firing come home and held by nothing among those to land.
+    fn queue_home(&mut self) {
+        for (&key, each) in &mut self.airborne {
+            if each.home && !each.held && !each.queued {
+                each.queued = true;
+                self.home.push(key);
+            }
+        }
     }
 
     fn take_over_in(&mut self, net: &Net, way: &mut Way) {
@@ -3020,14 +3081,28 @@ impl Crew {
                 launched: self.launches,
                 name: slot.name.clone(),
                 home: false,
+                queued: false,
+                held: false,
                 firing,
             },
         );
     }
 
-    /// Firings in flight the run lands.
+    /// Firings in flight the run waits for: each it lands, one held by the
+    /// token that carries its net among them while the return of a function
+    /// may let go of that ([`look`](Crew::look)). The firing that has such a
+    /// token is airborne itself.
     fn airborne(&self) -> usize {
-        self.airborne.len()
+        self.airborne
+            .values()
+            .filter(|each| !each.held || !self.keepers.is_empty())
+            .count()
+    }
+
+    /// Whether a firing airborne may land or fail, held by nothing: what a
+    /// run that ends waits for.
+    fn may_land(&self) -> bool {
+        self.airborne.values().any(|each| !each.held)
     }
 
     /// Whether a firing of the net `id`, the net run, is in flight, kept by
@@ -3161,6 +3236,7 @@ impl Crew {
             .values()
             .filter(|each| {
                 !each.home
+                    && !each.held
                     && !each.firing.end.has_returned()
                     && !each.watch.let_go()
                     && each.watch.would_block()
@@ -3178,36 +3254,31 @@ impl Crew {
 
     /// Whether a firing airborne whose transition function has not come
     /// home is out of time: out of its real-time limit, or past its
-    /// deadline.
+    /// deadline. Not one held, which fails only once its net is let go.
     fn overdue(&self) -> bool {
         self.airborne
             .values()
-            .any(|each| !each.home && each.watch.ran_out().is_some())
+            .any(|each| !each.home && !each.held && each.watch.ran_out().is_some())
     }
 
     /// Takes every ping waiting, without waiting, and notes each transition
     /// function come home, or firing ended, since: its result kept to be
-    /// landed. Its share of the thread limit stays
-    /// counted until then.
+    /// landed, of one held once its net is let go. Its share of the thread
+    /// limit stays counted until then.
     fn collect(&mut self) {
         self.ears.try_hear();
-        for (&key, each) in &mut self.airborne {
+        for each in self.airborne.values_mut() {
             // A try a call of the net landed meanwhile, its firing between
             // tries or on its next, is done with here too.
             // A task its executor let go of comes home with nothing, once
             // it has let go of the firing: its landing ends the firing, and
             // what tells the run comes after that.
-            if each.home
-                || !(each.firing.end.has_returned()
-                    || each.firing.outcome().is_some()
-                    || each.tried()
-                    || each.let_go())
-            {
-                continue;
-            }
-            each.home = true;
-            self.home.push(key);
+            each.home |= each.firing.end.has_returned()
+                || each.firing.outcome().is_some()
+                || each.tried()
+                || each.let_go();
         }
+        self.queue_home();
     }
 
     /// Waits for one ping, or for `left` of real time, for good with none,
@@ -3225,10 +3296,12 @@ impl Crew {
     /// `each_round` asks the functions of its net: true when one has come
     /// home already, or its firing ended, or its task, let go of, has let
     /// go of it, so that there is nothing to wait for. Asked after arming:
-    /// what tells of a task let go of went to whoever was told before.
+    /// what tells of a task let go of went to whoever was told before. One
+    /// held is not asked, whose return lets nothing land.
     fn arm(&self) -> bool {
         let mut ready = false;
-        for each in self.airborne.values().filter(|each| !each.home) {
+        let out = |each: &&Airborne| !each.home && !each.held;
+        for each in self.airborne.values().filter(out) {
             ready |= each.firing.end.arm(&self.ears.to)
                 || each.let_go()
                 || each.firing.outcome().is_some()
@@ -3292,7 +3365,9 @@ impl Crew {
     /// until, if that comes first: never on a clock that stands still,
     /// which no real time moves. Or until one of the functions the engine
     /// abandoned that `watches` watch returns, whose return may let
-    /// something launch, a firing airborne or not.
+    /// something launch, a firing airborne or not; or one that may keep the
+    /// token of a net in which a firing airborne is held, whose return lets
+    /// that land.
     fn wait_for_change_or(
         &mut self,
         signal: Option<&RunSignal>,
@@ -3306,7 +3381,7 @@ impl Crew {
                 return;
             }
             let mut returned = false;
-            for watch in watches {
+            for watch in watches.iter().chain(&self.keepers) {
                 returned |= watch.arm_return(&self.ears.to);
             }
             if returned {
@@ -3330,11 +3405,12 @@ impl Crew {
 
     /// The real time left before the first firing airborne runs out of
     /// its real-time limit or reaches its deadline, of those whose
-    /// transition function is still out.
+    /// transition function is still out, but one held, whose limit passes
+    /// unnoticed until its net is let go.
     fn earliest_out(&self) -> Option<Duration> {
         self.airborne
             .values()
-            .filter(|each| !each.home)
+            .filter(|each| !each.home && !each.held)
             .map(|each| each.watch.ends_in())
             .min()
     }
@@ -3580,6 +3656,7 @@ impl Crew {
         tally: &mut Tally,
         ending: &mut Ending,
     ) -> u64 {
+        self.look(net);
         self.collect();
         let out_of_time = self.out_of_time();
         let airborne = &self.airborne;
@@ -3588,6 +3665,8 @@ impl Crew {
                 .get(&(inner, firing))
                 .is_some_and(|each| !each.home)
         });
+        self.look(net);
+        self.queue_home();
         if again {
             self.note_due_at_once(net);
         }
@@ -3598,11 +3677,11 @@ impl Crew {
 
     /// The firings airborne that are out of time, out of their real-time
     /// limit or past their deadline, whose transition functions have not come
-    /// home.
+    /// home, held by nothing.
     fn out_of_time(&self) -> Vec<(NetId, FiringId)> {
         self.airborne
             .iter()
-            .filter(|(_, each)| !each.home && each.watch.ran_out().is_some())
+            .filter(|(_, each)| !each.home && !each.held && each.watch.ran_out().is_some())
             .map(|(&key, _)| key)
             .collect()
     }
@@ -3664,12 +3743,18 @@ impl Crew {
     /// ([`land_home`](Crew::land_home)): the drain a run ends with, however its
     /// loop ended. A wait that would block an async function's executor on
     /// the calling thread is not made: what is still airborne then is left
-    /// in flight. A panic of the net's own code while one lands (a key
+    /// in flight. So is a firing in a net an abandoned function keeps with its
+    /// token, for whose return a run that ends does not wait, for the first
+    /// call that lands once it has returned (`firing.md` 4). A panic of the net's own code while one lands (a key
     /// function of an output place) is kept, and the landing goes on with
     /// the rest; the first one kept is returned, to go on after them.
     fn land_all(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> Option<Panic> {
         let mut panicked = None;
-        while self.airborne() > 0 {
+        loop {
+            self.look(net);
+            if !self.may_land() {
+                break;
+            }
             let landing = catch_unwind(AssertUnwindSafe(|| {
                 self.collect();
                 if self.land_home(net, tally, ending) > 0 {
@@ -3858,12 +3943,10 @@ fn tries_again_at_once(net: &mut Net, tried: &Tried) -> bool {
 /// on the way back up, as an unnamed `fire` lifts it, and each token on the way
 /// indexed again.
 ///
-/// The way holds while the firing is in flight: no arc takes or reads a
-/// token whose nets have one, whoever launches the arc's firing, and no net
-/// a reader holds launches anything, so no token on the way is read. Only
-/// `each_round` of [`run_indefinitely`] could move such a token, through a
-/// scope, and then the net is looked for by its id wherever it is in the
-/// tree and the firing lands there. A net that is in no place of the tree
+/// The way was found as the run last looked ([`Crew::look`]), with no token
+/// on it taken or read. A firing landed since may have moved one, whose net
+/// is then looked for by its id wherever it is in the tree, and the firing
+/// lands there. A net that is in no place of the tree
 /// any more has gone with its token, and so does the firing.
 fn land(net: &mut Net, way: &[Level], firing: FiringId, let_go: bool) {
     // One whose task its executor let go of has no result waiting: a
@@ -4404,6 +4487,95 @@ mod tests {
         let launched = net.launch_on(transition, seat, 0.0).unwrap();
         let firing = net.start(launched);
         crew.launched(net, Way::new(), firing);
+    }
+
+    /// A firing whose net another took with its token neither lands nor fails,
+    /// and tells the run nothing, so that a run that waits for the other
+    /// sleeps: once `Load` has come home, and past its limit.
+    #[test]
+    fn a_firing_held_by_the_token_of_its_net_wakes_no_run() {
+        for (returns, early) in [(true, false), (true, true), (false, false)] {
+            let hand = crate::ManualTime::new(SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            let ask = b.place::<u32>("Ask");
+            b.seed(ask, [1]);
+            let (go, wait) = mpsc::channel::<()>();
+            let wait = Mutex::new(wait);
+            let load = b
+                .transition(
+                    "Load",
+                    (TakeArc::new(ask).named("x"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                    },
+                )
+                .real_time_limit(Duration::from_secs(5))
+                .id();
+            let player = b.build().unwrap();
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            b.exposed();
+            let waiting = b.place_nested::<Net>("Waiting");
+            let lobby = b.place_nested::<Net>("Lobby");
+            b.seed(waiting, [player]);
+            let (moves, held) = mpsc::channel::<()>();
+            let held = Mutex::new(held);
+            let assign = b
+                .transition(
+                    "Assign",
+                    (TakeArc::new(waiting).named("x"),),
+                    (lobby.named("q").passing_on("x"),),
+                    move |x: Lent<Net>| {
+                        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                        (x.pass_on(),)
+                    },
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            let token = net.tokens(waiting.id()).next().unwrap().0;
+            let loading = net
+                .nested_scope(waiting.id(), token, |nets| nets[0].1.fire(load))
+                .unwrap()
+                .unwrap()
+                .expect("named");
+            let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+            if early {
+                // Come home as a round begins, before a launch of the round
+                // takes its net.
+                go.send(()).unwrap();
+                crew.wait_for_change(None);
+                assert_eq!(crew.home.len(), 1);
+            }
+            launch(&mut net, &mut crew, assign);
+            crew.look(&net);
+            assert_eq!((crew.airborne.len(), crew.airborne()), (2, 1));
+            let of_assign = |crew: &Crew| {
+                let left = crew.earliest_out().expect("Assign is out");
+                left > Duration::from_secs(60)
+            };
+            assert!(of_assign(&crew), "no wake at Load's limit");
+            if !returns {
+                hand.move_on(Duration::from_secs(6));
+            } else if !early {
+                let (tell, heard) = mpsc::channel();
+                assert!(!loading.end.arm(&tell));
+                go.send(()).unwrap();
+                heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            }
+            let (mut tally, mut ending) = (Tally::default(), Ending::default());
+            assert_eq!(crew.land_tree(&mut net, &mut tally, &mut ending), 0);
+            assert!(crew.home.is_empty() && !crew.arm() && !crew.overdue());
+            assert!(crew.out_of_time().is_empty() && of_assign(&crew));
+            assert_eq!((crew.airborne.len(), crew.airborne()), (2, 1));
+            moves.send(()).unwrap();
+            crew.wait_for_change(None);
+            assert_eq!(crew.land_tree(&mut net, &mut tally, &mut ending), 2);
+            assert!(loading.outcome().is_some());
+            assert_eq!(tally.landed, if returns { 2 } else { 1 });
+            assert_eq!(crew.airborne(), 0);
+            let _ = go.send(());
+        }
     }
 
     /// A worker the system refuses a run while a function of the run is in

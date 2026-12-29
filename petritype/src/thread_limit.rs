@@ -46,8 +46,9 @@ pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
 /// outermost net to it, the step's place, by its declaration, when the token
 /// arrived there, and which of the token's nets it is, 0 and 0 for a subnet.
 /// The order of these is the order the walk comes to the nets in, a net
-/// before the nets inside it, while no token on the way moves, and none does
-/// while a net it carries has a firing in flight.
+/// before the nets inside it, while no token on the way moves; where a firing
+/// moves one whose net has a firing in flight, it is noted anew
+/// ([`Net::restand`](crate::Net)).
 pub(crate) type Stands = Vec<(PlaceId, Arrival, usize)>;
 
 /// Whose call on a thread a tree counts: what a net that waits for a thread
@@ -64,8 +65,8 @@ pub(crate) struct Call {
     pub(crate) name: String,
     /// What the library's words call its net.
     pub(crate) net: String,
-    /// Where its net stood in the walk down its tree as it was counted in,
-    /// and stands while its firing is in flight.
+    /// Where its net stands in the walk down its tree while its firing is in
+    /// flight, and stood as it ended.
     pub(crate) stands: Stands,
     /// Whether the engine abandoned the function.
     pub(crate) abandoned: bool,
@@ -98,6 +99,12 @@ impl Counted {
     /// Its transition's `per_thread`.
     pub(crate) fn per_thread(&self) -> NonZeroU32 {
         self.per_thread
+    }
+
+    /// Notes that its net stands at `stands`, its token having moved.
+    pub(crate) fn stand(&self, stands: &Stands) {
+        let counted_in = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
+        counted_in.0.stand_call(counted_in.1, stands);
     }
 
     /// Notes that the cancel of its firing was asked.

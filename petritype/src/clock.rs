@@ -989,6 +989,14 @@ impl SharedClock {
         }
     }
 
+    /// Notes that the net of the call numbered `number` stands at `stands`.
+    pub(crate) fn stand_call(&self, number: u64, stands: &Stands) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(call) = calls.get_mut(&number) {
+            call.stands.clone_from(stands);
+        }
+    }
+
     /// The first of the calls counted now, in the order the tree is walked,
     /// a net before the nets inside it, each net's by firing id: `None`
     /// where there is none, or where one is of a function the

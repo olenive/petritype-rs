@@ -1102,7 +1102,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
 /// inhibitor arc counts it, as `enabled` does. Once the job has returned,
 /// a fire of the reset arc's transition lands it first and takes both.
 #[test]
-fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_flight() {
+fn arcs_that_read_and_one_that_says_how_many_it_passes_on_pass_over_a_carrier_at_work() {
     let gate = Gate::new();
     let looked = Arc::new(Mutex::new(Vec::new()));
     let (seen, listed) = (Arc::clone(&looked), Arc::clone(&looked));
@@ -1146,7 +1146,7 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
         .transition(
             "Sweep",
             (ResetArc::new(yard).at_least(1).named("yard"),),
-            (swept.named("swept").passing_on("yard"),),
+            (swept.named("swept").passing_on("yard").as_many_as("yard"),),
             |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
         )
         .id();
@@ -1248,7 +1248,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
                             .collect()
                     })
                     .named("yard"),),
-                (swept.named("swept").passing_on("yard"),),
+                (swept.named("swept").passing_on("yard").as_many_as("yard"),),
                 |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
             )
             .id();
@@ -1292,8 +1292,9 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
         let (what, why) = if would {
             (
                 "a token it would take",
-                "every arc passes over a token whose net, at any depth, has a firing in flight, \
-                 so that the firing lands in a net no firing of the net around it has",
+                "a token whose net, at any depth, has a firing in flight is taken only by an arc \
+                 that only passes its tokens on, of a transition that has one try and does not \
+                 wait for its launch",
             )
         } else {
             (
@@ -1511,9 +1512,10 @@ fn lands_in_post(room: &mut PostRoom, token: TokenId, firing: &Firing) {
         .expect("the post");
 }
 
-const BUSY_WHY: &str = "every arc passes over a token whose net, at any depth, has a firing in \
-                        flight, so that the firing lands in a net no firing of the net around it \
-                        has. Fire it again once that firing has landed";
+const BUSY_WHY: &str = "a token whose net, at any depth, has a firing in flight is taken only by \
+                        an arc that only passes its tokens on, of a transition that has one try \
+                        and does not wait for its launch. Fire it again once that firing has \
+                        landed";
 
 /// `Pair` takes two posts: the first has `File` in flight, and `Look`,
 /// which passes over it, reads the second. A fire of `Pair` by name is

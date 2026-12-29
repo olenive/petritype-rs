@@ -22,9 +22,9 @@ use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
     LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
     Piece, PressError, RefusalNet, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable,
-    WaitWouldBlock, abandoned_pieces, build_in_flight_pieces, carrier_busy_pieces, failure_text,
-    inside_net, leading, not_outermost_pieces, not_reserved_pieces, reason_pieces, refusal_alone,
-    refusal_nets, refusal_pieces, selection_pieces, tokens_being_read_pieces,
+    TimedOut, WaitWouldBlock, abandoned_pieces, build_in_flight_pieces, carrier_busy_pieces,
+    failure_text, inside_net, leading, not_outermost_pieces, not_reserved_pieces, reason_pieces,
+    refusal_alone, refusal_nets, refusal_pieces, selection_pieces, tokens_being_read_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -490,6 +490,11 @@ fn refusal(error: &(dyn Error + 'static)) -> Option<Said> {
         && passed.names_a_net()
     {
         return Some(Said::named(passed.pieces()));
+    }
+    if let Some(ran_out) = error.downcast_ref::<TimedOut>()
+        && ran_out.names_a_net()
+    {
+        return Some(Said::named(ran_out.pieces()));
     }
     if let Some(refused) = error.downcast_ref::<DueFirst>() {
         return Some(Said::named(refused.pieces()));

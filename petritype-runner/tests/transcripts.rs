@@ -973,8 +973,9 @@ fn reached(net: &petritype::Net, transition: &str, arc: &str) -> Vec<Entry> {
 /// places declare their limits, a crate's `Slots` its own, every transition
 /// function but `Throw`'s passes its pots on, `Pack` moves the pot it took
 /// into the crate, `Throw` fires in batches of 2 to 3, a new pot a time,
-/// and its one control is a button with code of its own on `Shelf`, with no
-/// action.
+/// the two arcs that leave their amount to the function read their most from
+/// `load`, one of them again as its firing lands, and its controls act on
+/// `Shelf`, with code of their own and no action, and on `Load`.
 #[test]
 fn the_conformance_nets_declare_as_their_twins_do() {
     let none = petritype_runner::Params::new();
@@ -1081,6 +1082,41 @@ fn the_conformance_nets_declare_as_their_twins_do() {
             place("Clay", None, 0, true),
             place("Wheel", None, 0, false),
             place("Inspectors", None, 0, true),
+            place("Glaze", None, 0, true),
+        ]
+    );
+    // `Glaze` is a quantitative place, whose capacity the recording tells. `Thin`
+    // and `Thin Rechecked` differ in one option of the arc they put along.
+    let amounts: Vec<_> = kiln
+        .amount_arcs()
+        .map(|arc| {
+            let (_, transition) = kiln
+                .transitions()
+                .find(|(id, _)| *id == arc.transition)
+                .expect("its transition");
+            let most = arc.at_most.and_then(|most| match most {
+                petritype::BindingBound::Parameter(name) => Some(name),
+                petritype::BindingBound::Number(_) => None,
+            });
+            (
+                transition.name.to_owned(),
+                arc.name,
+                most,
+                arc.recheck_limits_when_landing,
+            )
+        })
+        .collect();
+    let arc = |transition: &str, arc: &str, most: Option<&str>, rechecks: bool| {
+        let most = most.map(str::to_owned);
+        (transition.to_owned(), arc.to_owned(), most, rechecks)
+    };
+    assert_eq!(
+        amounts,
+        [
+            arc("Thin", "thinned", Some("load"), false),
+            arc("Thin", "glaze", None, false),
+            arc("Thin Rechecked", "thinned", Some("load"), true),
+            arc("Thin Rechecked", "glaze", None, false),
         ]
     );
     let a_crate = nets::kiln::templates()

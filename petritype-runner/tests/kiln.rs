@@ -195,8 +195,8 @@ fn arcs_of(topology: &Value, transition: &str) -> Vec<Value> {
 // ----- 1. the topology -------------------------------------------------------------
 
 /// A capacity and a port, a capacity, a minimum, a place of crates, a
-/// place with no limit, a port with none and the wheel, in declaration
-/// order; a crate's net, from its template, whose `Slots` holds two;
+/// place with no limit, a port with none, the wheel, another port with
+/// none and a quantitative place, in declaration order; a crate's net, from its template, whose `Slots` holds two;
 /// `Pack`'s pot, a list of 1, and its reach into a crate passing on the
 /// pot; `Throw`'s batch of 2 to 3 and its arcs; and the control, a button
 /// on `Shelf` with no action.
@@ -241,6 +241,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Clay", null, null, true, null, null]),
             json!(["Wheel", null, null, null, null, null]),
             json!(["Inspectors", null, null, true, null, null]),
+            json!(["Glaze", 10.0, null, true, null, null]),
         ]
     );
     let transitions: Vec<Value> = topology["transitions"]
@@ -258,6 +259,8 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Sell", false, 1]),
             json!(["Throw", false, 1]),
             json!(["Inspect", true, 4]),
+            json!(["Thin", true, 1]),
+            json!(["Thin Rechecked", true, 1]),
         ]
     );
     // `Throw` fires in batches of 2 to 3; no other transition carries the

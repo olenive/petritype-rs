@@ -2950,14 +2950,16 @@ pub mod bakery {
 /// firing fills and that holds back the arcs that would take below it,
 /// an arc of every token that leaves the minimum behind, a carried net
 /// passed over for want of room and then held back by, a control's remove
-/// and replace, and a reservation that a switched-off transition does not
-/// launch and that a cancel ends. The Python twin is
+/// and replace, a reservation that a switched-off transition does not
+/// launch and that a cancel ends, and an amount left to a transition
+/// function whose most is a net parameter, set between a firing's
+/// reservation and its launch. The Python twin is
 /// `tests/protocol_nets/kiln.py`.
 pub mod kiln {
     use petritype::control::{Control, Node};
     use petritype::{
-        Command, Lent, Net, NetBuilder, NetError, Params, PassOn, Reach, ReadArc, ResetArc,
-        TakeArc, Templates,
+        Command, Lent, Net, NetBuilder, NetError, Parameter, Params, PassOn, Reach, ReadArc,
+        ResetArc, TakeArc, Templates,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -3036,8 +3038,14 @@ pub mod kiln {
     /// reads the oldest pot of the shelf and waits for its launch, four
     /// firings at most at a time: while they are reserved the pot they
     /// read is neither removed nor replaced. It puts nothing anywhere.
-    /// Every transition function but `Throw`'s and `Inspect`'s passes
-    /// its pots on, and `Pack` its crate. The controls on `Shelf`:
+    /// `Glaze`, a quantitative place and a port, holds up to 10 litres of
+    /// glaze, none at first. `Thin` and `Thin Rechecked` each take 1 litre
+    /// of it, wait for their launch, and put back along `thinned` the 1.5
+    /// litres their function gives, no more than the net parameter `load`,
+    /// 2.0 at first: `Thin` goes by the most its firing began with, and
+    /// `Thin Rechecked` by that and by the most as its firing lands.
+    /// Every transition function of a pot but `Throw`'s and `Inspect`'s
+    /// passes its pots on, and `Pack` its crate. The controls on `Shelf`:
     /// `break_one` removes the shelf's oldest pot, and `glaze_one` puts
     /// `-glazed` after the id of its oldest pot not glazed, the pot keeping
     /// its token; each does nothing when there is no such pot.
@@ -3057,6 +3065,7 @@ pub mod kiln {
         let clay = b.place::<Lump>("Clay");
         let wheel = b.place::<String>("Wheel");
         let inspectors = b.place::<Inspector>("Inspectors");
+        let glaze = b.quantitative_place::<f64>("Glaze");
         for place in [greenware, kiln, shelf, sold] {
             b.serializable(place);
         }
@@ -3067,10 +3076,13 @@ pub mod kiln {
         b.port(greenware);
         b.port(clay);
         b.port(inspectors);
+        b.port(glaze);
         b.seed(wheel, ["wheel".to_owned()]);
         b.capacity(greenware, 6);
         b.capacity(kiln, 3);
         b.minimum(shelf, 2);
+        b.capacity(glaze, 10.0);
+        b.param("load", 2.0);
         b.seed(crates, [older, younger]);
         let load = b
             .transition(
@@ -3142,6 +3154,16 @@ pub mod kiln {
         )
         .waits_for_launch()
         .auto_concurrency(4);
+        let thinned = || glaze.put_by_function().at_most(Parameter::named("load"));
+        b.transition("Thin", (), (thinned().named("thinned"),), || (1.5,))
+            .amount_arc(glaze.take(1.0).named("glaze"))
+            .waits_for_launch();
+        let rechecked = thinned().recheck_limits_when_landing();
+        b.transition("Thin Rechecked", (), (rechecked.named("thinned"),), || {
+            (1.5,)
+        })
+        .amount_arc(glaze.take(1.0).named("glaze"))
+        .waits_for_launch();
         // Each gives one command, which fires nothing, and a shelf at its
         // minimum refuses a remove.
         let break_one = Control::button("break_one", "Break One", move |_, net| {

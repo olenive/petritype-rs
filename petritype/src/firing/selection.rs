@@ -1133,10 +1133,8 @@ impl Net {
         Outranked {
             transition,
             name: self.transitions[transition.0 as usize].name.clone(),
-            by: by.transition,
             by_name: self.transitions[by.transition.0 as usize].name.clone(),
-            by_priority: by.priority,
-            in_flight: by.firing.is_some(),
+            outranked_by: by,
         }
     }
 
@@ -1521,7 +1519,7 @@ impl Net {
     pub(crate) fn not_enabled(&self, transition: TransitionId) -> NetError {
         let slot = &self.transitions[transition.0 as usize];
         let reason = if !slot.switched_on {
-            NotEnabledReason::SwitchedOff { reserved: None }
+            NotEnabledReason::SwitchedOff { firing: None }
         } else if slot.room() == 0 {
             NotEnabledReason::AutoConcurrencyReached {
                 auto_concurrency: slot.auto_concurrency,

@@ -130,7 +130,7 @@ fn a_transition_that_is_not_enabled_says_why() {
     assert_eq!(
         refusal(&mut net, weigh),
         (
-            NotEnabledReason::SwitchedOff { reserved: None },
+            NotEnabledReason::SwitchedOff { firing: None },
             "transition \"Weigh\" is not enabled: switched off".to_owned()
         )
     );

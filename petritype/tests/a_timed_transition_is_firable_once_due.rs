@@ -237,10 +237,10 @@ fn a_named_fire_is_refused_not_due_in_its_order() {
     match net.fire(send) {
         Err(NetError::NotDue(not_due)) => {
             assert_eq!(
-                (not_due.net, not_due.transition, not_due.due),
-                (net.id(), send, nine() + secs(10))
+                (not_due.net, not_due.transition, not_due.due, not_due.now),
+                (net.id(), send, nine() + secs(10), nine())
             );
-            // The name and the reading are the message's.
+            // The name is the message's.
             let said = not_due.to_string();
             assert!(
                 said.contains("\"Send\"")
@@ -254,7 +254,7 @@ fn a_named_fire_is_refused_not_due_in_its_order() {
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     assert!(matches!(
         net.fire(send),
-        Err(NetError::Outranked(outranked)) if outranked.by == urgent
+        Err(NetError::Outranked(outranked)) if outranked.outranked_by.transition == urgent
     ));
     net.fire(urgent).unwrap().unwrap();
     assert_eq!(

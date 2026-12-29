@@ -3505,8 +3505,18 @@ pub enum NetError {
         name: String,
         /// The transition whose arc it is.
         transition: TransitionId,
+        /// The arc that reads the parameter, by its name: boxed, as `why` is, to
+        /// keep the error small.
+        arc: Box<str>,
+        /// Which of its limits does; `None` where its filter does.
+        limit: Option<ArcLimit>,
+        /// The arc's least as the value would leave it, 0 where it declares
+        /// none; `None` where the value is no such number, and for a filter.
+        at_least: Option<crate::AnyAmount>,
+        /// Its most, likewise; `None` too where it declares none.
+        at_most: Option<crate::AnyAmount>,
         /// Why, in words.
-        why: String,
+        why: Box<str>,
         /// The other reasons the write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
@@ -3792,10 +3802,10 @@ pub enum NetError {
     /// A marking gives tokens to a place this net does not have
     /// ([`Net::import_marking`](crate::Net::import_marking)). Told alone,
     /// with whatever else is not there, one of these for each name. A JSON
-    /// command that names no place is a [`CommandError::NoSuchPlaceName`].
+    /// command that names no place is a [`CommandError::UnknownPlace`].
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
-    NoSuchPlaceName {
+    UnknownPlace {
         /// The name that matched no place.
         name: String,
         /// The other reasons the load is refused for, in their order: see
@@ -4878,8 +4888,8 @@ fn due_what_pieces(
 /// A named [`fire`](crate::Net::fire) of a [timed](crate::timing)
 /// transition that is enabled and not yet due: refused after the refusals
 /// for an unknown transition and one not enabled, and before the one for
-/// one outranked. Named: the net, the transition and the instant it is
-/// due, from which it may be fired. Nothing changed.
+/// one outranked. Named: the net, the transition, the instant it is due,
+/// from which it may be fired, and the clock's reading. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -4896,8 +4906,8 @@ pub struct NotDue {
     pub due: crate::SystemTime,
     /// The transition's name, for the message.
     pub(crate) name: String,
-    /// The clock's reading when it was refused, for the message.
-    pub(crate) now: crate::SystemTime,
+    /// The clock's reading when it was refused.
+    pub now: crate::SystemTime,
 }
 
 /// A net refusing to launch while a function the engine abandoned has not
@@ -5013,25 +5023,23 @@ pub struct Outranked {
     pub transition: TransitionId,
     /// Its name, for the message.
     pub name: String,
-    /// The transition of higher priority that holds it back.
-    pub by: TransitionId,
-    /// Its name, for the message.
+    /// What holds it back, as the transition's status names it
+    /// ([`TransitionStatus::outranked_by`](crate::TransitionStatus::outranked_by)):
+    /// the transition of higher priority, that priority, the highest there is,
+    /// and its firing where it holds it back by one in flight, rather than by
+    /// being firable.
+    pub outranked_by: crate::Outranker,
+    /// The name of that transition, for the message.
     pub by_name: String,
-    /// The priority it holds it back with, the highest there is: a finite
-    /// number.
-    pub by_priority: f64,
-    /// Whether it holds it back by a firing in flight, rather than by being
-    /// firable.
-    pub in_flight: bool,
 }
 
-/// `by_priority` is a priority, always a finite number, so equal to itself.
+/// The priority of what outranks is always a finite number, so equal to itself.
 impl Eq for Outranked {}
 
 /// Each transition named by its name, as a runner tells it on the wire.
 impl std::fmt::Display for Outranked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (firing, state) = if self.in_flight {
+        let (firing, state) = if self.outranked_by.firing.is_some() {
             ("a firing of ", "is in flight")
         } else {
             ("", "is firable")
@@ -5040,7 +5048,7 @@ impl std::fmt::Display for Outranked {
             f,
             "transition {:?} is outranked, since {firing}transition {:?}, of priority {}, {state}; a \
              priority holds the transitions of lower priority in its net back",
-            self.name, self.by_name, self.by_priority
+            self.name, self.by_name, self.outranked_by.priority
         )
     }
 }
@@ -5287,6 +5295,29 @@ impl WaitWouldBlock {
     }
 }
 
+/// Which limit of an arc reads a net parameter
+/// ([`NetError::ParamBreaksLimits`]), by the name it is declared with. Hidden: its
+/// name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ArcLimit {
+    /// Its `at_least`.
+    AtLeast,
+    /// Its `at_most`.
+    AtMost,
+}
+
+/// The word it is declared with, as the protocol writes it: `at_least`.
+impl std::fmt::Display for ArcLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ArcLimit::AtLeast => "at_least",
+            ArcLimit::AtMost => "at_most",
+        })
+    }
+}
+
 /// Why a transition asked to fire is not enabled: the
 /// first of these that applies, in this order. Where a shortage of tokens
 /// and a place's limit both hold it back, the shortage is told,
@@ -5298,7 +5329,7 @@ pub enum NotEnabledReason {
     SwitchedOff {
         /// The reserved firing a [`launch`](crate::Net::launch) named,
         /// which stays reserved; `None` for a fire.
-        reserved: Option<FiringId>,
+        firing: Option<FiringId>,
     },
     /// Its [auto-concurrency](crate::TransitionBuilder::auto_concurrency)
     /// is reached: this many of its firings are in flight.
@@ -5508,9 +5539,9 @@ impl Eq for NotEnabledReason {}
 impl std::fmt::Display for NotEnabledReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NotEnabledReason::SwitchedOff { reserved: None } => f.write_str("switched off"),
+            NotEnabledReason::SwitchedOff { firing: None } => f.write_str("switched off"),
             NotEnabledReason::SwitchedOff {
-                reserved: Some(firing),
+                firing: Some(firing),
             } => write!(f, "switched off; its firing {firing} stays reserved"),
             NotEnabledReason::AutoConcurrencyReached { auto_concurrency } => {
                 write!(f, "its auto-concurrency, {auto_concurrency}, is reached")
@@ -6662,17 +6693,17 @@ pub enum CommandError {
     ///
     /// The name alone, and no id: the place does not exist, so there is no id
     /// to report, and the name is what the sender said. A load that names one
-    /// is refused with [`NetError::NoSuchPlaceName`].
+    /// is refused with [`NetError::UnknownPlace`].
     #[cfg(feature = "serde")]
     #[error("no place named {name:?}")]
-    NoSuchPlaceName {
+    UnknownPlace {
         /// The name that matched no place.
         name: String,
     },
     /// A JSON command named a transition that does not exist.
     ///
     /// The name alone, as for
-    /// [`NoSuchPlaceName`](CommandError::NoSuchPlaceName): nothing exists to
+    /// [`UnknownPlace`](CommandError::UnknownPlace): nothing exists to
     /// have an id.
     #[cfg(feature = "serde")]
     #[error("no transition named {name:?}")]
@@ -6801,7 +6832,7 @@ impl CommandError {
     fn reason_kind(&self) -> ReasonKind {
         match self {
             CommandError::Net(reason) => reason.reason_kind(),
-            CommandError::NoSuchPlaceName { .. }
+            CommandError::UnknownPlace { .. }
             | CommandError::NoSuchTransitionName { .. }
             | CommandError::NoSuchParamName { .. } => ReasonKind(KindOf::Absent),
             CommandError::InBuiltWith { source } => source.reason_kind(),
@@ -9802,7 +9833,7 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         #[cfg(feature = "serde")]
         NetError::MalformedSave { why, .. } => vec![Piece::text(&**why)],
         #[cfg(feature = "serde")]
-        NetError::NoSuchPlaceName { name, .. } => {
+        NetError::UnknownPlace { name, .. } => {
             vec![Piece::text(format!("no place named {name:?}"))]
         }
         #[cfg(feature = "serde")]
@@ -10136,7 +10167,7 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
-            | NetError::NoSuchPlaceName { also, .. }
+            | NetError::UnknownPlace { also, .. }
             | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
@@ -10183,7 +10214,7 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
-            | NetError::NoSuchPlaceName { also, .. }
+            | NetError::UnknownPlace { also, .. }
             | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
@@ -10246,7 +10277,7 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
-            NetError::NoSuchPlaceName { .. }
+            NetError::UnknownPlace { .. }
             | NetError::NoSteppingRule { .. }
             | NetError::IncompleteSave { .. }
             | NetError::BuiltOtherwise { .. } => return ReasonKind(KindOf::Absent),

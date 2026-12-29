@@ -891,7 +891,7 @@ mod json {
             matches!(
                 refused.as_slice(),
                 [
-                    CommandError::NoSuchPlaceName { .. },
+                    CommandError::UnknownPlace { .. },
                     CommandError::Net(NetError::InvalidToken { .. }),
                     CommandError::NotOneReservation { .. },
                 ]
@@ -1013,8 +1013,8 @@ mod json {
             },
         );
         match rejected {
-            Err(CommandError::NoSuchPlaceName { name }) => assert_eq!(name, "Nowhere"),
-            other => panic!("expected NoSuchPlaceName, got {other:?}"),
+            Err(CommandError::UnknownPlace { name }) => assert_eq!(name, "Nowhere"),
+            other => panic!("expected UnknownPlace, got {other:?}"),
         }
 
         let rejected = Command::from_json(

@@ -393,7 +393,7 @@ fn load_refused(form: &Value) -> (Vec<(String, NetError)>, String) {
         panic!("of a stepping rule: {refused:?}");
     };
     let also = match &mut first {
-        NetError::CannotLoadSubnet { also, .. } | NetError::NoSuchPlaceName { also, .. } => {
+        NetError::CannotLoadSubnet { also, .. } | NetError::UnknownPlace { also, .. } => {
             std::mem::take(&mut **also)
         }
         other => panic!("met in the net itself: {other:?}"),

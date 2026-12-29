@@ -716,7 +716,7 @@ fn a_refusal_gives_the_first_reason_and_says_why_it_is_not_enabled() {
     net.switch_off(starved).unwrap();
     assert_eq!(
         reason(&mut net, starved),
-        NotEnabledReason::SwitchedOff { reserved: None }
+        NotEnabledReason::SwitchedOff { firing: None }
     );
 
     // Its limit passes once its transition function has started: it fails,

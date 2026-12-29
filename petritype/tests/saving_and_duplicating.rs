@@ -377,7 +377,7 @@ fn a_missing_place_loads_empty_and_a_rejected_import_changes_nothing() {
     for (marking, check) in [
         (
             json!({"A": [1], "B": [2]}),
-            (|e: &CommandError| matches!(e, CommandError::Net(NetError::NoSuchPlaceName { name, .. }) if name == "B"))
+            (|e: &CommandError| matches!(e, CommandError::Net(NetError::UnknownPlace { name, .. }) if name == "B"))
                 as fn(&CommandError) -> bool,
         ),
         (

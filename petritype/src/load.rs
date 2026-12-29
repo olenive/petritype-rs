@@ -484,7 +484,7 @@ impl Net {
                 .into_iter()
                 .filter(|name| self.place_named(name).is_none())
                 .map(|name| {
-                    CommandError::Net(NetError::NoSuchPlaceName {
+                    CommandError::Net(NetError::UnknownPlace {
                         name: name.to_owned(),
                         also: Box::default(),
                     })

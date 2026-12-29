@@ -865,7 +865,7 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// [`CommandError::NoSuchPlaceName`],
+    /// [`CommandError::UnknownPlace`],
     /// [`CommandError::NoSuchTransitionName`] or
     /// [`CommandError::NoSuchParamName`] for a name the net does not have,
     /// [`CommandError::NotOneReservation`] for a `launch` or a `cancel`
@@ -1195,11 +1195,11 @@ impl From<CommandError> for Unread {
     }
 }
 
-/// The id of a named place, or [`CommandError::NoSuchPlaceName`].
+/// The id of a named place, or [`CommandError::UnknownPlace`].
 #[cfg(feature = "serde")]
 fn named_place(net: &Net, name: &str) -> Result<PlaceId, CommandError> {
     net.place_named(name)
-        .ok_or_else(|| CommandError::NoSuchPlaceName {
+        .ok_or_else(|| CommandError::UnknownPlace {
             name: name.to_owned(),
         })
 }

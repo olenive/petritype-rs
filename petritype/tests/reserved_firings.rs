@@ -930,7 +930,7 @@ fn a_reservation_holds_lower_priorities_back_only_from_its_launch() {
     gate.arrivals(1);
     let refused = net.fire(low).unwrap_err();
     assert!(
-        matches!(&refused, NetError::Outranked(outranked) if outranked.by == high),
+        matches!(&refused, NetError::Outranked(outranked) if outranked.outranked_by.transition == high),
         "{refused:?}"
     );
     assert_eq!(
@@ -1567,7 +1567,7 @@ fn stocking() -> (Net, PlaceRef<u32>, PlaceRef<u32>, TransitionId) {
 /// is refused with.
 fn switched_off(firing: FiringId) -> NotEnabledReason {
     NotEnabledReason::SwitchedOff {
-        reserved: Some(firing),
+        firing: Some(firing),
     }
 }
 

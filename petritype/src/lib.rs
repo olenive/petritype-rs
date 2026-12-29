@@ -684,13 +684,14 @@ pub use command::JsonCommand;
 #[doc(hidden)]
 pub use error::{AmountReadBy, ReasonKind, told_together};
 pub use error::{
-    BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
-    DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
-    FunctionStillRunning, FunctionUse, GuardRefusal, KeyFault, KeyRefused, LaterFailure,
-    LevelRefusal, LevelRefused, Named, NetError, NetHeld, NoSpawner, NotDue, NotEnabledReason,
-    NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault, PassOnRefused,
-    PathStep, PressError, ReachRefused, ResultRefusal, SelectionFailed, SelectionFault,
-    ThreadUnavailable, TimedOut, TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
+    ArcLimit, BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError,
+    DeadlineFailed, DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed,
+    FunctionRefusal, FunctionStillRunning, FunctionUse, GuardRefusal, KeyFault, KeyRefused,
+    LaterFailure, LevelRefusal, LevelRefused, Named, NetError, NetHeld, NoSpawner, NotDue,
+    NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault,
+    PassOnRefused, PathStep, PressError, ReachRefused, ResultRefusal, SelectionFailed,
+    SelectionFault, ThreadUnavailable, TimedOut, TokenUse, WaitFailed, WaitWouldBlock,
+    WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};

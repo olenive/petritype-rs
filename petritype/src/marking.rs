@@ -327,7 +327,7 @@ impl Net {
     /// another template than built it, or from a net built with other values
     /// of its parameters ([`NetError::BuiltOtherwise`]), of which only the
     /// keys, and the names in its `built_with`, are looked at; then
-    /// [`NetError::NoSuchPlaceName`] for each place the marking names and this
+    /// [`NetError::UnknownPlace`] for each place the marking names and this
     /// net does not have, and every name that a subnet's saved form gives of
     /// what its net lacks, each key that no saved form has among them
     /// ([`NetError::MalformedSave`]); then what each form leaves out that a

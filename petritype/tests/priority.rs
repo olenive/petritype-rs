@@ -62,14 +62,13 @@ fn a_higher_priority_that_is_firable_holds_a_lower_one_back() {
     let refused = net.fire(low).unwrap_err();
     let NetError::Outranked(Outranked {
         transition,
-        by,
-        in_flight,
+        outranked_by: by,
         ..
     }) = &refused
     else {
         panic!("outranked: {refused}");
     };
-    assert_eq!((*transition, *by, *in_flight), (low, high, false));
+    assert_eq!((*transition, by.transition, by.firing), (low, high, None));
     assert_eq!(
         refused.to_string(),
         "transition \"Low\" is outranked, since transition \"High\", of priority 1, is firable; a \
@@ -105,8 +104,9 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
     let NetError::Outranked(outranked) = refused else {
         panic!("outranked: {refused}");
     };
+    let by = outranked.outranked_by;
     assert_eq!(
-        (outranked.by, outranked.by_priority, outranked.in_flight),
+        (by.transition, by.priority, by.firing.is_some()),
         (high, 1.0, true)
     );
     assert_eq!(
@@ -161,8 +161,9 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     let NetError::Outranked(outranked) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
+    let by = outranked.outranked_by;
     assert_eq!(
-        (outranked.by, outranked.by_priority, outranked.in_flight),
+        (by.transition, by.priority, by.firing.is_some()),
         (second, 2.5, false),
         "the firable one, though a firing of the first declared is in flight"
     );
@@ -190,8 +191,9 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     let NetError::Outranked(outranked) = net.fire_with(low, two).unwrap_err() else {
         panic!("outranked");
     };
+    let by = outranked.outranked_by;
     assert_eq!(
-        (outranked.by, outranked.in_flight),
+        (by.transition, by.firing.is_some()),
         (second, true),
         "none firable: the firing launched earliest, not the first declared"
     );
@@ -371,7 +373,9 @@ fn a_transition_that_waits_for_a_free_token_is_firable_holds_lower_ones_back_and
         "the top level holds only a transition that waits: nothing launches"
     );
     assert_eq!(net.step().unwrap(), [], "nor in a step");
-    assert!(matches!(net.fire(inspect), Err(NetError::Outranked(o)) if o.by == dismiss));
+    assert!(
+        matches!(net.fire(inspect), Err(NetError::Outranked(o)) if o.outranked_by.transition == dismiss)
+    );
     assert!(matches!(net.fire(roll), Err(NetError::Outranked(_))));
     assert!(matches!(
         net.fire(dismiss),
@@ -800,13 +804,13 @@ fn an_outranked_transition_is_refused_so_before_it_waits_for_a_free_token() {
 
     for refused in [net.fire(take).map(|_| ()), net.fire_and_wait(take)] {
         assert!(
-            matches!(&refused, Err(NetError::Outranked(o)) if (o.by, o.in_flight) == (read, true)),
+            matches!(&refused, Err(NetError::Outranked(o)) if (o.outranked_by.transition, o.outranked_by.firing.is_some()) == (read, true)),
             "{refused:?}"
         );
     }
     let pressed = net.press("take", Value::None);
     assert!(
-        matches!(&pressed, Err(PressError::Fire(NetError::Outranked(o))) if o.by == read),
+        matches!(&pressed, Err(PressError::Fire(NetError::Outranked(o))) if o.outranked_by.transition == read),
         "{pressed:?}"
     );
     assert_eq!(net.counts().launched, 1, "Read's firing alone");

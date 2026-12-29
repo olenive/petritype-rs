@@ -14,10 +14,11 @@
 
 use std::any::Any;
 
+use crate::AnyAmount;
 use crate::arc::{Count, OutputCount};
 use crate::binding_function::BindingBound;
 use crate::builder::faults::Part;
-use crate::error::{BuildError, FilterRefusal, NetError};
+use crate::error::{ArcLimit, BuildError, FilterRefusal, NetError};
 use crate::ids::TransitionId;
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
@@ -30,6 +31,9 @@ use crate::transition::TransitionSlot;
 pub(crate) struct Contradiction {
     /// The arc it is of, the later of two.
     pub(crate) of: Part,
+    /// The arcs whose limits contradict something, among which are those that
+    /// read `parameters`.
+    pub(crate) limits_of: Vec<Part>,
     pub(crate) parameters: Vec<String>,
     pub(crate) why: String,
 }
@@ -112,6 +116,7 @@ pub(crate) fn of_each_arc<'v>(
                 BindingBound::Number(number) if *number < lowest => {
                     found.push(Contradiction {
                         of,
+                        limits_of: vec![of],
                         parameters: Vec::new(),
                         why: format!(
                             "{said} has {what}={number}; a most is a number of tokens, 1 or more"
@@ -139,6 +144,7 @@ pub(crate) fn of_each_arc<'v>(
             };
             found.push(Contradiction {
                 of,
+                limits_of: vec![of],
                 parameters: vec![name.clone()],
                 why: format!("{said} reads its {what} from parameter {name:?}, {why}"),
             });
@@ -170,6 +176,7 @@ pub(crate) fn of_each_arc<'v>(
         };
         found.push(Contradiction {
             of,
+            limits_of: vec![of],
             parameters: named,
             why: format!("{said} {above}, so nothing could ever move"),
         });
@@ -226,6 +233,7 @@ pub(crate) fn followed<'v>(
         let why = asks_more_than_it_follows(count, follows, most)?;
         Some(Contradiction {
             of: of.later(Part::Input(arc), slot),
+            limits_of: vec![Part::Input(arc)],
             parameters: vec![name.to_owned()],
             why: format!("{said} {why}"),
         })
@@ -263,6 +271,75 @@ pub(crate) fn as_it_stands<'v>(
     param_slot(params, name).map(|slot| (&*slot.value as &dyn Any, slot.type_name))
 }
 
+/// The limits of an arc one of which reads a parameter.
+struct LimitsRead {
+    /// The arc's name.
+    arc: String,
+    limit: ArcLimit,
+    /// Its least, 0 where it declares none, and its most: `None` for what is no
+    /// such number.
+    at_least: Option<AnyAmount>,
+    at_most: Option<AnyAmount>,
+}
+
+/// The limits of the arc `arc` of `slot`, with the parameters' values as `value`
+/// gives them, `None` where neither reads the parameter `name`.
+fn limits_reading<'v>(
+    slot: &TransitionSlot,
+    arc: Part,
+    name: &str,
+    value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)>,
+) -> Option<LimitsRead> {
+    fn which<N>(limits: [Option<&BindingBound<N>>; 2], name: &str) -> Option<ArcLimit> {
+        let [least, most] = limits.map(|limit| limit.and_then(BindingBound::parameter));
+        match (least == Some(name), most == Some(name)) {
+            (true, _) => Some(ArcLimit::AtLeast),
+            (_, true) => Some(ArcLimit::AtMost),
+            _ => None,
+        }
+    }
+    match arc {
+        Part::Input(at) => {
+            let (least, most) = (slot.at_least[at].as_ref(), slot.at_most[at].as_ref());
+            let number = |limit: &BindingBound| match limit {
+                BindingBound::Number(number) => Some(*number),
+                BindingBound::Parameter(name) => value(name)?.0.downcast_ref::<u32>().copied(),
+            };
+            let whole = |number: u32| AnyAmount::Whole(i64::from(number));
+            Some(LimitsRead {
+                arc: slot.input_names[at].clone(),
+                limit: which([least, most], name)?,
+                at_least: least.and_then(number).map(whole),
+                at_most: most.and_then(number).map(whole),
+            })
+        }
+        Part::Amount(at) => {
+            let arc = &slot.amounts.as_deref()?.arcs[at];
+            let chosen = arc.chosen.as_deref()?;
+            let (least, most) = (chosen.at_least.as_ref(), chosen.at_most.as_ref());
+            let none = match chosen.stand.0 {
+                AnyAmount::Whole(_) => AnyAmount::Whole(0),
+                AnyAmount::Real(_) => AnyAmount::Real(0.0),
+            };
+            let number = |limit: &BindingBound<AnyAmount>| match limit {
+                BindingBound::Number(number) => Some(*number),
+                BindingBound::Parameter(name) => {
+                    let (value, _) = value(name)?;
+                    let whole = value.downcast_ref::<i64>().copied().map(AnyAmount::Whole);
+                    whole.or_else(|| value.downcast_ref::<f64>().copied().map(AnyAmount::Real))
+                }
+            };
+            Some(LimitsRead {
+                arc: arc.name.clone(),
+                limit: which([least, most], name)?,
+                at_least: least.map_or(Some(none), number),
+                at_most: most.and_then(number),
+            })
+        }
+        Part::Output(_) | Part::Setting(_) => None,
+    }
+}
+
 impl Net {
     /// Why the parameters may not hold `values`, given together by index: each
     /// arc of this net that would then have no such limits as it declares, by
@@ -297,14 +374,18 @@ impl Net {
                     let (name, arc) = (parameter.clone(), slot.input_names[arc].clone());
                     let refused = BuildError::FilterRefused {
                         transition: slot.name.clone(),
-                        arc,
+                        arc: arc.clone(),
                         refusal: Box::new(refusal),
                         also: Box::default(),
                     };
                     Some(NetError::ParamBreaksLimits {
                         name,
                         transition,
-                        why: refused.to_string(),
+                        arc: arc.into(),
+                        limit: None,
+                        at_least: None,
+                        at_most: None,
+                        why: refused.to_string().into(),
                         also: Box::default(),
                     })
                 })
@@ -324,10 +405,16 @@ impl Net {
                     .filter_map(|broken| {
                         let to_blame = |name: &String| given(name).is_some();
                         let name = broken.parameters.into_iter().find(to_blame)?;
+                        let mut arcs = broken.limits_of.into_iter();
+                        let read = arcs.find_map(|arc| limits_reading(slot, arc, &name, value))?;
                         Some(NetError::ParamBreaksLimits {
                             name,
                             transition,
-                            why: broken.why,
+                            arc: read.arc.into(),
+                            limit: Some(read.limit),
+                            at_least: read.at_least,
+                            at_most: read.at_most,
+                            why: broken.why.into(),
                             also: Box::default(),
                         })
                     }),

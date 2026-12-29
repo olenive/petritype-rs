@@ -1084,7 +1084,7 @@ impl Net {
             return Err(NetError::NotEnabled {
                 transition,
                 name: slot.name.clone(),
-                reason: Box::new(NotEnabledReason::SwitchedOff { reserved: Some(id) }),
+                reason: Box::new(NotEnabledReason::SwitchedOff { firing: Some(id) }),
             });
         }
         if wait && self.waits_on_calling_thread(transition) {

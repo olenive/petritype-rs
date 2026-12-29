@@ -775,7 +775,11 @@ fn firing_a_named_transition_by_hand_works() {
         panic!("Copy is enabled and outranked");
     };
     assert_eq!(
-        (outranked.transition, outranked.by, outranked.in_flight),
+        (
+            outranked.transition,
+            outranked.outranked_by.transition,
+            outranked.outranked_by.firing.is_some()
+        ),
         (copy, other, false)
     );
     assert_eq!(net.count(inbox.id()), 1, "nothing fired");
@@ -811,7 +815,7 @@ fn firing_a_transition_that_cannot_fire_is_an_error() {
     assert!(matches!(
         net.fire(copy),
         Err(NetError::NotEnabled { transition, reason, .. })
-            if transition == copy && *reason == NotEnabledReason::SwitchedOff { reserved: None }
+            if transition == copy && *reason == NotEnabledReason::SwitchedOff { firing: None }
     ));
     assert_eq!(net.count(inbox.id()), 1, "nothing was consumed");
 }

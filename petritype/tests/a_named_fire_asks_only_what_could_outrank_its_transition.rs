@@ -351,10 +351,10 @@ fn a_named_fire_is_refused_as_outranked_by_a_transition_that_answers_above_it() 
             };
             assert_eq!(
                 (
-                    outranked.by,
+                    outranked.outranked_by.transition,
                     outranked.by_name.as_str(),
-                    outranked.by_priority,
-                    outranked.in_flight
+                    outranked.outranked_by.priority,
+                    outranked.outranked_by.firing.is_some()
                 ),
                 (depot.t, "T", by_priority, false),
                 "{case}"

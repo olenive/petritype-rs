@@ -31,7 +31,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     match error {
         CoreError::Command(error) => match error {
             CommandError::Net(error) => code_of(CoreError::Net(error)),
-            CommandError::NoSuchPlaceName { .. } => ErrorCode::UnknownPlace,
+            CommandError::UnknownPlace { .. } => ErrorCode::UnknownPlace,
             CommandError::NoSuchTransitionName { .. } => ErrorCode::UnknownTransition,
             CommandError::NotSerializable { .. } => ErrorCode::NotSerializable,
             // A name no parameter of the net goes by: the runtime can set
@@ -50,9 +50,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // Also a filter whose `places` names a place the net does not
             // have, from `Net::query` and `Net::query_ids` (PROTOCOL.md
             // §13.2).
-            NetError::NoSuchPlace { .. } | NetError::NoSuchPlaceName { .. } => {
-                ErrorCode::UnknownPlace
-            }
+            NetError::NoSuchPlace { .. } | NetError::UnknownPlace { .. } => ErrorCode::UnknownPlace,
             NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,

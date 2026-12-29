@@ -267,7 +267,7 @@ fn everything_left_out_at_every_depth_is_told_after_the_names_that_are_not_there
     );
     // Of a marking, the name that is not there leads and tells the others.
     let refusal = build("Pottery").import_marking(&marking(&form));
-    let Err(CommandError::Net(NetError::NoSuchPlaceName { name, also })) = refusal else {
+    let Err(CommandError::Net(NetError::UnknownPlace { name, also })) = refusal else {
         panic!("{refusal:?}");
     };
     assert_eq!((name.as_str(), also.len()), ("Attic", 4));

@@ -195,7 +195,7 @@ fn a_place_that_decodes_nothing_is_told_alone() {
             tokens: vec![json!("x")],
         });
         match refused {
-            Err(CommandError::NoSuchPlaceName { .. }) => assert!(serializable),
+            Err(CommandError::UnknownPlace { .. }) => assert!(serializable),
             Err(CommandError::NotSerializable { .. }) => assert!(!serializable),
             other => panic!("told alone: {other:?}"),
         }

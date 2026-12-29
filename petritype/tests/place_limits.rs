@@ -1748,7 +1748,7 @@ fn why_a_transition_is_held_back_is_told_without_firing_it() {
             Some(NotEnabledReason::AutoConcurrencyReached {
                 auto_concurrency: 1
             }),
-            Some(NotEnabledReason::SwitchedOff { reserved: None }),
+            Some(NotEnabledReason::SwitchedOff { firing: None }),
         ]
     );
     // Each is the reason the refused fire gives.

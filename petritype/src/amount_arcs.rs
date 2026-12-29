@@ -2788,6 +2788,7 @@ pub(crate) fn limits_broken<'v>(
         let said = arc_words(slot, arc, places);
         found.extend(reasons.into_iter().map(|reason| Contradiction {
             of: Part::Amount(at),
+            limits_of: vec![Part::Amount(at)],
             parameters: chosen.parameters().map(str::to_owned).collect(),
             why: format!("{said}: {reason}"),
         }));
@@ -3028,12 +3029,16 @@ fn refused_together(
         AnyAmount::Whole(_) => of::<i64>(&limits),
         AnyAmount::Real(_) => of::<f64>(&limits),
     }?;
+    let limits_of = [lowest, highest]
+        .map(|at| Part::Amount(named.arcs[at]))
+        .to_vec();
     let (lowest, highest) = (movers[lowest], movers[highest]);
     let read = [lowest, highest]
         .into_iter()
         .filter_map(|arc| arc.chosen.as_deref());
     Some(Contradiction {
         of: named.last(),
+        limits_of,
         parameters: read
             .flat_map(ChosenAmount::parameters)
             .map(str::to_owned)

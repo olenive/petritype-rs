@@ -861,10 +861,7 @@ fn what_outranks_is_what_the_refusal_names() {
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
-    assert_eq!(
-        (refused.by, refused.by_priority, refused.in_flight),
-        (high, 2.0, false)
-    );
+    assert_eq!(told(Some(refused.outranked_by)), firable);
     assert_eq!(told(net.transition_statuses()[1].outranked_by), firable);
 
     let flying = net.fire_with(high, ROOM).unwrap().expect("named");
@@ -876,7 +873,7 @@ fn what_outranks_is_what_the_refusal_names() {
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
-    assert_eq!((refused.by, refused.in_flight), (high, true));
+    assert_eq!(told(Some(refused.outranked_by)), by_firing);
 
     net.put(odd_place, 1);
     let status = net.transition_status(odd).unwrap();

@@ -470,7 +470,7 @@ mod as_json {
         let at =
             |place: &str| read(json!({"command": "set_amount", "place": place, "amount": "x"}));
         let refused = net.apply_json(at("Vat")).expect_err("no such place");
-        assert!(matches!(refused, CommandError::NoSuchPlaceName { name } if name == "Vat"));
+        assert!(matches!(refused, CommandError::UnknownPlace { name } if name == "Vat"));
         let refused = core(net.apply_json(at("Orders")).expect_err("of tokens"));
         assert!(matches!(refused, NetError::NotQuantitative { place, .. } if place == orders));
         let refused = core(

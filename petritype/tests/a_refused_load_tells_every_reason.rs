@@ -276,7 +276,7 @@ fn kind(reason: &(dyn std::error::Error + 'static)) -> String {
         NetError::CannotLoadSubnet { name, source, .. } => format!("{name} > {}", kind(&**source)),
         NetError::InvalidToken { name, .. } => format!("InvalidToken {name}"),
         NetError::MalformedSave { what, .. } => format!("MalformedSave {what}"),
-        NetError::NoSuchPlaceName { name, .. } => format!("NoSuchPlaceName {name}"),
+        NetError::UnknownPlace { name, .. } => format!("UnknownPlace {name}"),
         NetError::SubnetNotSaved { name, .. } => format!("SubnetNotSaved {name}"),
         NetError::KeyRefused { refused, .. } => format!("KeyRefused {}", refused.name),
         NetError::ReachWithoutMost { reached, .. } => format!("ReachWithoutMost {reached}"),
@@ -553,11 +553,11 @@ fn every_name_that_is_not_there_is_told_alone_at_every_depth() {
     asked();
     let refusal = refused(&mut net, fault.clone());
     let names = [
-        "NoSuchPlaceName Attic",
-        "NoSuchPlaceName Cellar",
-        "NoSuchPlaceName Den",
-        "NoSuchPlaceName Loft",
-        "North > NoSuchPlaceName Roof",
+        "UnknownPlace Attic",
+        "UnknownPlace Cellar",
+        "UnknownPlace Den",
+        "UnknownPlace Loft",
+        "North > UnknownPlace Roof",
         "South > NoSuchParamName age",
         "South > NoSuchTransitionName Fly",
         "South > NoSuchTransitionName Swim",
@@ -613,12 +613,12 @@ fn a_key_no_saved_form_has_is_told_with_the_names_that_are_not_there() {
         kinds(&refused(&mut net, fault.clone())),
         [
             "South > the saved net is a \"Bin\", this net a \"Bay\"",
-            "NoSuchPlaceName Attic",
+            "UnknownPlace Attic",
             "North > MalformedSave Rack",
             "North > MalformedSave count",
             "North > MalformedSave places",
             "North > MalformedSave swiched_on",
-            "North > NoSuchPlaceName Roof",
+            "North > UnknownPlace Roof",
             "South > MalformedSave param",
         ]
     );
@@ -674,7 +674,7 @@ fn a_form_saved_from_another_template_is_told_alone_and_none_of_its_names() {
     fault["Attic"] = json!([]);
     assert_eq!(
         kinds(&refused(&mut net, fault)),
-        [another, "NoSuchPlaceName Attic"]
+        [another, "UnknownPlace Attic"]
     );
     assert!(
         restore_refused(json!({"template": "Zeppelin", "marking": 7})).contains("\"Zeppelin\"")
@@ -1115,6 +1115,6 @@ fn a_place_no_load_could_fill_is_told_alone() {
     );
     assert_eq!(
         kinds(&refused(&mut net, json!({"In": ["x"], "Attic": []}))),
-        ["NoSuchPlaceName Attic"]
+        ["UnknownPlace Attic"]
     );
 }

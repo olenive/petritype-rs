@@ -269,10 +269,22 @@ at the place, hollow, or filled with its `at least` beside it.
     type. An arc left out puts nothing. An amount of another kind, below
     0, or outside the arc's limits fails the firing as it lands,
     whatever tries remain (`arcs.md` 23), and so does one that would
-    pass the range where the most is any. A limit that is a net
-    parameter is read as the firing lands, and one set higher meanwhile
-    lets it put no more than it keeps room for. The limits are compared
-    as rule 8 has it.
+    pass the range where the most is any. The limits are compared as
+    rule 8 has it.
+
+    When a firing begins, at the moment it takes its tokens
+    (`firing.md` 5), it records the current least and most. These
+    limits determine how much room is reserved and whether the amount
+    returned by the transition function is valid. Changes to either
+    limit during a firing apply only to subsequent firings.
+
+    An output arc may optionally require its limits to be checked again
+    when the firing lands. In this case, the amount must satisfy both
+    the limits in effect when the firing began and the limits in effect
+    when the firing lands. If the amount falls outside either set of
+    limits, the firing fails. This option is available only if at least
+    one of the limits is defined by a net parameter. Otherwise, building
+    the net fails.
 39. A transition may have no transition function where it takes or puts
     an amount, has no output arc of tokens, leaves no amount to a
     function and declares no reach. It may take and read tokens. Refused
@@ -284,8 +296,9 @@ at the place, hollow, or filled with its `at least` beside it.
     firing cannot fail.
 
 Drawn: at the place end of an arc of rule 36 its least and its most,
-`0..2` or `0..any`. The box of a transition with no transition function
-names none.
+`0..2` or `0..any`. The option of rule 38 is shown on the arc in
+drawings and included in the arc's wire representation. The box of a
+transition with no transition function names none.
 
 40. An arc that takes or puts may name its amount. Its transition's one
     binding function then gives that amount at each firing

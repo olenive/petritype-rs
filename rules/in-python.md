@@ -309,9 +309,17 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     `HeldByFiringError`: a subnet a `SubnetHeldError`, a token being
     read a `BeingReadError`, one whose net has a firing under way an
     `InFlightError`. A malformed call or command, and one that names
-    what does not exist, is told alone, by a plain `ValueError` or
-    `KeyError`. A transition function's write is refused so too, and so
-    is a load.
+    what does not exist, is told alone; a place the net lacks by an
+    `UnknownPlaceError`, a `KeyError`, any other by a plain `ValueError`
+    or `KeyError`. A transition function's write is refused so too, and
+    so is a load.
+
+    Other refusals have errors of their own in the same way, each named
+    for the wire's code where the wire has one: `BeforeNowError`,
+    `NothingDueError`, `BuiltOtherwiseError` and
+    `ParamBreaksLimitsError` a `ValueError`; `NotSerializableError` a
+    `TypeError`. What a refusal says in its words it also holds in
+    fields, named as the wire names them.
 27. A command taken from a run's inbox and refused, a malformed one too,
     is told to the net's observers as `CommandRefused`, with the command
     and the refusal. The run then drops it with a warning and goes on,
@@ -366,4 +374,5 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     itself is refused as it is made, telling every fault of its own,
     since Python makes a net's parts before the net. So a net tells
     together the faults that its sound parts have
-    (`nets-and-tokens.md` 2).
+    (`nets-and-tokens.md` 2). A control and a control-map, which stand
+    outside the net, do the same.

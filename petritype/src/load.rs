@@ -652,7 +652,8 @@ impl Net {
     fn built_otherwise(&self, form: &Form<'_>) -> Option<NetError> {
         let params = form.params.filter(|_| self.template().is_some());
         let built_with = form.built_with.or(params)?.as_object()?;
-        self.built_with_another(|slot| {
+        let says_built_with = form.built_with.is_some() || form.template.flatten().is_some();
+        self.built_with_another(says_built_with, |slot| {
             let value = (slot.form.from_json)(built_with.get(&slot.name)?.clone()).ok()?;
             let kept = (slot.form.not_kept)(&*value).is_none();
             kept.then(|| value.into())
@@ -660,9 +661,11 @@ impl Net {
     }
 
     /// The refusal of this net where it was built with another value of a
-    /// parameter than `said`, which gives none for one it does not say.
+    /// parameter than `said`, which gives none for one it does not say; and
+    /// whether that is what the other net was built with, `says_built_with`.
     pub(crate) fn built_with_another(
         &self,
+        says_built_with: bool,
         said: impl Fn(&ParamSlot) -> Option<ErasedToken>,
     ) -> Option<NetError> {
         let another = |slot: &&ParamSlot| {
@@ -674,6 +677,7 @@ impl Net {
         let params: Vec<String> = params.map(|slot| slot.name.clone()).collect();
         (!params.is_empty()).then(|| NetError::BuiltOtherwise {
             params,
+            says_built_with,
             also: Box::default(),
         })
     }

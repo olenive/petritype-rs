@@ -897,7 +897,13 @@ fn said(words: &str) -> Vec<Reason> {
                 () if built_with && has("gives no parameter") => "left out built_with",
                 () if built_with && has("cannot be saved") => "no data built_with",
                 () if built_with && has("value does not parse") => "kind built_with",
-                () if has("was built with another value of parameter \"rate\"") => {
+                // The second of a form that does not say what its net was
+                // built with.
+                () if has("was built with another value of parameter \"rate\"")
+                    || has(
+                        "gives parameter \"rate\" another value than this net was built with",
+                    ) =>
+                {
                     "built otherwise"
                 }
                 () if has("is encapsulated") => "around",

@@ -3862,6 +3862,11 @@ pub enum NetError {
         /// The parameters built with another value, in the order declared;
         /// the message says the first three.
         params: Vec<String>,
+        /// Whether the form says what its net was built with. One that names
+        /// no template and gives no `built_with` does not: its `params`,
+        /// which this net was built otherwise than, are only their present
+        /// values.
+        says_built_with: bool,
         /// The other reasons the load is refused for, in their order: see
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
@@ -9889,10 +9894,23 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             vec![Piece::text(left_out_words(part, missing))]
         }
         #[cfg(feature = "serde")]
-        NetError::BuiltOtherwise { params, .. } => vec![Piece::text(format!(
-            "the saved net was built with another value of parameter {} than this net",
-            first_names(params, SAID_OF_A_KIND)
-        ))],
+        NetError::BuiltOtherwise {
+            params,
+            says_built_with,
+            ..
+        } => {
+            let named = first_names(params, SAID_OF_A_KIND);
+            vec![Piece::text(if *says_built_with {
+                format!(
+                    "the saved net was built with another value of parameter {named} than this net"
+                )
+            } else {
+                format!(
+                    "the saved net gives parameter {named} another value than this net was built \
+                     with, and does not say what its own was built with"
+                )
+            })]
+        }
         #[cfg(feature = "serde")]
         NetError::SavedFromAnotherTemplate { saved, built, .. } => vec![Piece::text(format!(
             "the saved net is a {saved:?}, this net a {built:?}"

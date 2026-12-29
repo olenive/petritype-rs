@@ -581,7 +581,7 @@ impl Net {
         given.extend(built_with.map_err(|error| rebuild(error.into()))?);
         let mut duplicate = build_stamped(&stamp.name, &stamp.factory, &given).map_err(rebuild)?;
         // As a restore of a save holds it.
-        let otherwise = duplicate.built_with_another(|slot| {
+        let otherwise = duplicate.built_with_another(true, |slot| {
             let own = param_slot(&self.params, &slot.name)?;
             (own.type_id == slot.type_id).then(|| ErasedToken::clone(&own.built_with))
         });

@@ -516,6 +516,78 @@ fn a_net_its_template_does_not_build_again_is_not_duplicated() {
     assert_eq!(shape(&fixed.duplicate().expect("a copy")), (2, 3, 2));
 }
 
+/// Such a form does not say what its net was built with, which may have been
+/// what this one was: it loads into a net of a template only where its
+/// parameters are what that net was built with (`rules/from-outside.md` 10).
+#[test]
+fn a_form_that_names_no_template_and_gives_no_built_with_is_refused_in_true_words() {
+    const UNSAID: &str = "the saved net gives parameter \"pumps\" another value than this net was \
+                          built with, and does not say what its own was built with";
+    let named = |pumps| form(pumps, 2, None);
+    let nameless = |pumps| {
+        let mut form = named(pumps);
+        form.as_object_mut().expect("an object").remove("template");
+        form
+    };
+    let mut null = nameless(3);
+    null["template"] = Value::Null;
+    let mut otherwise = nameless(3);
+    otherwise["built_with"] = json!({"pumps": 4});
+    for (form, words) in [
+        (nameless(3), UNSAID),
+        (null, UNSAID),
+        (otherwise, OTHERWISE),
+        (named(3), OTHERWISE),
+    ] {
+        let mut net = changed();
+        let before = net.to_json().expect("a save");
+        let refused = net.load_saved(&form).expect_err("refused");
+        assert_eq!(refused.to_string(), words, "{form}");
+        assert!(
+            matches!(&refused, CommandError::Net(NetError::BuiltOtherwise {
+                params, says_built_with, ..
+            }) if params == &["pumps"] && *says_built_with == (words == OTHERWISE)),
+            "{refused:?}"
+        );
+        assert_eq!(net.to_json().expect("a save"), before, "nothing changed");
+    }
+    let mut net = changed();
+    net.load_saved(&nameless(2)).expect("built with that");
+    assert_eq!(shape(&net), (2, 2, 2));
+    // A subnet's entry must name one: that it does not is told beside it.
+    let refused = into_yard(&mut build("Yard"), &nameless(3)).expect_err("refused");
+    assert_eq!(
+        refused.message_naming(None, None),
+        format!(
+            "in subnet place \"Rack\": {UNSAID}; also, in subnet place \"Rack\": the saved net \
+             leaves out \"template\""
+        )
+    );
+}
+
+/// As many as are named of what was built with another value.
+#[test]
+fn a_form_that_does_not_say_names_three_of_its_parameters_and_how_many_more() {
+    let mut templates = Templates::new();
+    templates.register("Mixer", |_: &Params| {
+        let mut b = NetBuilder::new();
+        for name in ["a", "b", "c", "d", "e"] {
+            b.param(name, 1_u64);
+        }
+        b.build()
+    });
+    let mut mixer = templates.build("Mixer", &Params::new()).expect("a mixer");
+    let mut form = mixer.to_json().expect("a save");
+    form.as_object_mut().expect("an object").remove("template");
+    form["params"] = json!({"a": 2, "b": 2, "c": 2, "d": 2, "e": 2});
+    let refused = mixer.load_saved(&form).expect_err("refused").to_string();
+    assert_eq!(
+        refused,
+        "the saved net gives parameter \"a\", \"b\", \"c\", and 2 more another value than this \
+         net was built with, and does not say what its own was built with"
+    );
+}
+
 /// `form` of a rack as the entry of a yard's subnet place.
 fn into_yard(yard: &mut Net, form: &Value) -> Result<(), CommandError> {
     let marking: Marking = serde_json::from_value(json!({"Rack": [form]})).expect("a marking");

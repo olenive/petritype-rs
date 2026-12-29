@@ -197,6 +197,12 @@ A save, an export of the marking and a duplicate are refused when they
 are asked for if the net has a place that is not so marked, or a place
 that holds a token whose `Serialize` refuses.
 
+An enum is written as serde writes it by default, each variant under
+its name. This is the form that `from-outside.md` 11 gives for one of
+several classes. An enum that the program marks `untagged` is written
+without the names; `from-outside.md` 10 then decides whether its tokens
+are saved.
+
 **Parameters.** With the feature, a parameter's value is written and
 read back as `from-outside.md` 6 asks. The two values are compared by
 everything that the value's `Serialize` writes. Without the feature,

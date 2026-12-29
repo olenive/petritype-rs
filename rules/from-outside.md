@@ -289,7 +289,23 @@ A save holds only landed work.
 | a dict keyed by text | an object |
 | a literal of texts | its text |
 | a named alias | the type that it names |
-| one of several types | the type that the value is |
+| one of several types, two or more of which are classes | a value of one of those classes: an object with one key, the class's name, such as `{"Refund": {"amount": 5}}`; any other value: the type that the value is |
+| one of several types, at most one of which is a class | the type that the value is |
+
+**A place of several classes.** If a type is one of several types, and
+two or more of them are classes, a value of one of those classes is
+written under its class's name.
+
+- The name is written whatever fields the classes have. So the form of
+  a place's tokens does not change when a field is added to a class or
+  removed from one.
+- Such a value is read only in this form. An object without the name is
+  refused, and the refusal gives the names that it could have.
+- This holds wherever the type stands: as the type of the place, as the
+  element of a list, as a value of a dict keyed by text, or as a field
+  of a class.
+- A parameter's value of such a type is written in the same way
+  (rule 6).
 
 ### 12. Counts and firing numbers after a restore
 

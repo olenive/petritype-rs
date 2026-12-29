@@ -281,6 +281,21 @@ for each element.
 Seeding and writes from outside accept `None` wherever the place admits
 it.
 
+**In JSON.** The classes that `from-outside.md` 11 speaks of are the
+pydantic models of a union.
+
+- `Net` is not one of them.
+- An instance of a subclass is written under the name of the member
+  that it fits. If it fits several, it is written under the nearest of
+  them.
+- A generic model that is given its argument is named with it, as
+  `Box[int]`.
+- A union has no JSON form if JSON would write a value of one of its
+  types as it writes a value of another. Examples are `int | float`,
+  two models of the same name, and a model beside a dict or a `Net`. A
+  save of a net that has a place of such a type is refused. The refusal
+  names the place and says why.
+
 ### 18. The return annotation
 
 A return annotation is checked when the net is built. Each arm of a
@@ -683,8 +698,9 @@ every fault together (`nets-and-tokens.md` 2).
 **A part made without its check.** A program can make a part without
 the check of its creation, with pydantic's `model_construct`. When the
 net is built, the library reports the faults that such a part has by
-itself, and does not check that part against the other parts. It
-checks every other part in full.
+itself. It also checks the part against the other parts, in everything
+that does not depend on a value it found faulty
+(`nets-and-tokens.md` 2). It checks every other part in full.
 
 **A control.** A control is no part of the net, so the build of the
 net does not validate it. The library validates a control again when a

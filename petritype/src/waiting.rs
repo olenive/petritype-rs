@@ -427,6 +427,8 @@ pub(crate) struct TokenHolder {
     pub(crate) abandoned: Option<FailureKind>,
     /// Whether a loan its function was handed keeps the token.
     pub(crate) loan: bool,
+    /// Whether it is between tries.
+    pub(crate) between_tries: bool,
     /// The net it is a firing of, named for its words where that is
     /// another net than the token's: ` of net "Level"`.
     of: String,
@@ -1637,19 +1639,10 @@ impl Net {
                 let keeps = found
                     .as_ref()
                     .is_some_and(|found| found.abandoned.is_some());
+                let between_tries = found.as_ref().is_some_and(|found| found.between_tries);
                 let why = match (takes, keeps) {
-                    (false, false) => {
-                        format!(
-                            "{}. Fire it again once that firing has landed",
-                            crate::error::HANDED_WHY
-                        )
-                    }
-                    (false, true) => format!(
-                        "{}. Fire it again once the function has returned",
-                        crate::error::HANDED_WHY
-                    ),
-                    (true, false) => crate::error::TAKER_WHY.to_owned(),
                     (true, true) => crate::error::ABANDONED_TOKEN_WHY.to_owned(),
+                    _ => crate::error::waits_for_a_read(takes, keeps, between_tries),
                 };
                 let of_a_loan = found.as_ref().is_some_and(|found| found.loan);
                 let why = (!of_a_loan).then_some(why);
@@ -2012,6 +2005,8 @@ impl Net {
             },
             abandoned,
             loan,
+            between_tries: (self.transitions[index].flight(firing))
+                .is_some_and(crate::transition::Flight::is_between_tries),
             of: String::new(),
         }
     }
@@ -2208,7 +2203,10 @@ impl TokenHolder {
                      {what}, until it returns"
                 )
             }
-            None => format!("{firing}{of} reads {what}, until it lands"),
+            None => {
+                let (stage, until) = crate::error::reads_until(self.between_tries);
+                format!("{firing}{of}{stage} reads {what}, {until}")
+            }
         }
     }
 }

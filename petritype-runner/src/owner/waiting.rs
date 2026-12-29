@@ -441,6 +441,9 @@ const AROUND: &str = "a firing of a net around this one";
 /// firing reads.
 const LANDED: &str = "Fire it again once that firing has landed";
 
+/// Until when they say that a firing around reads it.
+const READS_UNTIL: &str = "until it lands,";
+
 /// How they end it for one an abandoned function keeps, which its filter
 /// over all would be handed.
 const RETURNED: &str = "Fire it again once the function has returned";
@@ -521,7 +524,8 @@ pub(super) fn work_nets<'a>(
 /// as the library names one it sees across a port, by its transition and
 /// its net, here as the wire names it, `wire` (`firing 1 of transition
 /// "Glance" of net "office"`), as the Python runner does: one that reads
-/// the token reads it until it lands; an abandoned function was handed it
+/// the token reads it until it lands, or, between tries, until it lands, fails
+/// for good or is cancelled; an abandoned function was handed it
 /// until it returns, and why the transition waits is why it waits for such
 /// a function. Words not of that form are handed back as they are.
 fn around_words(
@@ -541,7 +545,21 @@ fn around_words(
         .abandoned()
         .into_iter()
         .find(|each| each.net == net.id() && each.firing.get() == firing);
+    let between = net
+        .firings_between_tries()
+        .iter()
+        .any(|each| each.firing.get() == firing);
     let Some(abandoned) = abandoned.filter(|_| holder.state == WaitingHolderState::Keeps) else {
+        if between {
+            return words
+                .replacen(AROUND, &format!("{who}, between tries,"), 1)
+                .replacen(
+                    READS_UNTIL,
+                    "until it lands, fails for good or is cancelled,",
+                    1,
+                )
+                .replacen(LANDED, "Fire it again once that firing has ended", 1);
+        }
         return words.replacen(AROUND, &who, 1);
     };
     let what = match token_use {
@@ -851,6 +869,45 @@ mod tests {
             )
         );
         go.send(()).unwrap();
+    }
+
+    /// One between tries that reads the token is said to be so, and until when
+    /// it holds it.
+    #[test]
+    fn a_holder_around_a_subnet_that_is_between_tries_is_said_to_be_so() {
+        let mut desk = NetBuilder::new();
+        let inbox = desk.place::<u32>("Inbox");
+        desk.port(inbox);
+        desk.seed(inbox, [1]);
+        let take = (TakeArc::new(inbox).named("x"),);
+        desk.transition("File", take, (), |_: Lent<u32>| {});
+        let mut b = NetBuilder::new();
+        let seat = b.subnet_place("Desk", desk.build().unwrap());
+        let window = b.port_of::<u32>(seat, "Inbox");
+        let read = (ReadArc::new(window).named("x"),);
+        b.transition("Glance", read, (), |_: &u32| {
+            Err::<(), _>(std::io::Error::other("declined"))
+        })
+        .inline()
+        .tries(2)
+        .wait_between_tries(petritype::Timing::after(std::time::Duration::from_secs(60)));
+        let mut net = b.build().unwrap();
+        let glance = net.transition_named("Glance").unwrap();
+        net.fire(glance).unwrap().expect("named");
+        let prefix = [PathStep::Subnet {
+            place: "Desk".to_owned(),
+        }];
+        let waiting = said_inside(&net, seat.id(), window.id(), &prefix, net.id());
+        assert_eq!(
+            waiting["words"],
+            format!(
+                "transition \"File\" waits for a free token: firing 1 of transition \"Glance\" of \
+                 net {LOADED:?}, between tries, reads a token it would take, until it lands, fails \
+                 for good or is cancelled, and a firing that takes a token needs it alone, and one \
+                 being read is held, shared, until its firing lands. Fire it again once that firing \
+                 has ended"
+            )
+        );
     }
 
     /// A token at the port of a subnet below the net asked, that a function

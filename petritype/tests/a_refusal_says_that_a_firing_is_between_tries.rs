@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use petritype::control::Value;
 use petritype::{
-    Clock, FiringId, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, ResetArc, Stepping,
-    SubnetRef, TakeArc, Timing, Waiting,
+    Clock, FiringId, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, ReadArc, ResetArc,
+    Stepping, SubnetRef, TakeArc, Timing, TokenId, Waiting,
 };
 
 use crate::support;
@@ -451,5 +451,141 @@ fn of_two_firings_that_hold_a_subnet_the_first_says_what_it_is() {
             BetweenTries => HolderState::BetweenTries,
         };
         assert_eq!(held.holder.state, holds);
+    }
+}
+
+// ----- a token that a firing between tries reads ---------------------------------
+
+/// `Look` reads the token at `Dock`, twice over, its firings as `state` says;
+/// `Eat` would take that token, or be handed it, as `eat` says, and `Stew` is as
+/// in [`dock`].
+fn quay(state: State, eat: Eat) -> (Net, PlaceId, TokenId, Gate) {
+    let mut b = exposed();
+    b.clock(still());
+    let dock = b.place::<u32>("Dock");
+    // A filter handed both takes the second, which no firing reads.
+    b.seed(
+        dock,
+        if eat == Eat::Takes {
+            vec![1]
+        } else {
+            vec![1, 2]
+        },
+    );
+    let mut look = b.transition("Look", (ReadArc::new(dock).named("x"),), (), |_: &u32| {
+        Err::<(), _>(std::io::Error::other("declined"))
+    });
+    look.inline().auto_concurrency(2);
+    match state {
+        Reserved => look.waits_for_launch(),
+        BetweenTries => look
+            .tries(2)
+            .wait_between_tries(Timing::after(Duration::from_secs(60))),
+    };
+    match eat {
+        Eat::Takes => {
+            let take = (TakeArc::new(dock).named("m"),);
+            b.transition("Eat", take, (), |_: Lent<u32>| {}).inline();
+        }
+        Eat::IsHandedAll => {
+            let every = ResetArc::new(dock)
+                .filter_all("the second", |ms: &[&u32]| ms[1..].to_vec())
+                .named("ms");
+            b.transition("Eat", (every,), (), |_: Vec<Lent<u32>>| {})
+                .inline();
+        }
+    }
+    let pots = b.place::<u32>("Pots");
+    b.seed(pots, [1]);
+    let gate = Gate::new();
+    let held = gate.clone();
+    let take = (TakeArc::new(pots).named("x"),);
+    b.transition("Stew", take, (), move |_: Lent<u32>| held.pass());
+    let net = b.build().unwrap();
+    let token = net.tokens(dock.id()).next().unwrap().0;
+    (net, dock.id(), token, gate)
+}
+
+/// A removal of a token that two firings between tries read names each, and
+/// says of each that it is between tries, and what ends its hold.
+#[test]
+fn a_removal_of_a_token_that_such_firings_read_says_so_of_each() {
+    for state in STATES {
+        let (mut net, dock, token, _gate) = quay(state, Eat::Takes);
+        fire(&mut net, "Look");
+        fire(&mut net, "Look");
+        let refused = net.remove(dock, token).expect_err("it is read");
+        let told = match state {
+            Reserved => format!(
+                "cannot remove a token from place \"Dock\" ({dock:?}): token {token:?} is being \
+                 read by the firing of transition \"Look\", until its firing lands; also, firing \
+                 2 of transition \"Look\" reads token {token:?}, until it lands"
+            ),
+            BetweenTries => format!(
+                "cannot remove a token from place \"Dock\" ({dock:?}): token {token:?} is being \
+                 read by the firing of transition \"Look\", between tries, {ENDS}; also, firing 2 \
+                 of transition \"Look\", between tries, reads token {token:?}, {ENDS}"
+            ),
+        };
+        assert_eq!(refused.to_string(), told);
+        let fields: Vec<bool> = refused
+            .reasons()
+            .map(|reason| match reason {
+                NetError::BeingRead { between_tries, .. } => *between_tries,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(fields, [state == BetweenTries; 2]);
+    }
+}
+
+/// So do a fire that would take the token, or whose filter would be handed it,
+/// and what the net waits for.
+#[test]
+fn a_fire_that_waits_for_a_token_such_a_firing_reads_says_so() {
+    for eats in [Eat::Takes, Eat::IsHandedAll] {
+        for state in STATES {
+            let (mut net, _, _, _gate) = quay(state, eats);
+            fire(&mut net, "Look");
+            // With no room for a third, nothing but `Eat` could fire.
+            fire(&mut net, "Look");
+            fire(&mut net, "Stew");
+            let refused = eat(&mut net);
+            let NetError::TokensBeingRead { between_tries, .. } = &refused else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(*between_tries, state == BetweenTries);
+            let (what, why) = match eats {
+                Eat::Takes => (
+                    "a token it would take",
+                    "a firing that takes a token needs it alone, and one being read is held, \
+                     shared, until its firing lands",
+                ),
+                Eat::IsHandedAll => (
+                    "a token its filter would be handed",
+                    "its filter is handed every token the other arcs leave, none in use, so it \
+                     waits while one is",
+                ),
+            };
+            let words = match state {
+                Reserved => format!(
+                    "transition \"Eat\" waits for a free token: firing 1 of transition \"Look\" \
+                     reads {what}, until it lands, and {why}. Fire it again once that firing has \
+                     landed"
+                ),
+                BetweenTries => format!(
+                    "transition \"Eat\" waits for a free token: firing 1 of transition \"Look\", \
+                     between tries, reads {what}, {ENDS}, and {why}. Fire it again once that \
+                     firing has ended"
+                ),
+            };
+            assert_eq!(refused.to_string(), words);
+            if state == BetweenTries {
+                let Some(Waiting::FreeToken(waiting)) = net.waiting() else {
+                    panic!("{:?}", net.waiting());
+                };
+                assert_eq!(waiting.words, words);
+            }
+        }
     }
 }

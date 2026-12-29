@@ -165,11 +165,19 @@ impl Loaded {
             .collect();
         let flying = named.iter().filter(|(_, flying)| *flying).count();
         let returning = named.len() - flying;
+        // One between tries may end by failing for good or by a cancel.
+        let between = (holders.iter().zip(&named))
+            .any(|(holder, (_, flying))| holder.between_tries && *flying);
         let when = match (at_ports.len(), flying, returning) {
+            (0, 1, 0) if between => "that firing has ended",
             (0, 1, 0) => "that firing has landed",
+            (0, _, 0) if between => "those firings have ended",
             (0, _, 0) => "those firings have landed",
             (0, 0, 1) => "that function has returned",
             (0, 0, _) => "those functions have returned",
+            (0, _, _) if between => {
+                "each firing that holds it has ended and each abandoned function has returned"
+            }
             (0, _, _) => {
                 "each firing in flight has landed and each abandoned function has returned"
             }
@@ -180,7 +188,11 @@ impl Loaded {
         };
         let verb = if named.len() == 1 { "holds" } else { "hold" };
         let names: Vec<String> = named.into_iter().map(|(words, _)| words).collect();
-        let by_token = (!names.is_empty()).then(|| format!("{} {verb} it", listed(&names)));
+        let until = match names.len() {
+            1 if between => ", until it lands, fails for good or is cancelled",
+            _ => "",
+        };
+        let by_token = (!names.is_empty()).then(|| format!("{} {verb} it{until}", listed(&names)));
         let reasons = by_token
             .into_iter()
             .chain(at_ports.iter().map(HeldAtPort::words));
@@ -238,7 +250,7 @@ impl Loaded {
     /// returned:
     /// `firing 3 of "Drive"`, `the abandoned function of firing 3 of
     /// "Drive"`, and either followed by its net when it is not the loaded
-    /// net.
+    /// net, and by `between tries` where the firing is.
     fn holder_words(&self, holder: &Holder) -> (String, bool) {
         let loaded = holder.net == self.net.id();
         let net = if loaded {
@@ -290,6 +302,9 @@ impl Loaded {
                 nested_id: holder.net,
             };
             words = format!("{words} in {inner}");
+        }
+        if flying && holder.between_tries {
+            words.push_str(", between tries,");
         }
         (words, flying)
     }

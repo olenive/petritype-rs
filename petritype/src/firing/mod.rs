@@ -325,6 +325,7 @@ impl Net {
                 loan: held_by.is_some_and(|firing| {
                     net.is_some_and(|net| net.keeps_a_loan((at, token), firing))
                 }),
+                between_tries: holder.as_ref().is_some_and(|holder| holder.between_tries),
                 names: self.way_names(&path),
                 path: path.into_boxed_slice(),
                 also: Box::default(),

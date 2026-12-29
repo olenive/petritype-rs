@@ -663,7 +663,8 @@ impl Net {
                 None => ("reads", carried(&flight.reading)?),
             };
             let who = who(TransitionId::of(self.family(), index));
-            return Some(format!("{who} of {of} {does} {what}, until it lands"));
+            let (stage, until) = crate::error::reads_until(flight.is_between_tries());
+            return Some(format!("{who} of {of}{stage} {does} {what}, {until}"));
         }
         self.abandoned
             .iter()

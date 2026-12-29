@@ -4327,6 +4327,10 @@ pub enum NetError {
         /// (`rules/in-rust.md` 16); false for a firing that reads it and for an
         /// abandoned function.
         loan: bool,
+        /// Whether that firing is between tries, and so holds the token until
+        /// it lands, fails for good or is cancelled, also while the function of
+        /// its last try, abandoned, has not returned.
+        between_tries: bool,
         /// Where that transition is when it is not in the net asked: the
         /// subnet whose port holds the token, as [`FiringFailed::path`]
         /// names it.
@@ -4373,6 +4377,10 @@ pub enum NetError {
         /// (`rules/in-rust.md` 16); false for a firing that reads it and for an
         /// abandoned function.
         loan: bool,
+        /// Whether that firing is between tries, and so holds the token until
+        /// it lands, fails for good or is cancelled, also while the function of
+        /// its last try, abandoned, has not returned.
+        between_tries: bool,
         /// As for [`BeingRead`](NetError::BeingRead).
         path: Vec<PathStep>,
         /// The way's places and nets by name, for the message; `None` for
@@ -6577,6 +6585,7 @@ impl NetError {
                 firing,
                 abandoned,
                 loan,
+                between_tries,
                 path,
                 names,
                 also,
@@ -6589,6 +6598,7 @@ impl NetError {
                 firing: *firing,
                 abandoned: *abandoned,
                 loan: *loan,
+                between_tries: *between_tries,
                 path: path.clone(),
                 names: names.clone(),
                 also: copies(also),
@@ -9027,11 +9037,31 @@ pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
     }
 }
 
-/// Why a transition waits for a token a firing reads and it would take,
-/// with when to fire it again.
-pub(crate) const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one being \
-                                    read is held, shared, until its firing lands. Fire it again \
-                                    once that firing has landed";
+/// What a firing that reads a token is, after its name, and until when it reads
+/// it: a clause of its own for one between tries, and nothing for any other.
+pub(crate) fn reads_until(between_tries: bool) -> (&'static str, &'static str) {
+    match between_tries {
+        true => (", between tries,", UnderWay::BetweenTries.until()),
+        false => ("", UnderWay::InFlight.until()),
+    }
+}
+
+/// Why a transition waits for a token a firing reads, which it `takes` or its
+/// filter would be handed, with when to fire it again: once the firing, or its
+/// function that `keeps` the token, lets it go.
+pub(crate) fn waits_for_a_read(takes: bool, keeps: bool, between_tries: bool) -> String {
+    let why = if takes { TAKER_WHY } else { HANDED_WHY };
+    let once = match (keeps, between_tries) {
+        (true, _) => "the function has returned",
+        (false, true) => "that firing has ended",
+        (false, false) => "that firing has landed",
+    };
+    format!("{why}. Fire it again once {once}")
+}
+
+/// Why a transition waits for a token a firing reads and it would take.
+const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one being read is held, \
+                         shared, until its firing lands";
 
 /// Why a transition waits for a token its reset arc's filter over all
 /// would be handed and not take.
@@ -10066,6 +10096,7 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
             reader,
             firing,
             abandoned,
+            between_tries,
             path,
             names,
             ..
@@ -10088,10 +10119,11 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
                 None => {
                     let mut pieces = vec![Piece::text(firing)];
                     of(&mut pieces);
+                    let (stage, until) = reads_until(*between_tries);
                     pieces.extend([
-                        Piece::text(" reads token "),
+                        Piece::text(format!("{stage} reads token ")),
                         token,
-                        Piece::text(", until it lands"),
+                        Piece::text(format!(", {until}")),
                     ]);
                     pieces
                 }
@@ -10522,6 +10554,7 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         firing,
         abandoned,
         loan,
+        between_tries,
         path,
         names,
         ..
@@ -10575,7 +10608,10 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         path,
         names.as_deref(),
     ));
-    pieces.push(Piece::text(", until its firing lands"));
+    pieces.push(Piece::text(match between_tries {
+        true => format!(", between tries, {}", UnderWay::BetweenTries.until()),
+        false => ", until its firing lands".to_owned(),
+    }));
     pieces
 }
 
@@ -10590,6 +10626,7 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
         firing,
         abandoned,
         loan,
+        between_tries,
         path,
         names,
         takes,
@@ -10604,10 +10641,8 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
         "a token its filter would be handed"
     };
     let why = match (*takes, abandoned) {
-        (true, None) => TAKER_WHY.to_owned(),
         (true, Some(_)) => ABANDONED_TOKEN_WHY.to_owned(),
-        (false, None) => format!("{HANDED_WHY}. Fire it again once that firing has landed"),
-        (false, Some(_)) => format!("{HANDED_WHY}. Fire it again once the function has returned"),
+        (takes, abandoned) => waits_for_a_read(takes, abandoned.is_some(), *between_tries),
     };
     let mut pieces = vec![Piece::text(format!(
         "transition {name:?} waits for a free token: "
@@ -10642,7 +10677,10 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
             ", abandoned when its firing {}, was handed {what}, until it returns, and {why}",
             abandoned_how(*kind)
         ),
-        None => format!("{after_way} reads {what}, until it lands, and {why}"),
+        None => match reads_until(*between_tries) {
+            ("", until) => format!("{after_way} reads {what}, {until}, and {why}"),
+            (stage, until) => format!("{stage} reads {what}, {until}, and {why}"),
+        },
     }));
     pieces
 }
@@ -11391,6 +11429,7 @@ mod tests {
                 firing: Some(firing),
                 abandoned: Some(FailureKind::TimedOut),
                 loan: false,
+                between_tries: false,
                 path: Box::new([step()]),
                 names: Some(names()),
                 also: Box::default(),

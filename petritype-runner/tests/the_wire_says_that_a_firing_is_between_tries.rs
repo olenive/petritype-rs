@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use petritype::control::Control;
-use petritype::{Clock, Lent, Net, NetBuilder, TakeArc, Timing};
+use petritype::{Clock, Lent, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::{Request, Waiting, WaitingHolderState};
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -203,4 +203,51 @@ fn street() -> Net {
     .wait_between_tries(minute());
     b.control(Control::inject("add", "Add", port, |_, _| 9));
     b.build().unwrap()
+}
+
+/// `Look`, between tries, reads the token at `Dock`, twice over: an inject into
+/// the net the token carries says so of each firing that holds that net.
+#[test]
+fn a_net_whose_token_firings_between_tries_read() {
+    let mut owner = loaded(|| {
+        let mut work = exposed();
+        let port = work.place::<u32>("In");
+        work.serializable(port);
+        let mut b = exposed();
+        b.clock(Clock::simulated(std::time::SystemTime::UNIX_EPOCH));
+        let dock = b.place_nested::<Net>("Dock");
+        b.seed(dock, [work.build().unwrap()]);
+        let read = (ReadArc::new(dock).named("x"),);
+        b.transition("Look", read, (), |_: &Net| {
+            Err::<(), _>(std::io::Error::other("declined"))
+        })
+        .inline()
+        .auto_concurrency(2)
+        .tries(2)
+        .wait_between_tries(minute());
+        b.build().unwrap()
+    });
+    let state = answer(&mut owner, "get_state", json!({}));
+    let inside = &state["marking"]["places"]["Dock"]["tokens"][0]["nets"][0]["nested_id"];
+    let inside = inside.as_str().unwrap();
+    let inject = json!({"nested_id": inside, "place": "In", "token": 1});
+
+    answer(&mut owner, "fire", json!({"transition": "Look"}));
+    let alone = format!(
+        "an inject into the net with nested_id {inside} is refused: firing 1 of \"Look\", between \
+         tries, holds it, {ENDS}; the change can be made once that firing has ended"
+    );
+    let refused = answer(&mut owner, "inject", inject.clone());
+    assert_eq!(refused["code"], "held_by_firing");
+    assert_eq!(refused["message"], alone);
+
+    answer(&mut owner, "fire", json!({"transition": "Look"}));
+    let refused = answer(&mut owner, "inject", inject);
+    assert_eq!(
+        refused["message"],
+        format!(
+            "{alone}; also, firing 2 of transition \"Look\" of net \"harbour\", between tries, \
+             reads the token that carries the net, {ENDS}"
+        )
+    );
 }

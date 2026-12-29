@@ -1298,6 +1298,7 @@ impl Net {
                     firing: found.as_ref().map(|found| found.holder.firing),
                     abandoned: found.as_ref().and_then(|found| found.abandoned),
                     loan: found.as_ref().is_some_and(|found| found.loan),
+                    between_tries: found.as_ref().is_some_and(|found| found.between_tries),
                     names: self.way_names(&path),
                     path,
                     takes,

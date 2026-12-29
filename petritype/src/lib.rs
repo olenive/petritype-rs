@@ -716,6 +716,8 @@ pub use limits::{Holding, LeftBehind, Limit, RoomReserved};
 pub use loan::{Loan, ReadLoan};
 #[cfg(feature = "serde")]
 pub use marking::Marking;
+#[doc(hidden)]
+pub use nested::SubnetObservers;
 pub use nested::{Nested, Stepping};
 pub use net::{Net, PlaceInfo};
 pub use observe::{Inside, ObserverId, Observing};

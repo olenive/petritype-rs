@@ -15,6 +15,7 @@ mod a_subnet_held_at_its_ports;
 mod a_token_is_moved_while_a_function_runs_in_its_net;
 mod a_token_s_nets_each_have_a_name;
 mod an_amount_stands_at_a_port;
+mod an_observer_is_attached_to_a_held_subnet;
 mod carried_nets;
 mod deep_concurrent;
 mod encapsulated_nets;

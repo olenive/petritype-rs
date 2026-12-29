@@ -67,7 +67,7 @@ use crate::event::Event;
 use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
-use crate::observe::{Above, Lifted, resume};
+use crate::observe::{Above, Lifted, ObserverId, Observing, resume};
 use crate::outside::Found;
 use crate::place::{Arrival, ErasedToken, Look, PlaceSlot, exclusive, is_read};
 use crate::summary::Summary;
@@ -352,6 +352,42 @@ pub(crate) fn wrap_token(
         net: name.to_owned(),
         nested_id,
         event: Box::new(event),
+    }
+}
+
+/// A subnet lent for its observers alone ([`Net::subnet_observers`]). Hidden: its
+/// name is not settled.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SubnetObservers<'n> {
+    net: &'n mut Net,
+}
+
+impl SubnetObservers<'_> {
+    /// [`Net::observe`] of the subnet.
+    pub fn observe<F>(&mut self, observer: F) -> ObserverId
+    where
+        F: FnMut(&Event, &[PathStep], &Net) + Send + 'static,
+    {
+        self.net.observe(observer)
+    }
+
+    /// [`Net::observe_with`] of the subnet.
+    pub fn observe_with<F>(&mut self, observer: F, how: impl Into<Observing>) -> ObserverId
+    where
+        F: FnMut(&Event, &[PathStep], &Net) + Send + 'static,
+    {
+        self.net.observe_with(observer, how)
+    }
+
+    /// [`Net::unobserve`] of the subnet.
+    pub fn unobserve(&mut self, id: ObserverId) -> bool {
+        self.net.unobserve(id)
+    }
+
+    /// [`Net::subnet_observers`] of the subnet: those of a subnet inside it.
+    pub fn subnet(&mut self, place: PlaceId) -> Result<SubnetObservers<'_>, NetError> {
+        self.net.subnet_observers(place)
     }
 }
 
@@ -1253,6 +1289,32 @@ impl Net {
             .map(|subnet| &subnet.net)
     }
 
+    /// The subnet of a subnet place, lent to attach observers to it and take them
+    /// off, and for nothing else: so also while a firing of this net holds it still
+    /// at a port, where [`subnet_scope`](Net::subnet_scope) refuses, since an
+    /// observer changes nothing (`rules/from-outside.md` 8).
+    ///
+    /// Hidden: its name is not settled.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NoSuchPlace`] for a place this net does not have;
+    /// [`NetError::NotSubnet`] for one that holds no subnet.
+    #[doc(hidden)]
+    pub fn subnet_observers(&mut self, place: PlaceId) -> Result<SubnetObservers<'_>, NetError> {
+        let slot = self.places.get_mut(place.0 as usize);
+        let slot = slot.ok_or(NetError::NoSuchPlace { place })?;
+        match slot.subnet.as_deref_mut() {
+            Some(subnet) => Ok(SubnetObservers {
+                net: &mut subnet.net,
+            }),
+            None => Err(NetError::NotSubnet {
+                place,
+                name: slot.meta.name.clone(),
+            }),
+        }
+    }
+
     /// Calls `f` with the subnet of a subnet place, mutably, and lifts
     /// whatever it logged into this net's record when it returns, each event
     /// wrapped in an [`Event::Subnet`].
@@ -1314,7 +1376,8 @@ impl Net {
     /// to begin first, those after it in the error's `also`:
     /// the subnet is held still until that firing ends, as it is in an
     /// unnamed [`fire`](Net::fire), so that one firing happens at a time
-    /// across the levels.
+    /// across the levels. An observer, which changes nothing, is attached to it
+    /// meanwhile by `Net::subnet_observers`.
     ///
     /// # Panics
     ///

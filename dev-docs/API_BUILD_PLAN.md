@@ -160,6 +160,10 @@ what each part must settle when it is specified.
     definition, the structure version, the `replaced` event and the
     carry-over of tokens are specified and built together, never a function
     at a time (the owner, 2026-12-06).
+  - Editing a net's structure in place, a place or a transition added
+    to a net that lives, as a shorthand for replacement: a program
+    whose user builds the net while it runs needs it, and such a net
+    has no template written beforehand (the owner, 2026-12-29).
   - A thread limit across a runner's nets, so that no net takes too much
     and the whole stays within the machine, and the same for a program that
     holds many nets, as a value handed to each run (the owner, 2026-12-07).

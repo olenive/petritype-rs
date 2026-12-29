@@ -51,8 +51,6 @@ freely; an entry moves out when it is designed.
   finished. It lets a transition be defined wholly as data, and is the
   simplest thing to host on another machine. One of the five hierarchy
   constructs of the first coloured Petri net proposal.
-- **In-place editing of a net's structure**, as a shorthand for
-  replacement.
 - **A visualizer option that makes ports stand out.**
 - **A transition function run elsewhere is outside the thread limit.**
   Once a transition function, a transition or a whole net can run on

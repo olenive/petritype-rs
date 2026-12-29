@@ -489,14 +489,14 @@ pub struct Transition {
     /// tries at once, at least 1 (§5.1).
     pub auto_concurrency: u32,
     /// For a transition that fires in batches (§5.1), the fewest times
-    /// each of its firings does it, 1 or more. Written for such a
+    /// each of its firings does it, from 1 to 2^63 - 1. Written for such a
     /// transition alone, beside `batch_at_most`; a topology that carries
-    /// one without the other, a bound of 0 or a least above a numeric most
-    /// is refused.
+    /// one without the other, any other bound or a least above a numeric
+    /// most is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_at_least: Option<u64>,
     /// For a transition that fires in batches (§5.1), the most times each
-    /// of its firings does it: a number, or `"any"`. Written for such a
+    /// of its firings does it: such a number, or `"any"`. Written for such a
     /// transition alone, beside `batch_at_least`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_at_most: Option<BatchAtMost>,
@@ -1387,7 +1387,7 @@ impl Transition {
 
     /// What it carries that the protocol refuses (§5.1): one of
     /// `batch_at_least` and `batch_at_most` without the other, a bound of 0,
-    /// and a least above a numeric most.
+    /// one past 2^63 - 1, and a least above a numeric most.
     fn lacks(&self) -> Option<String> {
         let refused = |why: String, because: &str| {
             Some(format!(
@@ -1402,6 +1402,13 @@ impl Transition {
                 self.name
             ))
         };
+        let largest = i64::MAX.unsigned_abs();
+        let too_large = |field: &str, bound: u64| {
+            Some(format!(
+                "transition {:?} has {field} {bound}; it is a whole number, {largest} or less",
+                self.name
+            ))
+        };
         let at_least_1 = ": a bound of a batch is 1 or more";
         match (self.batch_at_least, self.batch_at_most) {
             (None, None) => None,
@@ -1410,6 +1417,10 @@ impl Transition {
             (Some(0), _) => refused("a `batch_at_least` of 0".into(), at_least_1),
             (_, Some(BatchAtMost::Number(0))) => {
                 refused("a `batch_at_most` of 0".into(), at_least_1)
+            }
+            (Some(least), _) if least > largest => too_large("batch_at_least", least),
+            (_, Some(BatchAtMost::Number(most))) if most > largest => {
+                too_large("batch_at_most", most)
             }
             (Some(least), Some(BatchAtMost::Number(most))) if least > most => refused(
                 format!("a `batch_at_least` of {least} above a `batch_at_most` of {most}"),
@@ -1436,7 +1447,7 @@ fn transitions_in_full<'de, D: serde::Deserializer<'de>>(
 /// firings does it, a number, or `"any"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BatchAtMost {
-    /// A number, 1 or more.
+    /// A number, from 1 to 2^63 - 1.
     Number(u64),
     /// `"any"`: as many times as fit.
     Any,
@@ -3297,11 +3308,11 @@ mod tests {
     }
 
     /// A transition that carries one of `batch_at_least` and
-    /// `batch_at_most` without the other, a bound of 0, a bound that is no
-    /// whole number, or a least above a numeric most is refused, naming the
+    /// `batch_at_most` without the other, a bound of 0, one past 2^63 - 1,
+    /// one that is no whole number, or a least above a numeric most is refused, naming the
     /// transition where it is the transition's.
     #[test]
-    fn a_batch_transition_s_bounds_are_refused_alone_at_0_or_the_least_above_the_most() {
+    fn a_batch_transition_s_bounds_are_refused_alone_at_0_too_large_or_the_least_above_the_most() {
         for (bounds, says) in [
             (
                 json!({"batch_at_least": 2}),
@@ -3327,6 +3338,21 @@ mod tests {
                 json!({"batch_at_least": 2, "batch_at_most": 0}),
                 "transition \"Throw\" carries a `batch_at_most` of 0, which the protocol \
                  refuses there: a bound of a batch is 1 or more",
+            ),
+            (
+                json!({"batch_at_least": 1_u64 << 63, "batch_at_most": "any"}),
+                "transition \"Throw\" has batch_at_least 9223372036854775808; it is a whole \
+                 number, 9223372036854775807 or less",
+            ),
+            (
+                json!({"batch_at_least": 2, "batch_at_most": 1_u64 << 63}),
+                "transition \"Throw\" has batch_at_most 9223372036854775808; it is a whole \
+                 number, 9223372036854775807 or less",
+            ),
+            (
+                json!({"batch_at_least": u64::MAX, "batch_at_most": 1_u64 << 63}),
+                "transition \"Throw\" has batch_at_least 18446744073709551615; it is a whole \
+                 number, 9223372036854775807 or less",
             ),
             (
                 json!({"batch_at_least": 2, "batch_at_most": "all"}),

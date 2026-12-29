@@ -108,6 +108,31 @@ fn a_net_is_restored_from_its_text_with_each_number_to_the_last_bit() {
     }
 }
 
+/// A whole number written `-0` is 0, in a net's saved form and in that of one
+/// a token carries; at a real place it is 0 too, with no sign.
+#[test]
+fn a_form_that_writes_minus_0_gives_0() {
+    let form = of("a cellar").to_json().expect("a form").to_string();
+    let form = form.replace("\"Till\":20", "\"Till\":-0");
+    let form = form.replace("\"Keg\":1.5", "\"Keg\":-0");
+    assert_eq!(form.matches(":-0").count(), 2, "{form}");
+    let read = json_from_text(&form).expect("a form");
+    let net = templates().restore(read).expect("restored");
+    assert_eq!(numbers(&net), (0.0_f64.to_bits(), 0));
+
+    let marking = format!(r#"{{"Cellars": [{form}]}}"#);
+    let read = json_from_text(&marking).expect("JSON");
+    let marking: Marking = petritype::serde_json::from_value(read).expect("a marking");
+    let mut street = of("a street");
+    street.import_marking(&marking).expect("loaded");
+    assert_eq!(numbers(carried(&street)), (0.0_f64.to_bits(), 0));
+
+    // With a fraction it is no whole number, as before.
+    let real = form.replace("\"Till\":-0", "\"Till\":-0.0");
+    let read = json_from_text(&real).expect("a form");
+    assert!(templates().restore(read).is_err());
+}
+
 #[test]
 fn a_subnet_s_numbers_are_restored_with_the_net_around_it() {
     let mut net = of("a tavern");

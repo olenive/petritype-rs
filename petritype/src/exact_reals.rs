@@ -1,12 +1,13 @@
 //! JSON text read with each real the `f64` nearest to its text
-//! (PROTOCOL.md §2).
+//! (PROTOCOL.md §2), and `-0` as the whole number 0, which it is in JSON.
 //!
 //! `serde_json` reads about 8 in 100 reals a last digit off, unless its
 //! feature `float_roundtrip` is on, which turns on for every crate of a
 //! program at once. Here `serde_json` reads the text as it always does, and
 //! only the reals are read again, each from its own characters, by
-//! `str::parse`, which is exact. No feature of `serde_json` is needed, and no
-//! other reading changes.
+//! `str::parse`, which is exact. `serde_json` makes a real of `-0` too, to
+//! keep its sign, and only its characters tell it from `-0.0`. No feature of
+//! `serde_json` is needed, and no other reading changes.
 
 use std::cell::Cell;
 use std::fmt;
@@ -14,8 +15,9 @@ use std::fmt;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Error, Map, Number, Value};
 
-/// The value `text` holds, each real in it the `f64` nearest to its text:
-/// else as `serde_json::from_str` reads it, its refusals included.
+/// The value `text` holds, each real in it the `f64` nearest to its text and
+/// `-0` the whole number 0: else as `serde_json::from_str` reads it, its
+/// refusals included.
 ///
 /// Hidden: for the runner crate, which reads its requests by it.
 ///
@@ -61,12 +63,17 @@ impl<'t> Numbers<'t> {
         self.unread.set(self.unread.get() + 1);
     }
 
-    /// The real the reader just met, from its own characters.
-    fn real(&self) -> Option<f64> {
+    /// The number the reader just met and took for a real, from its own
+    /// characters: a whole number where they are `-0`, which the reader
+    /// makes a real to keep the sign.
+    fn read(&self) -> Option<Number> {
         for _ in 0..self.unread.take() {
             self.next()?;
         }
-        self.next()?.parse().ok()
+        match self.next()? {
+            "-0" => Some(Number::from(0)),
+            real => Number::from_f64(real.parse().ok()?),
+        }
     }
 
     /// The characters of the next number.
@@ -139,9 +146,7 @@ impl<'de> Visitor<'de> for Exactly<'_, '_> {
     }
 
     fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Value, E> {
-        let real = self.0.real().and_then(Number::from_f64);
-        real.map(Value::Number)
-            .ok_or_else(|| E::custom("number out of range"))
+        (self.0.read().map(Value::Number)).ok_or_else(|| E::custom("number out of range"))
     }
 
     fn visit_str<E>(self, text: &str) -> Result<Value, E> {
@@ -248,14 +253,30 @@ mod tests {
         );
     }
 
-    /// Each kind of number stays what `serde_json` makes of it.
+    /// A 0 with a sign and no fraction is a whole number, as `0` is; one with
+    /// a fraction or an exponent is a real with its sign.
+    #[test]
+    fn minus_0_is_the_whole_number_0() {
+        let text = r#"{"-0": [-0, "-0", 0.5, -0, -0.0, -0e0, -0E+1, 7]}"#;
+        let read = json_from_text(text).expect("JSON");
+        assert_eq!(read["-0"][0], json!(0));
+        assert_eq!(read["-0"][0].as_u64(), Some(0));
+        assert_eq!(
+            read.to_string(),
+            r#"{"-0":[0,"-0",0.5,0,-0.0,-0.0,-0.0,7]}"#
+        );
+        assert_eq!(json_from_text("-0").expect("JSON"), json!(0));
+    }
+
+    /// Each other number stays what `serde_json` makes of it.
     #[test]
     fn everything_else_is_read_as_serde_json_reads_it() {
         let deep = |levels: usize| format!("{}1.5{}", "[".repeat(levels), "]".repeat(levels));
         let (deepest, too_deep) = (deep(127), deep(128));
         for text in [
             "0",
-            "-0",
+            "-0.0",
+            "-0e0",
             "-9223372036854775808",
             "18446744073709551616",
             "null",

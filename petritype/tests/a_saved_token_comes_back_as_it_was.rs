@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::serde_json::{Value, json};
-use petritype::{Net, NetBuilder, NetError, Params, Templates};
+use petritype::{Command, CommandError, Net, NetBuilder, NetError, Params, Query, Templates};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -307,5 +307,70 @@ fn a_token_that_carries_a_net_is_asked_beside_it() {
                 back.load_saved(&form).expect("it is loaded");
             }
         }
+    }
+}
+
+/// No other way out gives such a token either: a look at it, in the net and in a
+/// snapshot, a query and a command written as JSON each say that it has no JSON
+/// form, in the words of the save.
+#[test]
+fn no_way_out_gives_a_token_that_would_be_read_as_another() {
+    /// `token` by each way out: a look, a look at a snapshot, a query and a
+    /// command.
+    fn ways_out<T>(token: T) -> [Result<Value, String>; 4]
+    where
+        T: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static,
+    {
+        let net = holding(token.clone());
+        let shelf = net.place_ref::<T>("Shelf").unwrap();
+        let (id, _) = net.tokens(shelf.id()).next().unwrap();
+        let looked = net.json(shelf.id(), id).expect("of a serializable place");
+        let taken = net.snapshot().unwrap().json(shelf.id(), id).unwrap();
+        let mut found = net.query(&Query::new()).unwrap();
+        let found = found.swap_remove(0).json.expect("so marked");
+        let put = Command::put(shelf, token).to_json(&net);
+        [
+            looked.map_err(|none| none.message),
+            taken.map_err(|none| none.message),
+            found.map_err(|none| none.message),
+            put.map(|put| petritype::serde_json::to_value(put).unwrap()["tokens"][0].clone())
+                .map_err(|refused| match refused {
+                    CommandError::CannotEncodeToken { source, .. } => source.to_string(),
+                    other => panic!("{other:?}"),
+                }),
+        ]
+    }
+    let refused = Err(ANOTHER.to_owned());
+    for told in ways_out(OrderFirst::Refund(refund())) {
+        assert_eq!(told, refused);
+    }
+    for told in ways_out(RealFirst::Whole(1)) {
+        assert_eq!(told, refused);
+    }
+    for told in ways_out(OrderFirst::Order(Order { id: 1 })) {
+        assert_eq!(told, Ok(json!({"id": 1})));
+    }
+}
+
+/// A token whose JSON reads back as nothing is not read as another, so a reader
+/// is given it still, though no save is; and one whose `Deserialize` panics.
+#[test]
+fn a_token_whose_json_reads_as_nothing_is_shown_still() {
+    #[derive(Debug, Clone, Serialize)]
+    struct Shown {
+        is: u32,
+    }
+    impl<'de> Deserialize<'de> for Shown {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
+            let given = Value::deserialize(deserializer)?;
+            assert!(given["is"] != 2, "no two");
+            Err(serde::de::Error::custom("never read"))
+        }
+    }
+    for is in [1, 2] {
+        let net = holding(Shown { is });
+        let shelf = net.place_named("Shelf").unwrap();
+        let (id, _) = net.tokens(shelf).next().unwrap();
+        assert_eq!(net.json(shelf, id), Some(Ok(json!({"is": is}))));
     }
 }

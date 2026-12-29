@@ -1,7 +1,7 @@
 //! Whether a save keeps a value: it is written as JSON and read back as itself.
-//! Asked of a parameter's (`rules/from-outside.md` 6), of every token a save
-//! writes, which an untagged enum may read as another variant (10), and of any
-//! token that holds a `NaN` or an infinity, whose text may be read as a text
+//! Asked of a parameter's (`rules/from-outside.md` 6), and of every token given
+//! out as JSON, which an untagged enum may read as another variant (10), and
+//! whose `NaN` or infinity, written as its text, may be read as a text
 //! (`rules/nets-and-tokens.md` 8).
 //!
 //! A value's type need not be `PartialEq`, so the value read back is
@@ -61,18 +61,35 @@ pub(crate) fn not_kept<T: Serialize + 'static>(
     }
 }
 
-/// Why `written`, the JSON a token `token` is written as, does not read back as
-/// it, or `None` where it does. What a net it carries holds is not asked, and no
-/// template is called.
-///
-/// A type may look into its net as it is read, and refuse or panic at the net with
-/// no nodes it meets here. Whether its token reads back is then not known: it is
-/// not kept where it holds `texts` that stand for reals, and kept otherwise.
-pub(crate) fn token_not_kept<T>(
-    token: &T,
-    written: &serde_json::Value,
-    texts: bool,
-) -> Option<serde_json::Error>
+/// What a token's JSON reads back as.
+pub(crate) enum ReadBack {
+    /// As the token, by all that can be told: a type may look into its net as it
+    /// is read, and refuse or panic at the net with no nodes it meets here.
+    Itself,
+    /// As another token, and why, in words.
+    Another(serde_json::Error),
+    /// As none, and why, or as one that cannot be compared with it.
+    Nothing(serde_json::Error),
+    /// Its `Deserialize` panicked.
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
+impl ReadBack {
+    /// Why no save keeps the token, `None` where one does. A panic goes on.
+    pub(crate) fn refused(self) -> Option<serde_json::Error> {
+        match self {
+            ReadBack::Itself => None,
+            ReadBack::Another(why) | ReadBack::Nothing(why) => Some(why),
+            ReadBack::Panicked(panic) => resume_unwind(panic),
+        }
+    }
+}
+
+/// What `written`, the JSON a token `token` is written as, reads back as. What a
+/// net it carries holds is not asked, and no template is called. Where a net kept
+/// it from being read, that is told only of a token that holds `texts` that stand
+/// for reals.
+pub(crate) fn token_read_back<T>(token: &T, written: &serde_json::Value, texts: bool) -> ReadBack
 where
     T: Serialize + DeserializeOwned,
 {
@@ -81,25 +98,26 @@ where
     let unknown = nets > 0 && !texts;
     let back = match read {
         Ok(Ok(back)) => back,
-        _ if unknown => return None,
+        _ if unknown => return ReadBack::Itself,
         Ok(Err(source)) => {
             let NotKept { why, .. } = NotKept::unread(kind_of(written), None);
-            return Some(serde_json::Error::custom(format!("{why}: {source}")));
+            return ReadBack::Nothing(serde_json::Error::custom(format!("{why}: {source}")));
         }
-        Err(panic) => resume_unwind(panic),
+        Err(panic) => return ReadBack::Panicked(panic),
     };
     let ((told, told_back), _) = nets_aside(|| (token.serialize(Teller), back.serialize(Teller)));
-    let not_kept = match (told, told_back) {
-        (Ok(told), Ok(back)) => told.lost(&back).map(|lost| {
-            let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
-            match read_as.and_then(Told::text_of_a_real) {
-                Some((number, text)) => NotKept::a_text(&lost.at, number, text),
-                None => NotKept::another(&lost),
-            }
-        }),
-        _ => Some(NotKept::untold()),
+    let (Ok(told), Ok(back)) = (told, told_back) else {
+        return ReadBack::Nothing(serde_json::Error::custom(NotKept::untold().why));
     };
-    not_kept.map(|not_kept| serde_json::Error::custom(not_kept.why))
+    let Some(lost) = told.lost(&back) else {
+        return ReadBack::Itself;
+    };
+    let read_as = matches!(lost.back, Told::Text(_)).then_some(&lost.told);
+    let not_kept = match read_as.and_then(Told::text_of_a_real) {
+        Some((number, text)) => NotKept::a_text(&lost.at, number, text),
+        None => NotKept::another(&lost),
+    };
+    ReadBack::Another(serde_json::Error::custom(not_kept.why))
 }
 
 /// What `written` is, in words.

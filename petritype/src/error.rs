@@ -6812,7 +6812,7 @@ pub enum CommandError {
         port: String,
     },
     /// [`Command::to_json`](crate::Command::to_json) met a token whose own
-    /// `Serialize` refused.
+    /// `Serialize` refused, or whose JSON would be read back as another token.
     #[cfg(feature = "serde")]
     #[error("place {name:?} ({place:?}): a token cannot be serialised: {source}")]
     CannotEncodeToken {
@@ -6960,8 +6960,9 @@ impl CommandError {
 /// [`Match::json`](crate::Match::json).
 ///
 /// Its own `Serialize` refused, as a token holding a net that no template
-/// built does, or it holds a `NaN` or an infinity whose text would read back as
-/// a text, in an untagged enum of a real or a text. The same token is refused by a save
+/// built does, or its JSON would be read back as another token: one variant of an
+/// untagged enum as an earlier one that takes it, or the text of a `NaN` or an
+/// infinity as a text, where a real or a text may stand. The same token is refused by a save
 /// ([`NetError::CannotSerialize`]) and by
 /// [`Command::to_json`](crate::Command::to_json)
 /// ([`CommandError::CannotEncodeToken`]). Its label, its `Debug`, is
@@ -6971,8 +6972,8 @@ impl CommandError {
 #[non_exhaustive]
 #[error("the token has no JSON form: {message}")]
 pub struct NoJsonForm {
-    /// Why: what its `Serialize` said, or which number would read back as a text
-    /// and where in the token it is.
+    /// Why: what its `Serialize` said, or what would read back as another and
+    /// where in the token it is.
     pub message: String,
 }
 

@@ -13,6 +13,8 @@ use crate::keys::KeysVtable;
 use crate::nested::{NestedVtable, Stepping};
 use crate::net::Net;
 use crate::quantity_place::{AnyQuantity, QuantityKind};
+#[cfg(feature = "serde")]
+use crate::read_back::ReadBack;
 use crate::style::{PlaceStyle, StyleFn};
 
 /// A token as the net stores it: type-erased, behind a pointer that can be
@@ -1063,10 +1065,11 @@ pub(crate) fn clone_of<T: Clone + Send + Sync + 'static>(value: &dyn Any) -> Era
 /// `to_json_of::<T>` renders an erased token as JSON.
 ///
 /// Fallible, because a token may have no JSON form: its `Serialize` may
-/// refuse, as a token holding a [`Net`](crate::Net) that no template built
-/// does, and a token that holds a `NaN` or an infinity has none where its text
-/// ([`json_form`](crate::json_form)) reads back as a text. A save and a command
-/// take the error; a reader takes it as [`NoJsonForm`] through [`json_of`].
+/// refuse, and a token has none that would be read back as another, one variant
+/// of an untagged enum as an earlier one or the text of a `NaN`
+/// ([`json_form`](crate::json_form)) as a text. A command takes the error; a
+/// reader takes it as [`NoJsonForm`] through [`json_of`]. What reads back as
+/// nothing is given: no reader takes it for another token.
 #[cfg(feature = "serde")]
 pub(crate) fn to_json_of<T>(value: &dyn Any) -> Result<serde_json::Value, serde_json::Error>
 where
@@ -1076,12 +1079,15 @@ where
         return Ok(serde_json::Value::Null);
     };
     let (json, texts) = crate::json_form::with_texts(value)?;
-    let not_kept = texts.then(|| crate::read_back::token_not_kept(value, &json, texts));
-    not_kept.flatten().map_or(Ok(json), Err)
+    match crate::read_back::token_read_back(value, &json, texts) {
+        ReadBack::Another(refused) => Err(refused),
+        read_back if texts => read_back.refused().map_or(Ok(json), Err),
+        _ => Ok(json),
+    }
 }
 
 /// `to_saved_json_of::<T>` renders an erased token as a save writes it: as
-/// [`to_json_of`] does, where that reads back as the token.
+/// [`to_json_of`] does, where that reads back, and as the token.
 ///
 /// An untagged enum is read as its first variant that takes the JSON, which may
 /// be another than the one written (`rules/from-outside.md` 10).
@@ -1094,7 +1100,8 @@ where
         return Ok(serde_json::Value::Null);
     };
     let (json, texts) = crate::json_form::with_texts(value)?;
-    crate::read_back::token_not_kept(value, &json, texts).map_or(Ok(json), Err)
+    let read_back = crate::read_back::token_read_back(value, &json, texts);
+    read_back.refused().map_or(Ok(json), Err)
 }
 
 /// `to_finite_json_of::<T>` renders an erased parameter as JSON, which is

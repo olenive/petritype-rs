@@ -752,7 +752,9 @@ impl Net {
     /// place or token.
     ///
     /// Inside the `Some`, the JSON, or [`NoJsonForm`](crate::NoJsonForm) for
-    /// a token that has none now: its own `Serialize` refused. JSON has no
+    /// a token that has none now: its own `Serialize` refused, or the JSON would
+    /// be read back as another token, as one variant of an untagged enum may be
+    /// as an earlier one. JSON has no
     /// number for a `NaN` or an infinity, so one is written as the text `"NaN"`,
     /// `"Infinity"` or `"-Infinity"`, which reads back as the number where a real
     /// is asked for; where it would read back as a text the token has no form. A

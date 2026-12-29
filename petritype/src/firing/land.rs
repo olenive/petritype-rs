@@ -345,8 +345,9 @@ impl Net {
         } else {
             Vec::new()
         };
+        let by = (completed.id, completed.transition);
         let landed = self.land_completed_now(completed);
-        self.watch_loans(&watch, held);
+        self.watch_loans(by, &watch, held);
         landed
     }
 

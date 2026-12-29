@@ -868,6 +868,9 @@ pub(crate) struct Unreleased {
 /// moved out of it. The tokens they are of stay in use until the last is
 /// dropped, and come free at a call on the net.
 pub(crate) struct Loaned {
+    /// The firing whose try it was, and its transition.
+    pub(crate) firing: FiringId,
+    pub(crate) transition: TransitionId,
     /// The try's watch, which counts its loans out.
     pub(crate) watch: Arc<FunctionWatch>,
     /// The tokens of this net the try took or read, and the net's own share

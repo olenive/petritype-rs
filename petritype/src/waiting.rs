@@ -58,7 +58,11 @@ pub enum Waiting {
     /// function keeps it. Or, asked from the net around, as the runner asks,
     /// the net asked has, or has a firing reserved whose cancel was not asked,
     /// and is itself held: nothing there launches until that firing lets go, a
-    /// reservation included, so this is then the first answer.
+    /// reservation included, so this is then the first answer. Or, of a run
+    /// that ended with none of the above
+    /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)), a net a
+    /// token carries has a firing in flight that cannot land yet, the token
+    /// kept by an abandoned function or by a loan not yet dropped.
     Held(HeldWaiting),
 }
 
@@ -227,7 +231,8 @@ pub struct FreeTokenWaiting {
 /// [`token`](HeldWaiting::token) is then `None`,
 /// [`path`](HeldWaiting::path) empty. [`Net::waiting`] sees no net around the
 /// one it is asked of and never says the latter, which the runner tells of a
-/// net inside.
+/// net inside. Or, as a run ends, a net a token carries that has a firing in
+/// flight, which lands only once the token is let go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HeldWaiting {
@@ -236,7 +241,10 @@ pub struct HeldWaiting {
     /// it, until it lands`, said where; of the net asked itself, `the net has
     /// something enabled and is held by firing 1 of transition "Move" of net
     /// "city", until it lands`, or, with nothing enabled there, `the net has
-    /// a firing reserved and is held by ...`.
+    /// a firing reserved and is held by ...`. As a run ends, `a net of token 4
+    /// of place "Shelf" has a firing in flight and is held still: ...`, with,
+    /// for a loan, `a loan that firing 3 of transition "Move" was handed keeps
+    /// the token that carries it, until it is dropped`.
     pub words: String,
     /// The way down from the net asked to the net the token rests in,
     /// empty for that net, and for the net asked itself held.
@@ -244,9 +252,10 @@ pub struct HeldWaiting {
     /// The token there; `None` where the net asked is itself held.
     pub token: Option<WaitingToken>,
     /// The firing that holds it, the one launched first where several do: one
-    /// that reads the token, or whose abandoned function keeps it, and, of the
-    /// net asked itself, one that has taken it or has an arc on the port too,
-    /// its [`path`](WaitingHolder::path) `None`.
+    /// that reads the token, or whose abandoned function or a loan of it, not
+    /// yet dropped, keeps it, and, of the net asked itself, one that has taken
+    /// it or has an arc on the port too, its [`path`](WaitingHolder::path)
+    /// `None`.
     pub holder: WaitingHolder,
 }
 
@@ -334,7 +343,9 @@ pub struct WaitingHolder {
 pub enum HolderState {
     /// The firing reads it, until it lands.
     Reads,
-    /// The firing's function, abandoned, was handed it, until it returns.
+    /// The firing's function, abandoned, was handed it, until it returns; or
+    /// a [`Loan`](crate::Loan) of it that its async function was handed is not
+    /// yet dropped, the firing over.
     Keeps,
     /// The firing is in flight: in a net the token carries, at any depth,
     /// or with the thread waited for; or, holding a net something is due or
@@ -938,7 +949,20 @@ impl Net {
         let waiting = self
             .first_waiting(left, self.seen())
             .map(|(waiting, _)| waiting);
-        Ok((waiting.is_none(), waiting))
+        Ok(self.ended(waiting))
+    }
+
+    /// How a run ends that would launch nothing more, `waiting` what this net
+    /// then waits for: whether it is at rest, and what it waits for. With a
+    /// firing in flight still in a net inside, it is not (`firing.md` 4), and
+    /// waits, where for nothing else, for what keeps that firing from landing
+    /// ([`held_in_flight`](Net::held_in_flight)).
+    pub(crate) fn ended(&self, waiting: Option<Waiting>) -> (bool, Option<Waiting>) {
+        if self.summary().flights == 0 {
+            return (waiting.is_none(), waiting);
+        }
+        let held = || self.held_in_flight(None, self, &mut Vec::new());
+        (false, waiting.or_else(|| held().map(Waiting::Held)))
     }
 
     /// What a net whose run ends now, at its instant `until` on a clock that
@@ -1783,6 +1807,105 @@ impl Net {
         None
     }
 
+    /// The first net with a firing in flight, at any depth, in a token of this
+    /// net, inside `above` and at `path` from `top`, or of a net inside it, a
+    /// passive place's included, in walk order, that an abandoned function or
+    /// a loan not yet dropped keeps: what keeps that firing from landing.
+    fn held_in_flight(
+        &self,
+        above: Option<&Above<'_>>,
+        top: &Net,
+        path: &mut Vec<PathStep>,
+    ) -> Option<HeldWaiting> {
+        let mut first = None;
+        self.each_at_work(&mut |inside, summary| {
+            if first.is_some() || summary.flights == 0 {
+                return;
+            }
+            let kept = match inside.step {
+                PathStep::Token { place, token, .. } if inside.held => self
+                    .kept_by(above, place, token)
+                    .map(|kept| (place, token, kept)),
+                _ => None,
+            };
+            let Some((place, token, (up, holder, who))) = kept else {
+                path.push(inside.step.clone());
+                let around = Above {
+                    net: self,
+                    step: &inside.step,
+                    above,
+                };
+                first = inside.net.held_in_flight(Some(&around), top, path);
+                path.pop();
+                return;
+            };
+            let way = &path[..path.len() - up];
+            first = Some(HeldWaiting {
+                words: format!(
+                    "a net of token {token} of place {:?} has a firing in flight and is held \
+                     still: {who}{}",
+                    self.place_name(place),
+                    top.where_said(path)
+                ),
+                path: path.clone(),
+                token: Some(self.waiting_token(place, token)),
+                holder: WaitingHolder {
+                    path: holder.path.as_deref().map(|inner| below(way, inner)),
+                    ..holder
+                },
+            });
+        });
+        first
+    }
+
+    /// What keeps the token `token` of `place`, this net being inside `above`:
+    /// the first firing of this net that reads it, or whose abandoned function
+    /// or a loan not yet dropped keeps it, or else, at a port, of the net
+    /// around. How many nets up that is, the holder as that net tells it, and
+    /// who in words.
+    fn kept_by(
+        &self,
+        mut above: Option<&Above<'_>>,
+        mut place: PlaceId,
+        token: TokenId,
+    ) -> Option<(usize, WaitingHolder, String)> {
+        let (mut net, mut up) = (self, 0);
+        loop {
+            if let Some(found) = net.token_holder(place, token) {
+                let who = found.said("the token that carries it");
+                return Some((up, found.holder, who));
+            }
+            let mut loans = net.loaned.iter();
+            if let Some(loan) = loans.find(|each| each.held.contains(&(place, token))) {
+                let name = net.transitions[loan.transition.0 as usize].name.clone();
+                let who = format!(
+                    "a loan that {} was handed keeps the token that carries it, until it is \
+                     dropped",
+                    crate::error::firing_of(loan.firing, &name)
+                );
+                let holder = WaitingHolder {
+                    firing: loan.firing,
+                    transition: loan.transition,
+                    name,
+                    path: Some(Vec::new()),
+                    state: HolderState::Keeps,
+                    cancel_asked: false,
+                };
+                return Some((up, holder, who));
+            }
+            let around = above?;
+            let PathStep::Subnet { place: subnet } = *around.step else {
+                return None;
+            };
+            let onto = |slot: &crate::place::PlaceSlot| {
+                let window = slot.meta.window;
+                window.is_some_and(|window| window.subnet == subnet && window.port == place)
+            };
+            place = PlaceId(around.net.places.iter().position(onto)? as u32);
+            (net, above, up) = (around.net, around.above, up + 1);
+        }
+    }
+
     /// Whether a transition of this net, or of a net its deep step would
     /// enter and nothing here holds still, at any depth, is enabled as
     /// kept.
@@ -2004,6 +2127,15 @@ impl Net {
 /// The way `way` from a net that `above` leads to, from the net above.
 fn below(above: &[PathStep], way: &[PathStep]) -> Vec<PathStep> {
     above.iter().chain(way).cloned().collect()
+}
+
+/// The net around one looked at, and those around it
+/// ([`held_in_flight`](Net::held_in_flight)).
+struct Above<'n> {
+    net: &'n Net,
+    /// The step from it down to the net looked at.
+    step: &'n PathStep,
+    above: Option<&'n Above<'n>>,
 }
 
 impl TokenHolder {

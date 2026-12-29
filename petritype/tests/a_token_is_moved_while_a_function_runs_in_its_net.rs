@@ -11,10 +11,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
+use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
     Clock, DeadlinePassed, Event, FailureKind, Firing, HolderState, Lent, Loan, ManualTime, Net,
     NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping,
@@ -1894,4 +1895,242 @@ fn a_copy_made_during_a_move_has_the_token_in_its_old_place_and_the_work_never_m
     net.catch_up().unwrap();
     assert!(landed(&loading));
     assert_eq!(data(&mut copy, &["Waiting"]), Vec::<u32>::new());
+}
+
+// ----- a run that ends while the work inside is in flight -------------------------
+
+/// How a run ends, nothing more to launch.
+const ENDS: [&str; 3] = ["at rest", "its instant", "a stop"];
+
+fn run_to(net: &mut Net, mode: Mode, end: &'static str) -> RunSummary {
+    patiently("the run", net, move |net| match end {
+        "a stop" => {
+            let signal = RunSignal::new();
+            signal.stop();
+            drivers::run_indefinitely(net, mode, None, &signal, |_| {})
+        }
+        _ => {
+            let until = (end == "its instant").then(|| net.now());
+            let limits = Limits {
+                until,
+                ..Limits::default()
+            };
+            drivers::run(net, mode, limits)
+        }
+    })
+    .unwrap()
+}
+
+/// What `summary` says the work in the player is held by: the way to the
+/// place of the player, that place, the name of the holder's transition and
+/// the way to it.
+#[track_caller]
+fn held_by(summary: &RunSummary) -> (&str, usize, &str, &str, Option<usize>) {
+    assert!(!summary.quiesced, "{summary:?}");
+    let Some(Waiting::Held(held)) = &summary.waiting else {
+        panic!("{summary:?}");
+    };
+    assert_eq!(held.holder.state, HolderState::Keeps);
+    assert!(!held.holder.cancel_asked);
+    let token = held.token.as_ref().expect("the token that carries it");
+    let way = held.holder.path.as_ref().map(Vec::len);
+    let holder = held.holder.name.as_str();
+    (&held.words, held.path.len(), &token.name, holder, way)
+}
+
+/// `Assign`, async, fails as its future begins, which leaves the loan of the
+/// player with the program.
+fn keeps_its_loan(
+    b: &mut NetBuilder,
+    (from, to): (PlaceRef<Net>, PlaceRef<Net>),
+    keep: Sender<Loan<Net>>,
+) {
+    let keep = Mutex::new(keep);
+    b.transition_async(
+        "Assign",
+        (TakeArc::new(from).named("x"),),
+        (to.named("q").passing_on("x"),),
+        move |x: Loan<Net>| {
+            keep.lock().unwrap().send(x).unwrap();
+            async { Err::<(PassOn<Net>,), _>(std::io::Error::other("no seat")) }
+        },
+    )
+    .switched_off_when_failed(true);
+}
+
+/// A run waits for no loan the program keeps, which nothing tells it of. It
+/// ends, and says that the net is not at rest, and what keeps the work in
+/// flight, until the loan is dropped (`rules/firing.md` 4).
+#[test]
+fn a_run_that_ends_while_a_loan_kept_holds_work_in_flight_is_not_at_rest() {
+    for mode in MODES {
+        for end in ENDS {
+            let (gate, hand) = (Gate::new(), ManualTime::new(nine()));
+            let (keep, kept) = channel();
+            let mut net = hall(vec![player(&gate)], |b, places| {
+                b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+                keeps_its_loan(b, (places.waiting, places.lobby), keep);
+            });
+            let pool = Pool::new(1);
+            net.set_spawner(pool.spawner()).unwrap();
+            let returns = Returns::of(&mut net);
+            let loading = load(&mut net, &["Waiting"]);
+            let assigning = fire(&mut net, "Assign");
+            returns.next();
+            net.catch_up().unwrap();
+            assert_eq!(kind(&assigning), Some(FailureKind::TransitionFunction));
+            let loan = kept.recv().unwrap();
+            let token = net.tokens(place(&net, "Waiting")).next().unwrap().0;
+            for returned in [false, true] {
+                if returned {
+                    gate.open();
+                    returns.next();
+                }
+                let summary = run_to(&mut net, mode, end);
+                let words = format!(
+                    "a net of token {token} of place \"Waiting\" has a firing in flight and is \
+                     held still: a loan that firing {} of transition \"Assign\" was handed keeps \
+                     the token that carries it, until it is dropped",
+                    assigning.id()
+                );
+                let holder = (words.as_str(), 0, "Waiting", "Assign", Some(0));
+                assert_eq!(held_by(&summary), holder, "{mode:?}, {end}");
+                assert!(loading.outcome().is_none(), "{mode:?}, {end}");
+            }
+            drop(loan);
+            net.catch_up().unwrap();
+            let summary = run_to(&mut net, mode, end);
+            assert!(landed(&loading), "{mode:?}, {end}");
+            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+        }
+    }
+}
+
+/// So too where the function that moved the player is abandoned, and the run
+/// ends without waiting for its return.
+#[test]
+fn a_run_that_ends_while_an_abandoned_function_holds_work_in_flight_is_not_at_rest() {
+    for mode in MODES {
+        for end in ["its instant", "a stop"] {
+            let (gate, moves, hand) = (Gate::new(), Gate::new(), ManualTime::new(nine()));
+            let mut net = hall(vec![player(&gate)], |b, places| {
+                b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+                assign(b, places, &moves)
+                    .real_time_limit(secs(10))
+                    .switched_off_when_failed(true);
+            });
+            let returns = Returns::of(&mut net);
+            let loading = load(&mut net, &["Waiting"]);
+            let assigning = fire(&mut net, "Assign");
+            moves.arrivals(1);
+            hand.move_on(secs(10));
+            net.catch_up().unwrap();
+            assert_eq!(kind(&assigning), Some(FailureKind::TimedOut));
+            let summary = run_to(&mut net, mode, end);
+            let (words, path, at, holder, way) = held_by(&summary);
+            assert_eq!((path, at), (0, "Waiting"));
+            assert_eq!((holder, way), ("Assign", Some(0)));
+            assert!(
+                words.ends_with(
+                    "has a firing in flight and is held still: the function of firing 1 of \
+                     transition \"Assign\", abandoned when its firing ran out of time, was handed \
+                     the token that carries it, until it returns"
+                ),
+                "{words}"
+            );
+            assert!(loading.outcome().is_none());
+            gate.open();
+            moves.open();
+            returns.take(2);
+            net.catch_up().unwrap();
+            let summary = run_to(&mut net, mode, end);
+            assert!(landed(&loading), "{mode:?}, {end}");
+            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+        }
+    }
+}
+
+/// Stopped with something it could still launch, a run names nothing it waits
+/// for, as whatever is in flight.
+#[test]
+fn a_run_stopped_with_something_to_launch_waits_for_nothing() {
+    let gate = Gate::new();
+    let (keep, kept) = channel();
+    let mut net = hall(vec![player(&gate)], |b, places| {
+        keeps_its_loan(b, (places.waiting, places.lobby), keep);
+        let jobs = b.place::<u32>("Jobs");
+        b.seed(jobs, [1]);
+        let inputs = (TakeArc::new(jobs).named("x"),);
+        b.transition("Job", inputs, (), |_: Lent<u32>| {}).inline();
+    });
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    let loading = load(&mut net, &["Waiting"]);
+    fire(&mut net, "Assign");
+    returns.next();
+    net.catch_up().unwrap();
+    let stopped = run_to(&mut net, Mode::Concurrent, "a stop");
+    assert_eq!((stopped.quiesced, stopped.waiting), (false, None));
+    let summary = run_to(&mut net, Mode::Concurrent, "at rest");
+    assert_eq!(summary.counts.landed, 1, "Job");
+    assert_eq!(held_by(&summary).3, "Assign");
+    drop(kept);
+    gate.open();
+    returns.next();
+    net.catch_up().unwrap();
+    assert!(landed(&loading));
+}
+
+/// The player is named where it is, and the holder where that is: in a net
+/// inside, and at the port of a subnet, taken from it by the net around.
+#[test]
+fn a_run_names_the_loan_that_holds_work_in_flight_wherever_that_is() {
+    for (at_a_port, end) in [false, true]
+        .into_iter()
+        .flat_map(|at| ENDS.map(|end| (at, end)))
+    {
+        let gate = Gate::new();
+        let (keep, kept) = channel();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let door = b.place_nested::<Net>("Door");
+        b.port(door);
+        let hall = b.place_nested::<Net>("Hall");
+        let players = vec![deeper(player(&gate), 1)];
+        b.seed(door, players);
+        if !at_a_port {
+            keeps_its_loan(&mut b, (door, hall), keep.clone());
+        }
+        let room = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let lobby = b.place_nested::<Net>("Lobby");
+        let room = b.subnet_place("Room", room);
+        let door = b.port_of::<Net>(room, "Door");
+        if at_a_port {
+            keeps_its_loan(&mut b, (door, lobby), keep);
+        }
+        let mut net = b.build().unwrap();
+        let pool = Pool::new(1);
+        net.set_spawner(pool.spawner()).unwrap();
+        let loading = load(&mut net, &["Room", "Door", "Seats"]);
+        let assigning = match at_a_port {
+            true => fire(&mut net, "Assign"),
+            false => at(&mut net, &["Room"], |room| fire(room, "Assign")),
+        };
+        let summary = run_to(&mut net, Mode::Concurrent, end);
+        assert!(kind(&assigning).is_some(), "the run failed it");
+        let (words, path, place, holder, way) = held_by(&summary);
+        assert_eq!((path, place, holder), (1, "Door", "Assign"));
+        assert_eq!(way, Some(usize::from(!at_a_port)));
+        assert!(
+            words.ends_with("until it is dropped (in the net of the subnet place \"Room\")"),
+            "{words}"
+        );
+        drop(kept);
+        gate.open();
+        run_to(&mut net, Mode::Concurrent, "at rest");
+        assert!(landed(&loading));
+    }
 }

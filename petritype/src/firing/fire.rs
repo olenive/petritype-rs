@@ -2642,7 +2642,7 @@ impl Net {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::{Mutex, mpsc};
     use std::time::{Duration, SystemTime};
 
     use crate::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing};
@@ -2720,5 +2720,112 @@ mod tests {
         net.cancel(crate::Reservation::Oldest(look)).unwrap();
         hand.move_on(secs(6));
         assert_eq!(sleeps(&net), Some(secs(1)), "the deadline");
+    }
+
+    /// A wait for a try due that needs a thread, where work in a net another
+    /// firing has with its token has one: that work gives its thread back only
+    /// once the token is let go, so the wait sleeps until then, whether the
+    /// function of that work has returned or is past its limit, and does not
+    /// go round without sleeping.
+    #[test]
+    fn a_wait_for_the_thread_of_work_in_a_net_a_firing_has_sleeps() {
+        const PATIENCE: Duration = Duration::from_secs(20);
+        for returns in [true, false] {
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let gate = || {
+                let (go, wait) = mpsc::channel::<()>();
+                let wait = Mutex::new(wait);
+                (go, move || {
+                    let _ = wait.lock().unwrap().recv_timeout(PATIENCE);
+                })
+            };
+            let ((loads, load_waits), (moves, move_waits)) = (gate(), gate());
+            let mut b = NetBuilder::new();
+            let ask = b.place::<u32>("Ask");
+            b.seed(ask, [1]);
+            let inputs = (TakeArc::new(ask).named("x"),);
+            let load = b
+                .transition("Load", inputs, (), move |_: Lent<u32>| load_waits())
+                .real_time_limit(secs(5))
+                .switched_off_when_failed(true)
+                .id();
+            let player = b.build().unwrap();
+            let mut b = NetBuilder::new();
+            b.exposed();
+            b.clock(Clock::real().source(hand.clone()));
+            let waiting = b.place_nested::<Net>("Waiting");
+            let lobby = b.place_nested::<Net>("Lobby");
+            b.stepping(waiting, Stepping::Passive);
+            b.seed(waiting, [player]);
+            let assign = b
+                .transition(
+                    "Assign",
+                    (TakeArc::new(waiting).named("x"),),
+                    (lobby.named("q").passing_on("x"),),
+                    move |x: Lent<Net>| {
+                        move_waits();
+                        (x.pass_on(),)
+                    },
+                )
+                .real_time_limit(secs(1000))
+                .id();
+            let jobs = b.place::<u32>("Jobs");
+            b.seed(jobs, [1]);
+            let mut declines = true;
+            let declines = Mutex::new(move || std::mem::take(&mut declines));
+            let inputs = (TakeArc::new(jobs).named("x"),);
+            let job = b
+                .transition("Job", inputs, (), move |_: Lent<u32>| {
+                    match (declines.lock().unwrap())() {
+                        true => Err(std::io::Error::other("declined")),
+                        false => Ok(()),
+                    }
+                })
+                .tries(2)
+                .wait_between_tries(Timing::after(secs(1)))
+                .id();
+            let mut net = b.build().unwrap();
+            net.set_thread_limit(2.try_into().unwrap());
+            let returned = |firing: &crate::Firing| {
+                let (tell, heard) = mpsc::channel();
+                if !firing.end.arm(&tell) {
+                    heard.recv_timeout(PATIENCE).expect("its return");
+                }
+            };
+            let job = net.fire(job).unwrap().expect("named");
+            returned(&job);
+            net.catch_up().unwrap();
+            assert!(job.is_between_tries());
+            let token = net.tokens(waiting.id()).next().unwrap().0;
+            let loading = net
+                .nested_scope(waiting.id(), token, |nets| nets[0].1.fire(load))
+                .unwrap()
+                .unwrap()
+                .expect("named");
+            net.fire(assign).unwrap().expect("named");
+            if returns {
+                loads.send(()).unwrap();
+                returned(&loading);
+                hand.move_on(secs(1));
+            } else {
+                hand.move_on(secs(6));
+            }
+            let waits = hand.hear_waits();
+            let waited = job.clone();
+            let wait = std::thread::spawn(move || {
+                let ended = net.wait(&[waited]).map(|_| ());
+                (net, ended)
+            });
+            let slept = waits.recv_timeout(PATIENCE);
+            // Whatever it did, it goes on once the move is over.
+            moves.send(()).unwrap();
+            let _ = loads.send(());
+            let (_net, ended) = wait.join().unwrap();
+            ended.unwrap();
+            let slept = slept.expect("it sleeps while the move goes on");
+            let past = if returns { 1 } else { 6 };
+            assert_eq!(slept, Some(secs(1000 - past)), "until Assign's limit");
+            assert!(job.outcome().is_some_and(crate::Outcome::landed));
+        }
     }
 }

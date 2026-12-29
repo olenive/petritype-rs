@@ -360,7 +360,7 @@ impl Net {
         let running = watch.abandon(false);
         if watch.loans_out() > 0 {
             let held: Vec<(PlaceId, TokenId)> = flight.held().collect();
-            self.watch_loans(&watch, held);
+            self.watch_loans((id, transition), &watch, held);
         }
         let away = flight.end.take().is_none();
         if !running && away && watch.held_by_thread() {
@@ -636,7 +636,7 @@ impl Net {
         );
         // Its tokens are where they will stay: the loans still out keep
         // them in use.
-        self.watch_loans(&loan_watch, loaned);
+        self.watch_loans((id, transition), &loan_watch, loaned);
         self.tell_listeners(&failed);
         self.switch_off_for(transition, &failed);
         Firing::own(self.id, id, transition, end)
@@ -1487,7 +1487,8 @@ impl Net {
         }
     }
 
-    /// Watches the loans of the try `watch` watches while any is still out,
+    /// Watches the loans of the try `watch` watches, of `firing` of
+    /// `transition`, while any is still out,
     /// the net being done with the try, with the net's own share of each
     /// token of `held` it took or read that is still in the net: the tokens
     /// stay in use until the net finds the last loan dropped
@@ -1496,6 +1497,7 @@ impl Net {
     /// loan, or whose loans are all back, is not watched.
     pub(crate) fn watch_loans(
         &mut self,
+        (firing, transition): (FiringId, TransitionId),
         watch: &Arc<FunctionWatch>,
         held: Vec<(PlaceId, TokenId)>,
     ) {
@@ -1517,6 +1519,8 @@ impl Net {
             })
             .collect();
         self.loaned.push(crate::transition::Loaned {
+            firing,
+            transition,
             watch: Arc::clone(watch),
             held,
             shares,

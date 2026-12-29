@@ -583,7 +583,12 @@ pub struct RunSummary {
     /// [`waiting`](RunSummary::waiting) says; or, for a run on a net inside
     /// another, what it would launch waits for a thread that a firing of a
     /// net around it has, which [`waiting`](RunSummary::waiting) says too: run
-    /// it again once that firing has landed. Note the asymmetry: a call capped by
+    /// it again once that firing has landed; or a firing is in flight in a
+    /// net whose token an abandoned function keeps, or a loan the program has
+    /// not dropped, which [`waiting`](RunSummary::waiting) says too: the first
+    /// call that lands once that is over lands it.
+    ///
+    /// Note the asymmetry: a call capped by
     /// [`stop_after_n_firings`](Limits::stop_after_n_firings) reports false
     /// even if the net happens to have nothing left, because the driver
     /// stopped before it could find out. The summary carried by a
@@ -614,7 +619,11 @@ pub struct RunSummary {
     /// is in use by a firing the call did not launch; a net a firing
     /// holds still has something enabled; or, for a run on a net inside
     /// another, what it would launch waits for a thread that a firing of a
-    /// net around it has. A run given [`Limits::until`]
+    /// net around it has; or, with none of these, a net a token carries has a
+    /// firing in flight that cannot land while an abandoned function, or a
+    /// loan not yet dropped, keeps the token
+    /// ([`Held`](crate::Waiting::Held)), which [`Net::waiting`] does not say.
+    /// A run given [`Limits::until`]
     /// that ended there with something due by then that did not launch
     /// waits for the clock, for that, beside a reservation
     /// where there is one, on either clock. `None` otherwise: the call
@@ -1509,11 +1518,12 @@ fn sequential_round(
 /// that stands still with something due at or before the clock's reading
 /// that it could not bring about waits for the clock, for that. Not
 /// quiesced either where a launch waited for a thread of a firing of a net
-/// around it, given back since ([`Net::waits_for_a_thread_elsewhere`]).
+/// around it, given back since ([`Net::waits_for_a_thread_elsewhere`]), nor
+/// where a firing is in flight that the run could not land ([`Net::ended`]).
 fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
-    let waiting = net.waiting_at_rest(limits.until);
+    let (at_rest, waiting) = net.ended(net.waiting_at_rest(limits.until));
     RunSummary {
-        quiesced: waiting.is_none() && !net.waits_for_a_thread_elsewhere(),
+        quiesced: at_rest && !net.waits_for_a_thread_elsewhere(),
         waiting,
         ..tally.summary(false)
     }
@@ -4069,12 +4079,19 @@ impl Tally {
 
     /// The summary of a call that went as far as it could, or was stopped
     /// with nothing it could launch: quiesced as `quiesced` says, unless a
-    /// transition waits for tokens in use ([`Net::waiting`]), which the
+    /// transition waits for tokens in use ([`Net::waiting`]), or a firing is
+    /// in flight that the call could not land ([`Net::ended`]), which the
     /// summary then names.
     fn summary_at_end(&self, net: &Net, quiesced: bool) -> RunSummary {
-        let waiting = net.waiting();
+        let _work = net.begin_need();
+        let in_flight = net.summary().flights > 0;
+        let (at_rest, waiting) = match net.waiting() {
+            // Something could launch, so the net waits for nothing.
+            None if in_flight && !matches!(net.would_launch(), Ok(false)) => (false, None),
+            waiting => net.ended(waiting),
+        };
         RunSummary {
-            quiesced: quiesced && waiting.is_none(),
+            quiesced: quiesced && at_rest,
             waiting,
             ..self.summary(false)
         }

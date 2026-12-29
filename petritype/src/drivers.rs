@@ -664,9 +664,10 @@ pub enum DriverError {
     /// transition that waits for a free token or a thread, is outranked, is
     /// held still or is not due, and a firing reserved, blow no fuse.
     #[error(
-        "error_after_n_firings={limit} spent after {} firings, and transition {name:?} \
+        "error_after_n_firings={limit} spent after {} firing{}, and transition {name:?} \
          ({transition:?}){within} was about to launch",
-        .summary.counts.launched
+        .summary.counts.launched,
+        if .summary.counts.launched == 1 { "" } else { "s" }
     )]
     TooManyFirings {
         /// The limit that was set.

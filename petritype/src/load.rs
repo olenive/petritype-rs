@@ -441,10 +441,16 @@ fn decode_highest(given: Option<&Value>, counts: &[Counts], found: &mut Found) -
     };
     let why = match given.as_u64() {
         Some(highest) if highest >= ended => return highest,
-        Some(highest) => format!(
-            "highest_firing is {highest}, less than the {ended} firings that counts says landed \
-             or failed, each of which had a number of its own"
-        ),
+        Some(highest) => {
+            let (firings, each) = match ended {
+                1 => ("firing", "which"),
+                _ => ("firings", "each of which"),
+            };
+            format!(
+                "highest_firing is {highest}, less than the {ended} {firings} that counts says \
+                 landed or failed, {each} had a number of its own"
+            )
+        }
         None => format!(
             "highest_firing must be a whole number from 0, the highest number the saved net has \
              given a firing, not {given}"

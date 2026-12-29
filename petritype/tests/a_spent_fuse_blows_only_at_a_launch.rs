@@ -174,6 +174,37 @@ fn a_spent_fuse_does_not_blow_where_nothing_can_launch() {
     }
 }
 
+/// One firing spends a limit of 1, and is counted as one.
+#[test]
+fn a_fuse_spent_by_one_firing_says_one_firing() {
+    let mut b = open();
+    let notes = b.place::<u32>("Notes");
+    let noted = b.place::<u32>("Noted");
+    b.seed(notes, [1, 2]);
+    let note = b
+        .transition(
+            "Note",
+            (TakeArc::new(notes).named("note"),),
+            (noted.named("noted").passing_on("note"),),
+            |note: Lent<u32>| (note.pass_on(),),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let limits = Limits {
+        error_after_n_firings: Some(1),
+        ..Limits::default()
+    };
+    let error = drivers::run(&mut net, Mode::Sequential, limits).expect_err("the fuse");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "error_after_n_firings=1 spent after 1 firing, and transition \"Note\" ({note:?}) was \
+             about to launch"
+        )
+    );
+}
+
 /// The fuse is spent and `Note` alone can launch: the run fails as it is
 /// about to launch it, naming `Note` and where its net is; nothing is
 /// taken. Below the run's own net the error had no way down to the net.

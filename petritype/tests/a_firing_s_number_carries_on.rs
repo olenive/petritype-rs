@@ -408,7 +408,8 @@ fn a_highest_number_that_cannot_be_is_told_with_the_other_faults() {
     let told: Vec<_> = first.reasons().map(ToString::to_string).collect();
     let words = [
         "\"Shelf\"",
-        "highest_firing is 0, less than the 1 firings that counts says landed or failed",
+        "highest_firing is 0, less than the 1 firing that counts says landed or failed, which had a \
+         number of its own",
         "counts must be an object",
         "highest_firing must be a whole number from 0",
     ];

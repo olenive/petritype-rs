@@ -2120,8 +2120,10 @@ fn never_present(
     };
     // A batch firing takes its arcs' numbers once for each time, at least
     // its least, with the take arcs before it on that place.
-    if let (Some(batch), Does::Take, Some(n)) = (transition.batch, kind.does, kind.count.weight()) {
-        let together = u128::from(u64::from(n) + taken_before) * u128::from(batch.at_least);
+    if let (Some(least), Does::Take, Some(n)) =
+        (least_times(transition), kind.does, kind.count.weight())
+    {
+        let together = u128::from(u64::from(n) + taken_before) * u128::from(least);
         if together <= u128::from(gives) {
             return None;
         }
@@ -2130,10 +2132,10 @@ fn never_present(
         return Some(count(
             n,
             format!(
-                "{with}a batch firing of the transition does it at least {} times, so it takes \
+                "{with}a batch firing of the transition does it at least {least} times, so it takes \
                  {together} tokens from place {:?}, which has a capacity of {capacity}{keeps}, so \
                  it never has {together} to give, and the transition could never be enabled",
-                batch.at_least, meta.name
+                meta.name
             ),
         ));
     }
@@ -2166,6 +2168,13 @@ fn never_present(
         }
         _ => None,
     }
+}
+
+/// The least times a batch firing of `transition` does it, where that is more
+/// than one: a batch of at least one time is judged as a single firing is.
+fn least_times(transition: &TransitionSlot) -> Option<u64> {
+    let least = transition.batch?.at_least;
+    (least > 1).then_some(least)
 }
 
 /// The refusal owed to two arcs of all of `transition` that its binding
@@ -2245,7 +2254,7 @@ fn never_room(
 ) -> Option<BuildError> {
     let meta = &places[slot.outputs[at].0 as usize].meta;
     let capacity = meta.capacity?;
-    let least = slot.batch.map(|batch| batch.at_least);
+    let least = least_times(slot);
     let times = u128::from(least.unwrap_or(1));
     let batch_needs = |most: u32| {
         format!(
@@ -2322,7 +2331,7 @@ fn never_room_together(
     unfit: &[PlaceId],
 ) -> Vec<(usize, BuildError)> {
     let mut refused = Vec::new();
-    let least = transition.batch.map(|batch| batch.at_least);
+    let least = least_times(transition);
     let times = u128::from(least.unwrap_or(1));
     for (first, &place) in transition.outputs.iter().enumerate() {
         if transition.outputs[..first].contains(&place) || unfit.contains(&place) {
@@ -2400,7 +2409,8 @@ fn never_present_together(
     let (place, kind) = transition.inputs[at];
     let meta = &places[place.0 as usize].meta;
     let capacity = u128::from(meta.capacity?);
-    let times = u128::from(transition.batch.map_or(1, |batch| batch.at_least));
+    let least = least_times(transition);
+    let times = u128::from(least.unwrap_or(1));
     let (mut takes, mut reads) = (0u128, 0u128);
     let mut others: Vec<String> = Vec::new();
     for (arc, &(other, other_kind)) in transition.inputs[..=at].iter().enumerate() {
@@ -2443,11 +2453,8 @@ fn never_present_together(
         [first @ .., last] => format!("arcs {} and {last}", first.join(", ")),
         [] => unreachable!("another arc is on the place"),
     };
-    let batch = transition.batch.map_or_else(String::new, |batch| {
-        format!(
-            ", a batch firing doing the transition at least {} times,",
-            batch.at_least
-        )
+    let batch = least.map_or_else(String::new, |least| {
+        format!(", a batch firing doing the transition at least {least} times,")
     });
     let what = match (takes, left) {
         (_, 0) => format!("takes {takes} from place {:?}", meta.name),

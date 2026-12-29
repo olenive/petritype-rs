@@ -1400,6 +1400,108 @@ fn a_least_whose_takes_together_no_place_could_give_is_refused_when_built() {
     built(3).expect("3 times of 3 take 9 of the 10");
 }
 
+/// A batch whose least is one time is judged as a firing that is no batch
+/// is, and refused in the same words: they count no times.
+#[test]
+fn a_least_of_one_time_is_refused_as_one_firing_is() {
+    let refused = |declare: &dyn Fn(&mut NetBuilder)| {
+        let mut b = NetBuilder::new();
+        declare(&mut b);
+        b.build().expect_err("refused").to_string()
+    };
+    let hydrogen = |h2: u32, minimum: u32| {
+        move |b: &mut NetBuilder| {
+            let places = lab_places(b, 0, 0, 0);
+            b.capacity(places.h2, h2);
+            b.minimum(places.h2, minimum);
+            react_in(b, &places).batch_at_least(1);
+        }
+    };
+    assert_eq!(
+        refused(&hydrogen(2, 1)),
+        "arc \"h\" of transition \"React\" has a weight of 2: place \"H2\" has a capacity of 2 and \
+         keeps 1, so it never has 2 tokens to give, and the transition could never be enabled"
+    );
+    assert_eq!(
+        refused(&|b| {
+            let places = lab_places(b, 0, 0, 0);
+            b.capacity(places.h2, 2);
+            b.transition(
+                "React",
+                (
+                    TakeArc::new(places.h2).list_of(2).named("h"),
+                    TakeArc::new(places.h2).list_of(1).named("g"),
+                ),
+                (places.water.named("w").count(1),),
+                |_: Vec<Lent<u32>>, g: Vec<Lent<u32>>| (vec![0u32; g.len()],),
+            )
+            .batch_at_least(1);
+        }),
+        "arc \"g\" of transition \"React\" has a weight of 1: together with arc \"h\", which takes 2, \
+         the transition takes 3 tokens from place \"H2\", which has a capacity of 2, so it never \
+         has 3 to give, and the transition could never be enabled"
+    );
+    assert_eq!(
+        refused(&|b| {
+            let places = lab_places(b, 0, 0, 0);
+            b.capacity(places.h2, 2);
+            b.transition(
+                "React",
+                (
+                    TakeArc::new(places.h2).list_of(2).named("h"),
+                    ReadArc::new(places.h2).named("g"),
+                ),
+                (places.water.named("w").count(1),),
+                |h: Vec<Lent<u32>>, _: &u32| (vec![0u32; h.len() / 2],),
+            )
+            .batch_at_least(1);
+        }),
+        "arc \"g\" of transition \"React\" has a weight of 1: together with arc \"h\" (takes 2) the \
+         transition takes 2 from place \"H2\" and needs 1 left there to read, but the place has a \
+         capacity of 2, so it never holds 3, and the transition could never be enabled"
+    );
+    let water = |arcs: u32| {
+        move |b: &mut NetBuilder| {
+            let places = lab_places(b, 0, 0, 0);
+            b.capacity(places.water, 1);
+            let h = TakeArc::new(places.h2).list_of(2).named("h");
+            if arcs == 1 {
+                b.transition(
+                    "React",
+                    (h,),
+                    (places.water.named("w").count(2),),
+                    |h: Vec<Lent<u32>>| (vec![0u32; h.len()],),
+                )
+                .batch_at_least(1);
+            } else {
+                b.transition(
+                    "React",
+                    (h,),
+                    (
+                        places.water.named("w").count(1),
+                        places.water.named("v").count(1),
+                    ),
+                    |h: Vec<Lent<u32>>| (vec![0u32; h.len() / 2], vec![0u32; h.len() / 2]),
+                )
+                .batch_at_least(1);
+            }
+        }
+    };
+    assert_eq!(
+        refused(&water(1)),
+        "output arc \"w\" of transition \"React\" carries exactly 2 tokens into place \"Water\", which \
+         has a capacity of 1: a firing needs room there for 2, so the transition could never be \
+         enabled"
+    );
+    let both = refused(&water(2));
+    assert!(
+        both.contains(
+            "carry up to 2 tokens in all into place \"Water\", 1 along \"w\" and 1 along"
+        ),
+        "{both}"
+    );
+}
+
 /// Row 19, a read arc against its place's capacity: it reads once for the
 /// firing, so its number is not multiplied by the least. A read of 1 from
 /// an `Enzyme` of capacity 1 builds at a least of 3.

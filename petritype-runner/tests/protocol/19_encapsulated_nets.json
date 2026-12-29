@@ -411,6 +411,12 @@
          "name": "Ledger",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [],
@@ -425,6 +431,10 @@
          "tokens": []
         },
         "Ledger": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
          "count": 0,
          "tokens": []
         }
@@ -498,6 +508,12 @@
          "name": "Ledger",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [],
@@ -513,6 +529,10 @@
          "tokens": []
         },
         "Ledger": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
          "count": 0,
          "tokens": []
         }
@@ -929,6 +949,12 @@
          "name": "Ledger",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [],
@@ -952,6 +978,10 @@
          ]
         },
         "Ledger": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
          "count": 0,
          "tokens": []
         }
@@ -1585,6 +1615,12 @@
          "name": "Ledger",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [],
@@ -1608,6 +1644,10 @@
          ]
         },
         "Ledger": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
          "count": 0,
          "tokens": []
         }

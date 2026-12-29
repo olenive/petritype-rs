@@ -19,7 +19,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 ## How to read the matrix
 
 - **Conformance column:**
-  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 32, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
+  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 36, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
   - "Py" or "Rs" after a net's name marks a net that exists in one library only.
 - **Viewer column:**
   - A plain name is a viewer example.
@@ -212,6 +212,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Subnet places | levels [09], groups [11], workshop [12], cellar [13], harbour [14], odd-names [15] | levels | levels | levels-v, *levels*, ~levels |
 | Place style and token fill | traffic-light [08] | traffic-light (?9) | traffic-light | traffic-light, *traffic-light* |
 | A place with no JSON form (`not_serializable`) | | | | |
+| A place of two classes with the same field, told apart in JSON by the class's name | post-office [36] (a post's `Shelf`) | | | |
 | Names that hold `/`, `#`, `"` and spaces | odd-names [15] | | | |
 | A net declared resettable (Rust) | | | traffic-light, hike, parcel-distribution, levels | hike-v, levels-v, parcel-v, traffic-light |
 | A place's capacity in the topology; `out` and `coming` in the marking | depot [23] (`Crane`), trays [18] (`Orders`, a unit's `Orders In`), kiln [28] (`Greenware`, `Kiln`, a crate's `Slots`), kitchen [30] (`Pass`) | | | |
@@ -231,7 +232,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Templates registered by name | stepping-rules, levels, harbour, roll-call, trays, post-office, transit, kiln | transit, levels | transit, levels | |
 | Net stamped with a template name, not registered | groups, workshop, cellar, odd-names | | | |
 | One template, instances with different parameters | levels [09] | levels | levels | |
-| A net instance injected as JSON (its template's saved form) | transit [05] | | | |
+| A net instance injected as JSON (its template's saved form) | transit [05], post-office [36] | | | |
 | Save and restore in mid-run | | | levels, transit | |
 | Nested ids and paths over the wire | transit [05], levels [09], workshop [12], cellar [13], harbour [14], odd-names [15], post-office [19] | levels, transit (paths in the log) | levels, transit | *transit*, *levels*, *harbour* |
 | A transition function writes or takes at a carried net's ports | trays [18], post-office [19], transit [05] | transit | transit | *trays*, *post-office* |
@@ -270,7 +271,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `describe` | all but [02]–[04], [21], [26], [27], [29], [31] | | | remote |
 | `load`, with factory parameters | slow-function Py, slow-office Rs (process tests only) | | | remote |
 | `get_state` and `get_place_tokens` (paged) | parcel-distribution [01, 02, 04], wildlife [06], and most others | | | all remote tests |
-| `get_token` | [02], [04]–[09], [13], [15], [22], [24], [30] | | | |
+| `get_token` | [02], [04]–[09], [13], [15], [22], [24], [30], [36] | | | |
 | `start` and `execution_stopped` | parcel-distribution [04], levels [09], stepping-rules [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
 | `stop` | shop [07], workshop [12] | | | test-server |
 | `reset`, `reloaded` | [03], [05], [09]–[12], [14], [19], [31] | | | remote |
@@ -295,7 +296,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `cancel` by firing id; its answer, the firing with its end | kiln [28] | | | |
 | `launch` by `nested_id` | harbour [14] | | | |
 | `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[32] | | | test-server |
-| `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] (path), post-office [19] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
+| `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] (path), post-office [19, 36] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
 | `switch_on`, `switch_off`, `switched` | [02], [03], [05], [08], [12], [15], [28] (also by a switch control) | | | |
 | `set_param`, `param_changed` | [05], [06], [23], [25], [26] | | | |
 | `press`, answered at launch; one that reserves; a launch control; refused when it cannot launch | traffic-light [08]; kiln [28] (a launch control refused `not_enabled`, a cancel control) | | | *traffic-light* |
@@ -380,7 +381,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **ballroom:** a failure stopping a running net.
 - **transit:** a reach on an arc that takes; a net instance injected as JSON; a guard reading a carried net's parameters; an inner switch refused.
 - **traffic-light:** a reset arc with no least; controls and `press`; place style and fill; a launch value and a launch control; a transition function's note; `not_reserved`; a run stopping `waiting_for_launch`; a step that reserves beside a launch.
-- **post-office:** a held net read, and `held_by_firing`; a reservation cancelled by `reset`.
+- **post-office:** a held net read, and `held_by_firing`; a reservation cancelled by `reset`; a place of two classes with the same field.
 - **traffic-monitor:** a source transition; three number priorities.
 - **two-branch:** the concurrent mode.
 - **stats-ema:** one value named for two arcs; a transition's keyword arguments; the relationship graph.
@@ -431,7 +432,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | couriers | Py + Rs runner | 5/2 | `same_key` beside two takes, a new courier back in its place, a guard passing over the oldest, a failure whose token goes back where it stood, text keys; [16] | — |
 | roll-call | Py + Rs runner | 6/4; Squad 1/0 | read arc and survey on a place of nets, a key from a carried net, `same_key` with a read arc, auto-concurrency 2 on `Check the Front`, `Dismiss`, of priority 1 with an inhibitor arc on `Calls`, taking a squad and waiting, firable, while the roll call reads them all; [17] | key from a carried net; read arcs on nets |
 | trays | Py + Rs runner | 3/2; Unit 2/1 | take with reach, passed on to its own place, a guard reading the carried net, a transition function passing an order into one of the carried net's ports and taking from the other, a sink, a list, capacity 1 on its port and the unit's, room reserved and held back in the carried net, `place_full`; [18] | room at a port of a carried net |
-| post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 2/0, Exposed Post 2/0 | exposed and encapsulated carried nets, a transition function's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`; [19], [33] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset`; a refused write that tells its token, the net's definition and the firing that holds the net, in that order |
+| post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 3/0, Exposed Post 3/0 | exposed and encapsulated carried nets, a transition function's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`, a port of two classes with the same field; [19], [33], [36] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset`; a refused write that tells its token, the net's definition and the firing that holds the net, in that order |
 | ballroom | Py + Rs runner | 3/2 | two takes on one place (filtered, and plain), arcs in declared order, failure, run stopped by failure; [20], [21] | arcs listed in declared order; a failure stopping a run |
 | kitchen | Py + Rs runner | 17/13 | weights on take and read, inhibitors (count 2, filter, sharing a place), leasts 1 and 2, reset arcs with a filter, surveys with a least; a survey, a reset and a take on one place, the search going back for the survey, a failure putting them back; a take and a read on one place paired by `same_key`, auto-concurrency 3; a token passed on and a new one into `Pass`, capacity 3, held back for room; two passed back; a batch of 1 to 3 whose survey limits `times`; true/false keys; two soups and a salad passed on into `Counter` by a placement function, interleaved, one refused for a soup left out, and one failing as the placement function's for a dropped salad; [22], [30], [31] | weight on a read; inhibitor count and sharing; survey with a least; arcs of every kind on one place; output arcs sharing a place; a survey limiting a batch; a placement interleaving two arcs into one place |
 | depot | Py + Rs runner | 16/11 | eight standard filter forms, a parameter in a filter (changed while loaded), a designer's filter, a filter over all, real and optional keys, reset arcs with a filter, an inhibitor with `one_of`, a capacity of 5 on `Crane` that `lift` fills, leaving the rest, then is held back by; `pick`'s binding function and guard, a parcel `scan` reads left out, `consolidate`'s even shares into `Trailer`, capacity 4, a binding function and a guard that fail; [23], [32] | real key, optional key, `not_equal`, `at_most`, `absent`, `present`, over all; a take-all limited by room; binding functions; a binding function and a guard that fail |

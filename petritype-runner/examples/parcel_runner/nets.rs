@@ -1694,17 +1694,41 @@ pub mod trays {
 pub mod post_office {
     use petritype::{Lent, Net, NetBuilder, NetError, Params, PassOn, Reach, TakeArc, Templates};
     use petritype_runner::LoadError;
+    use serde::{Deserialize, Serialize};
 
-    /// A post: `Inbox` and `Ledger`, both of strings, serializable and
-    /// empty, `Inbox` a port, and no transitions; declared exposed when
-    /// `exposed` is.
+    /// A parcel, by its weight in grams.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Parcel {
+        pub weight: i64,
+    }
+
+    /// A packet, by its weight in grams: the same field as a parcel's.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Packet {
+        pub weight: i64,
+    }
+
+    /// What stands on a post's `Shelf`: the name of the variant in a token's
+    /// JSON is all that says which it is.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Shelved {
+        Parcel(Parcel),
+        Packet(Packet),
+    }
+
+    /// A post: `Inbox` and `Ledger`, both of strings, and `Shelf`, of parcels
+    /// and packets, serializable and empty, `Inbox` and `Shelf` ports, and no
+    /// transitions; declared exposed when `exposed` is.
     fn post(exposed: bool) -> Result<Net, petritype::BuildError> {
         let mut b = NetBuilder::new();
         let inbox = b.place::<String>("Inbox");
         let ledger = b.place::<String>("Ledger");
+        let shelf = b.place::<Shelved>("Shelf");
         b.serializable(inbox);
         b.serializable(ledger);
+        b.serializable(shelf);
         b.port(inbox);
+        b.port(shelf);
         if exposed {
             b.exposed();
         }

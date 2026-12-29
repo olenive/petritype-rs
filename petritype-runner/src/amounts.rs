@@ -523,9 +523,9 @@ mod tests {
         let told = changed("arcs", "water", fields);
         let said = read(&told).expect_err("refused");
         let reasons = [
-            "which only an output arc",
             "an `amount` of 0.0",
             "`list_of`",
+            "which only an output arc",
         ];
         let told = reasons.map(|reason| said.find(reason).unwrap_or_else(|| panic!("{said}")));
         assert!(told.is_sorted(), "{said}");

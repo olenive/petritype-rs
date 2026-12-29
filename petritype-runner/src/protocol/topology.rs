@@ -93,12 +93,11 @@ impl<'de> Deserialize<'de> for Topology {
         let arcs = each_read(&mut written, "arcs", TopologyArc::read, &mut faults);
         let holding = Holding::of(&places);
         let mut fitted = Vec::with_capacity(arcs.len());
-        // The faults of each arc stand together, those of its place after its own.
+        // The faults of each arc stand together, those its place gives it included.
         for ArcRead { arc, own, unread } in arcs {
-            faults.extend(own);
             let holds = holding.get(&arc);
             let (arc, unfit) = arc.fitted_to(holds, unread);
-            faults.extend(unfit);
+            faults.extend(in_order(own.into_iter().chain(unfit)));
             fitted.push(arc);
         }
         let shape = Shape {
@@ -893,16 +892,61 @@ impl<'de> Deserialize<'de> for TopologyArc {
         let read = TopologyArc::read(Value::Object(Map::deserialize(reader)?));
         match read {
             Ok(ArcRead { arc, own, .. }) if own.is_empty() => Ok(arc),
-            Ok(ArcRead { own: faults, .. }) | Err(faults) => Err(refused_for(faults)),
+            Ok(ArcRead { own, .. }) => Err(refused_for(in_order(own).collect())),
+            Err(faults) => Err(refused_for(faults)),
         }
     }
+}
+
+/// What of one arc is wrong, in the order its faults are told, which is that in
+/// which an arc declares its parts (`rules/nets-and-tokens.md` 2).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OfArc {
+    Name,
+    Place,
+    /// Whether it takes, reads or inhibits there.
+    Kind,
+    /// How many tokens, or how much.
+    Number,
+    /// Whether its limits are checked again.
+    Recheck,
+    /// Which tokens.
+    Which,
+    CancelsReserved,
+    Reach,
+    /// What a function gives it.
+    Function,
+}
+
+impl OfArc {
+    /// What the field `name` of an arc declares.
+    fn of_field(name: &str) -> OfArc {
+        match name {
+            "name" => OfArc::Name,
+            "place" | "port" | "transition" | "direction" => OfArc::Place,
+            "does" => OfArc::Kind,
+            "recheck_limits_when_landing" => OfArc::Recheck,
+            "passes_on" | "filter" => OfArc::Which,
+            "cancels_reserved" => OfArc::CancelsReserved,
+            "reaches" => OfArc::Reach,
+            "chosen_by" => OfArc::Function,
+            _ => OfArc::Number,
+        }
+    }
+}
+
+/// `faults` of one arc in the order they are told, those of one part as found.
+fn in_order(faults: impl IntoIterator<Item = (OfArc, String)>) -> impl Iterator<Item = String> {
+    let mut faults: Vec<(OfArc, String)> = faults.into_iter().collect();
+    faults.sort_by_key(|(of, _)| *of);
+    faults.into_iter().map(|(_, why)| why)
 }
 
 /// An arc of its shape, as [`TopologyArc::read`] reads one.
 struct ArcRead {
     arc: TopologyArc,
     /// What is wrong with it wherever it stands.
-    own: Vec<String>,
+    own: Vec<(OfArc, String)>,
     /// Whether its amount is among that, so that the arc has none.
     unread: bool,
 }
@@ -969,12 +1013,12 @@ impl TopologyArc {
                 "count",
                 "at_least",
                 "at_most",
+                "recheck_limits_when_landing",
+                "passes_on",
                 "filter",
                 "cancels_reserved",
                 "reaches",
-                "passes_on",
                 "chosen_by",
-                "recheck_limits_when_landing",
             ],
             read: |written| TopologyArc::deserialize(written),
         };
@@ -987,22 +1031,27 @@ impl TopologyArc {
                 let refused = amount.as_ref().err().map(|why| arc.refused(why));
                 let unread = refused.is_some();
                 arc.amount = amount.unwrap_or_default();
-                let own = rechecks.into_iter().chain(refused).collect();
+                let refused = refused.map(|why| (OfArc::Number, why));
+                let rechecks = rechecks.map(|why| (OfArc::Recheck, why));
+                let own = refused.into_iter().chain(rechecks).collect();
                 Ok(ArcRead { arc, own, unread })
             }
-            (Err(misshapen), Ok(_)) if rechecks.is_none() => Err(misshapen.told()),
             (Err(mut misshapen), amount) => {
                 // What it may carry is judged by what it does.
                 let mut wrong = misshapen.wrong.iter().map(|(name, _)| name.as_str());
                 let judged = !wrong.any(|name| ["direction", "does"].contains(&name));
                 let rest = misshapen.rest.take().filter(|_| judged);
-                let mut faults = misshapen.told();
-                faults.extend(rest.into_iter().flat_map(|arc| {
-                    let amount = amount.as_ref().err().map(String::as_str);
-                    let whys = rechecks.into_iter().chain(amount);
-                    whys.map(|why| arc.refused(why)).collect::<Vec<_>>()
-                }));
-                Err(faults)
+                let wrong = misshapen.wrong.into_iter();
+                let mut faults: Vec<_> = wrong
+                    .map(|(name, why)| (OfArc::of_field(&name), why))
+                    .collect();
+                if let Some(arc) = rest {
+                    let amount = amount.err().map(|why| (OfArc::Number, arc.refused(&why)));
+                    let rechecks = rechecks.map(|why| (OfArc::Recheck, arc.refused(why)));
+                    faults.extend(amount.into_iter().chain(rechecks));
+                }
+                let lacks = misshapen.lacks.into_iter();
+                Err(lacks.chain(in_order(faults)).collect())
             }
         }
     }
@@ -1167,7 +1216,7 @@ impl TopologyArc {
         mut self,
         holds: Option<Option<QuantityKind>>,
         refused: bool,
-    ) -> (TopologyArc, Vec<String>) {
+    ) -> (TopologyArc, Vec<(OfArc, String)>) {
         let amount = self.amount.take();
         let knows_what_it_does = !matches!(self.does, Some(Does::Other(_)));
         let Some(Some(kind)) = holds.filter(|_| knows_what_it_does) else {
@@ -1177,7 +1226,8 @@ impl TopologyArc {
             };
             let mut unfit = Vec::new();
             if holds.is_some() && knows_what_it_does {
-                unfit.push(self.refused(&amount.on_a_place_of_tokens(&self.place)));
+                let why = self.refused(&amount.on_a_place_of_tokens(&self.place));
+                unfit.push((OfArc::Number, why));
             }
             self.amount = Some(amount);
             return (self, unfit);
@@ -1192,12 +1242,13 @@ impl TopologyArc {
             ("chosen_by", self.chosen_by.is_some()),
         ];
         let of_tokens = of_tokens.into_iter().filter(|(_, carried)| *carried);
-        let mut unfit: Vec<String> = of_tokens
+        let mut unfit: Vec<(OfArc, String)> = of_tokens
             .map(|(name, _)| {
-                self.refused(&format!(
+                let why = format!(
                     "`{name}`, which goes with tokens, and {:?} is a quantitative place",
                     self.place
-                ))
+                );
+                (OfArc::of_field(name), self.refused(&why))
             })
             .collect();
         if refused {
@@ -1225,7 +1276,7 @@ impl TopologyArc {
         };
         match amount.and_then(|amount| amount.at(kind)) {
             Ok(amount) => self.amount = Some(amount),
-            Err(why) => unfit.push(self.refused(&why)),
+            Err(why) => unfit.push((OfArc::Number, self.refused(&why))),
         }
         (self, unfit)
     }
@@ -1240,20 +1291,22 @@ impl TopologyArc {
     /// ([`limits_fault`](TopologyArc::limits_fault)); each reach entry's; and
     /// `cancels_reserved`, only as true, and `chosen_by`, only as
     /// `"binding_function"`, on no arc that does not take.
-    fn lacks(&self) -> Vec<String> {
+    fn lacks(&self) -> Vec<(OfArc, String)> {
         let mut found = Vec::new();
         if self.cancels_reserved == Some(false) {
-            found.push(self.refused(
+            let why = self.refused(
                 "`cancels_reserved: false`, which the protocol writes only as true, where an \
                      arc takes and cancels what is reserved",
-            ));
+            );
+            found.push((OfArc::CancelsReserved, why));
         }
         if let Some(chooser) = &self.chosen_by
             && chooser != "binding_function"
         {
-            found.push(self.refused(&format!(
+            let why = self.refused(&format!(
                 "`chosen_by: {chooser:?}`, where the protocol writes only \"binding_function\""
-            )));
+            ));
+            found.push((OfArc::Function, why));
         }
         match self.direction {
             Direction::In => self.lacks_as_an_input(&mut found),
@@ -1263,14 +1316,16 @@ impl TopologyArc {
     }
 
     /// [`lacks`](TopologyArc::lacks) of an output arc, added to `found`.
-    fn lacks_as_an_output(&self, found: &mut Vec<String>) {
-        let mut refuse = |why: &str| found.push(self.refused(why));
+    fn lacks_as_an_output(&self, found: &mut Vec<(OfArc, String)>) {
         if self.cancels_reserved == Some(true) {
-            refuse("`cancels_reserved`, which only an arc that takes declares");
+            let why = self.refused("`cancels_reserved`, which only an arc that takes declares");
+            found.push((OfArc::CancelsReserved, why));
         }
         if self.chosen_by.as_deref() == Some("binding_function") {
-            refuse("`chosen_by`: a binding function decides only arcs that take");
+            let why = self.refused("`chosen_by`: a binding function decides only arcs that take");
+            found.push((OfArc::Function, why));
         }
+        let mut refuse = |why: &str| found.push((OfArc::Number, self.refused(why)));
         if self.list_of.is_some() {
             refuse("a `list_of`");
         }
@@ -1300,33 +1355,38 @@ impl TopologyArc {
             }
             // An arc that carries a list is told of that.
             (None, ..) if self.list_of.is_some() => {}
-            (None, ..) => found.push(format!(
-                "output arc {:?} of transition {:?} carries neither `count` nor both \
-                 `at_least` and `at_most`, one of which the protocol always sends there",
-                self.name, self.transition
-            )),
+            (None, ..) => {
+                let why = format!(
+                    "output arc {:?} of transition {:?} carries neither `count` nor both \
+                     `at_least` and `at_most`, one of which the protocol always sends there",
+                    self.name, self.transition
+                );
+                found.push((OfArc::Number, why));
+            }
         }
     }
 
     /// [`lacks`](TopologyArc::lacks) of an input arc, added to `found`.
-    fn lacks_as_an_input(&self, found: &mut Vec<String>) {
+    fn lacks_as_an_input(&self, found: &mut Vec<(OfArc, String)>) {
         let missing = |field: &str| {
-            format!(
+            let why = format!(
                 "missing field `{field}` on input arc {:?} of transition {:?}, which the \
                  protocol always sends there",
                 self.name, self.transition
-            )
+            );
+            (OfArc::of_field(field), why)
         };
         let follows = match &self.count {
             Some(count @ Count::AsManyAs(_)) => Some(format!("a count of {}", count.words())),
             _ => None,
         };
         let has_no_number = follows.is_some();
-        found.extend(follows.map(|why| self.refused(&why)));
+        found.extend(follows.map(|why| (OfArc::Number, self.refused(&why))));
         for entry in &self.reaches {
             let faults = entry.faults().into_iter();
             found.extend(faults.map(|fault| {
-                self.refused(&format!("a reach entry for {:?} with {fault}", entry.place))
+                let why = format!("a reach entry for {:?} with {fault}", entry.place);
+                (OfArc::Reach, self.refused(&why))
             }));
         }
         let does = match &self.does {
@@ -1336,24 +1396,25 @@ impl TopologyArc {
         };
         if let Some(does) = does {
             if self.cancels_reserved == Some(true) {
-                found.push(self.refused(&format!(
+                let why = self.refused(&format!(
                     "`cancels_reserved` and {does}: only an arc that takes cancels what is \
                      reserved in the nets of the tokens it takes"
-                )));
+                ));
+                found.push((OfArc::CancelsReserved, why));
             }
             if self.chosen_by.as_deref() == Some("binding_function") {
-                found.push(self.refused(&format!(
+                let why = self.refused(&format!(
                     "`chosen_by` and {does}: a binding function decides only arcs that take"
-                )));
+                ));
+                found.push((OfArc::Function, why));
             }
         }
         match &self.does {
             None => found.push(missing("does")),
             Some(Does::Take | Does::Read) => {
                 if self.count.is_some() && !has_no_number {
-                    found.push(self.refused(
-                        "a `count`, which an arc that takes or reads declares as `list_of`",
-                    ));
+                    let why = "a `count`, which an arc that takes or reads declares as `list_of`";
+                    found.push((OfArc::Number, self.refused(why)));
                 }
                 if self.list_of == Some(ListOf::All) && self.at_least.is_none() {
                     found.push(missing("at_least"));
@@ -1361,7 +1422,8 @@ impl TopologyArc {
             }
             Some(Does::Inhibit) => {
                 if self.list_of.is_some() {
-                    found.push(self.refused_as("inhibitor", "a `list_of`"));
+                    let why = self.refused_as("inhibitor", "a `list_of`");
+                    found.push((OfArc::Number, why));
                 }
                 if self.count.is_none() && self.list_of.is_none() {
                     found.push(missing("count"));
@@ -1369,7 +1431,10 @@ impl TopologyArc {
             }
             Some(Does::Other(_)) => return,
         }
-        found.extend(self.limits_fault().map(|why| self.refused(&why)));
+        found.extend(
+            self.limits_fault()
+                .map(|why| (OfArc::Number, self.refused(&why))),
+        );
     }
 
     /// What is wrong with an input arc's `at_least` and `at_most`, or `None`: a

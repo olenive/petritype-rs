@@ -41,12 +41,12 @@ fn every_arc_a_reader_refuses_is_told() {
         [
             refused(
                 "input arc \"x\"",
-                "`cancels_reserved` and reads: only an arc that takes cancels what is reserved in \
-                 the nets of the tokens it takes"
+                "a `count`, which an arc that takes or reads declares as `list_of`"
             ),
             refused(
                 "input arc \"x\"",
-                "a `count`, which an arc that takes or reads declares as `list_of`"
+                "`cancels_reserved` and reads: only an arc that takes cancels what is reserved in \
+                 the nets of the tokens it takes"
             ),
             refused(
                 "input arc \"v\"",
@@ -228,8 +228,8 @@ fn every_field_of_another_json_type_is_told() {
         "field `place` of arc \"x\" of transition \"Work\": invalid type: integer `3`".into(),
         "field `list_of` of arc \"x\" of transition \"Work\": ".into(),
         "field `count` of arc \"x\" of transition \"Work\": ".into(),
-        "field `chosen_by` of arc \"water\" of transition \"Work\": invalid type".into(),
         "input arc \"water\" of transition \"Work\" carries ".into(),
+        "field `chosen_by` of arc \"water\" of transition \"Work\": invalid type".into(),
         "field `does` of arc \"back\" of transition \"Work\": data did not match".into(),
         "field `name` of an arc: invalid type: integer `1`, expected a string".into(),
         "field `transition` of an arc: invalid type: integer `2`, expected a string".into(),
@@ -322,4 +322,118 @@ fn what_follows_from_a_fault_told_is_left_out() {
     ]);
     let faults = told(topology);
     assert_eq!(faults.len(), 1, "{faults:?}");
+}
+
+/// The faults of one arc come in the order an arc declares its parts
+/// (`rules/nets-and-tokens.md` 2): its name, its place, whether it takes, reads
+/// or inhibits there, how many, which ones, whether it cancels what is
+/// reserved, what it reaches, and what a function gives it.
+#[test]
+fn the_faults_of_one_arc_come_in_the_order_declared() {
+    let everything = json!({
+        "transition": "Work", "list_of": "all", "count": 2, "at_most": 0,
+        "recheck_limits_when_landing": true, "chosen_by": "binding_function",
+        "reaches": [{"place": "Deck", "count": 0}], "cancels_reserved": true,
+        "filter": {"function": "present", "key": "size"}, "passes_on": "y",
+    });
+    let arc = |more: Value| {
+        let mut arc = everything.clone();
+        let fields = arc.as_object_mut().expect("an object");
+        fields.extend(more.as_object().expect("an object").clone());
+        told(of_arcs(json!([arc])))
+    };
+    let in_order = |faults: Vec<String>, parts: &[&str]| {
+        let each = faults.iter().zip(parts);
+        assert!(
+            faults.len() == parts.len() && each.clone().all(|(told, part)| told.contains(part)),
+            "{parts:#?}\n{faults:#?}"
+        );
+    };
+    let on =
+        |place: &str, direction: &str| json!({"name": "x", "place": place, "direction": direction});
+    // An arc of tokens that reads, and one that says nothing of what it does.
+    let mut reads = on("In", "in");
+    reads["does"] = json!("read");
+    let limits = [
+        "`count`",
+        "`at_least`",
+        "an `at_most` of 0",
+        "`recheck_limits_when_landing`",
+    ];
+    let rest = ["`cancels_reserved`", "a reach entry", "`chosen_by`"];
+    in_order(arc(reads), &[&limits[..], &rest].concat());
+    in_order(
+        arc(on("In", "in")),
+        &[
+            "`does`",
+            "an `at_most` of 0",
+            "`recheck_limits_when_landing`",
+            "a reach entry",
+        ],
+    );
+    let mut unsaid = on("In", "in");
+    unsaid["count"] = json!({"as_many_as": "y"});
+    unsaid["chosen_by"] = json!("a friend");
+    in_order(
+        arc(unsaid),
+        &[
+            "`does`",
+            "a count of as many as",
+            "an `at_most` of 0",
+            "`recheck_limits_when_landing`",
+            "a reach entry",
+            "`chosen_by: \"a friend\"`",
+        ],
+    );
+    // One that puts tokens.
+    in_order(
+        arc(on("In", "out")),
+        &[
+            "a `list_of`",
+            "a most of 0",
+            "both a count and a range",
+            "`recheck_limits_when_landing`",
+            "`cancels_reserved`",
+            "`chosen_by`",
+        ],
+    );
+    // One on a quantitative place.
+    let mut takes = on("Vat", "in");
+    takes["does"] = json!("take");
+    takes["amount"] = json!([]);
+    in_order(
+        arc(takes),
+        &[
+            "a fixed `amount` and `at_most`",
+            "`list_of`",
+            "`count`",
+            "`recheck_limits_when_landing`",
+            "`passes_on`",
+            "`filter`",
+            "`cancels_reserved`",
+            "`reaches`",
+            "`chosen_by`",
+        ],
+    );
+    // One whose fields are of another JSON type.
+    in_order(
+        arc(json!({
+            "name": 1, "place": 1, "direction": "in", "does": "take", "list_of": [], "count": [],
+            "amount": [], "passes_on": 1, "filter": 1, "cancels_reserved": 1, "reaches": 1,
+            "chosen_by": 1, "recheck_limits_when_landing": 1,
+        })),
+        &[
+            "field `name`",
+            "field `place`",
+            "field `list_of`",
+            "field `count`",
+            "a fixed `amount` and `at_most`",
+            "field `recheck_limits_when_landing`",
+            "field `passes_on`",
+            "field `filter`",
+            "field `cancels_reserved`",
+            "field `reaches`",
+            "field `chosen_by`",
+        ],
+    );
 }

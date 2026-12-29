@@ -592,6 +592,7 @@ mod encapsulated;
 mod erased;
 mod error;
 mod event;
+mod exact_fraction;
 #[cfg(feature = "serde")]
 mod exact_reals;
 pub mod filter;

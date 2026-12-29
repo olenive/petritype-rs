@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{
     BuildError, Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, PathStep,
-    RealTime, TakeArc,
+    RealTime, TakeArc, Timing,
 };
 
 /// An instant a clock starts at: 2027-01-15T08:00:00Z.
@@ -306,13 +306,27 @@ fn a_simulated_reading_adds_up_its_moves() {
 
 /// The reading is the exact sum of what the clock ran at each rate, taken
 /// down once: no change of the rate takes it down on its way, and no error
-/// of a rate no binary fraction holds leaves it a millisecond low
-/// (`rules/time.md` 2, 5).
+/// of a rate no binary fraction holds leaves it a millisecond low or high
+/// (`rules/time.md` 2, 5). A rate is the fraction of a small denominator it
+/// is the nearest number to, a third for `1.0 / 3.0`, or else the decimal it
+/// is written as. The rows are those of the Python library.
 #[test]
 fn a_reading_after_changes_of_a_fractional_rate_is_the_exact_sum_taken_down_once() {
     for (runs, reads) in [
         (&[(0.2, 1), (0.4, 1), (0.4, 1)][..], 1),
         (&[(0.2, 7), (0.9, 6), (0.9, 8)][..], 14),
+        (&[(0.3, 10)][..], 3),
+        (&[(1.0, 1001)][..], 1001),
+        (&[(1.0 / 3.0, 3)][..], 1),
+        (&[(1.0 / 60.0, 60)][..], 1),
+        (&[(0.999, 1)][..], 0),
+        (&[(0.333_333_333_333, 3)][..], 0),
+        // Thirds and sevenths, whose parts of a nanosecond add up.
+        (&[(1.0 / 3.0, 1), (1.0 / 7.0, 1), (11.0 / 21.0, 1)][..], 1),
+        (
+            &[(1.0 / 3.0, 1), (1.0 / 7.0, 1), (0.523_809_523_8, 1)][..],
+            0,
+        ),
     ] {
         let hand = ManualTime::new(start());
         let mut net = on(Clock::simulated(start()).source(hand.clone()));
@@ -320,11 +334,121 @@ fn a_reading_after_changes_of_a_fractional_rate_is_the_exact_sum_taken_down_once
             net.set_clock_rate(rate).unwrap();
             hand.move_on(Duration::from_millis(millis));
         }
-        assert_eq!(
-            net.now(),
-            start() + Duration::from_millis(reads),
-            "{runs:?}"
-        );
+        let read = start() + Duration::from_millis(reads);
+        assert_eq!(net.now(), read, "{runs:?}");
+    }
+}
+
+/// What an advance leaves of a millisecond and what a rate gave of a
+/// nanosecond are both kept, whichever comes first.
+#[test]
+fn a_part_of_a_nanosecond_is_kept_through_an_advance() {
+    let hand = ManualTime::new(start());
+    let mut net = on(Clock::simulated(start())
+        .rate(1.0 / 3.0)
+        .source(hand.clone()));
+    let (nano, milli) = (Duration::from_nanos(1), Duration::from_millis(1));
+    let third = [
+        (milli - 3 * nano, start()),
+        (nano, start()),
+        (nano, start() + milli),
+    ];
+    for (length, reads) in third {
+        hand.move_on(nano);
+        assert_eq!(net.advance_by(length).unwrap(), reads);
+    }
+}
+
+/// An advance to where the clock reads already, or to what it has passed,
+/// takes nothing from it, the part of a millisecond it does not tell
+/// included.
+#[test]
+fn an_advance_to_what_the_clock_has_passed_keeps_the_part_of_a_millisecond() {
+    let half = Duration::from_micros(500);
+    let mut still = on(Clock::simulated(start()));
+    assert_eq!(still.advance_by(half).unwrap(), start());
+    assert_eq!(still.advance_to(start()).unwrap(), start());
+    assert_eq!(still.advance_by(half).unwrap(), start() + 2 * half);
+
+    let hand = ManualTime::new(start());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()).rate(1.0).source(hand.clone()));
+    let sky = b.place::<u32>("Sky");
+    b.seed(sky, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(sky).named("sky"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .timing(Timing::after(2 * half));
+    let mut net = b.build().expect("it builds");
+    hand.move_on(3 * half);
+    assert_eq!(net.advance().unwrap(), start() + 2 * half, "due already");
+    hand.move_on(half);
+    assert_eq!(net.now(), start() + 4 * half);
+}
+
+/// The real time until something is due is never short, and no more than a
+/// nanosecond over: after it the clock reads the instant, and a nanosecond
+/// before it does not.
+#[test]
+fn the_real_time_until_an_instant_is_what_the_clock_takes_to_read_it() {
+    let (milli, year) = (Duration::from_millis(1), secs(31_536_000));
+    for rate in [
+        1.0 / 3.0,
+        0.333_333_333_333,
+        0.1,
+        0.999,
+        1.0,
+        7.3,
+        60.0,
+        1e-6,
+    ] {
+        for until in [milli, 7 * milli, secs(43_200), 20 * year] {
+            let hand = ManualTime::new(start());
+            let mut b = NetBuilder::new();
+            b.clock(Clock::simulated(start()).rate(rate).source(hand.clone()));
+            let sky = b.place::<u32>("Sky");
+            b.seed(sky, [1]);
+            b.transition(
+                "Look",
+                (TakeArc::new(sky).named("sky"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .timing(Timing::after(until));
+            let net = b.build().expect("it builds");
+            assert_eq!(net.enabled().len(), 1, "asked");
+            let left = net.recheck_in().expect("the clock moves");
+            let nano = Duration::from_nanos(1);
+            hand.move_on(left - nano);
+            let due = start() + until;
+            assert!(
+                net.now() < due,
+                "rate {rate}, {until:?}: a nanosecond before"
+            );
+            hand.move_on(nano);
+            assert_eq!(net.now(), due, "rate {rate}, {until:?}");
+        }
+    }
+}
+
+/// A rate at either end of what a number holds runs the clock: the least
+/// moves it by nothing a millisecond shows, and the most to the last
+/// instant a clock keeps.
+#[test]
+fn a_clock_runs_at_the_least_and_the_greatest_rate_there_is() {
+    let last = SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_799_999);
+    for (rate, read) in [
+        (5e-324, start()),
+        (f64::MIN_POSITIVE, start()),
+        (f64::MAX, last),
+    ] {
+        let hand = ManualTime::new(start());
+        let net = on(Clock::simulated(start()).rate(rate).source(hand.clone()));
+        hand.move_on(secs(1_000_000));
+        assert_eq!(net.now(), read, "{rate:e}");
     }
 }
 

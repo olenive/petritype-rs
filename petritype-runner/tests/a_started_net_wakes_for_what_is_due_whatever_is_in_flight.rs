@@ -480,3 +480,17 @@ fn a_recheck_acted_on_is_waited_for_afresh() {
         }
     }
 }
+
+/// The wait is what the clock takes to read the instant, a part of a
+/// nanosecond counted: woken once, the net fires what is due.
+#[test]
+fn a_net_on_a_clock_of_a_fractional_rate_wakes_once_for_what_is_due() {
+    let mut h = H::load(4, |b, _| timed(b, "Bake", 1, true));
+    h.send("set_clock_rate", json!({"rate": 0.333_333_333_333}));
+    h.mixing();
+    h.send("start", json!({}));
+    let wait = h.owner.wake_in().expect("the clock moves");
+    assert_eq!(wait, secs(3) + Duration::from_nanos(1));
+    h.hand.move_on(wait);
+    assert_eq!(launched(&h.input(Input::Tick)), ["Bake"]);
+}

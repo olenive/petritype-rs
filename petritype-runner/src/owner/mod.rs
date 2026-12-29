@@ -936,7 +936,7 @@ impl Owner {
             .iter()
             .filter_map(|&(_, deadline_at)| deadline_at)
             .min()
-            .and_then(|at| clock::real_time_until(net, at));
+            .and_then(|at| net.real_time_until(at));
         let out = out
             .iter()
             .map(|(ends_by, _)| ends_by.saturating_sub(elapsed))
@@ -960,7 +960,7 @@ impl Owner {
         }
         let tried = net
             .next_try_wake_since(since(loaded.tried_at))
-            .and_then(|at| clock::real_time_until(net, at));
+            .and_then(|at| net.real_time_until(at));
         let out = [out, deadline, tried].into_iter().flatten().min();
         if !loaded.running.is {
             return out;
@@ -974,27 +974,25 @@ impl Owner {
         // One the turn's answers held until is looked at by a turn, which
         // acts on the answer; worked out here, it would be asked for the
         // wait alone.
-        let kept = loaded
-            .recheck_at
-            .and_then(|at| clock::real_time_until(net, at));
+        let kept = loaded.recheck_at.and_then(|at| net.real_time_until(at));
         if kept.is_some_and(|kept| kept.is_zero()) {
             return kept;
         }
         let recheck = catch_unwind(AssertUnwindSafe(|| net.run_wake_since(looked_at)))
             .ok()
             .flatten()
-            .and_then(|at| clock::real_time_until(net, at));
+            .and_then(|at| net.real_time_until(at));
         let between = loaded
             .flights
             .iter()
             .filter(|flight| flight.between)
             .filter_map(|flight| flight.deadline_at)
             .min()
-            .and_then(|at| clock::real_time_until(net, at));
+            .and_then(|at| net.real_time_until(at));
         let until = loaded
             .until
             .filter(|until| *until > looked_at)
-            .and_then(|until| clock::real_time_until(net, until));
+            .and_then(|until| net.real_time_until(until));
         [out, kept, recheck, between, until]
             .into_iter()
             .flatten()

@@ -5,7 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use petritype::{Clock, Net, NetError, SystemTime};
+use petritype::{Clock, Net, NetError};
 use serde_json::Value;
 
 use crate::errors::CoreError;
@@ -67,23 +67,6 @@ pub(super) fn next_due_of(net: &Net) -> Option<String> {
         .ok()
         .flatten()
         .map(iso8601)
-}
-
-/// The real time until `net`'s clock reads `at`: on the real clock the time
-/// of day's, on a simulated one that moves the clock's divided by its rate,
-/// and zero once it reads `at`, on any clock; `None` before then on a
-/// clock that stands still, which no real time moves. Counted from the reading, a whole millisecond taken
-/// down, so never short.
-pub(super) fn real_time_until(net: &Net, at: SystemTime) -> Option<Duration> {
-    let left = at.duration_since(net.now()).unwrap_or_default();
-    if left.is_zero() {
-        return Some(Duration::ZERO);
-    }
-    match net.clock_rate() {
-        None => Some(left),
-        Some(rate) if rate > 0.0 => Duration::try_from_secs_f64(left.as_secs_f64() / rate).ok(),
-        Some(_) => None,
-    }
 }
 
 /// The clock a `load` names in its `"clock"`: `{"kind": "real"}`, or

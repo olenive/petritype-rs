@@ -30,6 +30,7 @@ pub(crate) use web_time::Instant;
 pub use web_time::SystemTime;
 
 use crate::error::{DueFirst, NetError, PathStep};
+use crate::exact_fraction::Fraction;
 use crate::ids::{NetId, PlaceId, TransitionId};
 use crate::net::Net;
 use crate::place::Arrival;
@@ -392,12 +393,16 @@ impl Clock {
         let source = self.source.clone().unwrap_or(source);
         let kind = match self.start {
             None => Kind::Real,
-            Some(start) => Kind::Simulated {
+            Some(start) => {
                 // `+ 0.0` makes a rate of -0 a rate of 0.
-                rate: self.rate.map_or(0.0, |rate| rate + 0.0),
-                at: start,
-                since: source.elapsed(),
-            },
+                let rate = self.rate.map_or(0.0, |rate| rate + 0.0);
+                Kind::Simulated {
+                    rate,
+                    pace: Fraction::of_rate(rate),
+                    at: nanoseconds_to(start),
+                    since: source.elapsed(),
+                }
+            }
         };
         Reading {
             source,
@@ -707,13 +712,15 @@ struct Reading {
     told: Option<SystemTime>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Kind {
     Real,
-    /// At `rate`, reading `at` when its source had passed `since`.
+    /// At `rate`, the number `pace`, reading `at`, in nanoseconds since 1970
+    /// and exactly, when its source had passed `since`.
     Simulated {
         rate: f64,
-        at: SystemTime,
+        pace: Fraction,
+        at: Fraction,
         since: Duration,
     },
 }
@@ -1037,9 +1044,7 @@ impl SharedClock {
     /// The reading the clock tells: a whole millisecond, the exact one
     /// taken down, and never below one told before.
     pub(crate) fn now(&self) -> SystemTime {
-        let mut reading = self.lock();
-        let exact = reading.exact();
-        reading.tell(exact)
+        self.lock().read()
     }
 
     /// The real time until the clock reads `at`, by its source: zero once
@@ -1047,17 +1052,16 @@ impl SharedClock {
     /// no real time brings there.
     pub(crate) fn real_time_until(&self, at: SystemTime) -> Option<Duration> {
         let mut reading = self.lock();
-        let exact = reading.exact();
-        if reading.tell(exact) >= at {
+        if reading.read() >= at {
             return Some(Duration::ZERO);
         }
-        let ahead = at.duration_since(exact).unwrap_or(Duration::ZERO);
-        match reading.kind {
-            Kind::Real => Some(ahead),
+        match &reading.kind {
+            Kind::Real => Some(at.duration_since(reading.of_the_day()).unwrap_or_default()),
             Kind::Simulated { rate: 0.0, .. } => None,
             // Rounded up, so as never to wake early.
-            Kind::Simulated { rate, .. } => {
-                Some(nanoseconds((ahead.as_nanos() as f64 / rate).ceil()))
+            Kind::Simulated { pace, .. } => {
+                let ahead = nanoseconds_to(at).less(&reading.exact());
+                Some(ahead.over(pace).up().map_or(Duration::MAX, nanoseconds))
             }
         }
     }
@@ -1077,24 +1081,40 @@ impl SharedClock {
 }
 
 impl Reading {
-    /// The exact reading, before it is taken down to the millisecond: it
-    /// holds at the [last instant](last_instant) a clock keeps.
-    fn exact(&self) -> SystemTime {
+    /// The reading, told.
+    fn read(&mut self) -> SystemTime {
         let exact = match self.kind {
-            Kind::Real => self.source.time_of_day(),
-            Kind::Simulated { rate, at, since } => {
-                let passed = self.source.elapsed().saturating_sub(since);
-                let run = if rate == 0.0 {
-                    Duration::ZERO
-                } else if rate == 1.0 {
-                    passed
-                } else {
-                    nanoseconds((passed.as_nanos() as f64 * rate).round())
-                };
-                at.checked_add(run).unwrap_or_else(last_instant)
-            }
+            Kind::Real => self.of_the_day(),
+            Kind::Simulated { .. } => instant_at(self.exact().down()).unwrap_or_else(last_instant),
         };
-        exact.min(last_instant())
+        self.tell(exact)
+    }
+
+    /// The time of day the source reads: a clock holds at the
+    /// [last instant](last_instant) it keeps.
+    fn of_the_day(&self) -> SystemTime {
+        self.source.time_of_day().min(last_instant())
+    }
+
+    /// The exact reading of a simulated clock, the one moved, before it is
+    /// taken down to the millisecond, in nanoseconds since 1970: it holds at
+    /// the [last instant](last_instant) a clock keeps.
+    fn exact(&self) -> Fraction {
+        let Kind::Simulated {
+            rate,
+            pace,
+            at,
+            since,
+        } = &self.kind
+        else {
+            unreachable!("only a simulated clock is moved")
+        };
+        if *rate == 0.0 {
+            return at.clone();
+        }
+        let passed = self.source.elapsed().saturating_sub(*since);
+        let exact = pace.times(&Fraction::whole(passed.as_nanos())).plus(at);
+        exact.min(nanoseconds_to(last_instant()))
     }
 
     /// `exact` taken down to the millisecond, as told, and never below what
@@ -1106,32 +1126,44 @@ impl Reading {
         told
     }
 
-    /// Goes on from `exact` at `rate`, from now.
-    fn set(&mut self, rate: f64, exact: SystemTime) {
-        self.kind = Kind::Simulated {
-            rate,
-            at: exact,
-            since: self.source.elapsed(),
-        };
+    /// A simulated clock goes on from `exact` at its rate, from now.
+    fn go_on_from(&mut self, exact: &Fraction) {
+        let now = self.source.elapsed();
+        if let Kind::Simulated { at, since, .. } = &mut self.kind {
+            (*at, *since) = (exact.reduced(), now);
+        }
     }
 
-    /// The rate of a simulated clock, the one moved.
-    fn rate(&self) -> f64 {
-        match self.kind {
-            Kind::Simulated { rate, .. } => rate,
-            Kind::Real => unreachable!("only a simulated clock is moved"),
+    /// A simulated clock goes on from where it is at `new`, from now.
+    fn set_rate(&mut self, new: f64) {
+        let exact = self.exact();
+        self.go_on_from(&exact);
+        if let Kind::Simulated { rate, pace, .. } = &mut self.kind {
+            (*rate, *pace) = (new, Fraction::of_rate(new));
         }
     }
 }
 
-/// A length of `nanos` nanoseconds, a whole number 0 or more: the longest
-/// length there is for one past what a count of nanoseconds holds.
-fn nanoseconds(nanos: f64) -> Duration {
-    if nanos >= u64::MAX as f64 {
-        Duration::MAX
-    } else {
-        Duration::from_nanos(nanos as u64)
-    }
+/// `time` in nanoseconds since 1970, which no reading of a simulated clock
+/// is before.
+fn nanoseconds_to(time: SystemTime) -> Fraction {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH);
+    Fraction::whole(since.unwrap_or_default().as_nanos())
+}
+
+/// A length of `nanos` nanoseconds: the longest length there is for one past
+/// what a length holds.
+fn nanoseconds(nanos: u128) -> Duration {
+    let seconds = u64::try_from(nanos / 1_000_000_000);
+    seconds.map_or(Duration::MAX, |seconds| {
+        Duration::new(seconds, (nanos % 1_000_000_000) as u32)
+    })
+}
+
+/// The instant `nanos` nanoseconds after 1970, `None` for past every instant
+/// there is.
+fn instant_at(nanos: Option<u128>) -> Option<SystemTime> {
+    SystemTime::UNIX_EPOCH.checked_add(nanoseconds(nanos?))
 }
 
 /// The last instant a net's clock keeps, 9999-12-31T23:59:59.999Z: an
@@ -1335,6 +1367,15 @@ impl Net {
         self.clock.now()
     }
 
+    /// The real time until the net's clock reads `at`, as it moves now: zero
+    /// once it does, never short, and `None` on a clock that stands still
+    /// before it. Hidden: for the runner, which wakes then; its name is not
+    /// settled.
+    #[doc(hidden)]
+    pub fn real_time_until(&self, at: SystemTime) -> Option<Duration> {
+        self.clock.shared().real_time_until(at)
+    }
+
     /// The rate of the net's clock, for a simulated one: how fast it runs
     /// against real time ([`Clock::rate`]). `None` for the real clock.
     pub fn clock_rate(&self) -> Option<f64> {
@@ -1402,11 +1443,9 @@ impl Net {
         };
         let mut reading = shared.lock();
         let exact = reading.exact();
-        let rate = reading.rate();
-        reading.set(rate, exact.max(due.at));
+        reading.go_on_from(&exact.max(nanoseconds_to(due.at)));
         shared.moved();
-        let exact = reading.exact();
-        Ok(reading.tell(exact))
+        Ok(reading.read())
     }
 
     /// Moves a simulated clock forward to `to`, and hands back the new
@@ -1437,7 +1476,7 @@ impl Net {
         if to < now {
             return Err(NetError::BeforeNow { to, now });
         }
-        self.advance_from(&shared, |exact| Some(exact.max(to)))
+        self.advance_from(&shared, |exact| exact.max(nanoseconds_to(to)))
     }
 
     /// Moves a simulated clock forward by `by`, which may be a fraction of
@@ -1452,7 +1491,7 @@ impl Net {
     pub fn advance_by(&mut self, by: Duration) -> Result<SystemTime, NetError> {
         self.may_move_clock()?;
         let shared = self.clock.shared();
-        self.advance_from(&shared, |exact| exact.checked_add(by))
+        self.advance_from(&shared, |exact| exact.plus(&Fraction::whole(by.as_nanos())))
     }
 
     /// Changes the rate of a simulated clock: the reading is the same just
@@ -1471,9 +1510,8 @@ impl Net {
         }
         let shared = self.clock.shared();
         let mut reading = shared.lock();
-        let exact = reading.exact();
-        reading.tell(exact);
-        reading.set(rate + 0.0, exact);
+        reading.read();
+        reading.set_rate(rate + 0.0);
         drop(reading);
         shared.moved();
         Ok(())
@@ -1543,8 +1581,7 @@ impl Net {
         NetError::DueFirst(first)
     }
 
-    /// Moves the clock to where `to` takes its exact reading, `None` for
-    /// past every instant there is: refused past the
+    /// Moves the clock to where `to` takes its exact reading: refused past the
     /// [last instant](last_instant) a clock keeps, and on a clock that
     /// stands still while anything due has not happened, and past the next
     /// time anything is due. A move that moves nothing is never refused for
@@ -1552,7 +1589,7 @@ impl Net {
     fn advance_from(
         &self,
         shared: &Arc<SharedClock>,
-        to: impl FnOnce(SystemTime) -> Option<SystemTime>,
+        to: impl FnOnce(Fraction) -> Fraction,
     ) -> Result<SystemTime, NetError> {
         let due = if shared.rate() == Some(0.0) {
             self.first_due()
@@ -1562,29 +1599,26 @@ impl Net {
         let now = shared.now();
         let mut reading = shared.lock();
         let exact = reading.exact();
-        let target = match to(exact) {
-            Some(target) if target <= last_instant() => target,
-            past => {
-                return Err(NetError::PastLastInstant {
-                    to: past.unwrap_or_else(|| last_instant() + Duration::from_millis(1)),
-                });
-            }
-        };
+        let target = to(exact.clone());
+        let to = instant_at(target.down());
+        if target > nanoseconds_to(last_instant()) {
+            return Err(NetError::PastLastInstant {
+                to: to.unwrap_or_else(|| last_instant() + Duration::from_millis(1)),
+            });
+        }
         if target == exact {
-            return Ok(reading.tell(exact));
+            return Ok(reading.read());
         }
         if let Some(due) = due
-            && (due.at <= now || target > due.at)
+            && (due.at <= now || target > nanoseconds_to(due.at))
         {
             // What is due may be worked out by the clock's reading.
             drop(reading);
-            return Err(self.due_refusal(now, Some(target)));
+            return Err(self.due_refusal(now, to));
         }
-        let rate = reading.rate();
-        reading.set(rate, target);
+        reading.go_on_from(&target);
         shared.moved();
-        let exact = reading.exact();
-        Ok(reading.tell(exact))
+        Ok(reading.read())
     }
 
     /// Goes by `shared`, the clock of the tree this net enters, and so does

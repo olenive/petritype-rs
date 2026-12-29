@@ -212,7 +212,9 @@ place; an inhibitor arc is neither named nor counted.
     passes on, or a passed-on token along one that does not, fails the
     firing as it lands: nothing is produced and its tokens go back.
     Every reason is told: a name that is no output arc, then the first
-    of each output arc in the order declared.
+    of each output arc in the order declared, then what the function
+    did wrongly in the nets it reached: each token it moved there that
+    the firing may not pass on, and the first of each place reached.
 24. A list a transition function gives along an output arc is a token
     per element, none for an empty list. At a place whose tokens are
     lists it may be one token instead, even when empty, as each language

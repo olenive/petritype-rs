@@ -284,7 +284,8 @@ at the place, hollow, or filled with its `at least` beside it.
     when the firing lands. If the amount falls outside either set of
     limits, the firing fails. This option is available only if at least
     one of the limits is defined by a net parameter. Otherwise, building
-    the net fails.
+    the net fails. An arc whose amount a binding function gives (rule
+    40) has no such option.
 39. A transition may have no transition function where it takes or puts
     an amount, has no output arc of tokens, leaves no amount to a
     function and declares no reach. It may take and read tokens. Refused
@@ -308,7 +309,7 @@ transition with no transition function names none.
     `firing`. Such an arc may declare an `at least`, 0 unless declared,
     and an `at most`, none unless declared, the least and the most that
     one firing may move through it: each a number of the place's kind or
-    a net parameter, read as it stands.
+    a net parameter, read as it stands at the firing's first moment.
 41. Refused when the net is built, telling every reason:
     - a named amount no binding function gives, and one at places of two
       kinds;

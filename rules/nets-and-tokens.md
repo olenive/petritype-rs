@@ -23,8 +23,16 @@
      stepping rule and group, and then the tokens it is built with;
    - its transitions, each with its settings in the order these rules
      first name them, then its input arcs, then its output arcs, an
-     arc's own in the order `arcs.md` gives what an arc declares;
+     arc's own in this order: its name, its place, how many, which
+     ones, whether it cancels what is reserved, what it reaches, what
+     it shares with another arc on its place, and what a function
+     gives it or asks of it;
    - a cycle, where the net is declared to have none.
+
+   A topology's faults come in the order of its lists, its arcs after
+   its transitions. A part of a topology that is not of its shape tells
+   each field it lacks and each of another type, and nothing of what it
+   would mean as a whole.
 
    A fault of two parts is told at the later: a name given twice at the
    second. A fault refused for itself judges no other, and one that
@@ -71,6 +79,15 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 8. No arc changes a token's value in place: a firing changes it by
    taking it and producing a new one, with a new id, along an output
    arc. The nets a token carries change in place, its id kept.
+
+   A real that is a token, or within one, may be a NaN or an infinity:
+   a broken sensor stops no net. JSON has no number for these, so in a
+   save and on the wire they are the texts `"NaN"`, `"Infinity"` and
+   `"-Infinity"`, read as the number where a real is asked for. Where a
+   text may be meant too they stay texts, and a save of the number
+   there is refused. A NaN equals nothing, itself included, so no
+   comparison finds a token by it. Amounts, limits, keys, parameters
+   and clock readings stay finite.
 
 ## Keys
 

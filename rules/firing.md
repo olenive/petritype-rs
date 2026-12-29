@@ -56,6 +56,12 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    land, and it is at rest only when nothing is in flight in its tree,
    advancing a clock that stands still (`time.md`) only then.
 
+   A run that fires one firing at a time chooses a new one only once no
+   firing of its net is in flight. A runner's started net waits so for
+   its own last firing and for every later try, whoever launched its
+   firing, and fires beside the first try of a firing that a request
+   launched.
+
    A run with no instant to run until (`time.md`), and not meant to go
    on until stopped, ends at a limit it was given or once nothing it can
    launch or land remains. Once its limit on launches is spent it takes
@@ -180,7 +186,8 @@ Drawn: `waits for launch` in the transition's box.
     A firing launches only when its function fits within the limit.
     Otherwise a fire that names its transition is refused, and in a step
     or a run the transition waits, firable, its tokens in their places.
-    Where the machine gives no thread while a call counts, no function
+    Where the machine gives no thread while a function on a thread
+    counts against the limit, no function
     that needs one fits in the tree until the net next records how a try
     on a thread ended.
 16. A transition may declare how many calls of its transition function
@@ -369,8 +376,9 @@ Drawn: `10 per thread` in the transition's box, where not 1.
       `nets-inside-nets.md` 5 and 21);
     - in a run past its instant (`time.md` 21).
 
-    Where the machine gives no thread for it while no call counts (rule
-    15), the call or run that would launch it ends with that error, and
+    Where the machine gives no thread for it while no function on a
+    thread counts against the limit (rule 15), the call or run that
+    would launch it ends with that error, and
     the firing stays between tries, its try due. That call or run
     launches none of the tries due after it, even one that needs no
     thread.

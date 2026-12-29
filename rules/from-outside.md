@@ -129,12 +129,16 @@ beside its firings. Firing it is in `firing.md`.
 
 ## Saving, loading and duplicating
 
-10. A net built from a registered template saves as the template's name,
-    its marking, its parameters, what it was built with where a
-    parameter has changed since, which transitions are switched on, the
-    stepping rule of each subnet place and each place that holds nets,
-    and each transition's landed and failed counts. A net inside a token or
-    a subnet place is saved within it and restored through its template.
+10. A net saves as its marking, its parameters, which transitions are
+    switched on, the stepping rule of each subnet place and each place
+    that holds nets, and each transition's landed and failed counts.
+    One built from a registered template saves the template's name too,
+    and what it was built with where a parameter has changed since. A
+    net that no template built is brought back by building it again and
+    loading the save into it. A net inside a token or a subnet place is
+    saved within it and restored through its template, so a save of a
+    net that holds one no template built is refused, and so is a
+    restore of a form that names no template.
 
     A net built from a template keeps the value each parameter had as
     its build returned: what it was built with. Setting a parameter
@@ -158,6 +162,9 @@ beside its firings. Firing it is in `firing.md`.
     wrote into them. The firing is not saved, so after a restore its
     tokens are free and its transition may fire again. A quantitative
     place is written as its number, with what such firings took in it.
+    A token is written as its own type is: an optional as `null` or its
+    value, a list as an array of its elements, and one of several types
+    as the one it is.
 12. A restored net counts the sum of landed and failed as both reserved
     and launched. Its next firing is numbered one more than that sum
     over its transitions, each net inside by its own; a firing under way
@@ -195,6 +202,11 @@ beside its firings. Firing it is in `firing.md`.
     place, those of a subnet it leaves out too, since a number has no
     empty: a subnet place it leaves out has its subnet's places emptied
     and nothing else changed.
+
+    A saved form that names a template loads into a net of that
+    template or of none, and one that names none into any net. A load
+    of a saved form starts the round robin and the turns afresh, in
+    each net it gives a form.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.

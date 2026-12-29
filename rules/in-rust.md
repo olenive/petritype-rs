@@ -151,7 +151,11 @@ what; `in-python.md` is its twin.
     firing. A loan moved out of the future keeps its token in use until
     it is dropped, and counts until then as its abandoned function does
     for `firing.md` 23 and `nets-inside-nets.md` 20: what a cancel asked
-    in that token's net ends once the loan is back. A run waits for no
+    in that token's net ends once the loan is back. The net whose
+    function was handed the loan finds it dropped at the next call that
+    lands, of that net or of one around it, or as it lends a net inside
+    it to a scope (rule 19); `waiting` and `token_held_by` say what was
+    last found. A run waits for no
     loan the program keeps, since nothing tells it when one is dropped:
     one that ends while such a loan keeps a token whose net has a firing
     in flight or something enabled is not at rest (`firing.md` 4), and
@@ -186,7 +190,10 @@ what; `in-python.md` is its twin.
     keeps its thread until the scope ends, and a try due around is not
     launched (`firing.md` 2). A run holds the nets around it so until it
     ends, so no firing there takes hold of its net while it sleeps
-    (`time.md` 21).
+    (`time.md` 21). An observer may be attached to a subnet while a
+    firing holds it at a port. To a net that a token carries it may not
+    while a firing reads or has taken the token, since `observe` needs
+    the net to itself.
 
 ## An abandoned transition function
 
@@ -241,7 +248,9 @@ what; `in-python.md` is its twin.
     A token given as JSON that does not decode is
     `NetError::InvalidToken`. A refused load is told alike, each reason
     of a subnet as a `NetError::CannotLoadSubnet` whose source is that
-    reason. The names a load gives that are not there are told by the
+    reason, and one about a parameter or a transition of the net itself
+    as a `NetError::CannotLoadPart` whose source is it. The names a
+    load gives that are not there are told by the
     first of them, whose `also` holds the others; a restore tells every
     reason in words alone.
 

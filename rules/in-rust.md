@@ -129,14 +129,19 @@ what; `in-python.md` is its twin.
     that declares nothing included; one token or an `Option` along an
     output arc is refused when the net is built. `batch_at_most_any`
     unsets a most. The firing the function asks for has `times`, `None`
-    on any other transition: an `Option<u64>` wherever it is told, where
-    a bound is a `u32`. An arc of a fixed amount is declared as on any
+    on any other transition: an `Option<u64>` wherever it is told. A
+    bound is a `u64`, refused above 2^63 - 1 when the net is built
+    (`firing.md` 29). An arc of a fixed amount is declared as on any
     other transition (25), for one time.
 
 ## An async transition function
 
 14. A transition function is async where the builder declares it so,
     `transition_async`, its closure returning a future (`firing.md` 14).
+    Not built yet, and refused when the net is built: an async
+    transition function on an arc that reaches into the nets its tokens
+    carry (`nets-inside-nets.md` 11) or that cancels what is reserved
+    (`arcs.md` 3).
 15. Its executor is a `Spawner` the program hands the net after it is
     built, made as one of two kinds: one runs work on threads of its
     own, the other only on the thread that calls the net. It is held in
@@ -168,9 +173,9 @@ what; `in-python.md` is its twin.
     failure (`firing.md` 19, 20). A task its executor lets go of is
     judged by the time as it is dropped (`firing.md` 18).
 18. Where the net's executor runs work only on the calling thread, a
-    call that would block on an async function is refused, nothing
-    changed, saying why, since nothing runs the function while that
-    thread waits:
+    call that would block on an async function is refused, saying why,
+    and does nothing of what it was asked, since nothing runs the
+    function while that thread waits:
     - a wait for a firing in flight, for a try not yet launched or for
       an abandoned function's return, a fire that waits included;
     - a step that waits, before it launches anything, where any firable
@@ -306,8 +311,9 @@ what; `in-python.md` is its twin.
     `at_most(q)` or `at_most_any()`, among the transition's outputs: in
     a tuple `named(arc)` last, in a struct named by its field. The
     function gives a number of the place's type in that position or
-    field, or an `Option` of one, where `None` puts nothing; it is never
-    routed by its type. An arc with no most does not compile.
+    field, or an `Option` of one, where `None` puts nothing, an amount
+    of 0 judged by the arc's limits (`quantitative-places.md` 38); it is
+    never routed by its type. An arc with no most does not compile.
 28. An arc that names its amount is `place.take_named(amount)` or
     `place.put_named(amount)`, with `at_least(q)` and `at_most(q)` where
     wanted, then `named(arc)`, given to `amount_arc`. Each limit, and

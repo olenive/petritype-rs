@@ -15,8 +15,9 @@
    tokens, or at a quantitative place how much, and which ones (any, or
    those its filter accepts). An arc that takes may declare that it
    cancels what is reserved in the nets its tokens carry
-   (`nets-inside-nets.md` 20); it is refused on any other arc, and on a
-   place that holds no nets when the net is built.
+   (`nets-inside-nets.md` 20). Refused when the net is built: that
+   declaration on any other arc, and on a place not declared to hold
+   nets (`nets-inside-nets.md` 1).
 4. At a place of tokens how many is one, unless the arc declares a list
    (`list_of`): a number, the arc weight, 1 or more, which declares no
    limits; or all, with an `at least` that is 0 unless declared and, on
@@ -215,6 +216,8 @@ place; an inhibitor arc is neither named nor counted.
     of each output arc in the order declared, then what the function
     did wrongly in the nets it reached: each token it moved there that
     the firing may not pass on, and the first of each place reached.
+    What its writes come to is judged against a place's capacity and
+    minimum only where nothing else is wrong.
 24. A list a transition function gives along an output arc is a token
     per element, none for an empty list. At a place whose tokens are
     lists it may be one token instead, even when empty, as each language

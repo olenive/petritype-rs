@@ -51,8 +51,11 @@
    binding was found before it, its degree then the firings counted
    before the failure.
 8. A transition whose every binding needs a token in use is enabled with
-   degree 0, waiting for a free token. A token is in use:
-   - to an arc that takes, while a reserved or launched firing reads it;
+   degree 0, waiting for a free token. Not so where the arc short of
+   free tokens is one a binding function decides: that transition is
+   not enabled until the token is free (rule 17). A token is in use:
+   - to an arc that takes, while a firing reserved, in flight or between
+     tries reads it;
    - to any arc except an inhibitor arc, while a net it carries has a
      firing in flight at any depth, unless the arc only passes its
      tokens on and its transition has one try and does not wait for its
@@ -61,8 +64,8 @@
      or between tries at any depth, unless the arc cancels what is
      reserved (`arcs.md` 3) or every token it takes is passed on.
 
-   So waits a transition whose take of an amount fits but for what other
-   firings read there (`quantitative-places.md` 32).
+   So waits a transition whose fixed take of an amount fits but for what
+   other firings read there (`quantitative-places.md` 32).
 
    A token put back while its function is abandoned is in use until that
    function returns. Every token an arc takes is passed on where an

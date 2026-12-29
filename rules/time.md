@@ -4,8 +4,9 @@
 
 1. A net and every net inside it go by one clock, the outermost net's,
    simulated or real, and real unless said. The outermost net may be
-   given another clock only while no firing in its tree is reserved or
-   in flight, and every wait then starts over.
+   given another clock only while no firing in its tree is reserved, in
+   flight or between tries (`firing.md` 26), and every wait then starts
+   over.
 2. A simulated clock has a starting instant and a rate: at 0 it stands
    still, at 1 it runs at the speed of real time. Its rate may be
    changed while the net lives, keeping its reading.
@@ -24,11 +25,11 @@
    left.
 7. A net that enters a tree with another clock goes by that clock, and
    its waits start over; a net moved within its tree keeps them. A net
-   with a firing reserved or in flight is refused where it would enter
-   another tree. A net carried by a token taken out of its tree is a
-   tree of its own, with every net inside it: it goes by a copy of the
-   clock it had, at the same reading, rate and source, and keeps its
-   waits.
+   with a firing reserved, in flight or between tries is refused where
+   it would enter another tree. A net carried by a token taken out of
+   its tree is a tree of its own, with every net inside it: it goes by
+   a copy of the clock it had, at the same reading, rate and source,
+   and keeps its waits.
 
 ## Timed transitions
 
@@ -200,17 +201,17 @@ parameter in angle brackets: `lands by after <grace>`.
     port, looks again then, and so does one that could choose something
     as anything changes in its tree.
 
-    Given an instant to run until, a run launches nothing once that
-    instant has passed, a due try included, and names what was due by
-    then and did not launch (rule 20), its limit on launches spent or
-    not. Its last round is the one that begins once the clock reads the
-    instant, whatever is in flight; it goes as at any wake, except that
-    a timed transition or a try due after the instant neither launches
-    nor is named, however late the round begins, and what it launches is
-    the last. There is no such round where the instant passes while a
-    firing holds the run, its round waiting for the function, or where a
+    Given an instant to run until, a run has a last round: the one that
+    begins once the clock reads the instant, whatever is in flight and
+    however late it begins. It goes as at any wake and launches what
+    was due by the instant, a due try included; a timed transition or a
+    try due after the instant neither launches nor is named. After that
+    round the run launches nothing, and names what was due by the
+    instant and did not launch (rule 20), its limit on launches spent or
+    not. There is no such round where the instant passes while a firing
+    holds the run, its round waiting for the function, or where a
     function in flight as it passed has returned before that round
-    begins.
+    begins: the run then launches nothing once the instant has passed.
 
     Either way the run then lands what is in flight and waits for no
     abandoned function's return (`firing.md` 19). How it ends is the

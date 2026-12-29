@@ -131,7 +131,8 @@ beside its firings. Firing it is in `firing.md`.
 
 10. A net saves as its marking, its parameters, which transitions are
     switched on, the stepping rule of each subnet place and each place
-    that holds nets, and each transition's landed and failed counts.
+    that holds nets, each transition's landed and failed counts, and the
+    highest firing number it has given (rule 12).
     One built from a registered template saves the template's name too,
     and what it was built with where a parameter has changed since. A
     net that no template built is brought back by building it again and
@@ -152,10 +153,18 @@ beside its firings. Firing it is in `firing.md`.
     parameters the form gives are then set. The net a form ends in,
     built for it or one that lives, a subnet among them, which the net
     around it builds, must have been built with what the form says, or
-    the form is one saved from a net built otherwise and is refused. So
-    a net comes back with the shape and the values it had, or not at
-    all: a template that builds otherwise than it is handed, or that
-    works a parameter out as it builds, cannot restore its nets.
+    the form is one saved from a net built otherwise and is refused. A
+    net that lives and that no template built is held only to a
+    `built_with` the form gives, not to its `params`. A form that names
+    no template and gives no `built_with` does not say what its net was
+    built with: into a net of a template it loads only where its
+    parameters are what that net was built with, and the refusal says
+    so. So a net comes back with the shape and the values it had, or
+    not at all: a template that builds otherwise than it is handed, or
+    that works a parameter out as it builds, cannot restore its nets.
+
+    A token whose saved form would be read as another is not saved: the
+    save is refused, naming the token.
 11. A save holds only landed work: a token a firing reserved, in flight
     or between tries took is written in its place, where it was among
     the others, and the nets it carries as they were before the firing
@@ -163,14 +172,17 @@ beside its firings. Firing it is in `firing.md`.
     tokens are free and its transition may fire again. A quantitative
     place is written as its number, with what such firings took in it.
     A token is written as its own type is: an optional as `null` or its
-    value, a list as an array of its elements, and one of several types
-    as the one it is.
+    value, a list as an array of its elements, a dict by text as an
+    object, a literal of texts as its text, a named alias as the type it
+    names, and one of several types as the one it is.
 12. A restored net counts the sum of landed and failed as both reserved
-    and launched. Its next firing is numbered one more than that sum
-    over its transitions, each net inside by its own; a firing under way
-    when the save was made was never made, so its number is given again.
-    A net that lives, loaded from a save, numbers its next firing the
-    larger of its own next number and one more than that sum, each
+    and launched. A save keeps the highest firing number its net has
+    given, each net inside by its own, and the restored net numbers its
+    next firing one more than that. So no number names two firings
+    (`firing.md` 6): a firing under way when the save was made is not in
+    the restored net, and its number is never given again. A net that
+    lives, loaded from a save, numbers its next firing the larger of its
+    own next number and one more than the number the save keeps, each
     subnet the save lists by its own. A save holds no note.
 13. A load replaces the whole marking, a place not listed being emptied,
     each token with a new id, and changes nothing if any of it is
@@ -198,10 +210,11 @@ beside its firings. Firing it is in `firing.md`.
     `built_with` it gives is judged as its parameters are. Any other
     place it leaves out loads empty, and a transition its counts leave
     out has counted none. A marking alone gives no parameter, no switch
-    and no stepping rule, but it gives the number of every quantitative
-    place, those of a subnet it leaves out too, since a number has no
-    empty: a subnet place it leaves out has its subnet's places emptied
-    and nothing else changed.
+    and no stepping rule. It must give the number of every quantitative
+    place, since a number has no empty, those in each subnet too: one
+    that leaves a number out is refused. A subnet place it leaves out,
+    whose subnet has no quantitative place at any depth, has its
+    subnet's places emptied and nothing else changed.
 
     A saved form that names a template loads into a net of that
     template or of none, and one that names none into any net. A load

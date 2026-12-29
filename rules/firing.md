@@ -32,7 +32,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    error.
 3. A firing by name asks of the other transitions only those whose
    priority could be above its own. One that cannot launch is refused
-   with the reason, and nothing is launched or reserved.
+   with the reason, and no firing of it is launched or reserved. The
+   call has by then landed what returned and launched the tries due, as
+   every fire does (rule 2).
 4. A net is at rest when nothing more will happen in it without an input
    from outside.
 
@@ -73,9 +75,12 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    to sleep (`time.md` 21) asks nothing again: it rests on its round's
    answers (`nets-and-tokens.md` 14).
 
-   A run given a number of launches past which it fails does so only as
-   it is about to launch one more, in its net or a net inside, naming
-   that transition and where its net is. It never fails so for a firing
+   A run may also be given a number of launches past which it fails,
+   another setting than the limit at which it ends. It counts the run's
+   own launches alone, from none at each run: a count kept across runs
+   is the caller's to keep. The run fails so only as it is about to
+   launch one more, in its net or a net inside, naming that transition
+   and where its net is. It never fails so for a firing
    reserved, nor for a transition that waits for a free token or a
    thread, is outranked, is held still or is not due.
 
@@ -197,10 +202,11 @@ Drawn: `waits for launch` in the transition's box.
     refused when the net is built.
 17. Every firing has a real-time limit, its transition's, else its
     net's, else five minutes, counted afresh from the launch of each
-    try. One whose transition function has not returned when the limit
-    is reached fails as timed out: a function on a thread is abandoned,
-    its result and every change it asks of its tree refused, and an
-    async one is stopped (rule 18).
+    try. A try whose transition function has not returned when the limit
+    is reached fails as timed out, and its firing with it where no try
+    remains (rule 25): a function on a thread is abandoned, its result
+    and every change it asks of its tree refused, and an async one is
+    stopped (rule 18).
 
     A net an abandoned function built is of a tree of its own, to
     change, fire and read, since nothing the function returns lands, and

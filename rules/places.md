@@ -120,9 +120,10 @@ a capacity where tokens are out or coming has a line
     over a capacity.
 19. A transition function's write into a net its token carries that
     would take a place over its capacity, counting its earlier writes,
-    is refused as it is made and fails the firing. Where all its writes
-    into a place would leave fewer tokens than before and fewer than the
-    minimum, the firing fails as it lands.
+    is refused as it is made and fails the try, which another may
+    follow (`nets-inside-nets.md` 15). Where all its writes into a place
+    would leave fewer tokens than before and fewer than the minimum, the
+    firing fails as it lands, whatever tries remain (`firing.md` 25).
 
 ## Batch firings
 

@@ -23,10 +23,10 @@
      stepping rule and group, and then the tokens it is built with;
    - its transitions, each with its settings in the order these rules
      first name them, then its input arcs, then its output arcs, an
-     arc's own in this order: its name, its place, how many, which
-     ones, whether it cancels what is reserved, what it reaches, what
-     it shares with another arc on its place, and what a function
-     gives it or asks of it;
+     arc's own in this order: its name, its place, whether it takes,
+     reads or inhibits there, how many, which ones, whether it cancels
+     what is reserved, what it reaches, what it shares with another arc
+     on its place, and what a function gives it or asks of it;
    - a cycle, where the net is declared to have none.
 
    A topology's faults come in the order of its lists, its arcs after
@@ -104,7 +104,8 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
      state it launches from, since it launches nothing once a key has
      failed.
    - Not for a token passed back to its place, its nets unchanged, which
-     keeps them.
+     keeps the keys it has. One that rests without keys (rule 12) has
+     them worked out as it lands, as any token that enters a place has.
    - Not for a token used up, in no place and held by no firing as the
      call ends, nor for any token inside it.
 10. A key declared as one that may be absent may be missing from a
@@ -119,8 +120,8 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     a net its token carries changes, its function raising or answering
     such a key, fails there:
     - The change stands.
-    - The token rests without keys until a later change gives it lawful
-      ones.
+    - The token rests without keys until a later change, or its landing
+      in a place, gives it lawful ones.
     - Whoever made the change meets the error, or, where a firing holds
       the token and that call has ended, the call that ends the firing.
       A call raises it, a run ends with it as with a failed firing, and
@@ -168,3 +169,31 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 Drawn: a row in the transition's box, `reads external state`, followed
 by `: the clock` where it says what it reads, and by
 `, rechecked every 1s` where it says how often.
+
+## When parts of a net are validated
+
+16. Every library validates the entire net when it is built. It checks
+    each part individually and checks the parts against one another.
+
+    If validation fails, the library refuses to build the net and
+    reports all faults together, in the order specified in rule 2.
+
+    A part that can be constructed independently of the net is also
+    validated when it is created. If validation fails, the library
+    refuses to create the part and reports all faults in that part.
+
+    Which parts can be constructed independently depends on the
+    language.
+    - In Python and TypeScript, places, arcs, reaches, timings,
+      transitions and controls are constructed independently.
+    - In Rust, only a control is constructed independently. Places,
+      arcs, reaches, timings and transitions are declared incrementally
+      through the net builder and are complete only when the net is
+      built.
+
+    For example, an oven with a capacity of zero trays is refused as
+    soon as it is constructed in Python or TypeScript, and when the net
+    is built in Rust.
+
+    The same validation rules apply to a part whether it is checked
+    independently or as part of the complete net.

@@ -6,12 +6,13 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 
 ## What a transition function is handed
 
-1. Each input arc that takes or reads hands the transition function an
-   argument under the arc's name: one token, or, where it declares
-   `list_of`, a 1 included, a list, oldest first (in a batch, as
-   `firing.md` 32 says). The arc decides, never the annotation; a
+1. Each input arc of tokens that takes or reads hands the transition
+   function an argument under the arc's name: one token, or, where it
+   declares `list_of`, a 1 included, a list, oldest first (in a batch,
+   as `firing.md` 32 says). The arc decides, never the annotation; a
    binding function's annotations say only which arcs it decides
-   (rule 24).
+   (rule 24). An arc of an amount is handed only to an argument of its
+   name (rule 20).
 2. When the net is built, an arc that declares `list_of` needs its
    argument annotated `list[T]`, for its place's `T`, or `list[Any]`.
    One that declares none needs no annotation; if given, it is `T` or
@@ -57,7 +58,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
    fails the firing. Along an arc that leaves its amount to the
    function, `Arcs.output(name, place, at_least=0.1, at_most=2.0)`, the
    value is that amount, a number, and an arc left out or given `None`
-   puts nothing.
+   puts nothing: an amount of 0, judged by the arc's limits as any
+   other, which fails the firing where the least is above 0
+   (`quantitative-places.md` 38).
 
    A placement function, where the transition has one, is handed what
    the transition function returns as its one argument, and answers the
@@ -192,7 +195,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     - an arc that takes or reads, or a constant, under a name no
       argument receives by keyword, unless the function accepts any
       keyword (`**kwargs`); an arc of an amount needs no argument, and
-      is handed only to one of its name.
+      is handed only to an argument of its name, never through
+      `**kwargs`.
 
     The signature is read as `inspect.signature` reads it, a
     `functools.partial`'s, a callable object's and an async function's
@@ -370,9 +374,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     function is handed for one is an `AmountArc`, with `arc_amount`,
     `level`, `at_least` and `at_most`, the last `None` for none; at a
     real place an `AmountArc[float]`.
-31. A place, an arc, a reach, a timing or a transition that is wrong by
-    itself is refused as it is made, telling every fault of its own,
-    since Python makes a net's parts before the net. So a net tells
-    together the faults that its sound parts have
-    (`nets-and-tokens.md` 2). A control and a control-map, which stand
-    outside the net, do the same.
+31. Python makes a net's parts before the net, so a place, an arc, a
+    reach, a timing, a transition or a control that is wrong by itself
+    is refused as it is made, telling every fault of its own
+    (`nets-and-tokens.md` 16). A control-map, which stands outside the
+    net, is validated so too. When the net is built each part is
+    validated again by the same rules, with the parts against one
+    another, and every fault is told together (`nets-and-tokens.md` 2).

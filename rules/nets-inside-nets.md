@@ -23,12 +23,13 @@
    place of its own net.
 
    While a firing with such an arc, other than an inhibitor arc, is
-   reserved or in flight, the subnet fires nothing and nothing from
-   outside changes it or a net inside it: a write, a setting, a fire, a
-   step, a run, a launch, a cancel, a catch-up, a control's press and a
-   load there are refused until that firing ends. A firing in the
-   subnet holds nothing back in the net around; a transition with an
-   arc on a port waits only for a token it needs that is in use.
+   reserved, in flight or between tries (`firing.md` 26), the subnet
+   fires nothing and nothing from outside changes it or a net inside it:
+   a write, a setting, a fire, a step, a run, a launch, a cancel, a
+   catch-up, a control's press and a load there are refused until that
+   firing ends. A firing in the subnet holds nothing back in the net
+   around; a transition with an arc on a port waits only for a token it
+   needs that is in use.
 6. A port keeps one set of tokens, with the subnet's ids, whichever net
    puts one there. A token passed on through a port into another net
    takes an id of that net.
@@ -83,11 +84,11 @@ nor a subnet place has a dashed outline.
 13. An entry's numbers count what the function puts and removes in each
     net taken.
 14. Refused when the net is built:
-    - a reach on an arc that does not take, or on a place that holds no
-      nets;
+    - a reach on an arc that does not take, or on a place not declared
+      to hold nets;
     - a place named twice;
-    - what an output arc may not declare, except a least alone, so a
-      most of 0 too;
+    - what an output arc may not declare (`arcs.md` 22), a most of 0
+      among it; a least alone is allowed here (rule 12);
     - an exact removal beside a range, an exact removal or a most below
       1, a least below 0, a least above its most, and a removal that
       follows an input arc;
@@ -103,8 +104,8 @@ nor a subnet place has a dashed outline.
     - a put beyond an entry's most, or where it puts nothing;
     - a removal beyond an entry's most, or where it removes nothing;
     - a removal of a token the place does not hold, of a token a firing
-      of that net holds, or of a token whose net has a firing reserved
-      or in flight at any depth;
+      of that net holds, or of a token whose net has a firing reserved,
+      in flight or between tries at any depth;
     - a removal of a token the function removed already.
 
     A write refused for several reasons tells them all, as one failure,
@@ -164,12 +165,12 @@ The arc that takes the token is drawn as any arc.
     firing took or read, and a carried net does not run while a firing
     reads its token.
 
-    While a firing, reserved or in flight, has taken or reads a token,
-    or its abandoned function keeps it (`firing.md` 18), nothing except
-    its transition function changes the nets the token carries, at any
-    depth: a write, a setting, a fire, a launch, a cancel, a catch-up,
-    a control's press and a load there are refused, and nothing there
-    launches, lands or fails.
+    While a firing, reserved, in flight or between tries, has taken or
+    reads a token, or its abandoned function keeps it (`firing.md` 18),
+    nothing except its transition function changes the nets the token
+    carries, at any depth: a write, a setting, a fire, a launch, a
+    cancel, a catch-up, a control's press and a load there are refused,
+    and nothing there launches, lands or fails.
     - A function running there as the token was taken (`enabling.md` 8)
       runs on. What it returned is kept with the moment it returned,
       which is what its limits are judged by, and its thread stays
@@ -220,11 +221,17 @@ The arc that takes the token is drawn as any arc.
     - a subnet while a firing has an arc on one of its ports (rule 5);
     - a net held still (rule 21).
 
-    Where it does not fire, it still lands and launches the tries due,
-    as where it fires (`firing.md` 4, 27). It launches the tries due in
-    the nets around it too (`firing.md` 2), and while a firing around it
-    holds its net it wakes as that firing's next try is due. A firing
-    around it that fails does not end the run.
+    Where it does not fire, what it still does differs:
+    - in the nets of passive places it lands and launches the tries due,
+      as where it fires (`firing.md` 4, 27);
+    - in a subnet held at a port, and in a net held still, it lands, and
+      launches no try until the hold ends (`firing.md` 27);
+    - in the nets of tokens a firing took or reads it neither lands nor
+      launches until the token is let go (rule 20).
+
+    It launches the tries due in the nets around it too (`firing.md` 2),
+    and while a firing around it holds its net it wakes as that firing's
+    next try is due. A firing around it that fails does not end the run.
 23. Each place that holds nets, and each subnet place, has a stepping
     rule, which the program may change while the net lives, as it may
     set a parameter there (`from-outside.md` 6), and which a save keeps

@@ -160,8 +160,8 @@ pub struct ClockWaiting {
     /// keeps, or in a subnet a firing holds at one of its ports, at any
     /// depth inside; and the deadline of a firing between tries in the
     /// first alone, since at a port it fails its firing at the next call.
-    /// Where several hold it, the first of [`Net::net_held_by`]. `None` for
-    /// anything else.
+    /// Where several hold it, the first to take hold. `None` for anything
+    /// else.
     pub holder: Option<WaitingHolder>,
 }
 
@@ -251,7 +251,7 @@ pub struct HeldWaiting {
     pub path: Vec<PathStep>,
     /// The token there; `None` where the net asked is itself held.
     pub token: Option<WaitingToken>,
-    /// The firing that holds it, the one launched first where several do: one
+    /// The firing that holds it, the first to take hold where several do: one
     /// that reads the token, or whose abandoned function or a loan of it, not
     /// yet dropped, keeps it, and, of the net asked itself, one that has taken
     /// it or has an arc on the port too, its [`path`](WaitingHolder::path)
@@ -1437,9 +1437,9 @@ impl Net {
     /// The firing of this net, or of a net inside it, that holds the net
     /// `held` so, a net inside this one: the first
     /// [`net_held_by`](Net::net_held_by) lists, for one held by a token; for
-    /// one held at a port, the first firing of the transition that holds the
-    /// nearest subnet around it so ([`subnet_held_by`](Net::subnet_held_by)),
-    /// one in flight before one that waits. `None` where none is listed, as
+    /// one held at a port, the first
+    /// [`holding_subnets`](Net::holding_subnets) lists for the subnets it is
+    /// or is inside: the first to take hold (`time.md` 20). `None` where none is listed, as
     /// while the thread of a firing that has ended still has its tokens.
     fn net_holder(&self, net: NetId, held: HeldAs) -> Option<NetHolder> {
         let (side, firing, index) = match held {
@@ -1450,19 +1450,17 @@ impl Net {
                 (side, first.firing, first.transition.0 as usize)
             }
             HeldAs::AtPort => {
-                let mut nearest = None;
+                let mut subnets = Vec::new();
                 let mut at = self;
                 for level in self.find_way_in_hold(net)? {
-                    if let PathStep::Subnet { place } = level.step
-                        && let Some(transition) = at.subnet_held_by(place)
-                    {
-                        nearest = Some((at, transition.0 as usize));
+                    if let PathStep::Subnet { place } = level.step {
+                        subnets.push((at, place));
                     }
                     at = at.step_into(&level.step)?;
                 }
-                let (side, index) = nearest?;
-                let first = side.transitions[index].first_under_way()?;
-                (side, first.id, index)
+                let (which, first) = Net::holding_at_ports(&subnets).into_iter().next()?;
+                let side = subnets[which].0;
+                (side, first.firing, first.transition.0 as usize)
             }
         };
         let slot = &side.transitions[index];

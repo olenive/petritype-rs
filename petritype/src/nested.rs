@@ -68,6 +68,7 @@ use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
+use crate::outside::Found;
 use crate::place::{Arrival, ErasedToken, Look, PlaceSlot, exclusive, is_read};
 use crate::summary::Summary;
 use crate::thread_limit::{Stands, ThreadLimit};
@@ -2244,22 +2245,30 @@ impl Net {
     /// subnet or of a net inside it.
     #[doc(hidden)]
     pub fn holding_subnets(at: &[(&Net, PlaceId)]) -> Vec<(usize, NetError)> {
+        Net::holding_at_ports(at)
+            .into_iter()
+            .map(|(which, each)| {
+                let (net, place) = at[which];
+                let held = net.subnet_held(place, each.transition, (each.firing, each.state));
+                (which, held)
+            })
+            .collect()
+    }
+
+    /// Each firing [`holding_subnets`](Net::holding_subnets) tells of, in its
+    /// order, with which of `at` it holds.
+    pub(crate) fn holding_at_ports<'n>(at: &[(&'n Net, PlaceId)]) -> Vec<(usize, Found<'n>)> {
         let mut found = Vec::new();
         for (which, &(net, place)) in at.iter().enumerate() {
             let slot = net.places.get(place.0 as usize);
             let Some(subnet) = slot.and_then(|slot| slot.subnet.as_deref()) else {
                 continue;
             };
-            for each in net.under_way_of(|transition| subnet.through.contains(&transition)) {
-                let held = net.subnet_held(place, each.transition, (each.firing, each.state));
-                found.push(((each.reserved_at, which, each.firing.0), held));
-            }
+            let holding = net.under_way_of(|transition| subnet.through.contains(&transition));
+            found.extend(holding.into_iter().map(|each| (which, each)));
         }
-        found.sort_by_key(|(order, _)| *order);
+        found.sort_by_key(|(which, each)| (each.reserved_at, *which, each.firing.0));
         found
-            .into_iter()
-            .map(|((_, which, _), held)| (which, held))
-            .collect()
     }
 
     /// Whether the net `member` names would do nothing in a turn: its

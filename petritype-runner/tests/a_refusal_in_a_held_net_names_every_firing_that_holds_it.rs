@@ -2,7 +2,8 @@
 //! each of them by its id and transition, in the order holders are listed: the
 //! first to begin first; at one moment, the firing of the net nearer the
 //! loaded net; then by id (PROTOCOL.md §12.3). An `inject` tells each as a
-//! reason of its own, in the same order, and says the first three.
+//! reason of its own, in the same order, and says the first three. What the
+//! net waits for names the first of them (§5).
 
 use std::time::Duration;
 
@@ -297,4 +298,21 @@ fn a_net_held_by_its_token_and_at_a_port_names_the_firings_of_both() {
         "{also:?}"
     );
     assert_eq!(joined(&also[1..]), ports);
+}
+
+/// `Pour` is declared before `Taste`, and `Taste` took hold first. `Listen`, of
+/// the cellar, is enabled.
+#[test]
+fn what_the_held_net_waits_for_names_the_firing_that_took_hold_first() {
+    let mut h = H::new("deep");
+    h.fire("Taste");
+    h.fire("Pour");
+    for (id, name) in (1..).zip(["Taste", "Pour"]) {
+        let state = h.result("get_state", json!({"path": [{"place": "Cellar"}]}));
+        let waiting = &state["waiting"];
+        assert_eq!(waiting["kind"], "held", "{waiting}");
+        assert_eq!(waiting["holder"]["firing"], id, "{waiting}");
+        assert_eq!(waiting["holder"]["transition"], name, "{waiting}");
+        h.result("cancel", json!({"transition": name}));
+    }
 }

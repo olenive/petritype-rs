@@ -361,14 +361,6 @@ impl TransitionSlot {
         self.flights.iter().any(|flight| !flight.is_waiting())
     }
 
-    /// The first firing of this transition under way, by id, one in flight
-    /// before one that waits, reserved or between tries.
-    pub(crate) fn first_under_way(&self) -> Option<&Flight> {
-        self.flights
-            .iter()
-            .min_by_key(|flight| (flight.is_waiting(), flight.id.0))
-    }
-
     /// Whether a firing of this transition is between tries.
     pub(crate) fn has_between_tries(&self) -> bool {
         self.flights.iter().any(Flight::is_between_tries)

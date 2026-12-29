@@ -7371,7 +7371,9 @@ pub struct OutputRefused {
     /// own whose own `also` is empty. A result is refused with every reason at
     /// once, and its error is of the kind of the first: each name that is no
     /// output arc of the transition, then of each output arc the first, in the
-    /// order declared. The message says each after its own words, `...; also,
+    /// order declared, and then what the transition function did wrongly in the
+    /// nets it reached: each token moved there that the firing may not pass on, and
+    /// of each place reached the first. The message says each after its own words, `...; also,
     /// <reason>`.
     pub also: Vec<ResultRefusal>,
 }
@@ -7392,6 +7394,9 @@ pub enum ResultRefusal {
     /// A token passed on that the firing may not pass on.
     #[error(transparent)]
     PassOn(PassOnRefused),
+    /// What a reach into a net a token taken carries does not allow.
+    #[error(transparent)]
+    Reach(ReachRefused),
 }
 
 impl ResultRefusal {
@@ -7418,6 +7423,10 @@ impl ResultRefusal {
                 ..refused
             }),
             ResultRefusal::PassOn(refused) => Box::new(PassOnRefused {
+                also: others,
+                ..refused
+            }),
+            ResultRefusal::Reach(refused) => Box::new(ReachRefused {
                 also: others,
                 ..refused
             }),
@@ -7550,7 +7559,7 @@ fn output_sentence(transition: &str, arc: &str, why: &OutputFault) -> String {
 /// its outputs or writes land, and its tokens are back in their places.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", reach_sentence(.name, .arc, .place, .why))]
+#[error("{}{}", reach_sentence(.name, .arc, .place, .why), beside(.also))]
 pub struct ReachRefused {
     /// The transition whose firing it was.
     pub transition: TransitionId,
@@ -7564,6 +7573,8 @@ pub struct ReachRefused {
     /// an output arc's terms, `produced` being what the function put there,
     /// or [`OutputFault::Removed`] for what it removed.
     pub why: OutputFault,
+    /// Why the result is refused besides: see [`OutputRefused::also`].
+    pub also: Vec<ResultRefusal>,
 }
 
 /// The message of a [`ReachRefused`].

@@ -600,7 +600,7 @@ fn ids_of_a_result(also: &[ResultRefusal]) -> Vec<(String, String)> {
     let ids = also.iter().map(|reason| match reason {
         ResultRefusal::Placement(refused) => ids_of_a_placement(refused),
         ResultRefusal::PassOn(refused) => ids_of_a_pass(refused),
-        ResultRefusal::Output(_) => Vec::new(),
+        ResultRefusal::Output(_) | ResultRefusal::Reach(_) => Vec::new(),
     });
     ids.flatten().collect()
 }

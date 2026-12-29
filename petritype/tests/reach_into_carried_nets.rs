@@ -14,8 +14,9 @@ use petritype::control::Value;
 use petritype::{
     ArcInfo, AtMost, BuildError, Command, CommandError, EncapsulatedRefusal, Event, FailureKind,
     Filter, Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Nested, Net, NetBuilder,
-    NetError, NotEnabledReason, Outcome, OutputCount, OutputFault, PassOn, PathStep, PlaceId,
-    PlaceRef, Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId, TransitionId,
+    NetError, NotEnabledReason, Outcome, OutputCount, OutputFault, OutputRefused, PassOn, PathStep,
+    PlaceId, PlaceRef, Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId,
+    TransitionId,
 };
 
 /// A bus: `Seats` and `Notes`, both ports, and `Spare`, which is not;
@@ -860,6 +861,90 @@ fn a_token_moved_in_goes_only_where_the_reach_passes_on_its_arc() {
             from: "driver".into(),
         }
     );
+}
+
+/// `Board` gives one of the two tickets its output arc `ticket` carries, or
+/// both, moves the rider into the bus's `Seats`, which passes nothing on and
+/// takes two, so that one place has two faults and tells the first, and
+/// puts a new note into `Notes`, which passes on what `driver` took.
+#[test]
+fn what_is_wrong_in_a_net_reached_is_told_after_what_is_wrong_along_the_output_arcs() {
+    let failed = |tickets: usize| {
+        let mut b = NetBuilder::new();
+        let queue = b.place::<String>("Queue");
+        let crew = b.place::<String>("Crew");
+        let stop = b.place_nested::<Net>("Stop");
+        let out = b.place::<String>("Tickets");
+        b.exposed();
+        b.seed(queue, ["Ada".to_owned()]);
+        b.seed(crew, ["Bo".to_owned()]);
+        b.seed(stop, [bus(None, 0, false)]);
+        let reach = [
+            Reach::new("Seats").count(2),
+            Reach::new("Notes").passing_on("driver").count(1),
+        ];
+        let board = b
+            .transition(
+                "Board",
+                (
+                    TakeArc::new(queue).named("rider"),
+                    TakeArc::new(crew).named("driver"),
+                    TakeArc::new(stop).reaching(reach).named("bus"),
+                ),
+                (
+                    stop.named("bus").passing_on("bus"),
+                    out.named("ticket").count(2),
+                ),
+                move |rider: Lent<String>, _: Lent<String>, bus: Lent<Net>| {
+                    let seats = bus.place_ref::<String>("Seats").expect("seats");
+                    let notes = bus.place_ref::<String>("Notes").expect("notes");
+                    bus.net().put(notes, "a note".to_owned())?;
+                    bus.net().put_lent(seats, rider)?;
+                    Ok::<_, NetError>((bus.pass_on(), vec!["a ticket".to_owned(); tickets]))
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let firing = net.fire_with(board, Launch::WAIT).unwrap().unwrap();
+        for (place, count) in [
+            (queue.id(), 1),
+            (crew.id(), 1),
+            (stop.id(), 1),
+            (out.id(), 0),
+        ] {
+            assert_eq!(net.count(place), count, "its tokens are back");
+        }
+        let failed = failure(&firing);
+        assert_eq!(failed.kind, FailureKind::Unplaced);
+        let told = failed.error.to_string();
+        let leads = (
+            failed.error.is::<OutputRefused>(),
+            failed.error.is::<ReachRefused>(),
+        );
+        (told, leads)
+    };
+    let count = "output arc \"ticket\" of transition \"Board\" carries exactly 2 tokens, and the \
+                 firing produced 1";
+    let seats = "arc \"bus\" of transition \"Board\" reaches \"Seats\" with no passing on, and the \
+                 transition function moved in a token rider took: declare passing_on(\"rider\") on \
+                 the reach, or put a new token";
+    let notes = "arc \"bus\" of transition \"Board\" reaches \"Notes\" passing on what driver took";
+
+    let (told, leads) = failed(1);
+    let each: Vec<&str> = told.split("; also, ").collect();
+    assert_eq!(leads, (true, false), "{told}");
+    assert_eq!(each.len(), 3, "{each:#?}");
+    assert!(each[0].starts_with(count), "{each:#?}");
+    assert!(each[1].starts_with(notes), "{each:#?}");
+    assert_eq!(each[2], seats);
+
+    // The moves alone, the first of them leading.
+    let (told, leads) = failed(2);
+    let each: Vec<&str> = told.split("; also, ").collect();
+    assert_eq!(leads, (false, true), "{told}");
+    assert_eq!(each.len(), 2, "{each:#?}");
+    assert!(each[0].starts_with(notes), "{each:#?}");
+    assert_eq!(each[1], seats);
 }
 
 // ----- D: room in a carried net ------------------------------------------------------

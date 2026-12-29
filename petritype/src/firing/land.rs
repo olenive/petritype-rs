@@ -936,7 +936,8 @@ impl Net {
         // Beside `resolved`, the output arc each token goes by.
         let mut out_arcs = Vec::with_capacity(produced.len());
         // Every reason the result is refused, each with its output arc: of each
-        // arc the first is told, after each name that is no output arc.
+        // arc the first is told, after each name that is no output arc. What the
+        // function put into the nets it reached comes after them all.
         let mut refused: Vec<RefusedAlong> = Vec::new();
         for (target, output) in produced {
             match self.check_output(firing, &mut passed, target, output) {
@@ -957,22 +958,28 @@ impl Net {
             by_arc.sort_by_key(|&(arc, _)| arc);
             (out_arcs, resolved) = by_arc.into_iter().unzip();
         }
-        if refused.is_empty() {
-            for write in writes {
-                if let Act::Move(ticket) = write.act {
-                    self.check_ticket(firing, &mut passed, ticket)
-                        .map_err(|refused| Box::new(refused) as BoxedError)?;
-                }
-            }
-        }
+        let mut moves = Vec::new();
+        let sound: Vec<bool> = (writes.iter())
+            .map(|write| {
+                let Act::Move(ticket) = write.act else {
+                    return true;
+                };
+                let checked = self.check_ticket(firing, &mut passed, ticket);
+                checked
+                    .map_err(|refused| moves.push(ResultRefusal::PassOn(refused)))
+                    .is_ok()
+            })
+            .collect();
+        moves.dedup();
         self.check_arcs(firing, &out_arcs, &resolved, &mut refused);
         refused.sort_by_key(|&(arc, _)| arc);
         refused.dedup_by(|(arc, _), (before, _)| arc.is_some() && arc == before);
-        let refused = refused.into_iter().map(|(_, refusal)| refusal).collect();
-        if let Some(refused) = ResultRefusal::told(refused) {
+        let along = refused.into_iter().map(|(_, refusal)| refusal);
+        let reaches = self.check_reaches(firing, writes, &sound).into_iter();
+        let reaches = reaches.map(ResultRefusal::Reach);
+        if let Some(refused) = ResultRefusal::told(along.chain(moves).chain(reaches).collect()) {
             return Err(refused.into());
         }
-        self.check_reaches(firing, writes)?;
         // A transition function's removals meet the minimum here alone, on
         // the whole of its writes into each place, before anything lands.
         if limited {
@@ -1260,26 +1267,38 @@ impl Net {
         }
     }
 
-    /// Refuses what the transition function put into the nets of the tokens
-    /// it took, should it not keep to the reaches of the arcs that took
-    /// them: a token the firing took moved into a place whose reach does
+    /// What is wrong with what the transition function put into the nets of the
+    /// tokens it took, where it does not keep to the reaches of the arcs that took
+    /// them: of each place reached, in each net, the first reason, the tokens put
+    /// there before the numbers, and nothing of one a write that is not `sound`
+    /// goes to. So a token the firing took moved into a place whose reach does
     /// not pass on that token's arc, or a new token put where it passes on;
     /// or, in a net a token taken carries that has a place of its arc's
     /// reach, a number put there that the entry does not allow, none
     /// included, or a number removed there below the least the entry
-    /// states, or other than its exact number. A [`ReachRefused`]; read
+    /// states, or other than its exact number; read
     /// before the nets are swapped, in the tokens taken.
-    fn check_reaches(&self, firing: &Landing, writes: &[Write]) -> Result<(), BoxedError> {
+    fn check_reaches(
+        &self,
+        firing: &Landing,
+        writes: &[Write],
+        sound: &[bool],
+    ) -> Vec<ReachRefused> {
         let slot = &self.transitions[firing.transition.0 as usize];
-        let refused = |arc: usize, place: &str, why: OutputFault| -> BoxedError {
-            Box::new(ReachRefused {
-                transition: firing.transition,
-                name: slot.name.clone(),
-                arc: slot.input_names[arc].clone(),
-                place: place.to_owned(),
-                why,
-            })
+        let refused = |arc: usize, place: &str, why: OutputFault| ReachRefused {
+            transition: firing.transition,
+            name: slot.name.clone(),
+            arc: slot.input_names[arc].clone(),
+            place: place.to_owned(),
+            why,
+            also: Vec::new(),
         };
+        let mut found = Vec::new();
+        // Each place of a net taken of which a reason is told.
+        let mut judged = std::collections::HashSet::new();
+        for (write, _) in writes.iter().zip(sound).filter(|(_, sound)| !**sound) {
+            judged.insert((write.at, write.place));
+        }
         let input = |at: usize| slot.input_names[at].clone();
         let entry = |arc: usize, name: &str| {
             let at = slot.reaches[arc]
@@ -1310,7 +1329,9 @@ impl Net {
                 },
                 _ => continue,
             };
-            return Err(refused(arc, name, why));
+            if judged.insert((write.at, write.place)) {
+                found.push(refused(arc, name, why));
+            }
         }
         // How many, in each net a token taken carries that has the place.
         let took = |at: usize| firing.arcs.iter().filter(|&&arc| arc == at).count() as u32;
@@ -1335,6 +1356,9 @@ impl Net {
                     let Some(at) = net.place_named(&reach.place) else {
                         continue;
                     };
+                    if judged.contains(&((carrier, index), at)) {
+                        continue;
+                    }
                     // What it removed: a removal beyond the most was refused
                     // as it was made, so the least is what is left to judge.
                     if let Some(removal) = reach.removes {
@@ -1348,14 +1372,12 @@ impl Net {
                             .count() as u32;
                         let (least, most) = removal.allows();
                         if removed < least || most.is_some_and(|most| removed > most) {
-                            return Err(refused(
-                                arc,
-                                &reach.place,
-                                OutputFault::Removed {
-                                    removes: removal,
-                                    removed,
-                                },
-                            ));
+                            let why = OutputFault::Removed {
+                                removes: removal,
+                                removed,
+                            };
+                            found.push(refused(arc, &reach.place, why));
+                            continue;
                         }
                     }
                     if !counted(rule) {
@@ -1382,21 +1404,18 @@ impl Net {
                         .count
                         .clone()
                         .expect("a reach that counts declares a number");
-                    return Err(refused(
-                        arc,
-                        &reach.place,
-                        OutputFault::Count {
-                            count,
-                            passes_on: reach.passes_on.clone(),
-                            took: named,
-                            produced: put,
-                            times: None,
-                        },
-                    ));
+                    let why = OutputFault::Count {
+                        count,
+                        passes_on: reach.passes_on.clone(),
+                        took: named,
+                        produced: put,
+                        times: None,
+                    };
+                    found.push(refused(arc, &reach.place, why));
                 }
             }
         }
-        Ok(())
+        found
     }
 
     /// Checks a token passed on, or moved into a port: one this firing
@@ -2390,6 +2409,82 @@ mod tests {
                 before,
                 "{fault:?}: the token is back"
             );
+        }
+    }
+
+    /// A token moved into a net the function reached and passed on along an output
+    /// arc too, which the safe API cannot write either, is told after what is
+    /// wrong along the output arcs; and nothing else is told of the place it was
+    /// moved to.
+    #[test]
+    fn a_token_moved_and_passed_on_is_told_after_the_output_arcs() {
+        use crate::erased::ErasedOutput;
+        use crate::error::{OutputRefused, PassOnFault, PassOnRefused, ResultRefusal};
+        use crate::{Lent, PassOn};
+
+        for enough in [false, true] {
+            let mut b = NetBuilder::new();
+            let seats = b.place::<u32>("Seats");
+            b.port(seats);
+            let bus = b.build().unwrap();
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let queue = b.place::<u32>("Queue");
+            let stop = b.place_nested::<Net>("Stop");
+            let out = b.place::<u32>("Out");
+            b.seed(queue, [1]);
+            b.seed(stop, [bus]);
+            let inputs = (
+                TakeArc::new(queue).named("rider"),
+                TakeArc::new(stop).reaching(["Seats"]).named("bus"),
+            );
+            let slips = b.place::<u32>("Slips");
+            let outputs = (
+                out.named("back").passing_on("rider").at_least(0),
+                slips.named("slip"),
+            );
+            let board = b
+                .transition(
+                    "Board",
+                    inputs,
+                    outputs,
+                    |rider: Lent<u32>, bus: Lent<Net>| {
+                        let seats = bus.place_ref::<u32>("Seats").expect("seats");
+                        bus.net().put_lent(seats, rider)?;
+                        Ok::<_, NetError>((Vec::<PassOn<u32>>::new(), 5))
+                    },
+                )
+                .id();
+            let mut net = b.build().expect("sound");
+            let mut completed = net.launch_by_hand(board).expect("enabled").run();
+            let ticket = crate::lent::Ticket {
+                net: net.id(),
+                firing: completed.id,
+                token: 0,
+            };
+            let mut produced = vec![(OutputTarget::Index(0), ErasedOutput::PassedOn(ticket, None))];
+            if enough {
+                produced.push((OutputTarget::Index(1), ErasedOutput::New(erased(5_u32))));
+            }
+            completed.outcome = Some(ErasedOutcome::Ok(produced));
+            let failed = match net.land(completed).map_err(NetError::from) {
+                Err(NetError::FiringFailed(failed)) => failed,
+                other => panic!("a failed firing, not {other:?}"),
+            };
+            let twice = |refused: &PassOnRefused| refused.why == PassOnFault::Twice;
+            if enough {
+                let refused = failed.error.downcast_ref::<PassOnRefused>();
+                assert!(refused.is_some_and(|refused| twice(refused) && refused.also.is_empty()));
+            } else {
+                let refused = failed
+                    .error
+                    .downcast_ref::<OutputRefused>()
+                    .expect("too few");
+                assert!(
+                    matches!(&refused.also[..], [ResultRefusal::PassOn(refused)] if twice(refused)),
+                    "{failed}"
+                );
+            }
         }
     }
 

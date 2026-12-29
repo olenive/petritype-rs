@@ -2,7 +2,7 @@
 //! (`rules/nets-and-tokens.md` 2), place by place, transition by transition and
 //! arc by arc, as a net that is built is refused.
 
-use petritype_runner::protocol::Topology;
+use petritype_runner::protocol::{Place, Topology, Transition};
 use serde_json::{Value, json};
 
 const ALSO: &str = "; also, ";
@@ -176,6 +176,84 @@ fn every_contradiction_of_a_quantitative_place_is_told() {
     }
 }
 
+/// A part that is not of its JSON shape tells each field of another JSON type, by
+/// its name and the part's, after each it lacks, and what is wrong with its amount.
+#[test]
+fn every_field_of_another_json_type_is_told() {
+    let mut topology = of_arcs(json!([
+        {"name": "x", "place": 3, "transition": "Work", "direction": "in", "does": "take",
+         "count": "x", "list_of": "x"},
+        {"name": "water", "place": "Vat", "transition": "Work", "direction": "in",
+         "does": "take", "amount": [], "chosen_by": 1},
+        {"name": "back", "place": "Vat", "transition": "Work", "direction": "in",
+         "does": 5, "amount": []},
+        {"name": 1, "transition": 2, "place": "In", "direction": "out", "count": 1},
+    ]));
+    topology["places"] = json!([
+        {"name": "In", "type_name": "int", "serializable": "yes", "group": 1, "capacity": "x",
+         "minimum": "x"},
+        {"name": "Vat", "quantity": "real", "port": "yes", "group": 1, "capacity": "x",
+         "absolute_tolerance": -1.0, "relative_tolerance": 0.1},
+        {"type_name": 1},
+        "Out",
+    ]);
+    topology["transitions"] = json!([
+        {"name": "Work", "runs": "sideways", "tries": "x", "auto_concurrency": -1, "per_thread": 1,
+         "priority": 0, "switched_off_when_failed": false, "real_time_limit": 1.0},
+    ]);
+    topology["exposed"] = json!("yes");
+    topology["groups"] = json!(3);
+    let fields = topology.as_object_mut().expect("an object");
+    fields.remove("tie_break");
+    let faults = told(topology);
+    let number = "invalid type: string \"x\", expected u32";
+    let begins = [
+        "missing field `tie_break`".to_owned(),
+        "field `serializable` of place \"In\": invalid type: string \"yes\", expected a boolean"
+            .into(),
+        format!("field `capacity` of place \"In\": {number}"),
+        format!("field `minimum` of place \"In\": {number}"),
+        "field `group` of place \"In\": invalid type: integer `1`, expected a string".into(),
+        "field `port` of quantitative place \"Vat\": invalid type: string \"yes\"".into(),
+        "field `group` of quantitative place \"Vat\": invalid type: integer `1`".into(),
+        "quantitative place \"Vat\" is one that no net has: the capacity is a number, not".into(),
+        "quantitative place \"Vat\" is one that no net has: the absolute tolerance is -1.0".into(),
+        "missing field `name`".into(),
+        "field `type_name` of a place: invalid type: integer `1`, expected a string".into(),
+        "invalid type: string \"Out\", expected a map".into(),
+        "missing field `waits_for_launch`".into(),
+        "field `auto_concurrency` of transition \"Work\": invalid value: integer `-1`".into(),
+        "field `runs` of transition \"Work\": unknown variant `sideways`".into(),
+        format!("field `tries` of transition \"Work\": {number}"),
+        "field `place` of arc \"x\" of transition \"Work\": invalid type: integer `3`".into(),
+        "field `list_of` of arc \"x\" of transition \"Work\": ".into(),
+        "field `count` of arc \"x\" of transition \"Work\": ".into(),
+        "field `chosen_by` of arc \"water\" of transition \"Work\": invalid type".into(),
+        "input arc \"water\" of transition \"Work\" carries ".into(),
+        "field `does` of arc \"back\" of transition \"Work\": data did not match".into(),
+        "field `name` of an arc: invalid type: integer `1`, expected a string".into(),
+        "field `transition` of an arc: invalid type: integer `2`, expected a string".into(),
+        "field `groups` of the topology: invalid type: integer `3`, expected a sequence".into(),
+        "field `exposed` of the topology: invalid type: string \"yes\"".into(),
+    ];
+    let each = faults.iter().zip(&begins);
+    assert!(
+        faults.len() == begins.len() && each.clone().all(|(told, begin)| told.starts_with(begin)),
+        "{faults:#?}"
+    );
+}
+
+/// A part read by itself, and not in a topology, tells the same.
+#[test]
+fn a_part_read_by_itself_tells_each_field_too() {
+    let place = json!({"name": "In", "type_name": 1, "nested": "yes"});
+    let refused = serde_json::from_value::<Place>(place).expect_err("two faults");
+    assert_eq!(refused.to_string().split(ALSO).count(), 2, "{refused}");
+    let work = json!({"name": "Work", "tries": "x", "per_thread": "x"});
+    let refused = serde_json::from_value::<Transition>(work).expect_err("many faults");
+    assert_eq!(refused.to_string().split(ALSO).count(), 7, "{refused}");
+}
+
 #[test]
 fn a_topology_that_lacks_a_field_says_that_first() {
     let mut topology = of_arcs(json!([
@@ -194,7 +272,19 @@ fn a_fault_in_the_same_words_is_told_once() {
     let mut topology = of_arcs(json!([]));
     topology["transitions"] = json!([{"name": "One"}, {"name": "Two"}]);
     let faults = told(topology);
-    assert_eq!(faults.len(), 1, "{faults:?}");
+    let lacks = [
+        "auto_concurrency",
+        "per_thread",
+        "priority",
+        "runs",
+        "waits_for_launch",
+        "tries",
+        "switched_off_when_failed",
+    ];
+    assert_eq!(
+        faults,
+        lacks.map(|field| format!("missing field `{field}`"))
+    );
 }
 
 /// What follows from a fault told is left out: the amount of an arc that has one

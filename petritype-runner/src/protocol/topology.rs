@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use petritype::BindingBound;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::amount::{Amount, ArcAmount, Moves, NO_AMOUNT_PUT, PlaceQuantity, QuantityKind};
+use super::shape::{Misshapen, Shape, called};
 use super::{BindingFunction, Filter, Guard, Timing};
 
 /// The net's shape keyed by names (PROTOCOL.md §5.1). No `hints`: nothing in
@@ -79,9 +80,10 @@ impl Serialize for Topology {
 
 /// Reads a topology, or refuses it with every fault of its places, then of its
 /// transitions, then of its arcs, each after the one before it as a net that is
-/// built is refused. Of one of them that is not of its JSON shape the first fault is
-/// told, as the reader finds no other, and so of what else the topology carries: a
-/// field of its own that it lacks is told before the rest.
+/// built is refused. Of one of them that is not of its JSON shape each field it lacks
+/// is told, and each of another JSON type, and nothing of what the whole would mean;
+/// and so of what else the topology carries: a field of its own that it lacks is told
+/// before the rest. Of a key, a reach or another part of a part the first is told.
 impl<'de> Deserialize<'de> for Topology {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Topology, D::Error> {
         let mut written = Map::deserialize(reader)?;
@@ -99,7 +101,12 @@ impl<'de> Deserialize<'de> for Topology {
             faults.extend(unfit);
             fitted.push(arc);
         }
-        match Topology::deserialize(Value::Object(written)) {
+        let shape = Shape {
+            least: json!({"places": [], "transitions": [], "arcs": [], "tie_break": "last_declared"}),
+            order: &["places", "transitions", "arcs", "groups", "controls"],
+            read: |written| Topology::deserialize(written),
+        };
+        match shape.read(Value::Object(written), |_| "the topology".to_owned()) {
             Ok(read) if faults.is_empty() => {
                 return Ok(Topology {
                     places,
@@ -109,13 +116,9 @@ impl<'de> Deserialize<'de> for Topology {
                 });
             }
             Ok(_) => {}
-            Err(refused) => {
-                let refused = refused.to_string();
-                let at = match refused.starts_with("missing field") {
-                    true => 0,
-                    false => faults.len(),
-                };
-                faults.insert(at, refused);
+            Err(misshapen) => {
+                faults.splice(0..0, misshapen.lacks);
+                faults.extend(misshapen.wrong.into_iter().map(|(_, why)| why));
             }
         }
         Err(refused_for(faults))
@@ -389,19 +392,48 @@ impl Place {
             #[serde(default)]
             group: Option<String>,
         }
-        let of_its_shape = |refused: serde_json::Error| vec![refused.to_string()];
         if written.get("quantity").is_none_or(Value::is_null) {
-            return Place::deserialize(Value::Object(written)).map_err(of_its_shape);
+            let shape = Shape {
+                least: json!({"name": "", "type_name": ""}),
+                order: &[
+                    "name",
+                    "type_name",
+                    "serializable",
+                    "nested",
+                    "subnet",
+                    "ports",
+                    "port",
+                    "capacity",
+                    "minimum",
+                    "keys",
+                    "stepping",
+                    "style",
+                    "group",
+                ],
+                read: |written| Place::deserialize(written),
+            };
+            let read = shape.read(Value::Object(written), |place| called("place", place));
+            return read.map_err(Misshapen::told);
         }
         let quantity = PlaceQuantity::parse(&written);
-        let OfAnAmount { name, port, group } =
-            OfAnAmount::deserialize(Value::Object(written)).map_err(of_its_shape)?;
-        let quantity = quantity.map_err(|reasons| {
-            let said = |why| format!("quantitative place {name:?} is one that no net has: {why}");
-            reasons.into_iter().map(said).collect::<Vec<_>>()
-        })?;
-        let port = port == Some(true);
-        Ok(Place::of_an_amount(name, quantity, port, group))
+        let shape = Shape {
+            least: json!({"name": ""}),
+            order: &["name", "port", "group"],
+            read: |written| OfAnAmount::deserialize(written),
+        };
+        let place = called("quantitative place", &written);
+        let read = shape.read(Value::Object(written), |_| place.clone());
+        let mut faults = Vec::new();
+        let of_an_amount = read.map_err(|misshapen| faults = misshapen.told()).ok();
+        let said = |why| format!("{place} is one that no net has: {why}");
+        let quantity = quantity.map_err(|reasons| faults.extend(reasons.into_iter().map(said)));
+        match (of_an_amount, quantity) {
+            (Some(OfAnAmount { name, port, group }), Ok(quantity)) => {
+                let port = port == Some(true);
+                Ok(Place::of_an_amount(name, quantity, port, group))
+            }
+            _ => Err(faults),
+        }
     }
 
     /// A quantitative place, which carries nothing that goes with tokens.
@@ -861,8 +893,7 @@ impl TopologyArc {
     /// An arc as a topology carries it, with what is wrong with its amount; or what
     /// is wrong with it, where it is not of its shape.
     fn read(written: Value) -> Result<(TopologyArc, Vec<String>), Vec<String>> {
-        let of_its_shape = |refused: serde_json::Error| vec![refused.to_string()];
-        let mut written = Map::deserialize(written).map_err(of_its_shape)?;
+        let mut written = Map::deserialize(written).map_err(|refused| vec![refused.to_string()])?;
         let moves = match (written.get("direction"), written.get("does")) {
             (Some(Value::String(out)), _) if out == "out" => Moves::Puts,
             (_, Some(Value::String(does))) => match does.as_str() {
@@ -879,15 +910,59 @@ impl TopologyArc {
                 written.remove(name);
             }
         }
-        let mut arc = TopologyArc::deserialize(Value::Object(written)).map_err(of_its_shape)?;
-        let faults = match amount {
-            Ok(amount) => {
-                arc.amount = amount;
-                Vec::new()
-            }
-            Err(why) => vec![arc.refused(&why)],
+        let shape = Shape {
+            least: json!({"name": "", "place": "", "transition": "", "direction": "in"}),
+            order: &[
+                "name",
+                "place",
+                "port",
+                "transition",
+                "direction",
+                "does",
+                "list_of",
+                "count",
+                "at_least",
+                "at_most",
+                "filter",
+                "cancels_reserved",
+                "reaches",
+                "passes_on",
+                "chosen_by",
+            ],
+            read: |written| TopologyArc::deserialize(written),
         };
-        Ok((arc, faults))
+        match (
+            shape.read(Value::Object(written), TopologyArc::called),
+            amount,
+        ) {
+            (Ok(mut arc), Ok(amount)) => {
+                arc.amount = amount;
+                Ok((arc, Vec::new()))
+            }
+            (Ok(arc), Err(why)) => {
+                let refused = arc.refused(&why);
+                Ok((arc, vec![refused]))
+            }
+            (Err(misshapen), Ok(_)) => Err(misshapen.told()),
+            (Err(mut misshapen), Err(why)) => {
+                // What it may carry is judged by what it does.
+                let mut wrong = misshapen.wrong.iter().map(|(name, _)| name.as_str());
+                let judged = !wrong.any(|name| ["direction", "does"].contains(&name));
+                let rest = misshapen.rest.take().filter(|_| judged);
+                let mut faults = misshapen.told();
+                faults.extend(rest.map(|arc| arc.refused(&why)));
+                Err(faults)
+            }
+        }
+    }
+
+    /// What the arc `written` is called.
+    fn called(written: &Map<String, Value>) -> String {
+        let arc = called("arc", written);
+        match written.get("transition") {
+            Some(Value::String(transition)) => format!("{arc} of transition {transition:?}"),
+            _ => arc,
+        }
     }
 }
 
@@ -1428,7 +1503,7 @@ impl Serialize for Transition {
 
 impl<'de> Deserialize<'de> for Transition {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Transition, D::Error> {
-        let read = Transition::deserialize(reader)?;
+        let read = Transition::of_written(Value::deserialize(reader)?).map_err(refused_for)?;
         match read.runs_what_it_says() {
             Some(why) => Err(refused_for(vec![why])),
             None => Ok(read),
@@ -1439,8 +1514,7 @@ impl<'de> Deserialize<'de> for Transition {
 impl Transition {
     /// A transition as a topology carries it, or everything that is wrong with it.
     fn read(written: Value) -> Result<Transition, Vec<String>> {
-        let read = Transition::deserialize(written);
-        let read = read.map_err(|refused: serde_json::Error| vec![refused.to_string()])?;
+        let read = Transition::of_written(written)?;
         let mut faults: Vec<String> = read.runs_what_it_says().into_iter().collect();
         faults.extend(read.lacks());
         if faults.is_empty() {
@@ -1448,6 +1522,42 @@ impl Transition {
         } else {
             Err(faults)
         }
+    }
+
+    /// The transition `written`, or what is wrong with its fields.
+    fn of_written(written: Value) -> Result<Transition, Vec<String>> {
+        let shape = Shape {
+            least: json!({
+                "name": "", "auto_concurrency": 1, "per_thread": 1, "priority": 0,
+                "runs": "none", "waits_for_launch": false, "tries": 1,
+                "switched_off_when_failed": false,
+            }),
+            order: &[
+                "name",
+                "detail",
+                "auto_concurrency",
+                "batch_at_least",
+                "batch_at_most",
+                "per_thread",
+                "priority",
+                "runs",
+                "waits_for_launch",
+                "real_time_limit",
+                "group",
+                "binding_function",
+                "guard",
+                "placement_function",
+                "reads_external_state",
+                "timing",
+                "net_time_deadline",
+                "tries",
+                "switched_off_when_failed",
+                "wait_between_tries",
+            ],
+            read: |written| Transition::deserialize(written),
+        };
+        let read = shape.read(written, |transition| called("transition", transition));
+        read.map_err(Misshapen::told)
     }
 
     /// What it lacks of a transition with a transition function, or carries that

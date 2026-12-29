@@ -148,6 +148,15 @@ fn every_way_back_gives_the_number() {
     }
 }
 
+/// Whatever its bits.
+#[test]
+fn every_nan_is_one() {
+    for number in [-f64::NAN, f64::from_bits(0x7ff0_0000_0000_0001)] {
+        assert_eq!(written(number), "NaN");
+        assert_eq!(written(number as f32), "NaN");
+    }
+}
+
 #[test]
 fn a_real_of_32_bits_is_written_and_read_so_too() {
     for (text, number) in WRITTEN {
@@ -568,7 +577,9 @@ fn a_parameter_and_an_amount_stay_finite() {
         assert!(net.load_saved(&form).is_err());
         let mut form = vat().to_json().unwrap();
         form["params"]["rate"] = json!(text);
-        assert!(net.load_saved(&form).is_err());
+        let refused = net.load_saved(&form).unwrap_err().to_string();
+        let given = format!("invalid type: string {text:?}, expected f64");
+        assert!(refused.contains(&given), "as the text it is: {refused}");
         assert!(net.set_param("rate", number).is_err());
     }
 }

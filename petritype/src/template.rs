@@ -353,41 +353,25 @@ pub(crate) fn in_a_save<R>(write: impl FnOnce() -> R) -> R {
 }
 
 thread_local! {
-    /// What came of the nets of the token this thread asks something of beside
+    /// How many nets were read of the token this thread asks something of beside
     /// them ([`nets_aside`]); `None` where it asks nothing so.
-    static ASIDE: Cell<Option<NetsRead>> = const { Cell::new(None) };
-}
-
-/// The nets read as a token is read with them [aside](nets_aside).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct NetsRead {
-    /// How many there were.
-    pub(crate) nets: usize,
-    /// How many texts of a real that is no number their forms held, whatever
-    /// each was meant as ([`texts_in`](crate::json_form::texts_in)).
-    pub(crate) texts: usize,
+    static ASIDE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Runs `ask`, which writes or reads a token to ask something of what it is
 /// beside its nets: each net is written as nothing and read as a net with no
-/// nodes, so no template is called. With what was read of them.
-pub(crate) fn nets_aside<R>(ask: impl FnOnce() -> R) -> (R, NetsRead) {
+/// nodes, so no template is called. With how many were read.
+pub(crate) fn nets_aside<R>(ask: impl FnOnce() -> R) -> (R, usize) {
     /// Puts back what was, by return or by unwinding.
-    struct Before(Option<NetsRead>);
+    struct Before(Option<usize>);
     impl Drop for Before {
         fn drop(&mut self) {
             ASIDE.set(self.0);
         }
     }
-    let _before = Before(ASIDE.replace(Some(NetsRead::default())));
+    let _before = Before(ASIDE.replace(Some(0)));
     let answer = ask();
     (answer, ASIDE.get().unwrap_or_default())
-}
-
-/// What was read so far of the nets that are [aside](nets_aside), `None` where
-/// none are.
-pub(crate) fn nets_read_aside() -> Option<NetsRead> {
-    ASIDE.get()
 }
 
 /// A net as it is written: the template that builds it, if one did, and
@@ -887,11 +871,8 @@ impl serde::Serialize for Net {
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;
-        if let Some(NetsRead { nets, texts }) = ASIDE.get() {
-            ASIDE.set(Some(NetsRead {
-                nets: nets + 1,
-                texts: texts + form.values().map(crate::json_form::texts_in).sum::<usize>(),
-            }));
+        if let Some(nets) = ASIDE.get() {
+            ASIDE.set(Some(nets + 1));
             return crate::NetBuilder::new().build().map_err(D::Error::custom);
         }
         let Some(template) = form.get("template").and_then(Value::as_str) else {

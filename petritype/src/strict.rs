@@ -21,7 +21,6 @@ use serde::de::{
 use serde_json::{Error, Map, Value, map};
 
 use crate::json_form::{real_of, texts_in, with_texts};
-use crate::template::nets_read_aside;
 
 /// A `T` from `value`, as `serde_json::from_value` reads one, strictly.
 ///
@@ -52,15 +51,11 @@ pub(crate) fn token_from_value<T: Serialize + DeserializeOwned>(value: Value) ->
         Ok(token) => return Ok(token),
         Err(refused) => refused,
     };
-    let aside = || nets_read_aside().map_or(0, |read| read.texts);
-    let before = aside();
     let Ok(token) = T::deserialize(Strict(value, Texts::GatheredToo)) else {
         return Err(refused);
     };
-    // A net aside is written as nothing, and has said what its form held.
-    let of_nets = aside() - before;
     match with_texts(&token) {
-        Ok((again, _)) if texts_in(&again) + of_nets == texts => Ok(token),
+        Ok((again, _)) if texts_in(&again) == texts => Ok(token),
         _ => Err(refused),
     }
 }

@@ -249,6 +249,21 @@ fn it_is_refused_where_neither_limit_is_a_net_parameter() {
     }
 }
 
+/// Beside the reason that a batch transition leaves no amount to its function.
+#[test]
+fn it_is_refused_on_a_batch_transition_too() {
+    let mut b = NetBuilder::new();
+    let water = b.quantitative_place::<f64>("Water");
+    let arc = water.put_by_function().at_most(2.0);
+    let arc = arc.recheck_limits_when_landing().named("dissolved");
+    b.transition("Dissolve", (), (arc,), || (1.0,)).batch();
+    let said = b.build().expect_err("refused").to_string();
+    assert!(
+        said.contains("moves fixed amounts") && said.contains(NEITHER),
+        "{said}"
+    );
+}
+
 #[test]
 fn it_may_be_declared_where_one_limit_is_a_net_parameter() {
     let arcs: [fn(QuantityRef<f64>) -> Arc; 4] = [

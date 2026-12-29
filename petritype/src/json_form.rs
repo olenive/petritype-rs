@@ -534,6 +534,20 @@ mod tests {
         let by_number = BTreeMap::from([(7, Some(f64::NAN)), (8, None)]);
         let form = json!({"7": "NaN", "8": null});
         assert_eq!(with_texts(&by_number).unwrap(), (form, true));
+
+        // A flattened field of the same name was written over the number.
+        #[derive(Serialize)]
+        struct Twice {
+            weight: f64,
+            #[serde(flatten)]
+            rest: BTreeMap<&'static str, Option<f64>>,
+        }
+        let twice = Twice {
+            weight: f64::NAN,
+            rest: BTreeMap::from([("weight", Some(5.0)), ("depth", None)]),
+        };
+        let form = json!({"weight": 5.0, "depth": null});
+        assert_eq!(with_texts(&twice).unwrap(), (form, true));
     }
 
     #[test]

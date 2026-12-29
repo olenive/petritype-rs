@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::control::Value;
 use petritype::{
-    Clock, Firing, Net, NetBuilder, Outcome, Parameter, PutByFunctionArc, QuantityRef, Timing,
-    TransitionBuilder, TransitionId,
+    AmountsRefused, AnyAmount, Clock, Firing, Net, NetBuilder, Outcome, Parameter,
+    PutByFunctionArc, QuantityRef, Timing, TransitionBuilder, TransitionId,
 };
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -155,6 +155,22 @@ fn a_most_set_higher_meanwhile_lets_the_firing_put_no_more() {
     assert_eq!(net.water(), (0.0, 0.0));
     assert_eq!(net.launched_after(&[]), None);
     assert_eq!(net.water(), (2.5, 0.0));
+}
+
+/// The failure's fields are the limits the firing began with.
+#[test]
+fn the_failure_gives_the_limits_the_firing_began_with() {
+    let mut net = dissolving(from_few_to_load, 0.0, Some(5.0), Some(2.5));
+    net.net.fire(net.dissolve).unwrap();
+    net.net.set_param("load", 3.0).unwrap();
+    let firing = net.net.launch(net.dissolve, Value::None).unwrap();
+    let outcome = firing.outcome().expect("it ended");
+    let failed = outcome.failure().expect("it failed");
+    let refused: &AmountsRefused = failed.error.downcast_ref().expect("an amount refused");
+    let fault = &refused.faults[0];
+    let (least, most) = (AnyAmount::Real(0.0), Some(AnyAmount::Real(2.0)));
+    assert_eq!((fault.at_least, fault.at_most), (least, most));
+    assert_eq!(fault.gave, Some(AnyAmount::Real(2.5)));
 }
 
 #[test]

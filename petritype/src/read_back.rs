@@ -77,8 +77,8 @@ where
     T: Serialize + DeserializeOwned,
 {
     let read = || crate::strict::token_from_value::<T>(written.clone());
-    let (read, of_nets) = nets_aside(|| catch_unwind(AssertUnwindSafe(read)));
-    let unknown = of_nets.nets > 0 && !texts;
+    let (read, nets) = nets_aside(|| catch_unwind(AssertUnwindSafe(read)));
+    let unknown = nets > 0 && !texts;
     let back = match read {
         Ok(Ok(back)) => back,
         _ if unknown => return None,

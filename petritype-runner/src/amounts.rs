@@ -529,6 +529,12 @@ mod tests {
         ];
         let told = reasons.map(|reason| said.find(reason).unwrap_or_else(|| panic!("{said}")));
         assert!(told.is_sorted(), "{said}");
+
+        let fields = json!({"recheck_limits_when_landing": true, "does": null});
+        let said = read(&changed("arcs", "order", fields)).expect_err("refused");
+        for reason in ["which only an output arc", "missing field `does`"] {
+            assert!(said.contains(reason), "{said}");
+        }
     }
 
     /// Transition by transition, inputs then outputs (§5.1).

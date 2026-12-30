@@ -292,17 +292,17 @@ fn a_second_launch_with_no_landing_leaves_the_first_in_flight() {
     let mut roster = roster();
     roster.advance(&logged(launched(1, t(1))));
     roster.advance(&logged(launched(2, t(2))));
-    assert_eq!(roster.look(t(1)), Some(&look("one")), "in flight");
-    assert_eq!(roster.look(t(2)), Some(&look("two")), "in flight");
+    assert_eq!(roster.look(IN, t(1)), Some(&look("one")), "in flight");
+    assert_eq!(roster.look(IN, t(2)), Some(&look("two")), "in flight");
     assert!(roster.tokens(IN).is_empty());
     roster.advance(&logged(landed(2)));
-    assert_eq!(roster.look(t(2)), None, "landed");
-    assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+    assert_eq!(roster.look(IN, t(2)), None, "landed");
+    assert_eq!(roster.look(IN, t(1)), Some(&look("one")), "still in flight");
     // A landing of a firing the roster never saw launched ends no other.
     roster.advance(&logged(landed(9)));
-    assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+    assert_eq!(roster.look(IN, t(1)), Some(&look("one")), "still in flight");
     roster.advance(&logged(landed(1)));
-    assert_eq!(roster.look(t(1)), None, "landed");
+    assert_eq!(roster.look(IN, t(1)), None, "landed");
     assert!(roster.is_empty());
 }
 
@@ -317,9 +317,9 @@ fn a_failure_that_names_none_of_what_its_launch_took_forgets_their_looks() {
         error: "hidden".to_owned(),
         put_back: Vec::new(),
     }));
-    assert_eq!(roster.look(t(1)), None);
+    assert_eq!(roster.look(IN, t(1)), None);
     assert_eq!(roster.tokens(IN), [t(2)]);
-    assert_eq!(roster.look(t(2)), Some(&look("two")));
+    assert_eq!(roster.look(IN, t(2)), Some(&look("two")));
 }
 
 #[test]
@@ -327,7 +327,11 @@ fn a_roster_worked_back_past_a_launch_before_its_entries_keeps_no_look_of_it() {
     let mut roster = roster();
     roster.advance(&logged(launched(1, t(1))));
     let back = roster.worked_back(&[added(6)]);
-    assert_eq!(back.look(t(1)), None, "what the launch took is not known");
+    assert_eq!(
+        back.look(IN, t(1)),
+        None,
+        "what the launch took is not known"
+    );
     assert_eq!(back.tokens(IN), [t(2)]);
-    assert_eq!(back.look(t(2)), Some(&look("two")));
+    assert_eq!(back.look(IN, t(2)), Some(&look("two")));
 }

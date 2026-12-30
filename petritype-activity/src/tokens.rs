@@ -114,6 +114,10 @@ mod hex {
 /// finds what its launch took by its firing's id. A roster keeps a look
 /// only for a token it names, in a place or taken by a launch.
 ///
+/// A token is known by its place and its id together. A subnet counts its
+/// ids apart from the net around it, so a token of the net and one at a port
+/// of a subnet place can have the same id, and each has a look of its own.
+///
 /// With the `serde` feature it is `Serialize` and `Deserialize`, written as
 /// `places`, `looks`, `flying` and, when there are any, `firings`: what
 /// each firing in flight took, as `[firing, transition, taken]`. `flying`
@@ -124,7 +128,9 @@ mod hex {
 /// of their ids' numbers) or naming an id twice, which the lookups that
 /// search it could not read, and leaves out a place written with no token
 /// and a look for a token named nowhere, which an earlier version could
-/// write.
+/// write. A look is written as `[place, token, look]`. An earlier version
+/// wrote it without the place: it is read as that of the one place that
+/// names the token, and left out where two do.
 ///
 /// ```
 /// use petritype::{Does, FiringId, InputToken, PlaceId, PlacedToken, TokenId, TransitionId};
@@ -155,11 +161,11 @@ mod hex {
 ///         produced: vec![PlacedToken { arc: 0, place: done, id: TokenId::new(3) }],
 ///         note: None,
 ///     },
-///     vec![(TokenId::new(3), Look::new("ann, done", None, 200))],
+///     vec![(done, TokenId::new(3), Look::new("ann, done", None, 200))],
 /// ));
 /// assert_eq!(roster.tokens(queue), [TokenId::new(2)]);
-/// assert_eq!(roster.look(TokenId::new(3)).map(|look| &look.label[..]), Some("ann, done"));
-/// assert_eq!(roster.look(TokenId::new(1)), None, "gone");
+/// assert_eq!(roster.look(done, TokenId::new(3)).map(|look| &look.label[..]), Some("ann, done"));
+/// assert_eq!(roster.look(queue, TokenId::new(1)), None, "gone");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(
@@ -172,9 +178,10 @@ pub struct Roster {
     /// tokens in the place's order, those a launch took among them in the
     /// slots they keep.
     places: Vec<(PlaceId, Vec<TokenId>)>,
-    /// The look of each named token, in a place or taken by a launch, in
-    /// the order of their ids.
-    looks: Vec<(TokenId, Look)>,
+    /// The look of each named token, in a place or taken by a launch, with
+    /// the place it is in or was taken from, in the order of the places' ids
+    /// and then of the tokens'.
+    looks: Vec<(PlaceId, TokenId, Look)>,
     /// What a firing in flight known only by its transition took, a
     /// transition at most once, in the order of their ids: what a roster
     /// written without firing ids kept, which named no firing.
@@ -200,10 +207,50 @@ type Flying = (FiringId, TransitionId, Vec<(PlaceId, TokenId)>);
 #[serde(default)]
 struct RosterData {
     places: Vec<(PlaceId, Vec<TokenId>)>,
-    looks: Vec<(TokenId, Look)>,
+    looks: Vec<WrittenLook>,
     flying: Vec<(TransitionId, Vec<(PlaceId, TokenId)>)>,
     firings: Vec<Flying>,
     reserved: Vec<Flying>,
+}
+
+/// A look as written: with its token's place, or without it, as an earlier
+/// version wrote one.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WrittenLook {
+    At(PlaceId, TokenId, Look),
+    Of(TokenId, Look),
+}
+
+#[cfg(feature = "serde")]
+impl WrittenLook {
+    /// What it was written in the order of.
+    fn order(&self) -> (Option<PlaceId>, TokenId) {
+        match self {
+            WrittenLook::At(place, token, _) => (Some(*place), *token),
+            WrittenLook::Of(token, _) => (None, *token),
+        }
+    }
+
+    /// The look with its token's place: for one written without it, the only
+    /// place that `named` has the token in, and `None` where there is none or
+    /// more than one.
+    pub(crate) fn placed(
+        self,
+        named: impl IntoIterator<Item = (PlaceId, TokenId)>,
+    ) -> Option<(PlaceId, TokenId, Look)> {
+        match self {
+            WrittenLook::At(place, token, look) => Some((place, token, look)),
+            WrittenLook::Of(token, look) => {
+                let mut places = named.into_iter().filter(|(_, id)| *id == token);
+                let (place, _) = places.next()?;
+                places
+                    .all(|(other, _)| other == place)
+                    .then_some((place, token, look))
+            }
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -216,7 +263,7 @@ impl TryFrom<RosterData> for Roster {
                         or name a place twice"
                 .to_owned());
         }
-        if !data.looks.is_sorted_by(|a, b| a.0 < b.0) {
+        if !data.looks.is_sorted_by(|a, b| a.order() < b.order()) {
             return Err("a roster's looks are out of the order of their tokens, \
                         or name a token twice"
                 .to_owned());
@@ -245,11 +292,16 @@ impl TryFrom<RosterData> for Roster {
         }
         let mut roster = Roster {
             places: data.places,
-            looks: data.looks,
+            looks: Vec::new(),
             flying: data.flying,
             firings: data.firings,
             reserved: data.reserved,
         };
+        for written in data.looks {
+            if let Some((place, token, look)) = written.placed(roster.all_named()) {
+                roster.set_look(place, token, look);
+            }
+        }
         roster.places.retain(|(_, tokens)| !tokens.is_empty());
         roster.forget_unnamed_looks();
         Ok(roster)
@@ -262,21 +314,29 @@ impl Roster {
     pub fn tokens(&self, place: PlaceId) -> Vec<TokenId> {
         self.places
             .binary_search_by_key(&place, |(p, _)| *p)
-            .map_or_else(|_| Vec::new(), |at| self.listed(&self.places[at].1))
+            .map_or_else(|_| Vec::new(), |at| self.listed(place, &self.places[at].1))
     }
 
-    /// The tokens of a place's names that no launch took.
-    fn listed(&self, named: &[TokenId]) -> Vec<TokenId> {
+    /// The tokens of the names of `place` that no launch took.
+    fn listed(&self, place: PlaceId, named: &[TokenId]) -> Vec<TokenId> {
         named
             .iter()
             .copied()
-            .filter(|token| !self.is_flying(*token))
+            .filter(|token| !self.is_flying(place, *token))
             .collect()
     }
 
-    /// Whether a launch in flight took `token`.
-    fn is_flying(&self, token: TokenId) -> bool {
-        self.taken_in_flight().any(|(_, t)| *t == token)
+    /// Whether a launch in flight took `token` from `place`.
+    fn is_flying(&self, place: PlaceId, token: TokenId) -> bool {
+        self.taken_in_flight().any(|taken| *taken == (place, token))
+    }
+
+    /// Every token it names, with its place, in one or taken by a launch.
+    fn all_named(&self) -> impl Iterator<Item = (PlaceId, TokenId)> {
+        let standing = self.places.iter();
+        standing
+            .flat_map(|(place, tokens)| tokens.iter().map(|token| (*place, *token)))
+            .chain(self.taken_in_flight().copied())
     }
 
     /// Every token a launch in flight or a reservation took, with its place.
@@ -289,12 +349,16 @@ impl Roster {
         )
     }
 
-    /// How a token looked, if the roster names it and knows its look.
-    pub fn look(&self, token: TokenId) -> Option<&Look> {
+    /// How the token `token` of `place`, there or taken from there by a
+    /// launch, looked, if the roster names it and knows its look.
+    pub fn look(&self, place: PlaceId, token: TokenId) -> Option<&Look> {
+        self.look_at(place, token).ok().map(|at| &self.looks[at].2)
+    }
+
+    /// Where the look of a token stands among the looks, or would.
+    fn look_at(&self, place: PlaceId, token: TokenId) -> Result<usize, usize> {
         self.looks
-            .binary_search_by_key(&token, |(t, _)| *t)
-            .ok()
-            .map(|at| &self.looks[at].1)
+            .binary_search_by_key(&(place, token), |(place, token, _)| (*place, *token))
     }
 
     /// Every place with tokens named, in the order of their ids, with its
@@ -303,7 +367,7 @@ impl Roster {
     pub fn places(&self) -> impl Iterator<Item = (PlaceId, Vec<TokenId>)> {
         self.places
             .iter()
-            .map(|(place, named)| (*place, self.listed(named)))
+            .map(|(place, named)| (*place, self.listed(*place, named)))
             .filter(|(_, tokens)| !tokens.is_empty())
     }
 
@@ -329,7 +393,7 @@ impl Roster {
             .named(place)
             .iter()
             .copied()
-            .filter(|token| self.is_flying(*token))
+            .filter(|token| self.is_flying(place, *token))
             .collect();
         self.forget_place(place);
         for (token, look) in tokens {
@@ -337,7 +401,7 @@ impl Roster {
                 named.push(token);
             }
             if let Some(look) = look {
-                self.set_look(token, look);
+                self.set_look(place, token, look);
             }
         }
         self.put_place(place, named);
@@ -360,7 +424,7 @@ impl Roster {
         let looks: usize = self
             .looks
             .iter()
-            .map(|(_, look)| size_of::<TokenId>() + look.bytes())
+            .map(|(.., look)| size_of::<(PlaceId, TokenId)>() + look.bytes())
             .sum();
         let flying: usize = self
             .flying
@@ -462,7 +526,7 @@ impl Roster {
             Entry::Added { place, token } => self.put_back(*place, *token),
             Entry::Removed { place, token } => {
                 self.take(*place, *token);
-                self.forget_look(*token);
+                self.forget_look(*place, *token);
             }
             Entry::Mutated { .. } => {}
             Entry::Count { place, .. } => self.forget_place(*place),
@@ -473,9 +537,9 @@ impl Roster {
                 }
             }
         }
-        for (token, look) in &logged.looks {
-            if self.names(*token) {
-                self.set_look(*token, look.clone());
+        for (place, token, look) in &logged.looks {
+            if self.names(*place, *token) {
+                self.set_look(*place, *token, look.clone());
             }
         }
     }
@@ -557,7 +621,7 @@ impl Roster {
                 }
                 Entry::Added { place, token } => roster.unput(&[(*place, *token)]),
                 Entry::Removed { place, token } => roster.put_front(&[(*place, *token)]),
-                Entry::Mutated { token, .. } => roster.forget_look(*token),
+                Entry::Mutated { place, token } => roster.forget_look(*place, *token),
                 Entry::Count { place, .. } => roster.forget_place(*place),
                 Entry::InFlight { .. } => {}
             }
@@ -568,23 +632,21 @@ impl Roster {
         roster
     }
 
-    /// Whether the roster names `token` in a place or as taken by a launch.
-    fn names(&self, token: TokenId) -> bool {
-        self.places
-            .iter()
-            .any(|(_, tokens)| tokens.contains(&token))
-            || self.is_flying(token)
+    /// Whether the roster names `token` in `place` or as taken from there by a
+    /// launch.
+    fn names(&self, place: PlaceId, token: TokenId) -> bool {
+        self.named(place).contains(&token) || self.is_flying(place, token)
     }
 
-    fn set_look(&mut self, token: TokenId, look: Look) {
-        match self.looks.binary_search_by_key(&token, |(t, _)| *t) {
-            Ok(at) => self.looks[at].1 = look,
-            Err(at) => self.looks.insert(at, (token, look)),
+    fn set_look(&mut self, place: PlaceId, token: TokenId, look: Look) {
+        match self.look_at(place, token) {
+            Ok(at) => self.looks[at].2 = look,
+            Err(at) => self.looks.insert(at, (place, token, look)),
         }
     }
 
-    fn forget_look(&mut self, token: TokenId) {
-        if let Ok(at) = self.looks.binary_search_by_key(&token, |(t, _)| *t) {
+    fn forget_look(&mut self, place: PlaceId, token: TokenId) {
+        if let Ok(at) = self.look_at(place, token) {
             self.looks.remove(at);
         }
     }
@@ -643,7 +705,7 @@ impl Roster {
     fn unput(&mut self, tokens: &[(PlaceId, TokenId)]) {
         for &(place, token) in tokens {
             self.take(place, token);
-            self.forget_look(token);
+            self.forget_look(place, token);
         }
     }
 
@@ -679,7 +741,7 @@ impl Roster {
         };
         insert_in_order(list, (firing, transition, taken));
         for &(place, token) in &before {
-            if !self.is_flying(token) {
+            if !self.is_flying(place, token) {
                 self.take(place, token);
             }
         }
@@ -709,24 +771,19 @@ impl Roster {
     /// The looks of `tokens` forgotten, but for those the roster still
     /// names.
     fn forget_looks_unless_named(&mut self, tokens: Vec<(PlaceId, TokenId)>) {
-        for (_, token) in tokens {
-            if !self.names(token) {
-                self.forget_look(token);
+        for (place, token) in tokens {
+            if !self.names(place, token) {
+                self.forget_look(place, token);
             }
         }
     }
 
     /// Every look of a token the roster names nowhere forgotten.
     fn forget_unnamed_looks(&mut self) {
-        let mut named: Vec<TokenId> = self
-            .places
-            .iter()
-            .flat_map(|(_, tokens)| tokens.iter().copied())
-            .chain(self.taken_in_flight().map(|(_, token)| *token))
-            .collect();
+        let mut named: Vec<(PlaceId, TokenId)> = self.all_named().collect();
         named.sort_unstable();
         self.looks
-            .retain(|(token, _)| named.binary_search(token).is_ok());
+            .retain(|(place, token, _)| named.binary_search(&(*place, *token)).is_ok());
     }
 
     /// What the launch or the reservation of a firing that ends took, no
@@ -881,7 +938,7 @@ mod tests {
         Look::new(label, None, 200)
     }
 
-    fn logged(entry: Entry, looks: Vec<(TokenId, Look)>) -> Logged {
+    fn logged(entry: Entry, looks: Vec<(PlaceId, TokenId, Look)>) -> Logged {
         Logged {
             seq: 0,
             at_ms: 0,
@@ -890,8 +947,8 @@ mod tests {
         }
     }
 
-    fn label(roster: &Roster, token: TokenId) -> Option<&str> {
-        roster.look(token).map(|look| look.label.as_str())
+    fn label(roster: &Roster, place: PlaceId, token: TokenId) -> Option<&str> {
+        roster.look(place, token).map(|look| look.label.as_str())
     }
 
     #[test]
@@ -920,19 +977,19 @@ mod tests {
                 vec![],
             ));
             assert_eq!(roster.tokens(QUEUE).len(), 1);
-            assert!(roster.look(token).is_some(), "kept while in flight");
+            assert!(roster.look(QUEUE, token).is_some(), "kept while in flight");
             roster.advance(&logged(failed(GO, firing, vec![put(QUEUE, token)]), vec![]));
             assert_eq!(roster.tokens(QUEUE), [t(1), t(2)], "back where it was");
         }
-        assert_eq!(label(&roster, t(1)), Some("one"));
-        assert_eq!(label(&roster, t(2)), Some("two"));
+        assert_eq!(label(&roster, QUEUE, t(1)), Some("one"));
+        assert_eq!(label(&roster, QUEUE, t(2)), Some("two"));
         // A failure whose launch the roster did not see: nothing moves, and
         // the token put back, in no slot the roster knows, stays unnamed.
         let unseen = roster.clone();
         roster.advance(&logged(failed(GO, 3, vec![put(QUEUE, t(5))]), vec![]));
         assert_eq!(roster, unseen);
         assert_eq!(roster.tokens(QUEUE), [t(1), t(2)]);
-        assert_eq!(label(&roster, t(2)), Some("two"));
+        assert_eq!(label(&roster, QUEUE, t(2)), Some("two"));
         // Launched and landed: the taken one gone, the new one at the back
         // with the look the entry carries, and the one read where it was.
         roster.advance(&logged(
@@ -942,23 +999,34 @@ mod tests {
         assert_eq!(roster.tokens(QUEUE), [t(2)], "a token read stays listed");
         roster.advance(&logged(
             landed(GO, 4, vec![put(DONE, t(3))]),
-            vec![(t(3), look("one, done")), (t(99), look("unnamed"))],
+            vec![
+                (DONE, t(3), look("one, done")),
+                (DONE, t(99), look("unnamed")),
+            ],
         ));
         assert_eq!(roster.tokens(QUEUE), [t(2)]);
         assert_eq!(roster.tokens(DONE), [t(3)]);
-        assert_eq!(label(&roster, t(1)), None);
-        assert_eq!(label(&roster, t(2)), Some("two"), "read, its look kept");
-        assert_eq!(label(&roster, t(3)), Some("one, done"));
-        assert_eq!(label(&roster, t(99)), None, "a look for no named token");
+        assert_eq!(label(&roster, QUEUE, t(1)), None);
+        assert_eq!(
+            label(&roster, QUEUE, t(2)),
+            Some("two"),
+            "read, its look kept"
+        );
+        assert_eq!(label(&roster, DONE, t(3)), Some("one, done"));
+        assert_eq!(
+            label(&roster, DONE, t(99)),
+            None,
+            "a look for no named token"
+        );
         // A mutation stores the new look once.
         roster.advance(&logged(
             Entry::Mutated {
                 place: DONE,
                 token: t(3),
             },
-            vec![(t(3), look("changed"))],
+            vec![(DONE, t(3), look("changed"))],
         ));
-        assert_eq!(label(&roster, t(3)), Some("changed"));
+        assert_eq!(label(&roster, DONE, t(3)), Some("changed"));
         // A correction names no token.
         roster.advance(&logged(
             Entry::Count {
@@ -968,7 +1036,7 @@ mod tests {
             vec![],
         ));
         assert_eq!(roster.tokens(QUEUE), [] as [TokenId; 0]);
-        assert_eq!(label(&roster, t(2)), None);
+        assert_eq!(label(&roster, QUEUE, t(2)), None);
     }
 
     /// A token passed on keeps its id, so a place's ids need not rise with
@@ -1018,7 +1086,7 @@ mod tests {
         );
         roster.advance(&logged(fail(OTHER, 2, t(5)), vec![]));
         assert_eq!(roster.tokens(QUEUE), [t(5), t(2), t(9), t(10)]);
-        assert_eq!(label(&roster, t(2)), Some("two"), "its look kept");
+        assert_eq!(label(&roster, QUEUE, t(2)), Some("two"), "its look kept");
         let all = [
             entries.to_vec(),
             vec![fail(GO, 1, t(2)), fail(OTHER, 2, t(5))],
@@ -1052,11 +1120,11 @@ mod tests {
         }
         assert_eq!(roster.tokens(QUEUE), [t(1), t(3), t(4)], "in its slot");
         assert_eq!(roster.tokens(DONE), [t(7), t(2)], "the newest elsewhere");
-        assert_eq!(label(&roster, t(1)), Some("one"), "its look kept");
+        assert_eq!(label(&roster, QUEUE, t(1)), Some("one"), "its look kept");
         let back = roster.worked_back(&entries);
         assert_eq!(back.tokens(QUEUE), [t(2), t(1), t(3)]);
         assert_eq!(back.tokens(DONE), [t(7)]);
-        assert_eq!(label(&back, t(1)), Some("one"));
+        assert_eq!(label(&back, QUEUE, t(1)), Some("one"));
         // Worked back past the landing alone, the launch before the first
         // entry: the token was out with its firing then.
         assert_eq!(roster.worked_back(&entries[1..]).tokens(QUEUE), [t(3)]);
@@ -1089,8 +1157,12 @@ mod tests {
         let back = after.worked_back(&entries);
         assert_eq!(back.tokens(QUEUE), before.tokens(QUEUE));
         assert_eq!(back.tokens(DONE), [] as [TokenId; 0]);
-        assert_eq!(label(&back, t(1)), None, "taken: no look to tell");
-        assert_eq!(label(&back, t(2)), None, "changed: its look before unknown");
+        assert_eq!(label(&back, QUEUE, t(1)), None, "taken: no look to tell");
+        assert_eq!(
+            label(&back, QUEUE, t(2)),
+            None,
+            "changed: its look before unknown"
+        );
     }
 
     /// `Queue` naming tokens 1, 2 and 3, each with a look.
@@ -1125,10 +1197,14 @@ mod tests {
             };
             roster.advance(&logged(
                 landed(GO, lands, vec![put(DONE, t(9))]),
-                vec![(t(9), look("plated"))],
+                vec![(DONE, t(9), look("plated"))],
             ));
-            assert_eq!(roster.look(gone), None, "landed: gone");
-            assert_eq!(roster.look(kept), Some(&kept_look), "still in flight");
+            assert_eq!(roster.look(QUEUE, gone), None, "landed: gone");
+            assert_eq!(
+                roster.look(QUEUE, kept),
+                Some(&kept_look),
+                "still in flight"
+            );
             assert_eq!(roster.tokens(QUEUE), [t(3)]);
             roster.advance(&logged(failed(GO, fails, vec![put(QUEUE, kept)]), vec![]));
             assert_eq!(
@@ -1137,7 +1213,7 @@ mod tests {
                 "back in the slot it kept"
             );
             assert_eq!(roster.tokens(DONE), [t(9)]);
-            assert_eq!(roster.look(kept), Some(&kept_look));
+            assert_eq!(roster.look(QUEUE, kept), Some(&kept_look));
             assert!(roster.firings.is_empty() && roster.flying.is_empty());
         }
     }
@@ -1149,7 +1225,11 @@ mod tests {
         // A landing of a firing the roster never saw launched takes nothing
         // of another firing's.
         roster.advance(&logged(landed(GO, 7, vec![]), vec![]));
-        assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+        assert_eq!(
+            roster.look(QUEUE, t(1)),
+            Some(&look("one")),
+            "still in flight"
+        );
         assert_eq!(roster.tokens(QUEUE), [t(2), t(3)]);
         // What a roster written before firings had ids kept, known only by
         // its transition, is what such a landing takes; a firing known by
@@ -1157,8 +1237,12 @@ mod tests {
         roster.flying = vec![(GO, vec![(QUEUE, t(2))])];
         assert_eq!(roster.tokens(QUEUE), [t(3)]);
         roster.advance(&logged(landed(GO, 8, vec![]), vec![]));
-        assert_eq!(roster.look(t(2)), None, "landed: gone");
-        assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+        assert_eq!(roster.look(QUEUE, t(2)), None, "landed: gone");
+        assert_eq!(
+            roster.look(QUEUE, t(1)),
+            Some(&look("one")),
+            "still in flight"
+        );
         // A correction that takes the transition out of flight ends every
         // firing of it.
         roster.advance(&logged(launched(GO, 2, vec![take(QUEUE, t(3))]), vec![]));
@@ -1186,8 +1270,8 @@ mod tests {
         }
         let back = roster.worked_back(&entries[1..]);
         assert_eq!(back.tokens(QUEUE), [t(2), t(3)]);
-        assert_eq!(back.look(t(1)), None, "out with its firing then");
-        assert_eq!(back.look(t(2)), Some(&look("two")), "in its slot");
+        assert_eq!(back.look(QUEUE, t(1)), None, "out with its firing then");
+        assert_eq!(back.look(QUEUE, t(2)), Some(&look("two")), "in its slot");
         assert_eq!(
             roster.worked_back(&entries).tokens(QUEUE),
             [t(1), t(2), t(3)]
@@ -1246,7 +1330,11 @@ mod tests {
             [t(2), t(3)],
             "taken, the one read listed"
         );
-        assert_eq!(label(&roster, t(1)), Some("one"), "kept while reserved");
+        assert_eq!(
+            label(&roster, QUEUE, t(1)),
+            Some("one"),
+            "kept while reserved"
+        );
         roster.advance(&logged(entries[1].clone(), vec![]));
         let both = roster.clone();
         roster.advance(&logged(entries[2].clone(), vec![]));
@@ -1258,7 +1346,7 @@ mod tests {
         // it stood.
         let back = roster.worked_back(&entries[2..3]);
         assert_eq!(
-            (back.tokens(QUEUE), label(&back, t(1))),
+            (back.tokens(QUEUE), label(&back, QUEUE, t(1))),
             (both.tokens(QUEUE), None)
         );
         let back = roster.worked_back(&entries[..3]);
@@ -1269,7 +1357,7 @@ mod tests {
         );
         roster.advance(&logged(entries[3].clone(), vec![]));
         assert_eq!(roster.reserved.len(), 1, "not in flight, so kept");
-        assert_eq!(label(&roster, t(2)), Some("two"));
+        assert_eq!(label(&roster, QUEUE, t(2)), Some("two"));
         roster.advance(&logged(entries[4].clone(), vec![]));
         assert_eq!(roster.tokens(QUEUE), [t(2), t(3)], "back in its slot");
         // The landing of the first, launched from its reservation, ends
@@ -1277,7 +1365,7 @@ mod tests {
         roster.advance(&logged(landed(GO, 1, vec![put(DONE, t(4))]), vec![]));
         assert_eq!(roster.tokens(QUEUE), [t(2), t(3)]);
         assert_eq!(roster.tokens(DONE), [t(4)]);
-        assert_eq!(label(&roster, t(1)), None, "gone");
+        assert_eq!(label(&roster, QUEUE, t(1)), None, "gone");
         assert!(roster.firings.is_empty() && roster.reserved.is_empty());
     }
 }

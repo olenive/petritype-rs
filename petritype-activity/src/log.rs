@@ -1,5 +1,5 @@
 //! The event log: what a net's model took, entry by entry and in order,
-//! for a reader who wants the order in whi        while self.entry_limit.is_some_and(|limit| self.entries.len() > limit) {h things happened rather than
+//! for a reader who wants the order in which things happened rather than
 //! how long they took. [`Entry`] is one thing the model acts on, [`EventLog`]
 //! keeps the entries in a ring with the [`Standing`] state its oldest kept
 //! entry starts from, and the [`Roster`] of the tokens it can name there,
@@ -22,6 +22,8 @@ use crate::grid::Grid;
 use crate::model::Activity;
 use crate::record::{file_stem, model_on, unix_ms};
 use crate::settings::ActivitySettings;
+#[cfg(feature = "serde")]
+use crate::tokens::WrittenLook;
 use crate::tokens::{Look, Roster};
 
 /// One thing an [`Activity`] acts on, as an [`EventLog`] keeps it: each of
@@ -1007,7 +1009,11 @@ impl Standing {
 /// one on one sequence, so that a position in one log names the same moment
 /// in every other ([`EventLog::index_at`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "LoggedData")
+)]
 pub struct Logged {
     /// The host's position for the entry, the number a
     /// [`Recorder`](crate::Recorder) marks its bin with
@@ -1020,16 +1026,50 @@ pub struct Logged {
     pub at_ms: u64,
     /// What the model took.
     pub entry: Entry,
-    /// How each token the entry put down or changed looked after it, for
-    /// those the host could read: a look is kept once for each change of a
-    /// token. Empty for an entry that put down and changed nothing, and for
-    /// a host that keeps no looks. With the `serde` feature it is left out
-    /// when empty, and a log written before it existed reads with none.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Vec::is_empty")
-    )]
-    pub looks: Vec<(TokenId, Look)>,
+    /// How each token the entry put down or changed looked after it, with the
+    /// place the entry names it in, for those the host could read: a look is
+    /// kept once for each change of a token. Empty for an entry that put down
+    /// and changed nothing, and for a host that keeps no looks. With the
+    /// `serde` feature it is left out when empty, and a log written before it
+    /// existed reads with none. An earlier version wrote a look without the
+    /// place: it is read as that of the one place in which the entry names the
+    /// token, and left out where the entry names it in two.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub looks: Vec<(PlaceId, TokenId, Look)>,
+}
+
+/// An entry as written, whose looks may be without their places.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct LoggedData {
+    seq: u64,
+    at_ms: u64,
+    entry: Entry,
+    #[serde(default)]
+    looks: Vec<WrittenLook>,
+}
+
+#[cfg(feature = "serde")]
+impl From<LoggedData> for Logged {
+    fn from(data: LoggedData) -> Logged {
+        let put: Vec<(PlaceId, TokenId)> = match &data.entry {
+            Entry::Landed { produced, .. } => placed(produced).collect(),
+            Entry::Failed { put_back, .. } => placed(put_back).collect(),
+            Entry::Added { place, token } | Entry::Mutated { place, token } => {
+                vec![(*place, *token)]
+            }
+            _ => Vec::new(),
+        };
+        let looks = data.looks.into_iter();
+        Logged {
+            looks: looks
+                .filter_map(|look| look.placed(put.iter().copied()))
+                .collect(),
+            seq: data.seq,
+            at_ms: data.at_ms,
+            entry: data.entry,
+        }
+    }
 }
 
 impl Logged {
@@ -1050,7 +1090,7 @@ impl Logged {
         let looks: usize = self
             .looks
             .iter()
-            .map(|(_, look)| size_of::<TokenId>() + look.bytes())
+            .map(|(.., look)| size_of::<(PlaceId, TokenId)>() + look.bytes())
             .sum();
         size_of::<Logged>() + entry + looks
     }
@@ -1260,10 +1300,16 @@ impl EventLog {
     }
 
     /// Adds an entry as [`push`](EventLog::push) does, with how each token
-    /// it put down or changed looked after it: the looks a reader names
-    /// those tokens by ([`Logged::looks`]). Its position must not be below
+    /// it put down or changed looked after it, by its place and its id: the
+    /// looks a reader names those tokens by ([`Logged::looks`]). Its position must not be below
     /// the last entry's, as for [`push`](EventLog::push).
-    pub fn push_with(&mut self, entry: Entry, seq: u64, at: Duration, looks: Vec<(TokenId, Look)>) {
+    pub fn push_with(
+        &mut self,
+        entry: Entry,
+        seq: u64,
+        at: Duration,
+        looks: Vec<(PlaceId, TokenId, Look)>,
+    ) {
         let logged = Logged {
             seq,
             at_ms: u64::try_from(at.as_millis()).unwrap_or(u64::MAX),
@@ -2703,12 +2749,15 @@ mod tests {
             let Some(entry) = Entry::from_event(event) else {
                 continue;
             };
-            let put: Vec<TokenId> = match &entry {
-                Entry::Landed { produced, .. } => produced.iter().map(|token| token.id).collect(),
-                Entry::Added { token, .. } | Entry::Mutated { token, .. } => vec![*token],
+            let put: Vec<(PlaceId, TokenId)> = match &entry {
+                Entry::Landed { produced, .. } => placed(produced).collect(),
+                Entry::Added { place, token } | Entry::Mutated { place, token } => {
+                    vec![(*place, *token)]
+                }
                 _ => Vec::new(),
             };
-            let looks: Vec<(TokenId, Look)> = put.into_iter().map(|t| (t, looked(t))).collect();
+            let looks: Vec<(PlaceId, TokenId, Look)> =
+                put.into_iter().map(|(p, t)| (p, t, looked(t))).collect();
             let mut next = rosters.last().expect("a roster").clone();
             next.advance(&Logged {
                 seq: seq as u64,
@@ -2737,9 +2786,9 @@ mod tests {
         // The parcels sorted: names and looks moved with them.
         let last = player.tokens_at(u64::MAX).clone();
         assert!(last.places().count() > 0);
-        for (_, tokens) in last.places() {
+        for (place, tokens) in last.places() {
             for token in tokens {
-                assert_eq!(last.look(token), Some(&looked(token)));
+                assert_eq!(last.look(place, token), Some(&looked(token)));
             }
         }
         assert!(player.before_first().place_count() > 0);
@@ -2763,7 +2812,11 @@ mod tests {
             entry(),
             1,
             Duration::ZERO,
-            vec![(TokenId::new(1), Look::new(&label, None, 200))],
+            vec![(
+                PlaceId::new(0),
+                TokenId::new(1),
+                Look::new(&label, None, 200),
+            )],
         );
         assert!(log.bytes() >= one + 150, "the label counts");
         log.push(entry(), 2, Duration::ZERO);
@@ -2809,7 +2862,12 @@ mod tests {
                 place: inbox.id(),
                 token,
             };
-            log.push_with(entry, seq, Duration::ZERO, vec![(token, look.clone())]);
+            log.push_with(
+                entry,
+                seq,
+                Duration::ZERO,
+                vec![(inbox.id(), token, look.clone())],
+            );
         }
         assert_eq!(log.index_at(2), Some(u64::MAX));
         assert_eq!(log.position_at(2), Some(u64::MAX));
@@ -2825,7 +2883,7 @@ mod tests {
             assert_eq!(player.tokens_at(index).tokens(inbox.id()).len(), expected);
         }
         assert_eq!(
-            player.tokens_at(u64::MAX).look(TokenId::new(2)),
+            player.tokens_at(u64::MAX).look(inbox.id(), TokenId::new(2)),
             Some(&look)
         );
         player.follow(&log);
@@ -3016,8 +3074,8 @@ mod tests {
             EventLog::new(Some(8), Some(start), run.start.standing_state()).with_tokens(tokens);
         for (seq, entry) in entries_of(&run).into_iter().enumerate() {
             let looks = match &entry {
-                Entry::Mutated { token, .. } => {
-                    vec![(*token, Look::new("changed", Some(red), 200))]
+                Entry::Mutated { place, token } => {
+                    vec![(*place, *token, Look::new("changed", Some(red), 200))]
                 }
                 _ => Vec::new(),
             };

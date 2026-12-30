@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use petritype::style::Rgb;
 use petritype::{
-    Does, FiringId, InputToken, Launch, Lent, NetBuilder, Outcome, PlaceId, TakeArc, TokenId,
+    Does, FiringId, InputToken, Launch, Lent, Net, NetBuilder, Outcome, PlaceId, TakeArc, TokenId,
     TransitionId,
 };
 use petritype_activity::{
@@ -378,6 +378,7 @@ fn a_roster_out_of_order_is_refused_and_a_look_for_no_token_is_left_out() {
     for bad in [
         r#"{"places": [[1, [5]], [0, [6]]]}"#,
         r#"{"places": [[0, [5]], [0, [6]]]}"#,
+        r#"{"places": [[0, [5, 6]]], "looks": [[0, 6, {"label": "b"}], [0, 5, {"label": "a"}]]}"#,
         r#"{"places": [[0, [5, 6]]], "looks": [[6, {"label": "b"}], [5, {"label": "a"}]]}"#,
         r#"{"flying": [[2, []], [1, []]]}"#,
     ] {
@@ -392,11 +393,188 @@ fn a_roster_out_of_order_is_refused_and_a_look_for_no_token_is_left_out() {
     .expect("it reads");
     assert_eq!(roster.tokens(PlaceId::new(0)), [TokenId::new(5)]);
     assert_eq!(
-        roster.look(TokenId::new(5)).map(|l| &l.label[..]),
+        roster
+            .look(PlaceId::new(0), TokenId::new(5))
+            .map(|l| &l.label[..]),
         Some("kept")
     );
-    assert_eq!(roster.look(TokenId::new(9)), None);
+    for place in [0, 1, 2] {
+        assert_eq!(roster.look(PlaceId::new(place), TokenId::new(9)), None);
+    }
     assert_eq!(roster.places().count(), 1, "the empty place is left out");
+}
+
+/// `Orders`, a place of the net, and `Rack`, a port of its subnet place `Shelf`, each with
+/// one token. A subnet counts its ids apart from the net around it, so both are token 1.
+/// `Serve` takes the bottle from `Rack`, and `Restock` puts an order and a bottle down.
+struct Shop {
+    net: Net,
+    orders: PlaceId,
+    rack: PlaceId,
+}
+
+fn shop() -> Shop {
+    let mut inner = NetBuilder::new();
+    let rack = inner.place::<&'static str>("Rack");
+    inner.port(rack);
+    inner.seed(rack, ["bottle"]);
+    let mut b = NetBuilder::new();
+    let orders = b.place::<&'static str>("Orders");
+    b.seed(orders, ["order"]);
+    let deliveries = b.place::<&'static str>("Deliveries");
+    b.seed(deliveries, ["crate"]);
+    let shelf = b.subnet_place("Shelf", inner.build().expect("the shelf builds"));
+    let rack = b.port_of::<&'static str>(shelf, "Rack");
+    let bottle = TakeArc::new(rack).named("bottle");
+    b.transition("Serve", (bottle,), (), |_: Lent<&'static str>| ())
+        .inline();
+    b.transition(
+        "Restock",
+        (TakeArc::new(deliveries).named("crate"),),
+        (orders.named("order"), rack.named("bottle")),
+        |_: Lent<&'static str>| ("order 2", "bottle 2"),
+    )
+    .inline();
+    let mut net = b.build().expect("the shop builds");
+    net.record_events(true);
+    Shop {
+        net,
+        orders: orders.id(),
+        rack: rack.id(),
+    }
+}
+
+/// How a token looked, with its place and its id, as a logged entry holds it.
+type Looked = (PlaceId, TokenId, Look);
+
+impl Shop {
+    /// The look of each token of `place` now, its value as its label, as a host reads it.
+    fn looks(&self, place: PlaceId) -> Vec<(TokenId, Look)> {
+        let tokens = self.net.tokens(place);
+        tokens
+            .map(|(id, value)| {
+                let label = value.downcast_ref::<&'static str>().expect("a word");
+                (id, Look::new(label, None, 200))
+            })
+            .collect()
+    }
+
+    /// The label of each token that `roster` names in `Orders` and in `Rack`.
+    fn labels(&self, roster: &Roster) -> [Vec<Option<String>>; 2] {
+        [self.orders, self.rack].map(|place| {
+            let tokens = roster.tokens(place).into_iter();
+            let look = |token| roster.look(place, token).map(|look| look.label.clone());
+            tokens.map(look).collect()
+        })
+    }
+
+    /// Fires `name` and gives what the log takes of it, with the look of each token put down.
+    fn fires(&mut self, name: &str) -> Vec<(Entry, Vec<Looked>)> {
+        let transition = self.net.transition_named(name).expect("declared");
+        self.net.fire(transition).expect("it fires");
+        let events: Vec<_> = self.net.drain_events().collect();
+        let entries = events.iter().filter_map(Entry::from_event);
+        entries
+            .map(|entry| {
+                let put = match &entry {
+                    Entry::Landed { produced, .. } => produced.clone(),
+                    _ => Vec::new(),
+                };
+                let looks = put.into_iter().map(|token| {
+                    let looks = self.looks(token.place);
+                    let (_, look) = looks
+                        .into_iter()
+                        .find(|(id, _)| *id == token.id)
+                        .expect("put");
+                    (token.place, token.id, look)
+                });
+                let looks = looks.collect();
+                (entry, looks)
+            })
+            .collect()
+    }
+}
+
+fn said<const N: usize>(labels: [&str; N]) -> Vec<Option<String>> {
+    labels.map(|label| Some(label.to_owned())).to_vec()
+}
+
+/// Each of two tokens with one id keeps a look of its own, whichever leaves first, also
+/// after the log has dropped its oldest entries, and once it is written and read back.
+#[test]
+fn a_port_s_token_and_one_of_the_net_with_its_id_keep_a_look_each() {
+    let mut shop = shop();
+    let mut start = Roster::default();
+    for place in [shop.orders, shop.rack] {
+        let looks = shop.looks(place).into_iter();
+        start.set_place(place, looks.map(|(id, look)| (id, Some(look))));
+    }
+    assert_eq!(start.tokens(shop.orders), start.tokens(shop.rack), "one id");
+    assert_eq!(shop.labels(&start), [said(["order"]), said(["bottle"])]);
+
+    let activity = Activity::from_net(&shop.net, ActivitySettings::default());
+    let mut log =
+        EventLog::new(Some(1), None, activity.standing_state()).with_tokens(start.clone());
+    let mut entries = shop.fires("Serve");
+    entries.extend(shop.fires("Restock"));
+    let mut told = Vec::new();
+    for (seq, (entry, looks)) in (0..).zip(entries) {
+        log.push_with(entry, seq, ms(seq), looks);
+        let mut text = Vec::new();
+        log.write_json(&mut text).expect("it writes");
+        log = EventLog::read_json(text.as_slice()).expect("and reads back");
+        let mut now = log.base_tokens().clone();
+        now.advance(log.iter().next().expect("one is kept"));
+        told.push(shop.labels(&now));
+    }
+    assert_eq!(log.dropped(), 3, "a launch and a landing of each");
+    let served = [said(["order"]), said([])];
+    let restocked = [said(["order", "order 2"]), said(["bottle 2"])];
+    assert_eq!(told, [served.clone(), served.clone(), served, restocked]);
+
+    // The order leaves, and the bottle stays as it is.
+    start.advance(&Logged {
+        seq: 0,
+        at_ms: 0,
+        entry: Entry::Removed {
+            place: shop.orders,
+            token: start.tokens(shop.orders)[0],
+        },
+        looks: Vec::new(),
+    });
+    assert_eq!(shop.labels(&start), [said([]), said(["bottle"])]);
+}
+
+/// A log written before a look was kept with its token's place still reads: such a look is
+/// that of the one place that names the token, or of none where two do.
+#[test]
+fn a_look_written_without_its_place_is_read_where_one_place_names_the_token() {
+    let (orders, rack) = (PlaceId::new(0), PlaceId::new(1));
+    let label = |roster: &Roster, place, token| {
+        let look = roster.look(place, TokenId::new(token));
+        look.map(|look| look.label.clone())
+    };
+    let roster: Roster = serde_json::from_str(
+        r#"{"places": [[0, [1, 2]], [1, [1, 3]]],
+            "looks": [[1, {"label": "either"}], [2, {"label": "order"}], [3, {"label": "bottle"}]]}"#,
+    )
+    .expect("it reads");
+    assert_eq!(label(&roster, orders, 2).as_deref(), Some("order"));
+    assert_eq!(label(&roster, rack, 3).as_deref(), Some("bottle"));
+    assert_eq!(label(&roster, orders, 1), None);
+    assert_eq!(label(&roster, rack, 1), None);
+
+    let put = |place, id| json!({"arc": 0, "place": place, "id": id});
+    let logged = |produced: Value| -> Logged {
+        let entry = json!({"event": "landed", "firing": 1, "transition": 0, "produced": produced});
+        let looks = json!([[1, {"label": "new"}]]);
+        serde_json::from_value(json!({"seq": 0, "at_ms": 0, "entry": entry, "looks": looks}))
+            .expect("it reads")
+    };
+    let one = logged(json!([put(0, 2), put(1, 1)]));
+    let new = Look::new("new", None, 200);
+    assert_eq!(one.looks, [(rack, TokenId::new(1), new)]);
+    assert_eq!(logged(json!([put(0, 1), put(1, 1)])).looks, []);
 }
 
 /// A log of `entries` mutations at positions 0, 1, 2 and so on, written.
@@ -463,7 +641,11 @@ fn a_log_read_by_any_serde_reader_counts_what_it_holds() {
         },
         0,
         Duration::ZERO,
-        vec![(TokenId::new(1), Look::new(&"x".repeat(300), None, 200))],
+        vec![(
+            PlaceId::new(0),
+            TokenId::new(1),
+            Look::new(&"x".repeat(300), None, 200),
+        )],
     );
     let text = serde_json::to_string(&log).expect("it writes");
     let back: EventLog = serde_json::from_str(&text).expect("it reads");
@@ -479,7 +661,10 @@ const STORED_RECORD: &str = r##"{"grid":{"columns":1,"rows":3,"cells":[{"column"
 /// A stored event log of the same run, pinned the same way (the form with
 /// firing ids): a ring of five entries naming its tokens with their looks
 /// and colours, a step's launch and landing at one position.
-const STORED_LOG: &str = r##"{"entry_limit":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","fill":"#c81e28"}],[2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[5,{"label":"landed"}]]}]}"##;
+const STORED_LOG: &str = r##"{"entry_limit":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,0,{"label":"n0","fill":"#c81e28"}],[0,2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[1,3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[1,4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[1,5,{"label":"landed"}]]}]}"##;
+
+/// The same log as a version before a look was kept with its token's place wrote it.
+const STORED_LOG_WITHOUT_PLACES: &str = r##"{"entry_limit":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","fill":"#c81e28"}],[2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[5,{"label":"landed"}]]}]}"##;
 
 #[test]
 fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
@@ -498,13 +683,15 @@ fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
     assert!(log.dropped() > 0);
     assert_eq!(
         log.base_tokens()
-            .look(TokenId::new(2))
+            .look(PlaceId::new(0), TokenId::new(2))
             .and_then(|look| look.fill),
         Some(Rgb(200, 30, 40))
     );
     let mut text = Vec::new();
     log.write_json(&mut text).expect("it writes");
     assert_eq!(String::from_utf8(text).expect("JSON is text"), STORED_LOG);
+    let earlier = EventLog::read_json(STORED_LOG_WITHOUT_PLACES.as_bytes());
+    assert_eq!(earlier.expect("the earlier form reads"), log);
 }
 
 /// A log saved with the `capacity` it had before its `entry_limit` is not

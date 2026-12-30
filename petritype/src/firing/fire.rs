@@ -20,8 +20,7 @@ use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::resume;
 use crate::one_call::Part;
-use crate::place::Arrival;
-use crate::thread_limit::{Call, Counted, ThreadLimit};
+use crate::thread_limit::{Call, Counted, Stand, ThreadLimit};
 
 use super::tries::{Again, Looks, Went, along};
 use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
@@ -2081,13 +2080,18 @@ impl Net {
                 return;
             }
             let step = match inside.step {
-                PathStep::Subnet { place } => Some((place, Arrival(0), 0)),
-                PathStep::Token { place, token, .. } => {
+                PathStep::Subnet { place } => {
+                    let name = &self.places[place.0 as usize].meta.shared_name;
+                    Some(Stand::subnet(place, name))
+                }
+                PathStep::Token { place, token, net } => {
                     slot_of(&self.places, place).and_then(|slot| {
                         let at = slot.position(token)?;
                         let nets = (slot.meta.nested?.nets)(&*slot.tokens[at].1);
                         let which = nets.iter().position(|(_, net)| net.id == inside.net.id)?;
-                        Some((place, slot.tokens.arrival_at(at), which))
+                        let arrival = slot.tokens.arrival_at(at);
+                        let place = (place, &slot.meta.shared_name);
+                        Some(Stand::token(place, (token, arrival), (which, &net)))
                     })
                 }
             };

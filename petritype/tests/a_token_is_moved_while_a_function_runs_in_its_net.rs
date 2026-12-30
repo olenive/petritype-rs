@@ -17,9 +17,10 @@ use std::time::Duration;
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
-    Clock, DeadlinePassed, Event, FailureKind, Firing, HolderState, Lent, Loan, ManualTime, Net,
-    NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach, ReadArc, ReadLoan, ResetArc,
-    Stepping, SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder, TransitionId, Waiting,
+    Clock, DeadlinePassed, EndReason, Event, FailureKind, Firing, HeldBackBy, HolderState, Lent,
+    Loan, ManualTime, Net, NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach,
+    ReadArc, ReadLoan, ResetArc, Stepping, SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder,
+    TransitionId, WaitedFor, WaitedForKind, Waiting,
 };
 
 use crate::support;
@@ -1943,6 +1944,38 @@ fn held_by(summary: &RunSummary) -> (&str, usize, &str, &str, Option<usize>) {
     (&held.words, held.path.len(), &token.name, holder, way)
 }
 
+/// Asserts that `summary`, of a run that was stopped, names `Load`, in flight
+/// in the player's net, held back by the net's hold of `Assign` alone. It has
+/// no one answer, for which functions would be asked (`rules/firing.md` 36).
+#[track_caller]
+fn stopped_beside_the_work(summary: &RunSummary) {
+    assert_eq!(summary.reasons, [EndReason::Stopped, EndReason::Waiting]);
+    assert!(
+        !summary.quiesced && summary.waiting.is_none(),
+        "{summary:?}"
+    );
+    let flying = |each: &&WaitedFor| each.kind == WaitedForKind::InFlight;
+    let work: Vec<_> = summary.waits_for.iter().filter(flying).collect();
+    let [work] = work[..] else {
+        panic!("{summary:?}");
+    };
+    assert_eq!(work.name.as_deref(), Some("Load"));
+    let [HeldBackBy::HeldNet { holder, .. }] = &work.held_back_by[..] else {
+        panic!("{work:?}");
+    };
+    assert_eq!(holder.state, HolderState::Keeps);
+    assert_eq!(holder.name, "Assign");
+}
+
+/// Asserts that `summary`, of a run that ended by `end`, waits for nothing. One
+/// that was stopped does not say that the net is at rest.
+#[track_caller]
+fn waits_for_nothing(summary: &RunSummary, end: &str) {
+    assert!(summary.waiting.is_none(), "{summary:?}");
+    assert!(summary.waits_for.is_empty(), "{summary:?}");
+    assert_eq!(summary.quiesced, end != "a stop", "{summary:?}");
+}
+
 /// `Assign`, async, fails as its future begins, which leaves the loan of the
 /// player with the program.
 fn keeps_its_loan(
@@ -1999,14 +2032,17 @@ fn a_run_that_ends_while_a_loan_kept_holds_work_in_flight_is_not_at_rest() {
                     assigning.id()
                 );
                 let holder = (words.as_str(), 0, "Waiting", "Assign", Some(0));
-                assert_eq!(held_by(&summary), holder, "{mode:?}, {end}");
+                match end {
+                    "a stop" => stopped_beside_the_work(&summary),
+                    _ => assert_eq!(held_by(&summary), holder, "{mode:?}, {end}"),
+                }
                 assert!(loading.outcome().is_none(), "{mode:?}, {end}");
             }
             drop(loan);
             net.catch_up().unwrap();
             let summary = run_to(&mut net, mode, end);
             assert!(landed(&loading), "{mode:?}, {end}");
-            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+            waits_for_nothing(&summary, end);
         }
     }
 }
@@ -2138,17 +2174,21 @@ fn a_run_that_ends_while_an_abandoned_function_holds_work_in_flight_is_not_at_re
             net.catch_up().unwrap();
             assert_eq!(kind(&assigning), Some(FailureKind::TimedOut));
             let summary = run_to(&mut net, mode, end);
-            let (words, path, at, holder, way) = held_by(&summary);
-            assert_eq!((path, at), (0, "Waiting"));
-            assert_eq!((holder, way), ("Assign", Some(0)));
-            assert!(
-                words.ends_with(
-                    "has a firing in flight and is held still: the function of firing 1 of \
-                     transition \"Assign\", abandoned when its firing ran out of time, was handed \
-                     the token that carries it, until it returns"
-                ),
-                "{words}"
-            );
+            if end == "a stop" {
+                stopped_beside_the_work(&summary);
+            } else {
+                let (words, path, at, holder, way) = held_by(&summary);
+                assert_eq!((path, at), (0, "Waiting"));
+                assert_eq!((holder, way), ("Assign", Some(0)));
+                assert!(
+                    words.ends_with(
+                        "has a firing in flight and is held still: the function of firing 1 of \
+                         transition \"Assign\", abandoned when its firing ran out of time, was \
+                         handed the token that carries it, until it returns"
+                    ),
+                    "{words}"
+                );
+            }
             assert!(loading.outcome().is_none());
             gate.open();
             moves.open();
@@ -2156,7 +2196,7 @@ fn a_run_that_ends_while_an_abandoned_function_holds_work_in_flight_is_not_at_re
             net.catch_up().unwrap();
             let summary = run_to(&mut net, mode, end);
             assert!(landed(&loading), "{mode:?}, {end}");
-            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+            waits_for_nothing(&summary, end);
         }
     }
 }
@@ -2232,13 +2272,17 @@ fn a_run_names_the_loan_that_holds_work_in_flight_wherever_that_is() {
         };
         let summary = run_to(&mut net, Mode::Concurrent, end);
         assert!(kind(&assigning).is_some(), "the run failed it");
-        let (words, path, place, holder, way) = held_by(&summary);
-        assert_eq!((path, place, holder), (1, "Door", "Assign"));
-        assert_eq!(way, Some(usize::from(!at_a_port)));
-        assert!(
-            words.ends_with("until it is dropped (in the net of the subnet place \"Room\")"),
-            "{words}"
-        );
+        if end == "a stop" {
+            stopped_beside_the_work(&summary);
+        } else {
+            let (words, path, place, holder, way) = held_by(&summary);
+            assert_eq!((path, place, holder), (1, "Door", "Assign"));
+            assert_eq!(way, Some(usize::from(!at_a_port)));
+            assert!(
+                words.ends_with("until it is dropped (in the net of the subnet place \"Room\")"),
+                "{words}"
+            );
+        }
         drop(kept);
         gate.open();
         run_to(&mut net, Mode::Concurrent, "at rest");
@@ -2291,8 +2335,13 @@ fn a_loan_kept_holds_what_is_enabled_in_the_token_s_net_and_is_named() {
                 assigning.id()
             );
             let holder = (words.as_str(), 0, "Waiting", "Assign", Some(0));
-            assert_eq!(held_by(&summary), holder, "{mode:?}, {end}");
-            assert_eq!(net.waiting(), summary.waiting, "{mode:?}, {end}");
+            if end == "a stop" {
+                // What is enabled there would have to be asked.
+                waits_for_nothing(&summary, end);
+            } else {
+                assert_eq!(held_by(&summary), holder, "{mode:?}, {end}");
+                assert_eq!(net.waiting(), summary.waiting, "{mode:?}, {end}");
+            }
             assert_eq!(summary.counts.launched, 0);
             drop(loan);
             let summary = run_to(&mut net, mode, "at rest");

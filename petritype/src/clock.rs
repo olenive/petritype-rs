@@ -33,10 +33,9 @@ pub use web_time::SystemTime;
 
 use crate::error::{DueFirst, NetError, PathStep};
 use crate::exact_fraction::Fraction;
-use crate::ids::{NetId, PlaceId, TransitionId};
+use crate::ids::{NetId, TransitionId};
 use crate::net::Net;
-use crate::place::Arrival;
-use crate::thread_limit::{Call, InUse, Stands};
+use crate::thread_limit::{Call, InUse, Stand, Stands};
 
 // ----- the source of real time ----------------------------------------------
 
@@ -476,6 +475,20 @@ impl HorizonForRunsInside {
         };
         (far > now).then_some(far)
     }
+
+    /// Whether a run until `until` that ends as a clock that stands still reads
+    /// `now` has reached this horizon: it keeps the run from moving the clock to
+    /// its instant, or the clock reads the very instant of it.
+    pub(crate) fn is_reached(self, until: SystemTime, now: SystemTime) -> bool {
+        match self {
+            HorizonForRunsInside::ToAnyInstant => false,
+            HorizonForRunsInside::UpTo(horizon) => {
+                let horizon = whole_milliseconds_down(horizon);
+                horizon == now || now < until && horizon < now
+            }
+            HorizonForRunsInside::NotAtAll => now < until,
+        }
+    }
 }
 
 /// Whether `rate` is one a simulated clock may run at.
@@ -911,12 +924,11 @@ impl NetClock {
     }
 
     /// How far a run of a net inside may move the clock, as this net, an
-    /// outermost one, says: `None` where the clock moves by itself or this net
-    /// lets none move it, and of a net inside.
+    /// outermost one, says: `None` where the clock moves by itself, and of a net
+    /// inside.
     pub(crate) fn horizon_if_it_stands(&mut self) -> Option<HorizonForRunsInside> {
         let link = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let moved = link.outermost && link.horizon != HorizonForRunsInside::NotAtAll;
-        (moved && link.shared.rate() == Some(0.0)).then_some(link.horizon)
+        (link.outermost && link.shared.rate() == Some(0.0)).then_some(link.horizon)
     }
 
     /// The clock of the tree this net is in, for one that holds the net alone.
@@ -971,6 +983,7 @@ impl NetClock {
         let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
+        self.stand().clear();
         copy
     }
 
@@ -979,16 +992,44 @@ impl NetClock {
         self.stand().clone()
     }
 
+    /// The same, of an outermost net, wherever it stood before, nowhere.
+    pub(crate) fn stands_now(&self) -> Stands {
+        match self.is_outermost() {
+            true => Stands::new(),
+            false => self.stands(),
+        }
+    }
+
     fn stand(&self) -> MutexGuard<'_, Stands> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Notes that this net stands at `step` in the net that stands at
     /// `around`, as a call goes down into it.
-    pub(crate) fn stands_in(&self, around: &Stands, step: (PlaceId, Arrival, usize)) {
+    pub(crate) fn stands_in(&self, around: &Stands, step: Stand) {
+        self.stand_at(around, step);
+    }
+
+    /// The same, `around` being the clock of the net around.
+    pub(crate) fn stands_under(&self, around: &NetClock, step: Stand) {
+        self.stand_at(&around.stand(), step);
+    }
+
+    fn stand_at(&self, around: &[Stand], step: Stand) {
         let mut stands = self.stand();
+        // Most calls go down where the last one did.
+        if let Some((last, above)) = stands.split_last()
+            && last.is_same(&step)
+            && above.len() == around.len()
+            && above
+                .iter()
+                .zip(around)
+                .all(|(one, other)| one.is_same(other))
+        {
+            return;
+        }
         stands.clear();
-        stands.extend(around);
+        stands.extend_from_slice(around);
         stands.push(step);
     }
 
@@ -1237,6 +1278,16 @@ impl SharedClock {
         reading.go_on_from(&exact.max(nanoseconds_to(to)));
         self.moved();
         reading.read()
+    }
+
+    /// Whether the clock has come to `at`, a simulated one by its exact
+    /// reading, which is told taken down to the millisecond.
+    pub(crate) fn has_come_to(&self, at: SystemTime) -> bool {
+        let mut reading = self.lock();
+        match reading.kind {
+            Kind::Real => reading.read() >= at,
+            Kind::Simulated { .. } => reading.exact() >= nanoseconds_to(at),
+        }
     }
 
     /// The rate of a simulated clock; `None` for the real clock.

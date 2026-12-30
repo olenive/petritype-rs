@@ -762,7 +762,7 @@ impl Net {
     /// Whether the summary and the readiness this net keeps both have
     /// nothing to tell the net around until this net changes; not where it
     /// keeps none.
-    fn is_quiet_as_kept(&self) -> bool {
+    pub(crate) fn is_quiet_as_kept(&self) -> bool {
         self.kept
             .summary()
             .is_some_and(|summary| summary.is_at_rest())
@@ -1037,32 +1037,28 @@ impl Net {
     /// order [`first_due`](Net::first_due) gives, which is the first of
     /// them.
     pub(crate) fn every_due(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
-        let mut dues = self.dues_in_walk_order(passed);
+        self.every_due_as(passed, true)
+    }
+
+    /// The same as the nets last noted it, asking no designer's function.
+    pub(crate) fn every_due_noted(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
+        self.every_due_as(passed, false)
+    }
+
+    fn every_due_as(&self, passed: &dyn Fn(SystemTime) -> bool, asks: bool) -> Vec<Due> {
+        let mut dues = self.dues_in_walk_order(passed, asks);
         // The sort keeps the walk's order among instants alike.
         dues.sort_by_key(|due| due.at);
         dues
     }
 
     /// The same, net by net as the tree is walked, whatever their instants.
-    fn dues_in_walk_order(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
-        let kinds = |of: DueKind| move |(at, index)| (at, index, of);
-        let mut own: Vec<(SystemTime, usize, DueKind)> = Vec::new();
-        self.over_waits(|each| own.extend(each.map(kinds(DueKind::Fire))));
-        self.over_rechecks(|each| own.extend(each.map(kinds(DueKind::Recheck))));
-        own.extend(
-            deadlines(&self.transitions, InFlight::Every)
-                .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing))),
-        );
-        own.extend(
-            self.next_tries()
-                .into_iter()
-                .map(|(at, index, firing)| (at, index, DueKind::Try(firing))),
-        );
+    fn dues_in_walk_order(&self, passed: &dyn Fn(SystemTime) -> bool, asks: bool) -> Vec<Due> {
+        let mut own = self.own_dues_in_order(asks);
         own.retain(|&(at, _, _)| passed(at));
-        own.sort_by_key(|&(_, index, kind)| among_alike(index, kind));
         let mut dues: Vec<Due> = own.into_iter().map(|due| self.own_due_at(due)).collect();
         self.each_inside(&mut |inside| {
-            for mut due in inside.net.dues_in_walk_order(passed) {
+            for mut due in inside.net.dues_in_walk_order(passed, asks) {
                 due.path.insert(0, inside.step.clone());
                 dues.push(due);
             }
@@ -1383,7 +1379,7 @@ impl Net {
 /// due at one instant in one net: the due instants of timed transitions, in
 /// the order the transitions are declared, the rechecks in that order, the
 /// deadlines by firing id, then the tries by firing id.
-fn among_alike(index: usize, kind: DueKind) -> (u8, u64) {
+pub(crate) fn among_alike(index: usize, kind: DueKind) -> (u8, u64) {
     match kind {
         DueKind::Fire => (0, index as u64),
         DueKind::Recheck => (1, index as u64),

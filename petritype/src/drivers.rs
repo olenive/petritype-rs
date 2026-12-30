@@ -417,6 +417,7 @@ use crate::net::Net;
 use crate::observe::{FailureListener, Heard, resume};
 use crate::thread_limit::ThreadLimit;
 use crate::transition::{Counts, FlightMark};
+use crate::why_ended::{EndReason, WaitedFor, WhyEnded};
 
 /// How a driver fires: one at a time through the selector, or every enabled
 /// transition launched at once, each launch chosen by the selector.
@@ -552,7 +553,7 @@ pub struct Limits {
     /// ([`HorizonForRunsInside`](crate::HorizonForRunsInside)), to any instant
     /// unless it says otherwise. What is due around it then waits
     /// for a call on that net once the scope has ended, and the summary names
-    /// what the run's own net waits for.
+    /// it ([`RunSummary::waits_for`]).
     ///
     /// On either clock, a run that ends at `until`, or short of it on a
     /// clock that stands still, with something due by then that did not
@@ -595,7 +596,9 @@ pub struct Limits {
 /// nothing to do.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunSummary {
-    /// True: there was nothing left to fire when the call returned. The net
+    /// True: there was nothing left to fire when the call returned, and
+    /// nothing that it waited for: [`EndReason::AtRest`] is among the
+    /// [`reasons`](RunSummary::reasons). The net
     /// is quiescent and nothing is in flight or reserved, inner nets
     /// included ([`Net::is_quiescent_deep`]); a firing reserved, waiting
     /// for its launch, makes it false, which
@@ -615,8 +618,8 @@ pub struct RunSummary {
     /// Note the asymmetry: a call capped by
     /// [`stop_after_n_firings`](Limits::stop_after_n_firings) reports false
     /// even if the net happens to have nothing left, because the driver
-    /// stopped before it could find out. The summary carried by a
-    /// [`DriverError`] is always false.
+    /// stopped before it could find out, and so does one that was stopped. The
+    /// summary carried by a [`DriverError`] is always false.
     pub quiesced: bool,
     /// The firings this call reserved, launched, landed and failed, in the
     /// net and in the nets inside it: a firing that does not wait for its
@@ -650,11 +653,42 @@ pub struct RunSummary {
     /// A run given [`Limits::until`]
     /// that ended there with something due by then that did not launch
     /// waits for the clock, for that, beside a reservation
-    /// where there is one, on either clock. `None` otherwise: the call
-    /// quiesced, a limit, the fuse or the signal's stop ended it with
-    /// something it could still launch, or it failed. A summary carried by
+    /// where there is one, on either clock: also where that is in a net around
+    /// the run's, whose name [`words`](crate::Waiting::words) then give, its
+    /// path empty. `None` otherwise: the call
+    /// quiesced, a limit, the fuse or the signal's stop ended it, or it failed.
+    /// A summary carried by
     /// a [`DriverError`] has none.
+    ///
+    /// It is one answer. [`waits_for`](RunSummary::waits_for) names everything.
     pub waiting: Option<crate::Waiting>,
+    /// The primary reason why the call ended: the first of
+    /// [`reasons`](RunSummary::reasons). `None` in a summary carried by a
+    /// [`DriverError`], whose error is why.
+    pub ended_because: Option<EndReason>,
+    /// Every reason that the call knows to hold (`rules/firing.md` 36), in the
+    /// order of [`EndReason`], the primary first.
+    pub reasons: Vec<EndReason>,
+    /// Everything that the call waits for, each with what holds it back: empty
+    /// unless [`EndReason::Waiting`] is among the reasons. What has an instant
+    /// comes first, the earliest first; at one instant net by net, from the
+    /// outermost net down, a net with all that is inside it before the next;
+    /// in one net as a refused [`advance`](Net::advance) has it. Then what has
+    /// none, net by net: that the net is held, then by transition as declared
+    /// and by firing id.
+    ///
+    /// What is due later than the clock's reading is named only by a call given
+    /// no [`until`](Limits::until). A call that ended at its limit on launches,
+    /// or was stopped, names what it knows without asking a function, which
+    /// leaves out what rests on whether a transition is enabled, such as one
+    /// that waits for a token in use.
+    ///
+    /// A run asked of a net that a scope lends does nothing in the nets around.
+    /// Where one that was given an instant ends at something due or in flight
+    /// there, it names that, held back by
+    /// [`NotFiredHere::Around`](crate::NotFiredHere::Around), and not what a
+    /// transition there may wait for besides.
+    pub waits_for: Vec<WaitedFor>,
 }
 
 /// A run that ended badly: the fuse blew, a firing failed, or a net could
@@ -863,7 +897,10 @@ pub enum DriverError {
 /// A returned [`RunSummary`] with [`quiesced`](RunSummary::quiesced) true is
 /// the net's own finish line: nothing is enabled and nothing is in flight,
 /// in the net or in the inner nets its tokens carry.
-/// False means a limit ended the call and another call continues it.
+/// False means that a limit ended the call and another call continues it, or
+/// that it waits for something: [`ended_because`](RunSummary::ended_because)
+/// says which, [`reasons`](RunSummary::reasons) tells every reason, and
+/// [`waits_for`](RunSummary::waits_for) names everything it waits for.
 ///
 /// ```
 /// use petritype::drivers::{self, Limits, Mode};
@@ -948,7 +985,9 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 /// then waits, blocked, until a transition function comes home, the signal
 /// wakes it, the first firing in flight runs out of time or the signal is
 /// stopped. The run ends at the start of the first round after
-/// [`RunSignal::stop`], once what is in flight has landed.
+/// [`RunSignal::stop`], once what is in flight has landed, and says so
+/// ([`EndReason::Stopped`]) with what it knows that it waits for: it asks no
+/// function, and does not say whether the net is at rest.
 ///
 /// A round ([the module docs](self#rounds)) lands what has come home,
 /// launches, lands again and then calls `each_round`; in
@@ -1015,7 +1054,7 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 ///     }
 /// })?;
 /// assert_eq!(summary.counts.landed, 3);
-/// assert!(summary.quiesced, "nothing was enabled when the stop was seen");
+/// assert_eq!(summary.reasons, [petritype::EndReason::Stopped]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -1363,18 +1402,22 @@ fn run_sequential_with(
                     crew.wait_in_flight(net, limits.until, since);
                 }
                 Fired::Nothing { since } if go_on_at_rest(net, limits, crew, tally, since) => {}
-                Fired::Nothing { .. } => return Ok(Some(Ended::AtRest)),
+                Fired::Nothing { .. } => {
+                    if let Some(ended) = crew.ends_at_rest(net, limits) {
+                        return Ok(Some(ended));
+                    }
+                }
             }
         }
     });
     if let Some(fuse) = ending.fuse {
-        return Err(fuse.error(net, tally.summary(false)));
+        return Err(fuse.error(net, tally.summary()));
     }
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(net, error, tally.summary(false)));
+        return Err(stopped_by(net, error, tally.summary()));
     }
     match ended {
-        Err(error) => Err(stopped_by(net, Stopped::Step(error), tally.summary(false))),
+        Err(error) => Err(stopped_by(net, Stopped::Step(error), tally.summary())),
         Ok(ended) => Ok(ended.unwrap_or(Ended::Capped).summary(net, tally, limits)),
     }
 }
@@ -1382,27 +1425,20 @@ fn run_sequential_with(
 /// How the rounds of a [`run`] ended where nothing stopped them.
 enum Ended {
     /// At its limit on launches, nothing in flight and no try due that can
-    /// launch.
+    /// launch: why is told once the run is over, asking no function.
     Capped,
-    /// Nothing it can launch or land remains.
-    AtRest,
-    /// At its instant on a clock that moves ([`end_at_until`]): whether the
-    /// net quiesced, and what it waits for.
-    AtUntil(bool, Option<Box<crate::Waiting>>),
+    /// For what this says, read in the piece of work of its last round.
+    Why(Box<WhyEnded>),
 }
 
 impl Ended {
     /// The run's summary.
     fn summary(self, net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
-        match self {
-            Ended::Capped => tally.summary(false),
-            Ended::AtRest => summary_at_rest(net, tally, limits),
-            Ended::AtUntil(quiesced, waiting) => RunSummary {
-                quiesced,
-                waiting: waiting.map(|waiting| *waiting),
-                ..tally.summary(false)
-            },
-        }
+        let why = match self {
+            Ended::Capped => net.why_without_asking(EndReason::LaunchLimitReached, limits.until),
+            Ended::Why(why) => *why,
+        };
+        tally.summary_of(why)
     }
 }
 
@@ -1539,22 +1575,6 @@ fn sequential_round(
     })
 }
 
-/// The summary of a run that came to rest, saying what it waits for as
-/// [`Net::waiting_at_rest`] does: one given [`Limits::until`] on a clock
-/// that stands still with something due at or before the clock's reading
-/// that it could not bring about waits for the clock, for that. Not
-/// quiesced either where a launch waited for a thread of a firing of a net
-/// around it, given back since ([`Net::waits_for_a_thread_elsewhere`]), nor
-/// where a firing is in flight that the run could not land ([`Net::ended`]).
-fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
-    let (at_rest, waiting) = net.ended(net.waiting_at_rest(limits.until));
-    RunSummary {
-        quiesced: at_rest && !net.waits_for_a_thread_elsewhere(),
-        waiting,
-        ..tally.summary(false)
-    }
-}
-
 /// Whether a run on a clock that moves has reached [`Limits::until`]: the
 /// clock reads it or later.
 fn until_reached(net: &Net, limits: Limits) -> bool {
@@ -1591,8 +1611,8 @@ fn end_at_until(
         return None;
     }
     let until = limits.until.expect("a run ends at an instant it was given");
-    match net.left_at(until, tally.capped(limits)) {
-        Ok((quiesced, waiting)) => Some(Ended::AtUntil(quiesced, waiting.map(Box::new))),
+    match net.why_at(until, tally.capped(limits)) {
+        Ok(why) => Some(Ended::Why(Box::new(why))),
         Err(failed) => {
             ending.fail(StepError::SelectionFailed(failed));
             None
@@ -1888,22 +1908,20 @@ fn run_concurrent_with(
     });
 
     if let Some(fuse) = ending.fuse {
-        return Err(fuse.error(net, tally.summary(false)));
+        return Err(fuse.error(net, tally.summary()));
     }
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(net, error, tally.summary(false)));
+        return Err(stopped_by(net, error, tally.summary()));
     }
     Ok(ended.unwrap_or(Ended::Capped).summary(net, tally, limits))
 }
 
-/// The summary of a [`run_indefinitely`] its signal stopped: quiesced if
-/// the net is, and otherwise naming what waits for tokens in use when
-/// nothing could launch ([`Net::waiting`]). A firing found dropped since
-/// the last round is ended first.
+/// The summary of a [`run_indefinitely`] its signal stopped, which asks no
+/// function to say why it ended ([`Net::why_without_asking`]). A firing found
+/// dropped since the last round is ended first.
 fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
     net.sweep_firings();
-    let quiescent = net.is_quiescent_deep();
-    tally.summary_at_end(net, quiescent)
+    tally.summary_of(net.why_without_asking(EndReason::Stopped, None))
 }
 
 /// The rounds of a concurrent [`run`]: each the first landing
@@ -1991,7 +2009,10 @@ fn run_rounds(
             if go_on_at_rest(net, limits, crew, tally, since) {
                 continue;
             }
-            return Some(Ended::AtRest);
+            match crew.ends_at_rest(net, limits) {
+                Some(ended) => return Some(ended),
+                None => continue,
+            }
         }
         crew.wait_in_flight(net, limits.until, since);
     }
@@ -2208,10 +2229,10 @@ where
         Ok(())
     });
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(net, error, tally.summary(false)));
+        return Err(stopped_by(net, error, tally.summary()));
     }
     if let Err(error) = ended {
-        return Err(stopped_by(net, Stopped::Step(error), tally.summary(false)));
+        return Err(stopped_by(net, Stopped::Step(error), tally.summary()));
     }
     Ok(stopped(net, tally))
 }
@@ -2323,7 +2344,7 @@ where
     });
 
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(net, error, tally.summary(false)));
+        return Err(stopped_by(net, error, tally.summary()));
     }
     Ok(stopped(net, tally))
 }
@@ -2931,7 +2952,14 @@ struct Crew {
     /// that carries its net once the firing that had it has ended
     /// ([`Net::may_keep_tokens`]): the return of one wakes the run.
     keepers: Vec<Arc<FunctionWatch>>,
+    /// What a test does as the run is about to say why it ends, once.
+    #[cfg(test)]
+    about_to_end: Option<AboutToEnd>,
 }
+
+/// What a test does to the net run.
+#[cfg(test)]
+type AboutToEnd = Box<dyn FnOnce(&Net)>;
 
 /// What starts a worker's thread, running what it is handed, or says why
 /// the system would not.
@@ -2976,6 +3004,8 @@ impl Crew {
             went_on_at: None,
             blocked: None,
             keepers: Vec::new(),
+            #[cfg(test)]
+            about_to_end: None,
         };
         crew.take_over(net);
         crew
@@ -3376,6 +3406,24 @@ impl Crew {
                 || each.tried();
         }
         ready
+    }
+
+    /// Why the run, whose round found nothing to do, ends: `None` where it goes
+    /// on, a thread that it waited for having been given back since
+    /// ([`Net::why_at_rest`]).
+    fn ends_at_rest(&mut self, net: &Net, limits: Limits) -> Option<Ended> {
+        #[cfg(test)]
+        if let Some(act) = self.about_to_end.take() {
+            act(net);
+        }
+        let why = net.why_at_rest(limits.until);
+        if why.is_none() {
+            // Read again: a call of another net of the tree may have stated
+            // another thread limit.
+            self.thread_limit = ThreadLimit::of(net.threads(), Arc::clone(&self.clock));
+            std::thread::yield_now();
+        }
+        why.map(|why| Ended::Why(Box::new(why)))
     }
 
     /// Whether a run about to end or sleep goes on at once instead: a
@@ -4132,37 +4180,28 @@ impl Tally {
             .is_some_and(|limit| self.launched >= limit)
     }
 
-    /// What the run did.
-    fn summary(&self, quiesced: bool) -> RunSummary {
+    /// What the call did, of one that failed.
+    fn summary(&self) -> RunSummary {
         RunSummary {
-            quiesced,
             counts: Counts {
                 reserved: self.reserved,
                 launched: self.launched,
                 landed: self.landed,
                 failed: self.failed(),
             },
-            waiting: None,
+            ..RunSummary::default()
         }
     }
 
-    /// The summary of a call that went as far as it could, or was stopped
-    /// with nothing it could launch: quiesced as `quiesced` says, unless a
-    /// transition waits for tokens in use ([`Net::waiting`]), or a firing is
-    /// in flight that the call could not land ([`Net::ended`]), which the
-    /// summary then names.
-    fn summary_at_end(&self, net: &Net, quiesced: bool) -> RunSummary {
-        let _work = net.begin_need();
-        let in_flight = net.summary().flights > 0;
-        let (at_rest, waiting) = match net.waiting() {
-            // Something could launch, so the net waits for nothing.
-            None if in_flight && !matches!(net.would_launch(), Ok(false)) => (false, None),
-            waiting => net.ended(waiting),
-        };
+    /// The same, with why the call ended.
+    fn summary_of(&self, why: WhyEnded) -> RunSummary {
         RunSummary {
-            quiesced: quiesced && at_rest,
-            waiting,
-            ..self.summary(false)
+            quiesced: why.reasons.contains(&EndReason::AtRest),
+            waiting: why.waiting,
+            ended_because: why.reasons.first().copied(),
+            reasons: why.reasons,
+            waits_for: why.waits_for,
+            ..self.summary()
         }
     }
 }
@@ -5626,6 +5665,63 @@ mod tests {
                 at_rest(&mut net, &tally),
                 "{case}: once a round did something"
             );
+        }
+    }
+
+    /// A car whose `Wash` waits for the thread that `Mix` of the yard has. The
+    /// tree is given another thread after the run's round looked, just as the
+    /// run is about to say why it ends: it goes on (`firing.md` 36).
+    #[test]
+    fn r25_a_run_goes_on_if_a_thread_is_free_again_as_it_would_end() {
+        for concurrent in [false, true] {
+            let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+            let mut car = NetBuilder::new();
+            let left = car.place::<u32>("Left");
+            car.seed(left, [1]);
+            let one = (TakeArc::new(left).named("x"),);
+            car.transition("Wash", one, (), |_: Lent<u32>| {});
+            let mut b = NetBuilder::new();
+            let cars = b.place_nested::<Net>("Cars");
+            b.seed(cars, [car.build().unwrap()]);
+            let mixes = b.place::<u32>("Mixes");
+            b.seed(mixes, [1]);
+            let held = Arc::clone(&gate);
+            let one = (TakeArc::new(mixes).named("x"),);
+            let mix = b.transition("Mix", one, (), move |_: Lent<u32>| {
+                let (open, opened) = &*held;
+                drop(opened.wait_while(open.lock().unwrap(), |open| !*open));
+            });
+            let mix = mix.id();
+            let mut net = b.build().unwrap();
+            net.set_thread_limit(NonZeroUsize::MIN);
+            net.fire(mix).unwrap();
+            let (car, _) = net.tokens(cars.id()).next().unwrap();
+            let run = |car: &mut Net, frees: bool| {
+                let mut tally = Tally::default();
+                let mut crew = Crew::new(car, None, Box::new(hire), None);
+                if frees {
+                    let two = NonZeroUsize::new(2).unwrap();
+                    crew.about_to_end = Some(Box::new(move |net| net.state_threads(two)));
+                }
+                let limits = Limits::default();
+                match concurrent {
+                    true => run_concurrent_with(car, limits, &mut tally, crew),
+                    false => run_sequential_with(car, limits, &mut tally, crew),
+                }
+                .unwrap()
+            };
+            let of_the_car = |net: &mut Net, frees| {
+                net.nested_scope(cars.id(), car, |nets| run(nets[0].1, frees))
+                    .unwrap()
+            };
+            let waits = of_the_car(&mut net, false);
+            assert_eq!(waits.reasons, [EndReason::Waiting]);
+            let goes_on = of_the_car(&mut net, true);
+            assert_eq!(goes_on.reasons, [EndReason::AtRest]);
+            assert_eq!(goes_on.counts.landed, 1);
+            let (open, opened) = &*gate;
+            *open.lock().unwrap() = true;
+            opened.notify_all();
         }
     }
 

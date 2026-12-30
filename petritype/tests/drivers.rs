@@ -19,9 +19,9 @@ use std::time::{Duration, Instant, SystemTime};
 use petritype::control::{Control, Pressed, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
-    Clock, Command, Counts, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent,
-    ManualTime, Net, NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef, PlacedToken,
-    ReadArc, SelectionFault, Selector, Stepping, TakeArc, Timing, TransitionId,
+    Clock, Command, Counts, Does, EndReason, Event, FailureKind, Firing, FiringId, InputToken,
+    Launch, Lent, ManualTime, Net, NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef,
+    PlacedToken, ReadArc, SelectionFault, Selector, Stepping, TakeArc, Timing, TransitionId,
 };
 
 use crate::support;
@@ -929,7 +929,8 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
         );
         assert_eq!(summary.counts.landed, 0);
         assert_eq!(summary.counts.failed, 0);
-        assert!(summary.quiesced, "nothing was enabled when it returned");
+        assert_eq!(summary.reasons, [EndReason::Stopped]);
+        assert!(!summary.quiesced, "a stopped run asks nothing to say so");
     }
 }
 
@@ -3076,6 +3077,9 @@ fn defaults_are_what_the_docs_say() {
                 failed: 0,
             },
             waiting: None,
+            ended_because: None,
+            reasons: Vec::new(),
+            waits_for: Vec::new(),
         },
     );
 }

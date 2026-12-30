@@ -1138,6 +1138,15 @@ impl Net {
         }
     }
 
+    /// What outranks the transition at `index`, enabled and due by `now`: `None`
+    /// where nothing does, and where the net cannot rank its transitions.
+    pub(crate) fn outranker_at(&self, index: usize, now: crate::SystemTime) -> Option<Outranker> {
+        let ranking = self.ranking_at(Some(now)).ok()?;
+        let priority = ranking.each[index].priority?;
+        ranking.top.filter(|&top| priority < top)?;
+        self.outranker(&ranking)
+    }
+
     /// What holds back every enabled transition of `ranking` below its top,
     /// the same for each: the first firable transition in declaration
     /// order; where none is firable, the earliest launched firing in flight

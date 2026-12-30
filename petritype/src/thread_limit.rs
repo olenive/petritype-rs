@@ -35,21 +35,152 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::clock::SharedClock;
-use crate::ids::{FiringId, PlaceId, TransitionId};
+use crate::error::PathStep;
+use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
 use crate::place::Arrival;
+use crate::waiting::{HolderState, WaitingHolder};
 
 /// How many calls of transition functions are on threads at each
 /// `per_thread`, none at 0.
 pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
 
-/// Where a net stands in the walk down its tree: for each step from the
-/// outermost net to it, the step's place, by its declaration, when the token
-/// arrived there, and which of the token's nets it is, 0 and 0 for a subnet.
-/// The order of these is the order the walk comes to the nets in, a net
-/// before the nets inside it, while no token on the way moves; where a firing
-/// moves one whose net has a firing in flight, it is noted anew
+/// Where a net stands in the walk down its tree: each step from the outermost
+/// net to it. The order of these is the order the walk comes to the nets in, a
+/// net before the nets inside it, while no token on the way moves; where a
+/// firing moves one whose net has a firing in flight, it is noted anew
 /// ([`Net::restand`](crate::Net)).
-pub(crate) type Stands = Vec<(PlaceId, Arrival, usize)>;
+pub(crate) type Stands = Vec<Stand>;
+
+/// One step of the way from the outermost net to a net ([`Stands`]). Compared
+/// by where it is in the walk alone, which the names beside that follow from.
+#[derive(Debug, Clone)]
+pub(crate) struct Stand {
+    /// The place, which comes by its declaration, and its name.
+    place: PlaceId,
+    place_name: Arc<str>,
+    /// Whether a firing has taken the token: it comes after those still in the
+    /// place. Noted only where what is ahead is named.
+    taken: bool,
+    /// When the token arrived there, and which of its nets this is: 0 and 0
+    /// for a subnet.
+    arrival: Arrival,
+    which: usize,
+    /// The token and the name its net has in it, `None` for no name; `None`
+    /// for a subnet.
+    token: Option<(TokenId, Option<Arc<str>>)>,
+}
+
+impl Stand {
+    /// The step into the subnet of the subnet place `place`, called `name`.
+    pub(crate) fn subnet(place: PlaceId, name: &Arc<str>) -> Stand {
+        Stand {
+            place,
+            place_name: Arc::clone(name),
+            taken: false,
+            arrival: Arrival(0),
+            which: 0,
+            token: None,
+        }
+    }
+
+    /// The step into the net called `net`, the `which`th of the token `token`,
+    /// which came `arrival` into the place `place`.
+    pub(crate) fn token(
+        (place, name): (PlaceId, &Arc<str>),
+        (token, arrival): (TokenId, Arrival),
+        (which, net): (usize, &str),
+    ) -> Stand {
+        Stand {
+            place,
+            place_name: Arc::clone(name),
+            taken: false,
+            arrival,
+            which,
+            token: Some((token, (!net.is_empty()).then(|| Arc::from(net)))),
+        }
+    }
+
+    /// The same, a firing having taken the token.
+    pub(crate) fn taken(self) -> Stand {
+        Stand {
+            taken: true,
+            ..self
+        }
+    }
+
+    /// Whether the two are one step, their names among it.
+    pub(crate) fn is_same(&self, other: &Stand) -> bool {
+        self == other
+            && self.token == other.token
+            && Arc::ptr_eq(&self.place_name, &other.place_name)
+    }
+
+    fn in_the_walk(&self) -> (PlaceId, bool, Arrival, usize) {
+        (self.place, self.taken, self.arrival, self.which)
+    }
+
+    /// This step, as a path has it.
+    pub(crate) fn step(&self) -> PathStep {
+        match &self.token {
+            None => PathStep::Subnet { place: self.place },
+            Some((token, net)) => PathStep::Token {
+                place: self.place,
+                token: *token,
+                net: net.as_deref().unwrap_or_default().to_owned(),
+            },
+        }
+    }
+
+    /// Where the step leads, in words.
+    fn said(&self) -> String {
+        let token = self.token.as_ref();
+        let token = token.map(|(token, net)| (*token, net.as_deref().unwrap_or_default()));
+        step_said(&self.place_name, token)
+    }
+}
+
+impl PartialEq for Stand {
+    fn eq(&self, other: &Stand) -> bool {
+        self.in_the_walk() == other.in_the_walk()
+    }
+}
+
+impl Eq for Stand {}
+
+impl PartialOrd for Stand {
+    fn partial_cmp(&self, other: &Stand) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Stand {
+    fn cmp(&self, other: &Stand) -> Ordering {
+        self.in_the_walk().cmp(&other.in_the_walk())
+    }
+}
+
+/// The way from the outermost net down to a net that stands at `stands`.
+pub(crate) fn way_to(stands: &[Stand]) -> Vec<PathStep> {
+    stands.iter().map(Stand::step).collect()
+}
+
+/// Where a net that stands at `stands` is, said after words about it,
+/// innermost first, as [`Net::where_said`](crate::Net) says a path.
+pub(crate) fn said_where(stands: &[Stand]) -> String {
+    stands.iter().rev().map(Stand::said).collect()
+}
+
+/// One step of a way, said: into the net of that name of that token of the
+/// place `place`, or into its subnet.
+pub(crate) fn step_said(place: &str, token: Option<(TokenId, &str)>) -> String {
+    match token {
+        Some((token, "")) => format!(" (in the net of token {token} of place {place:?})"),
+        Some((token, net)) => {
+            format!(" (in the net {net:?} of token {token} of place {place:?})")
+        }
+        None => format!(" (in the net of the subnet place {place:?})"),
+    }
+}
 
 /// Whose call on a thread a tree counts: what a net that waits for a thread
 /// tells of the firing that has it, which may be of a net around it that no
@@ -72,6 +203,21 @@ pub(crate) struct Call {
     pub(crate) abandoned: bool,
     /// Whether the firing's cancel was asked, the firing still in flight.
     pub(crate) cancel_asked: bool,
+}
+
+impl Call {
+    /// Its firing, as what a launch that waits for a thread names, of a net that
+    /// no way down leads to.
+    pub(crate) fn holder(&self) -> WaitingHolder {
+        WaitingHolder {
+            firing: self.firing,
+            transition: self.transition,
+            name: self.name.clone(),
+            path: None,
+            state: HolderState::InFlight,
+            cancel_asked: self.cancel_asked,
+        }
+    }
 }
 
 /// One call of a transition function on a thread, counted in its tree's

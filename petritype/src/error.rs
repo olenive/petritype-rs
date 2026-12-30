@@ -4909,6 +4909,18 @@ pub(crate) fn due_what(
     own_words(&due_what_pieces(name, Vec::new(), due, kind, past))
 }
 
+/// [`due_what`], of a transition of the net called `net`, which no path that
+/// is told leads to.
+pub(crate) fn due_what_of(
+    name: &str,
+    net: &str,
+    due: crate::SystemTime,
+    kind: crate::clock::DueKind,
+) -> String {
+    let of = vec![Piece::text(format!(" of net {net:?}"))];
+    own_words(&due_what_pieces(name, of, due, kind, true))
+}
+
 /// What is due, and when, in the words of a [`DueFirst`] and of
 /// [`due_what`], `way` saying where it is, or empty.
 fn due_what_pieces(

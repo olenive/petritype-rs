@@ -206,14 +206,14 @@ impl Net {
     ) -> R {
         if self.keys_due.open {
             let made = call(self);
-            self.tell_ahead();
+            self.tell_ahead(true);
             return made;
         }
         self.keys_due.open = true;
         self.keys_due.beside.clear();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self)));
         self.keys_due.open = false;
-        self.tell_ahead();
+        self.tell_ahead(true);
         let refused = self.refused_keys();
         match made {
             Ok(made) if refused.is_empty() => made,

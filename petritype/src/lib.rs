@@ -656,6 +656,7 @@ mod transition;
 mod transition_fn;
 mod waiting;
 mod waits;
+mod why_ended;
 #[doc(hidden)]
 pub mod wiring;
 
@@ -773,6 +774,7 @@ pub use waiting::{
     ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, SwitchWaiting,
     ThreadWaiting, Waiting, WaitingHolder, WaitingToken, WorkInside,
 };
+pub use why_ended::{EndReason, HeldBackBy, NotFiredHere, WaitedFor, WaitedForKind};
 
 /// The real-time limit of a transition that gives none of its own in a net
 /// that gives no default: five minutes. See

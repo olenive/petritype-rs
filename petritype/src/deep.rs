@@ -39,7 +39,8 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::{At, Member, Stepping};
 use crate::net::Net;
 use crate::observe::{Lifted, Panic, resume};
-use crate::place::{Arrival, PlaceSlot, exclusive, is_read};
+use crate::place::{PlaceSlot, exclusive, is_read};
+use crate::thread_limit::{Stand, Stands};
 use crate::transition::{Flight, TransitionSlot, UnderWay};
 
 /// One level of the way down to a net inside another: the step a path
@@ -492,7 +493,9 @@ impl Net {
     fn in_member<R>(&mut self, member: &Member, f: impl FnOnce(&mut Net, Level) -> R) -> Option<R> {
         let place = PlaceId(member.place as u32);
         let At::Token { token, .. } = member.at else {
-            let subnet = &mut self.places[member.place].subnet.as_deref_mut()?.net;
+            let slot = &mut self.places[member.place];
+            let place_name = std::sync::Arc::clone(&slot.meta.shared_name);
+            let subnet = &mut slot.subnet.as_deref_mut()?.net;
             if subnet.id != member.id {
                 return None;
             }
@@ -502,7 +505,7 @@ impl Net {
             };
             subnet
                 .clock
-                .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
+                .stands_under(&self.clock, Stand::subnet(place, &place_name));
             subnet.set_lent(self.observation.lend(|| level.step.clone()));
             let result = catch_unwind(AssertUnwindSafe(|| subnet.joined(|net| f(net, level))));
             subnet.set_lent(None);
@@ -514,6 +517,7 @@ impl Net {
         let nested = slot.meta.nested?;
         let at = slot.position(token)?;
         let arrival = slot.tokens.arrival_at(at);
+        let place_name = std::sync::Arc::clone(&slot.meta.shared_name);
         let (name, result, lifted) = {
             // A token a firing reads is passed over: its nets do not run
             // while the reader holds them.
@@ -523,9 +527,8 @@ impl Net {
                 .enumerate()
                 .find(|(_, (_, inner))| inner.id == member.id)?;
             let name = name.to_owned();
-            inner
-                .clock
-                .stands_in(&self.clock.stands(), (place, arrival, which));
+            let stand = Stand::token((place, &place_name), (token, arrival), (which, &name));
+            inner.clock.stands_under(&self.clock, stand);
             let level = Level {
                 step: PathStep::Token {
                     place,
@@ -573,18 +576,15 @@ impl Net {
         };
         match level.step {
             PathStep::Subnet { place } => {
-                let Some(subnet) = self
-                    .places
-                    .get_mut(place.0 as usize)
-                    .and_then(|slot| slot.subnet.as_deref_mut())
-                    .map(|subnet| &mut subnet.net)
-                    .filter(|subnet| subnet.id == level.id)
-                else {
+                let Some(slot) = self.places.get_mut(place.0 as usize) else {
                     return Err(f);
                 };
-                subnet
-                    .clock
-                    .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
+                let stand = Stand::subnet(place, &slot.meta.shared_name);
+                let subnet = slot.subnet.as_deref_mut().map(|subnet| &mut subnet.net);
+                let Some(subnet) = subnet.filter(|subnet| subnet.id == level.id) else {
+                    return Err(f);
+                };
+                subnet.clock.stands_under(&self.clock, stand);
                 subnet.set_lent(self.observation.lend(|| level.step.clone()));
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     subnet.joined(|net| net.down(way, rest, f))
@@ -605,6 +605,7 @@ impl Net {
                     return Err(f);
                 };
                 let arrival = slot.tokens.arrival_at(at);
+                let place_name = std::sync::Arc::clone(&slot.meta.shared_name);
                 let (name, result, lifted) = {
                     // A token a firing reads is not reached: its nets do not
                     // run while the reader holds them.
@@ -619,9 +620,9 @@ impl Net {
                         return Err(f);
                     };
                     let name = name.to_owned();
-                    inner
-                        .clock
-                        .stands_in(&self.clock.stands(), (place, arrival, which));
+                    let stand =
+                        Stand::token((place, &place_name), (token, arrival), (which, &name));
+                    inner.clock.stands_under(&self.clock, stand);
                     inner.set_lent(self.observation.lend(|| level.step.clone()));
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         inner.joined(|net| net.down(way, rest, f))
@@ -661,6 +662,44 @@ impl Net {
             (at.id(), at.display_name()),
             carrier.filter(|_| path.len() > 1),
         )))
+    }
+
+    /// Where the net that `path` leads down to from this one stands in the walk
+    /// down the tree, as far as the path leads. A token on it that a firing has
+    /// taken comes after those still in its place.
+    pub(crate) fn stands_along(&self, path: &[PathStep]) -> Stands {
+        let mut stands = self.clock.stands_now();
+        let mut at = Some(self);
+        for step in path {
+            let Some(net) = at else {
+                break;
+            };
+            stands.extend(net.stand_of(step));
+            at = net.step_into(step);
+        }
+        stands
+    }
+
+    /// One step down from this net, as [`stands_along`](Net::stands_along)
+    /// has it.
+    pub(crate) fn stand_of(&self, step: &PathStep) -> Option<Stand> {
+        let slot = crate::net::slot_of(&self.places, step.place())?;
+        let named = (step.place(), &slot.meta.shared_name);
+        let PathStep::Token { token, net, .. } = step else {
+            return Some(Stand::subnet(named.0, named.1));
+        };
+        let which = |value: &crate::place::ErasedToken| {
+            let nets = (slot.meta.nested?.nets)(&**value);
+            nets.iter().position(|(name, _)| name == net)
+        };
+        if let Some(at) = slot.position(*token) {
+            let arrival = slot.tokens.arrival_at(at);
+            let which = which(&slot.tokens[at].1)?;
+            return Some(Stand::token(named, (*token, arrival), (which, net)));
+        }
+        let taken = slot.taken.iter().find(|taken| taken.token == *token)?;
+        let which = which(&taken.value)?;
+        Some(Stand::token(named, (*token, taken.arrival), (which, net)).taken())
     }
 
     /// The net one step of a way leads to from this net: a subnet place's

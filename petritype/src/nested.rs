@@ -69,10 +69,10 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, ObserverId, Observing, resume};
 use crate::outside::Found;
-use crate::place::{Arrival, ErasedToken, Look, PlaceSlot, exclusive, is_read};
+use crate::place::{ErasedToken, Look, PlaceSlot, exclusive, is_read};
 use crate::runs_inside::LentNets;
 use crate::summary::Summary;
-use crate::thread_limit::{Stands, ThreadLimit};
+use crate::thread_limit::{Stand, Stands, ThreadLimit};
 use crate::transition::UnderWay;
 
 /// A token type that owns Petri nets of its own, each under a name.
@@ -1065,9 +1065,11 @@ impl Net {
                 .map(|look| (look, slot.tokens.at_rest(look, arrival)));
             let reached = slot.tokens.is_reached(token);
             let first_due = slot.tokens.first_due_kept(arrival);
+            let place_name = Arc::clone(&slot.meta.shared_name);
             let value = slot.tokens.value_mut(index);
-            for (which, (_, inner)) in (nested.nets)(&**value).into_iter().enumerate() {
-                inner.clock.stands_in(&around, (at, arrival, which));
+            for (which, (name, inner)) in (nested.nets)(&**value).into_iter().enumerate() {
+                let stand = Stand::token((at, &place_name), (token, arrival), (which, name));
+                inner.clock.stands_in(&around, stand);
             }
             let found = lending.lend_all(nested, value);
             let value = exclusive(value).expect("a token no firing reads, as just found");
@@ -1270,7 +1272,10 @@ impl Net {
     /// walk down its tree: this one, or, through `window`, the subnet.
     fn stands_through(&self, window: Option<crate::place::Window>) -> Stands {
         let mut stands = self.clock.stands();
-        stands.extend(window.map(|window| (window.subnet, Arrival(0), 0)));
+        stands.extend(window.map(|window| {
+            let name = &self.places[window.subnet.0 as usize].meta.shared_name;
+            Stand::subnet(window.subnet, name)
+        }));
         stands
     }
 
@@ -1465,15 +1470,15 @@ impl Net {
         // An encapsulated net shields its subnet, for the closure's time
         // (DESIGN §6.9).
         let mut lending = self.lending(None);
-        let subnet = &mut self.places[place.0 as usize]
+        let slot = &mut self.places[place.0 as usize];
+        let stand = Stand::subnet(place, &slot.meta.shared_name);
+        let subnet = &mut slot
             .subnet
             .as_deref_mut()
             .expect("the place was just found to hold a subnet")
             .net;
         let nested_id = subnet.id();
-        subnet
-            .clock
-            .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
+        subnet.clock.stands_under(&self.clock, stand);
         let found = lending.lend(subnet);
         let kept_before = [subnet.kept_parts()];
         subnet.set_lent(lent);

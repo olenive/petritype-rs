@@ -1832,7 +1832,7 @@ fn each_round_cannot_start_a_reader_of_a_carrier_the_driver_works_in() {
         "{refused:?}"
     );
     assert_eq!(*looks.lock().unwrap(), [1], "Look read the worker at rest");
-    assert!(summary.quiesced, "{summary:?}");
+    assert!(net.is_quiescent_deep(), "{summary:?}");
     let carrier = ids(&net, yard)[0];
     assert_eq!(
         count(net.nested(yard.id(), carrier).unwrap()[0].1, "Done"),

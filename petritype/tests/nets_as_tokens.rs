@@ -731,7 +731,7 @@ fn run_indefinitely_steps_inner_nets_in_both_modes() {
             }
         })
         .expect("nothing fails");
-        assert!(summary.quiesced, "{mode:?}");
+        assert!(net.is_quiescent_deep(), "{mode:?}");
         assert_eq!(summary.counts.landed, 2, "{mode:?}: both inner firings");
         assert_eq!(inside(&net, desks.id()).count(done.id()), 2);
     }

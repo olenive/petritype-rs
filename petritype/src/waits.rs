@@ -140,7 +140,8 @@ impl Net {
     pub(crate) fn note_changes(&self) {
         self.note_as(Noting::Change);
         if self.lent_by.is_some() && !self.changing() {
-            self.tell_ahead();
+            // In a call, what that is by name is told once the call ends.
+            self.tell_ahead(!self.in_one_call());
         }
     }
 

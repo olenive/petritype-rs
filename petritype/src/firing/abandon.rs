@@ -51,6 +51,9 @@ pub(crate) struct Elsewhere {
     /// Why it was abandoned, as [`Abandoned::kind`](crate::Abandoned::kind)
     /// says.
     pub(crate) kind: FailureKind,
+    /// Where its net stands in the tree of the net it keeps from launching;
+    /// `None` for one of a net that this one replaced.
+    pub(crate) stands: Option<crate::thread_limit::Stands>,
 }
 
 /// What the [`Failed`](Event::Failed) of a firing the library cancels
@@ -1791,6 +1794,7 @@ impl Net {
                         waited_for: slot.switches_off_when_failed(),
                         // As the net it is replaced by lists its own.
                         kind: FailureKind::Cancelled,
+                        stands: None,
                     });
                 }
             }
@@ -1964,6 +1968,7 @@ impl Net {
                         watch: Arc::clone(&each.watch),
                         waited_for: each.waited_for,
                         kind: each.kind,
+                        stands: None,
                     }),
             );
             inner.abandoned_within(out);
@@ -1991,6 +1996,7 @@ impl Net {
                 watch: Arc::clone(&each.watch),
                 waited_for: each.waited_for,
                 kind: each.kind,
+                stands: Some(self.stands_along(&each.path)),
             })
             .collect();
         out.extend(self.abandoned_elsewhere(&summary));

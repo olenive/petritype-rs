@@ -125,6 +125,8 @@ pub(crate) type FromJsonFn = fn(serde_json::Value) -> Result<BoxedToken, serde_j
 pub(crate) struct PlaceMeta {
     /// The name given in the builder; unique within a net.
     pub(crate) name: String,
+    /// The name again, for the ways that name the place ([`Stand`](crate::thread_limit::Stand)).
+    pub(crate) shared_name: Arc<str>,
     /// `std::any::type_name::<T>()`, for diagnostics and visualisers.
     pub(crate) type_name: &'static str,
     /// `TypeId::of::<T>()`, for the one runtime type check on the erased
@@ -221,6 +223,7 @@ impl PlaceMeta {
     /// holds no tokens: `type_name` and `type_id` are stand-ins.
     pub(crate) fn new(name: String, type_name: &'static str, type_id: TypeId) -> PlaceMeta {
         PlaceMeta {
+            shared_name: Arc::from(name.as_str()),
             name,
             type_name,
             type_id,

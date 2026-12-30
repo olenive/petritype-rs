@@ -185,8 +185,7 @@ fn a2_it_ends_at_an_instant_at_which_something_is_due_in_the_net_around() {
         assert_eq!(net.now(), at(6), "{mode:?}");
         assert_eq!(rung(&net), [] as [u64; 0], "{mode:?}: not the run's");
         assert!(!summary.quiesced, "{mode:?}");
-        // What the car itself waits for: the summary names nothing around it.
-        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(6), "Ring 6")), "{mode:?}");
         // The yard's is due still, and a run of the yard goes on with it.
         assert_eq!(net.next_due(), Some(at(6)), "{mode:?}");
         drivers::run(&mut net, mode, until(10)).expect("it runs");
@@ -213,7 +212,7 @@ fn a3_it_does_not_move_the_clock_from_an_instant_at_which_something_is_due_aroun
         let (summary, rung) = local_run(&mut net, 2, mode, until(10));
         assert_eq!((rung, net.now()), (vec![0], at(0)), "{mode:?}");
         assert!(!summary.quiesced, "{mode:?}");
-        assert_eq!(waits_until(&summary), Some((at(4), "Ring 4")), "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(0), "Ring 0")), "{mode:?}");
     }
 }
 
@@ -827,7 +826,7 @@ fn c5_a_try_due_in_the_net_around_ends_it_and_waits_for_a_call_there() {
         let (summary, rang) = local_run(&mut net, 2, mode, until(10));
         assert_eq!((rang, net.now()), (vec![4], at(5)), "{mode:?}");
         assert!(!summary.quiesced, "{mode:?}");
-        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(5), "Tow")), "{mode:?}");
         assert!(firing.is_between_tries(), "{mode:?}: not launched");
         net.catch_up().expect("nothing is refused");
         assert!(firing.outcome().is_some(), "{mode:?}: tried, and failed");

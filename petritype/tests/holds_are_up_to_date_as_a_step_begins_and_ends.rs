@@ -7,6 +7,7 @@
 //! The tests are of one net, a [scrapyard](Yard). Each is named as the Python
 //! library's test of the same case is.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -18,7 +19,7 @@ use petritype::priority::{Offered, Priority, Selector};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, Firing, Guard, InhibitorArc, Inside, Launch,
     Lent, Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, ReadArc,
-    ResetArc, Stepping, TakeArc, Timing, TransitionBuilder, TransitionId,
+    ResetArc, Stepping, SurveyArc, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -2058,7 +2059,6 @@ fn a_function_of_a_transition_at_the_cars_fails_nothing_in_the_check_while_no_ca
 #[test]
 fn a_failing_guard_of_a_timed_transition_due_earlier_fails_nothing_in_the_check_after_the_last_launch()
  {
-    const MINUTE: Duration = Duration::from_secs(60);
     for act in ACTS {
         let hand = ManualTime::new(NINE);
         let asked = Asked::default();
@@ -2377,5 +2377,279 @@ fn case_f_a_hold_stays_after_a_launch_while_crush_waits_for_a_thread() {
         yard.net.wait(&[pressing]).unwrap();
         yard.net.fire_with(yard.crush, Launch::WAIT).unwrap();
         assert_eq!(yard.net.count(yard.at.yard.id()), 0, "{how}");
+    }
+}
+
+// ----- a timed transition that one due earlier keeps off the offer --------------------
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// A yard at 9:02 in which `Crush`, due at 9:02, and `Wash`, due at 9:01, are both
+/// firable. `Wash` takes a van that `Look`, reserved, reads, and as many loads as
+/// `each` says; so it cannot launch, and keeps `Crush` off the offer. `Weigh` and
+/// `Sort`, chosen before `Crush`, take a load each.
+fn with_wash(loads: &[u32], each: u32) -> Yard {
+    let hand = ManualTime::new(NINE);
+    let washes = |b: &mut NetBuilder, at: Places| {
+        b.clock(Clock::simulated(NINE).rate(1.0).source(hand.clone()));
+        let vans = b.place::<u32>("Vans");
+        b.seed(vans, [1]);
+        b.transition("Look", (ReadArc::new(vans).named("van"),), (), |_: &u32| {})
+            .inline()
+            .waits_for_launch();
+        let van = TakeArc::new(vans).named("van");
+        if each == 0 {
+            b.transition("Wash", (van,), (), |_: Lent<u32>| {})
+        } else {
+            let water = TakeArc::new(at.loads).list_of(each).named("water");
+            b.transition(
+                "Wash",
+                (van, water),
+                (),
+                |_: Lent<u32>, _: Vec<Lent<u32>>| {},
+            )
+        }
+        .inline()
+        .timing(Timing::after(MINUTE));
+    };
+    let weighs_and_sorts = |b: &mut NetBuilder, at: Places| {
+        weigh(b, at);
+        let arcs = (TakeArc::new(at.loads).named("load"),);
+        b.transition("Sort", arcs, (), |_: Lent<u32>| {}).inline();
+    };
+    let mut yard = scrapyard(&Shape {
+        crush: &|crush, _| {
+            crush.timing(Timing::after(2 * MINUTE));
+        },
+        before: &weighs_and_sorts,
+        ..c_with(loads, &washes)
+    });
+    let look = yard.net.transition_named("Look").unwrap();
+    yard.net.fire(look).unwrap();
+    yard.net.switch_off(look).unwrap();
+    hand.move_on(2 * MINUTE);
+    yard
+}
+
+/// The same once `Crush` has held car 2, which was busy and is idle now.
+fn with_wash_and_a_hold(loads: &[u32], each: u32) -> Yard {
+    let mut yard = with_wash(loads, each);
+    let others = ["Weigh", "Sort"].map(|name| yard.net.transition_named(name).unwrap());
+    for other in others {
+        yard.net.switch_off(other).unwrap();
+    }
+    yard.step(&[]);
+    for other in others {
+        yard.net.switch_on(other).unwrap();
+    }
+    yard.remove_the_radio();
+    assert!(yard.is_held(), "nothing has offered Crush yet");
+    yard
+}
+
+/// `Crush` is firable, waits for no token, and has not been offered: its hold goes
+/// on, as the first offer is made and after a launch. Car 2 starts no new job.
+#[test]
+fn a_timed_transition_kept_off_the_offer_by_one_due_earlier_holds_its_net_on() {
+    for act in ACTS {
+        for loads in [&[][..], &[1]] {
+            let what = format!("{act}, {loads:?}");
+            let mut yard = with_wash_and_a_hold(loads, 0);
+            for launches in [loads.len(), 0] {
+                yard.acts(act, Limits::default()).unwrap();
+                assert_eq!(yard.launched(), vec!["Weigh"; launches], "{what}");
+                assert!(yard.is_held(), "{what}");
+            }
+            // The van is free: Wash launches, and then Crush, car 2 held until then.
+            let look = yard.net.firings_reserved()[0].firing;
+            yard.net.cancel(look).unwrap();
+            for _ in 0..2 {
+                yard.acts(act, Limits::default()).unwrap();
+            }
+            assert_eq!(yard.launched(), ["Wash", "Crush"], "{what}");
+            assert_eq!(yard.net.count(yard.at.yard.id()), 0, "{what}");
+        }
+    }
+}
+
+/// `Weigh` is chosen before `Crush` where both are offered, so car 2 is let go though
+/// `Crush` does not take it.
+#[test]
+fn a_hold_ends_as_the_timed_transition_is_offered() {
+    // As the first offer is made: Wash is switched off.
+    for act in ["fire", "run", "run one at a time"] {
+        let mut yard = with_wash_and_a_hold(&[1, 2], 0);
+        let wash = yard.net.transition_named("Wash").unwrap();
+        yard.net.switch_off(wash).unwrap();
+        yard.acts(act, stop_after(1)).unwrap();
+        assert_eq!(yard.launched(), ["Weigh"], "{act}");
+        assert!(!yard.is_held(), "{act}");
+    }
+    // Later in the step: Weigh takes a load that Wash needs, so that the second offer
+    // has Crush, and Sort is chosen. A limit that ends the step before it leaves the
+    // hold.
+    for (launches, held) in [(&["Weigh"][..], true), (&["Weigh", "Sort"], false)] {
+        let mut yard = with_wash_and_a_hold(&[1, 2], 2);
+        let limit = stop_after(launches.len() as u64);
+        yard.run(Mode::Concurrent, limit).unwrap();
+        assert_eq!(yard.launched(), launches);
+        assert_eq!(yard.is_held(), held, "{launches:?}");
+    }
+}
+
+/// Car 2 was idle before `Crush` came due, so `Crush` never waited for a token in use.
+/// `Wash` keeps it off the offer, and it holds nothing.
+#[test]
+fn a_timed_transition_kept_off_the_offer_takes_no_new_hold() {
+    for act in ACTS {
+        for loads in [&[][..], &[1]] {
+            let mut yard = with_wash(loads, 0);
+            yard.remove_the_radio();
+            let own: &[&str] = if loads.is_empty() { &[] } else { &["Weigh"] };
+            yard.acts(act, Limits::default()).unwrap();
+            // A step is of the yard alone, and a fire launches one firing. Where car 2
+            // has a turn, it starts its next job.
+            let the_car: &[&str] = match act {
+                "step" => &[],
+                "fire" if !loads.is_empty() => &[],
+                _ => &["Drain oil"],
+            };
+            assert_eq!(yard.launched(), [own, the_car].concat(), "{act}, {loads:?}");
+            // In a run, Crush meets Drain oil in flight, and waits for that.
+            if STEP_AND_FIRE.contains(&act) {
+                assert!(!yard.is_held(), "{act}, {loads:?}");
+            }
+        }
+    }
+}
+
+/// `Press` waits for car 2, and its guard refuses car 1, idle and younger, while a load
+/// is there. `Weigh` takes the last load, so that `Press` could take car 1. It was no
+/// part of the step, and has not been offered: it holds car 2 on.
+#[test]
+fn a_transition_that_a_launch_lets_launch_holds_on_until_it_is_offered() {
+    let press = |b: &mut NetBuilder, at: Places| {
+        let arcs = (
+            TakeArc::new(at.yard).named("car"),
+            SurveyArc::new(at.loads).named("loads"),
+        );
+        let with_jobs = |car: &Net| car.count(car.place_named("Oil").unwrap()) > 0;
+        b.transition("Press", arcs, (), |_: Lent<Net>, _: Vec<&u32>| {})
+            .inline()
+            .guard(Guard::function(
+                "jobs or no loads",
+                ("car", "loads"),
+                move |car: &Net, loads: &[&u32]| loads.is_empty() || with_jobs(car),
+            ));
+    };
+    for act in STEP_AND_FIRE {
+        let mut yard = scrapyard(&c_with(&[1], &press));
+        yard.net.switch_off(yard.crush).unwrap();
+        yard.crush = yard.net.transition_named("Press").unwrap();
+        yard.net.put(yard.at.yard, car(false, false, &yard.gate));
+        yard.acts(act, Limits::default()).unwrap();
+        assert_eq!(yard.launched(), ["Weigh"], "{act}");
+        assert!(yard.is_held(), "{act}");
+        yard.acts(act, Limits::default()).unwrap();
+        assert_eq!(yard.launched(), ["Press"], "{act}");
+    }
+}
+
+/// `Crush` takes 3 of the 5 of `Water` besides, and holds car 2, which is idle now.
+/// `Look`, launched, or `Book`, reserved, reads some of the water. The hold goes on
+/// where a launched firing reads so much that `Crush` waits for it.
+#[test]
+fn a_hold_goes_on_for_an_amount_that_a_launched_firing_reads() {
+    for (launched, reserved, held) in [
+        (Some(4), None, true),
+        (Some(4), Some(5), true),
+        (None, Some(4), false),
+        (Some(1), Some(4), false),
+    ] {
+        for act in STEP_AND_FIRE {
+            let what = format!("{launched:?}, {reserved:?}, {act}");
+            let looked = Gate::new();
+            let water = Cell::new(None);
+            let reads = |b: &mut NetBuilder, _: Places| {
+                let place = b.quantitative_place::<i64>("Water");
+                b.seed_amount(place, 5);
+                water.set(Some(place));
+                if let Some(amount) = launched {
+                    let looked = looked.clone();
+                    b.transition("Look", (), (), move || looked.pass())
+                        .amount_arc(place.read(amount).named("water"));
+                }
+                if let Some(amount) = reserved {
+                    b.transition("Book", (), (), || {})
+                        .waits_for_launch()
+                        .amount_arc(place.read(amount).named("water"));
+                }
+            };
+            let mut yard = scrapyard(&Shape {
+                before: &reads,
+                crush: &|crush, _| {
+                    crush.amount_arc(water.get().unwrap().take(3).named("water"));
+                },
+                ..Shape::default()
+            });
+            let readers: Vec<_> = ["Look", "Book"]
+                .into_iter()
+                .filter_map(|name| yard.net.transition_named(name))
+                .collect();
+            for &reader in &readers {
+                yard.net.switch_off(reader).unwrap();
+            }
+            yard.step(&[]);
+            assert!(yard.is_held(), "{what}");
+            yard.remove_the_radio();
+            for &reader in &readers {
+                yard.net.switch_on(reader).unwrap();
+                yard.net.fire(reader).unwrap();
+                yard.net.switch_off(reader).unwrap();
+            }
+            yard.launched();
+            yard.net.step().unwrap();
+            assert_eq!(yard.launched(), [""; 0], "{what}");
+            assert_eq!(yard.is_held(), held, "{what}");
+            looked.open();
+        }
+    }
+}
+
+/// `Crush` never held: its oldest binding has car 1, idle, and what it waits for is
+/// the water that `Look` reads. It holds nothing, though car 2 is busy.
+#[test]
+fn an_amount_that_a_launched_firing_reads_begins_no_hold() {
+    for act in STEP_AND_FIRE {
+        let looked = Gate::new();
+        let water = Cell::new(None);
+        let looks = |b: &mut NetBuilder, _: Places| {
+            let place = b.quantitative_place::<i64>("Water");
+            b.seed_amount(place, 5);
+            water.set(Some(place));
+            let looked = looked.clone();
+            b.transition("Look", (), (), move || looked.pass())
+                .amount_arc(place.read(4).named("water"));
+        };
+        let mut yard = scrapyard(&Shape {
+            idle_car: true,
+            before: &looks,
+            crush: &|crush, _| {
+                crush.amount_arc(water.get().unwrap().take(3).named("water"));
+            },
+            ..Shape::default()
+        });
+        let look = yard.net.transition_named("Look").unwrap();
+        yard.net.fire(look).unwrap();
+        yard.launched();
+        yard.acts(act, Limits::default()).unwrap();
+        assert!(!yard.launched().contains(&"Crush".to_owned()), "{act}");
+        let (_, car_1) = yard.net.tokens(yard.at.yard.id()).next().unwrap();
+        let car_1 = car_1.downcast_ref::<Net>().unwrap().id();
+        for car in [car_1, yard.busy] {
+            yard.busy = car;
+            assert!(!yard.is_held(), "{act}");
+        }
+        looked.open();
     }
 }

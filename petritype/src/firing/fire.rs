@@ -2652,9 +2652,7 @@ impl Net {
         let step = self.step_members()?;
         seats.before_choices(self, step.as_ref().map_or(&[], |step| &step.firable))?;
         let Some(mut step) = step else {
-            self.update_holds(&|net: &Net, transition| {
-                net.needs_no_seat(transition) || seats.can_start(net, transition)
-            });
+            self.update_holds(&[]);
             return Ok(());
         };
         let level = step.level;
@@ -2668,6 +2666,9 @@ impl Net {
             .retain(|&transition| !seats.timed_launched_earlier(self, transition));
         // Whether the end has holds to look at; `None` before the first offer.
         let mut looks: Option<bool> = None;
+        // Of those that hold a net since the first offer, the ones offered
+        // since: due later than one that a launch has left no longer firable.
+        let mut offered_since = Vec::new();
         // Whether it has launched or reserved something, without which its end
         // finds what its first offer did.
         let mut launched = false;
@@ -2683,9 +2684,9 @@ impl Net {
                 self.needs_no_seat(transition) || seats.can_start(self, transition)
             })?;
             if looks.is_none() {
-                looks = Some(self.update_holds(&|net: &Net, transition| {
-                    net.needs_no_seat(transition) || seats.can_start(net, transition)
-                }));
+                looks = Some(self.update_holds(&offered));
+            } else if !self.holds.is_empty() {
+                offered_since.extend(offered.iter().filter(|&&each| self.holds_for(each)));
             }
             let Some(chosen) = self.select_among(&offered)? else {
                 break;
@@ -2751,9 +2752,7 @@ impl Net {
             seats.launched(self, firing);
             resume(told);
         }
-        self.update_holds_at_end(launched && looks == Some(true), &|net, transition| {
-            net.needs_no_seat(transition) || seats.can_start(net, transition)
-        })?;
+        self.update_holds_at_end(launched && looks == Some(true), &offered_since)?;
         Ok(())
     }
 
@@ -2768,11 +2767,9 @@ impl Net {
     /// transition waits for while their nets have a firing in flight, and of
     /// every token a filter over all of its reset arcs would be handed
     /// ([`holding_nets`](Net::holding_nets)), and those a transition held
-    /// before and holds on while it still waits, for a thread, its tokens
-    /// free, or for one of those tokens that a launched firing reads or an
-    /// abandoned function keeps. One offered holds nothing, and neither does
-    /// one no longer firable or one that waits only for firings reserved or
-    /// between tries.
+    /// before and holds on. One of `offered`, what the selector is offered,
+    /// holds nothing, and neither does one no longer firable or one that
+    /// waits only for firings reserved or between tries.
     ///
     /// Called once the first offer of a step, or of a fire with no transition
     /// named, is known, and again as it ends
@@ -2782,8 +2779,8 @@ impl Net {
     /// Whether the end has anything to look at: not where this net could hold
     /// none, or held none with nothing in flight in a net inside it, which no
     /// launch of its own changes.
-    pub(crate) fn update_holds(&mut self, can_start: &dyn Fn(&Net, TransitionId) -> bool) -> bool {
-        match self.holds_now(can_start) {
+    pub(crate) fn update_holds(&mut self, offered: &[TransitionId]) -> bool {
+        match self.holds_now(offered) {
             Ok(Some(holds)) => self.holds = holds,
             Ok(None) => return false,
             Err(_) => {}
@@ -2793,9 +2790,8 @@ impl Net {
 
     /// [`update_holds`](Net::update_holds) as a step, or a fire with no
     /// transition named, ends after its last launch, where a failure has not
-    /// ended it: `looks` what that said at the first offer. A transition that
-    /// held then has not been offered since: one that waited for a token is no
-    /// part of the step, and no thread is given back while it launches.
+    /// ended it: `looks` what that said at the first offer, and `offered` what
+    /// the selector has been offered since.
     ///
     /// A designer's function that fails here fails the step or the fire,
     /// though all that could launch has, and the holds stay as they are.
@@ -2806,45 +2802,43 @@ impl Net {
     pub(crate) fn update_holds_at_end(
         &mut self,
         looks: bool,
-        can_start: &dyn Fn(&Net, TransitionId) -> bool,
+        offered: &[TransitionId],
     ) -> Result<(), crate::SelectionFailed> {
-        let held = |transition| self.holds_for(transition);
-        let can_start = |transition| can_start(self, transition);
+        let held = |transition| self.holds_for(transition) && !offered.contains(&transition);
         if !looks {
             if self.kept.check {
-                self.check_holding(&self.holds, &held, &can_start);
+                self.check_holding(&self.holds, &held);
             }
             return Ok(());
         }
-        self.holds = self.holding_nets(held, can_start)?;
+        self.holds = self.holding_nets(held)?;
         Ok(())
     }
 
-    /// What [`update_holds`](Net::update_holds) would set now; `None`, and
-    /// nothing asked, for a net that holds none. That is one where no arc
-    /// takes or reads at a place that holds nets, as its build says
-    /// ([`waits_for_nets`](Net::waits_for_nets)), and one that held none before
-    /// with nothing in flight in a net inside it, as it keeps.
+    /// What [`update_holds`](Net::update_holds) would set now, the selector
+    /// offered `offered`; `None`, and nothing asked, for a net that holds none.
+    /// That is one where no arc takes or reads at a place that holds nets, as
+    /// its build says ([`waits_for_nets`](Net::waits_for_nets)), and one that
+    /// held none before with nothing in flight in a net inside it, as it keeps.
     ///
     /// # Errors
     ///
     /// As [`holding_nets`](Net::holding_nets)'.
     pub(crate) fn holds_now(
         &self,
-        can_start: &dyn Fn(&Net, TransitionId) -> bool,
+        offered: &[TransitionId],
     ) -> Result<Option<Vec<(TransitionId, NetId)>>, crate::SelectionFailed> {
         if self.waits_for_nets.is_empty() {
             return Ok(None);
         }
-        let held = |transition| self.holds_for(transition);
-        let can_start = |transition| can_start(self, transition);
+        let held = |transition| self.holds_for(transition) && !offered.contains(&transition);
         if self.holds.is_empty() && !self.summary().in_flight_within {
             if self.kept.check {
-                self.check_holding(&[], &held, &can_start);
+                self.check_holding(&[], &held);
             }
             return Ok(None);
         }
-        self.holding_nets(held, can_start).map(Some)
+        self.holding_nets(held).map(Some)
     }
 
     /// Whether this net holds a net still for `transition`.

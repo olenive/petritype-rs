@@ -1104,21 +1104,21 @@ impl Net {
             Some(_) => self.launchable(),
             None => self.ranking().map_err(|failed| failed.along(way))?.offer(),
         };
-        let mut offers = false;
+        let mut offers = Vec::new();
         for transition in offered {
             if !can_start(self, transition) {
                 kept_back.push(self.kept_back(way, transition, None));
             } else if every {
-                offers = true;
+                offers.push(transition);
             } else {
                 return Ok(true);
             }
         }
-        let next = self.held_next(can_start);
+        let next = self.held_next(&offers);
         let mut above = above.to_vec();
         above.extend(&next);
         holds.push((self.id, next));
-        let mut found = Ok(offers);
+        let mut found = Ok(!offers.is_empty());
         self.each_inside(&mut |inside| {
             if found.is_err()
                 || !every && matches!(found, Ok(true))
@@ -1141,10 +1141,9 @@ impl Net {
     }
 
     /// The nets this net's next choice would hold still, it offering
-    /// nothing: what [`update_holds`](Net::update_holds) would set then,
-    /// what does not `can_start` waiting for a thread.
-    fn held_next(&self, can_start: CanStart<'_>) -> Vec<NetId> {
-        self.holds_now(can_start)
+    /// `offered`: what [`update_holds`](Net::update_holds) would set then.
+    fn held_next(&self, offered: &[TransitionId]) -> Vec<NetId> {
+        self.holds_now(offered)
             .ok()
             .flatten()
             .unwrap_or_default()

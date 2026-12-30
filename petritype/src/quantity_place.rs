@@ -478,6 +478,13 @@ impl<Q: Quantity> QuantityPlace<Q> {
         most.map(|(by, _)| *by)
     }
 
+    /// The most that a firing which `counts` reads here.
+    pub(crate) fn most_read(&self, counts: impl Fn((HeldFrom, u64)) -> bool) -> Option<Q> {
+        let holds = self.holds.iter().filter(|(by, _)| counts(**by));
+        let reads = holds.filter_map(|(_, hold)| hold.read);
+        reads.reduce(|most, next| if next > most { next } else { most })
+    }
+
     /// The number the place keeps, what firings took still in it.
     pub(crate) fn number(&self) -> Q {
         self.number
@@ -1014,6 +1021,8 @@ mod tests {
             assert_eq!(*place.totals(), QuantityTotals::of(place.holds()));
             assert_eq!(place.level().reading, Some(reading));
             assert_eq!(place.reads_most(), Some(own(most)));
+            assert_eq!(place.most_read(|_| true), Some(reading));
+            assert_eq!(place.most_read(|by| by == own(1)), Some(0.1));
         }
         for (firing, reading, most) in [
             (2, Some(0.3), Some(4)),
@@ -1024,6 +1033,7 @@ mod tests {
             place.let_go(own(firing), Some(None));
             assert_eq!(place.level().reading, reading);
             assert_eq!(place.reads_most(), most.map(own));
+            assert_eq!(place.most_read(|_| true), reading);
             assert_eq!(place.number, 9.0, "a read that lands moves nothing");
         }
     }

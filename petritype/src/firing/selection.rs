@@ -1223,14 +1223,16 @@ impl Net {
     /// would be handed, busy or free ([`looked_at`]). The concurrent driver
     /// launches nothing new in them, at any depth; an outranked transition
     /// holds nothing. A transition for which `held` is true, one that held
-    /// before and was not offered to the selector at this choice, holds on
-    /// while it still waits: for a thread, its tokens free (`can_start`
-    /// false), or, on an arc that takes, for one of those tokens that a
-    /// launched firing reads or an abandoned function keeps
-    /// ([`kept_past_reservations`](Net::kept_past_reservations)). So a hold
-    /// ends once the transition has been offered, is no longer firable, or
-    /// waits only for firings reserved or between tries. Each net comes with
-    /// the transition that holds it.
+    /// before and has not been offered to the selector since, holds on while
+    /// it is firable: its tokens free, where it waits for a thread or for a
+    /// timed transition due earlier; or while it waits, on an arc that takes,
+    /// for one of those tokens that a launched firing reads or an abandoned
+    /// function keeps
+    /// ([`kept_past_reservations`](Net::kept_past_reservations)), or for an
+    /// amount that a launched firing reads. So a hold ends once the
+    /// transition has been offered, is no longer firable, or waits only for
+    /// firings reserved or between tries. Each net comes with the transition
+    /// that holds it.
     ///
     /// It asks only the transitions with an arc at a place of nets
     /// ([`waits_for_nets`](Net::waits_for_nets)), in declaration order, and
@@ -1248,7 +1250,6 @@ impl Net {
     pub(crate) fn holding_nets(
         &self,
         held: impl Fn(TransitionId) -> bool,
-        can_start: impl Fn(TransitionId) -> bool,
     ) -> Result<Vec<(TransitionId, NetId)>, SelectionFailed> {
         let mut holding = Vec::new();
         let uniform = self.uniform_priority().is_some();
@@ -1257,7 +1258,7 @@ impl Net {
             if !self.kept_enabled(index) {
                 continue;
             }
-            let Some(nets) = self.held_for(index, &held, &can_start) else {
+            let Some(nets) = self.held_for(index, &held) else {
                 continue;
             };
             if uniform || self.is_firable_at(index, now)? {
@@ -1266,7 +1267,7 @@ impl Net {
             }
         }
         if self.kept.check {
-            self.check_holding(&holding, &held, &can_start);
+            self.check_holding(&holding, &held);
         }
         Ok(holding)
     }
@@ -1302,14 +1303,13 @@ impl Net {
         &self,
         holding: &[(TransitionId, NetId)],
         held: &dyn Fn(TransitionId) -> bool,
-        can_start: &dyn Fn(TransitionId) -> bool,
     ) {
         let all = catch_unwind(AssertUnwindSafe(|| {
             let ranking = self.ranking().ok()?;
             let firable = (0..self.transitions.len()).filter(|&index| ranking.is_firable(index));
             let found = firable.flat_map(|index| {
                 let transition = TransitionId::of(self.family(), index);
-                let nets = self.held_for(index, held, can_start).unwrap_or_default();
+                let nets = self.held_for(index, held).unwrap_or_default();
                 nets.into_iter().map(move |net| (transition, net))
             });
             Some(found.collect::<Vec<_>>())
@@ -1322,19 +1322,13 @@ impl Net {
     /// The nets the transition at `index`, enabled, would hold still were it
     /// firable ([`holding_nets`](Net::holding_nets)); `None` where it waits for
     /// nothing that has it hold any.
-    fn held_for(
-        &self,
-        index: usize,
-        held: &dyn Fn(TransitionId) -> bool,
-        can_start: &dyn Fn(TransitionId) -> bool,
-    ) -> Option<Vec<NetId>> {
+    fn held_for(&self, index: usize, held: &dyn Fn(TransitionId) -> bool) -> Option<Vec<NetId>> {
         let slot = &self.transitions[index];
-        let transition = TransitionId::of(self.family(), index);
-        let before = held(transition);
-        // Its tokens free: it holds only while it waits for a thread, having
-        // held before.
+        let before = held(TransitionId::of(self.family(), index));
+        // Its tokens free, it waits for none in use, so that it begins no
+        // hold, and one it has goes on until it is offered.
         let free = self.kept_can_launch(index);
-        if free && !(before && !can_start(transition)) {
+        if free && !before {
             return None;
         }
         let binding = self.kept_enabling(index)?;
@@ -1364,7 +1358,8 @@ impl Net {
                                 is_read(value) && self.kept_past_reservations(place, *token)
                             })
                         })
-                });
+                })
+                || before && self.waits_for_a_launched_read(slot);
         if !waits {
             return None;
         }
@@ -1511,6 +1506,20 @@ impl Net {
                 let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
                 self.first_token_in_use(slot, arc, holder, tokens)
             })
+        })
+    }
+
+    /// Whether `slot` would take an amount of which a launched firing, not one
+    /// reserved or between tries, reads so much that the take waits for it: of
+    /// a batch firing, what its least takes.
+    fn waits_for_a_launched_read(&self, slot: &TransitionSlot) -> bool {
+        slot.amounts.as_deref().is_some_and(|amounts| {
+            let least = amounts.of_times(slot.batch.map_or(1, |batch| batch.at_least));
+            let launched = |place, by| {
+                let found = self.flight_holding_at(place, by);
+                found.is_some_and(|flight| !flight.is_waiting())
+            };
+            (amounts.of_a_firing(&least)).waits_for_reads_of(&self.places, &launched)
         })
     }
 
@@ -2400,7 +2409,6 @@ mod tests {
             })
             .expect("a nested place");
         let none = |_: TransitionId| false;
-        let every = |_: TransitionId| true;
 
         assert!(
             net.transition_status(unload)
@@ -2408,7 +2416,7 @@ mod tests {
                 .waiting_for_free_token
         );
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [],
             "Unload is outranked by Alarm"
         );
@@ -2416,7 +2424,7 @@ mod tests {
         net.switch_off(watch).unwrap();
         net.switch_off(count).unwrap();
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [(unload, ship_id)],
             "firable, a taker holds its ship"
         );
@@ -2424,7 +2432,7 @@ mod tests {
         net.switch_on(watch).unwrap();
         assert!(net.transition_status(watch).unwrap().waiting_for_free_token);
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [(watch, ship_id)],
             "a reader holds it as well"
         );
@@ -2432,19 +2440,19 @@ mod tests {
         net.switch_on(count).unwrap();
         assert!(net.transition_status(count).unwrap().waiting_for_free_token);
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [(count, ship_id)],
             "and a survey of the place"
         );
         net.switch_off(count).unwrap();
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [],
             "nothing waits, nothing is held"
         );
 
-        // Its token free, a transition holds only while the driver says it
-        // holds still: one that held and waits for a thread.
+        // Its token free, a transition begins no hold, and one that held and has
+        // not been offered since holds on.
         let mut b = NetBuilder::new();
         let harbour = b.place_nested::<Net>("Harbour");
         b.seed(harbour, [moored]);
@@ -2463,21 +2471,14 @@ mod tests {
                 .waiting_for_free_token
         );
         assert_eq!(
-            net.holding_nets(none, every).unwrap(),
+            net.holding_nets(none).unwrap(),
             [],
             "free, it waits for nothing"
         );
         assert_eq!(
-            net.holding_nets(|transition| transition == unload, none)
-                .unwrap(),
+            net.holding_nets(|transition| transition == unload).unwrap(),
             [(unload, moored_id)],
             "held on"
-        );
-        assert_eq!(
-            net.holding_nets(|transition| transition == unload, every)
-                .unwrap(),
-            [],
-            "a thread for it: it is offered, and lets go"
         );
     }
 
@@ -2793,7 +2794,6 @@ mod tests {
     /// flight in a net inside. No launch of the net's own brings either.
     #[test]
     fn a_step_s_first_offer_says_whether_its_end_has_holds_to_look_at() {
-        let every = |_: &Net, _: TransitionId| true;
         let mut car = NetBuilder::new();
         let radio = car.place::<u32>("Radio");
         car.seed(radio, [1]);
@@ -2805,9 +2805,9 @@ mod tests {
         let yard = b.place_nested::<Net>("Yard");
         b.seed(yard, [car.build().expect("a car")]);
         let arc = (TakeArc::new(yard).named("car"),);
-        b.transition("Crush", arc, (), |_: Lent<Net>| {});
+        let crush = b.transition("Crush", arc, (), |_: Lent<Net>| {}).id();
         let mut net = b.build().expect("a yard");
-        assert!(!net.update_holds(&every), "an idle car");
+        assert!(!net.update_holds(&[]), "an idle car");
         let token = net.tokens(yard.id()).next().expect("the car").0;
         let in_the_car = |net: &mut Net, act: &mut dyn FnMut(&mut Net)| {
             net.nested_scope(yard.id(), token, |nets| act(&mut *nets[0].1))
@@ -2817,17 +2817,17 @@ mod tests {
         in_the_car(&mut net, &mut |car| {
             removing = Some(car.launch_by_hand(remove).expect("the radio is there"));
         });
-        assert!(net.update_holds(&every), "a busy car");
+        assert!(net.update_holds(&[]), "a busy car");
         assert_eq!(net.holds.len(), 1);
         in_the_car(&mut net, &mut |car| {
             let done = removing.take().expect("under way").run();
             car.land_handed_alone(done).expect("it lands");
         });
-        assert!(net.update_holds(&|_, _| false), "a hold that stood");
-        assert_eq!(net.holds.len(), 1, "Crush waits for a thread");
-        assert!(net.update_holds(&every), "the same, as it is offered");
+        assert!(net.update_holds(&[]), "a hold that stood");
+        assert_eq!(net.holds.len(), 1, "Crush is not offered");
+        assert!(net.update_holds(&[crush]), "the same, as it is offered");
         assert_eq!(net.holds, []);
-        assert!(!net.update_holds(&every), "none stood");
+        assert!(!net.update_holds(&[]), "none stood");
 
         let mut b = NetBuilder::new();
         let loads = b.place::<u32>("Loads");
@@ -2835,14 +2835,15 @@ mod tests {
         let arc = (TakeArc::new(loads).named("load"),);
         b.transition("Weigh", arc, (), |_: Lent<u32>| {});
         let mut net = b.build().expect("a flat net");
-        assert!(!net.update_holds(&every), "no place of nets");
+        assert!(!net.update_holds(&[]), "no place of nets");
     }
 
     /// A transition that waits as a step begins is no part of the step, and its
     /// hold is judged as the step ends: `Clear`, which takes every car, holds
     /// them all while one is busy, and can launch once `Tow` has moved that one.
-    /// It holds the other car on where `Look` reads that one in the same step,
-    /// and else holds nothing, and launches in the next step.
+    /// It has not been offered then, so it holds the other car on until the next
+    /// step, in which it launches; also where `Look` reads that car in the same
+    /// step.
     #[test]
     fn the_hold_of_a_transition_that_waits_as_a_step_begins_is_judged_as_the_step_ends() {
         use crate::arc::{ReadArc, ResetArc};
@@ -2906,7 +2907,7 @@ mod tests {
                 })
                 .expect("a nested place");
             net.switch_off(look).unwrap();
-            net.update_holds(&|_, _| true);
+            net.update_holds(&[]);
             assert_eq!(
                 net.holds,
                 ids.map(|id| (clear, id)),
@@ -2916,13 +2917,11 @@ mod tests {
                 net.switch_on(look).unwrap();
             }
             let launched = net.step().unwrap();
-            if looks {
-                assert_eq!(launched.len(), 2, "Tow and Look");
-                assert_eq!(net.holds, [(clear, ids[1])]);
-            } else {
-                assert_eq!(launched.len(), 1, "Tow");
-                assert_eq!(net.holds, []);
+            assert_eq!(launched.len(), if looks { 2 } else { 1 }, "Tow, and Look");
+            assert_eq!(net.holds, [(clear, ids[1])], "{looks}");
+            if !looks {
                 assert_eq!(net.step().unwrap()[0].transition(), clear);
+                assert_eq!(net.holds, []);
             }
         }
     }
@@ -2996,13 +2995,9 @@ mod tests {
             } else {
                 vec![(eat, carried_id)]
             };
+            assert_eq!(net.holding_nets(before).unwrap(), expected, "{reader:?}");
             assert_eq!(
-                net.holding_nets(before, |_| true).unwrap(),
-                expected,
-                "{reader:?}"
-            );
-            assert_eq!(
-                net.holding_nets(|_| false, |_| true).unwrap(),
+                net.holding_nets(|_| false).unwrap(),
                 [],
                 "{reader:?}: offered, or never held"
             );

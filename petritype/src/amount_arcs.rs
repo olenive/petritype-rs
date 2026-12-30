@@ -60,7 +60,7 @@ use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
 };
 use crate::sealed::{ArcSealed, Gives, Handed};
-use crate::transition::{ArgSource, Batch, TransitionBuilder, TransitionSlot};
+use crate::transition::{ArgSource, Batch, Flight, TransitionBuilder, TransitionSlot};
 use crate::wiring::Extract;
 
 // ----- what a designer writes -----------------------------------------------------
@@ -1520,6 +1520,14 @@ impl<Q: AmountSealed> AmountAt<Q> {
         })
     }
 
+    /// Whether the take waits for what the firings that `counts` read there,
+    /// were they the only ones that read.
+    fn waits_for_reads_of(&self, places: &[PlaceSlot], counts: CountsAt<'_>) -> bool {
+        let mut standing = self.standing(places, None);
+        standing.reading = kept::<Q>(places, self.place).most_read(|by| counts(self.place, by));
+        self.named_take.is_none() && waits_for_a_read(&self.take_reasons(&standing, false))
+    }
+
     /// [`Moving::given`], at this place.
     fn given(
         &self,
@@ -1673,6 +1681,9 @@ impl AmountHeld {
         )
     }
 }
+
+/// Which of the firings that hold something at a quantitative place count.
+type CountsAt<'a> = &'a dyn Fn(PlaceId, (HeldFrom, u64)) -> bool;
 
 /// How the words end that say `asked` may not be taken, and `had` may, before
 /// the arc that asks.
@@ -2280,6 +2291,13 @@ impl Moving<'_> {
             .find_map(|at| of_its_type!(at, at => at.being_read(places)))
     }
 
+    /// Whether a take waits for what the firings that `counts` read at its
+    /// place, were they the only ones that read.
+    pub(crate) fn waits_for_reads_of(&self, places: &[PlaceSlot], counts: CountsAt<'_>) -> bool {
+        let mut at = self.at.iter();
+        at.any(|at| of_its_type!(at, at => at.waits_for_reads_of(places, counts)))
+    }
+
     /// The index in `at` of the place of the arc at `arc`.
     fn index_at(&self, arc: usize) -> usize {
         let place = self.arcs[arc].place;
@@ -2530,17 +2548,7 @@ impl Net {
     pub(crate) fn reads_most(&self, place: PlaceId) -> Option<ReadsMost> {
         let (from, firing) = quantity_at(&self.places, place)?.reads_most()?;
         let firing = FiringId::new(firing);
-        let window = self.places[place.0 as usize].meta.window;
-        let (net, path) = match (from, window) {
-            (HeldFrom::ItsNet, None) | (HeldFrom::TheNetAround, Some(_)) => (self, Vec::new()),
-            (HeldFrom::ItsNet, Some(window)) => {
-                let step = PathStep::Subnet {
-                    place: window.subnet,
-                };
-                (self.subnet(window.subnet)?, vec![step])
-            }
-            (HeldFrom::TheNetAround, None) => return None,
-        };
+        let (net, path) = self.net_holding_at(place, from)?;
         let mut slots = net.transitions.iter().enumerate();
         let found = slots.find_map(|(index, slot)| Some((index, slot, slot.flight(firing)?)));
         Some(ReadsMost {
@@ -2554,6 +2562,36 @@ impl Net {
             names: self.way_names(&path),
             path,
         })
+    }
+
+    /// The net of a firing that holds something at `place` for `from`, and the
+    /// way to it. `None` for one of the net around this one, which no net sees.
+    fn net_holding_at(&self, place: PlaceId, from: HeldFrom) -> Option<(&Net, Vec<PathStep>)> {
+        let window = self.places[place.0 as usize].meta.window;
+        match (from, window) {
+            (HeldFrom::ItsNet, None) | (HeldFrom::TheNetAround, Some(_)) => {
+                Some((self, Vec::new()))
+            }
+            (HeldFrom::ItsNet, Some(window)) => {
+                let step = PathStep::Subnet {
+                    place: window.subnet,
+                };
+                Some((self.subnet(window.subnet)?, vec![step]))
+            }
+            (HeldFrom::TheNetAround, None) => None,
+        }
+    }
+
+    /// The firing that holds something at `place` for `from`, by its id in its
+    /// own net, where [`net_holding_at`](Self::net_holding_at) finds that.
+    pub(crate) fn flight_holding_at(
+        &self,
+        place: PlaceId,
+        (from, firing): (HeldFrom, u64),
+    ) -> Option<&Flight> {
+        let (net, _) = self.net_holding_at(place, from)?;
+        let mut slots = net.transitions.iter();
+        slots.find_map(|slot| slot.flight(FiringId::new(firing)))
     }
 
     /// Every arc on a quantitative place, transition by transition, each one's in the order declared. Hidden: see

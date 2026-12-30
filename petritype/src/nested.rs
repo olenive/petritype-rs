@@ -1722,7 +1722,7 @@ impl Net {
                 |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
             let (offered, priority) = self.offered(&can_start)?;
             if std::mem::take(&mut first) {
-                watch.looks_at_holds = self.update_holds(&can_start);
+                watch.looks_at_holds = self.update_holds(&offered);
             }
             let Some(chosen) = self.choose_among(&offered, priority)? else {
                 return Ok(None);
@@ -1778,9 +1778,8 @@ impl Net {
     /// As [`update_holds_at_end`](Net::update_holds_at_end)'s, which end the
     /// fire.
     fn holds_after_fire(&mut self, watch: &Watch) -> Result<(), crate::SelectionFailed> {
-        self.update_holds_at_end(watch.looks_at_holds, &|net: &Net, transition| {
-            fits(net, transition, &watch.thread_limit)
-        })
+        // Each offer after the first is of some of what that was of.
+        self.update_holds_at_end(watch.looks_at_holds, &[])
     }
 
     /// Changes the [`Stepping`] rule of a place that holds nets. Takes effect

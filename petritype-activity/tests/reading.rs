@@ -543,6 +543,19 @@ fn a_port_s_token_and_one_of_the_net_with_its_id_keep_a_look_each() {
         looks: Vec::new(),
     });
     assert_eq!(shop.labels(&start), [said([]), said(["bottle"])]);
+    // A look of a token that its place does not name is not kept, though `Rack` names the id.
+    let bottle = start.tokens(shop.rack)[0];
+    let before = start.clone();
+    start.advance(&Logged {
+        seq: 1,
+        at_ms: 0,
+        entry: Entry::Mutated {
+            place: shop.orders,
+            token: bottle,
+        },
+        looks: vec![(shop.orders, bottle, Look::new("late", None, 200))],
+    });
+    assert_eq!(start, before);
 }
 
 /// A log written before a look was kept with its token's place still reads: such a look is

@@ -1396,6 +1396,102 @@ fn two_paired_arcs_with_one_filter_at_one_place_need_two_tokens_of_one_key() {
     }
 }
 
+/// `Crush` takes a car along each of two arcs with one filter, each paired with a slip of its
+/// own place. Both slips name Ann, who has one quiescent car: each arc finds it, and the two
+/// are one car short. It makes no difference whether the cars or the slips are declared first.
+#[test]
+fn two_arcs_paired_apart_with_one_filter_at_one_place_are_short_together() {
+    for cars_first in [false, true] {
+        let named = |cars: Vec<(&'static str, Net)>| {
+            let mut b = still();
+            let yard = b.place_nested::<Convoy>("Cars");
+            b.stepping(yard, Stepping::TakeTurns);
+            b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
+            b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
+            let mut desk = |name: &str| {
+                let slips = b.place::<&'static str>(name);
+                b.key(slips, "owner", |slip: &&'static str| (*slip).to_owned());
+                b.seed(slips, ["Ann"]);
+                TakeArc::new(slips)
+            };
+            let slips = (
+                desk("Slips").named("one"),
+                desk("More slips").named("other"),
+            );
+            let hitch = b.place::<u32>("Hitches");
+            let car = || TakeArc::new(yard).filter(quiescent());
+            let (front, back) = (car().named("front"), car().named("back"));
+            let hitch = TakeArc::new(hitch).named("hitch");
+            let pair = |slip, car| Guard::same_key((slip, "owner"), (car, "owner"));
+            let pairs = Guard::all_of([pair("one", "front"), pair("other", "back")]);
+            if cars_first {
+                b.transition(
+                    "Crush",
+                    (front, back, slips.0, slips.1, hitch),
+                    (),
+                    |_: Lent<Convoy>,
+                     _: Lent<Convoy>,
+                     _: Lent<&'static str>,
+                     _: Lent<&'static str>,
+                     _: Lent<u32>| (),
+                )
+                .guard(pairs)
+                .inline();
+            } else {
+                b.transition(
+                    "Crush",
+                    (slips.0, slips.1, front, back, hitch),
+                    (),
+                    |_: Lent<&'static str>,
+                     _: Lent<&'static str>,
+                     _: Lent<Convoy>,
+                     _: Lent<Convoy>,
+                     _: Lent<u32>| (),
+                )
+                .guard(pairs)
+                .inline();
+            }
+            car_named(&b.build().unwrap())
+        };
+        let (ann, fails) = (|| ("Ann", car(0)), || ("Ann", broken(false)));
+        assert_eq!(named(vec![fails(), ann()]), Some(0), "{cars_first}");
+        assert_eq!(named(vec![fails(), ann(), ann()]), None, "{cars_first}");
+    }
+}
+
+/// Only the arcs that take or read at the same place are counted together: neither an arc
+/// at another place nor an inhibitor arc there takes a car that another arc needs.
+#[test]
+fn an_arc_at_another_place_or_an_inhibitor_arc_adds_nothing_to_what_an_arc_needs() {
+    for inhibitor in [false, true] {
+        let mut b = still();
+        let yard = b.place_nested::<Net>("Cars");
+        let street = b.place_nested::<Net>("Street");
+        let hitch = b.place::<u32>("Hitches");
+        b.stepping(yard, Stepping::TakeTurns);
+        b.stepping(street, Stepping::TakeTurns);
+        b.seed(yard, [broken(false), car(0)]);
+        b.seed(street, [car(0)]);
+        let arcs = (
+            TakeArc::new(yard).filter(quiescent()).named("car"),
+            TakeArc::new(street).filter(quiescent()).named("other"),
+            TakeArc::new(hitch).named("hitch"),
+        );
+        let mut crush = b.transition(
+            "Crush",
+            arcs,
+            (),
+            |_: Lent<Net>, _: Lent<Net>, _: Lent<u32>| (),
+        );
+        if inhibitor {
+            let two = InhibitorArc::new(yard).filter(quiescent()).count(2);
+            crush.inhibitor(two.named("full"));
+        }
+        crush.inline();
+        assert_eq!(car_named(&b.build().unwrap()), None, "{inhibitor}");
+    }
+}
+
 /// Each firing of `Crush` does its work for two cars at least, and there is no permit,
 /// so that the search asks for one car alone: car 1's guard fails, and car 2 is
 /// quiescent. A third would do, and the designer's filter fails of it. Nothing says

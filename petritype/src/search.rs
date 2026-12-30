@@ -1225,9 +1225,6 @@ impl<'s> Search<'s> {
         let (inputs, pins) = (&self.transition.inputs, &self.transition.pins);
         let (place, _) = inputs[arc];
         let needs = tokens_needed(self.transition, arc);
-        if needs == 0 {
-            return None;
-        }
         let all_need = |alike: &mut dyn Iterator<Item = usize>| {
             alike.fold(0_usize, |sum, arc| {
                 sum.saturating_add(tokens_needed(self.transition, arc))

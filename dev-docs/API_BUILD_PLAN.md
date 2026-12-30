@@ -62,12 +62,8 @@ turns are planned after part 6 as a piece of their own (the owner,
     launch, in the library and through a runner, and a wait asked of a
     net serves a firing of any net of its tree. This is being built
     first.
-  - The `quiescent` key, whose meaning is decided (`API_MODEL.md`, "Nets
-    inside nets"). Still to settle: a transition whose enabling depends on
-    state outside the net. The key is worked out only where something reads
-    it, and again when a place changes between driven and autonomous. A key
-    of the designer's own named `quiescent` is refused when the net is
-    built. Rust's `is_quiescent_deep` comes to mean the same, or goes.
+  - The `quiescent` key (`rules/nets-inside-nets.md` 24). This library has
+    it, and `Net::is_quiescent_deep` means the same.
   - How a net tells successful completion, apart from `quiescent` (the
     owner, 2026-12-30). The literature's final marking is the starting
     point.

@@ -117,10 +117,10 @@ A transition function runs on a thread, inline, or, declared with
   function), then land the outputs or fail. A transition that **waits for
   its launch** first reserves: its tokens are held and its function waits
   for a launch (§6.2).
-- **Quiescent**: nothing enabled and nothing in flight.
+- **Quiescent**: no transition enabled and no firing under way, in the net
+  or in any net inside it (`rules/nets-inside-nets.md` 24).
 - **Inner net**: a net carried by a token; the net holding the token is
-  the **outer net** (§6.6). *Quiescent deep*: quiescent here and in every
-  inner net that is not in a passive place.
+  the **outer net** (§6.6).
 - **Subnet place**: a place that holds one net of its own, its
   **subnet**, for the outer net's whole life, and no tokens; a **port**
   is a place of the subnet that its definition marks, which the net
@@ -733,7 +733,8 @@ in this order and stops at the first firing:
 3. every net in a place of `N` whose rule is outer first.
 
 A passive place is in no band; only the program steps its nets, through
-`nested_scope`, and they do not count against quiescence. Walk order is
+`nested_scope`, and what is enabled in them does not count against
+quiescence. Walk order is
 places in declaration order, a place's tokens oldest first, a token's nets
 in `nets()` order. Each level follows the rules of its own places, and one
 deep step fires at most one transition in the whole tree. Why each rule:

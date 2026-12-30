@@ -314,7 +314,10 @@ tells them all: the error is the first, and its field `also` holds the others (`
 tells every fault of a net it refuses. The rules are in `rules/nets-inside-nets.md`.
 
 A transition that only passes a token on moves it while a function runs in the net it carries. To wait for that work,
-put `.filter(Filter::nothing_in_flight_inside())` on its arc.
+put `.filter(Filter::nothing_in_flight_inside())` on its arc. To take a token only once its nets are *quiescent*, with no
+transition enabled and no firing under way in them at any depth, put `.filter(Filter::equal("quiescent", true))` on the
+arc: the library gives every token of a place that holds nets the key `quiescent`, which a query reads too
+(`rules/nets-inside-nets.md` 24). `net.is_quiescent_deep()` says the same of a whole net.
 
 A *group* (`b.group`) is a named set of places and transitions that only drawings read: `petritype/examples/hike.rs`.
 

@@ -429,20 +429,12 @@ pub(crate) struct Wait {
     /// or a parameter its timing reads changes: `Err` where its timing
     /// failed, which is asked again in a new piece of work; `None` until
     /// worked out again.
-    pub(crate) due: Option<Result<SystemTime, FailedIn>>,
-}
-
-/// The piece of work a timing failed in, for the rest of which it is not
-/// asked again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FailedIn {
-    /// None was under way, as where a net is built or a token is put: the
-    /// failure is the next one's to read it ([`Net::note_waits`]).
-    NoneYet,
-    /// The one of this number.
-    Work(u64),
-    /// One of a tree the net has left, whose numbers mean nothing here.
-    AnotherTree,
+    ///
+    /// The error is the number of the piece of work it failed in, for the
+    /// rest of which it is not asked again. It is `None` where it failed in
+    /// none of this tree: as a net was built or a token put, or in a tree
+    /// the net has left, whose numbers mean nothing here.
+    pub(crate) due: Option<Result<SystemTime, Option<u64>>>,
 }
 
 /// What a net notes of its timed transitions.
@@ -475,9 +467,8 @@ impl Waits {
     }
 
     /// Before the waits of the transitions `reads` says are read in the
-    /// pieces of work `works`: has each whose timing failed in another asked
-    /// again, from the same start. One that failed in none counts as having
-    /// failed in this one.
+    /// pieces of work `works`: has each whose timing failed in another, or in
+    /// none, asked again, from the same start.
     pub(crate) fn ask_failed_again(
         &mut self,
         works: &RangeInclusive<u64>,
@@ -500,21 +491,14 @@ impl Waits {
             let Some(Err(failed_in)) = due else {
                 return false;
             };
-            if !reads(index) {
+            if !reads(index) || failed_in.is_some_and(|work| works.contains(&work)) {
                 return true;
             }
-            match *failed_in {
-                FailedIn::NoneYet => *failed_in = FailedIn::Work(*works.end()),
-                FailedIn::Work(work) if works.contains(&work) => {}
-                FailedIn::Work(_) | FailedIn::AnotherTree => {
-                    *due = None;
-                    if !pending.iter().any(|&(at, _)| at == index) {
-                        pending.push((index, false));
-                    }
-                    return false;
-                }
+            *due = None;
+            if !pending.iter().any(|&(at, _)| at == index) {
+                pending.push((index, false));
             }
-            true
+            false
         });
     }
 
@@ -1739,8 +1723,8 @@ impl Net {
         self.kept.filter_answers.clear();
         self.kept.shared_answers.clear();
         for wait in self.kept.waits().each.iter_mut().flatten() {
-            if let Some(Err(failed_in @ FailedIn::Work(_))) = &mut wait.due {
-                *failed_in = FailedIn::AnotherTree;
+            if let Some(Err(failed_in)) = &mut wait.due {
+                *failed_in = None;
             }
         }
         for answer in self.kept.lock().iter_mut().flatten() {

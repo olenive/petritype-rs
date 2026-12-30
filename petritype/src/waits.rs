@@ -34,7 +34,7 @@ use std::sync::Arc;
 use crate::clock::SystemTime;
 use crate::error::{Panicked, SelectionFailed, SelectionFault};
 use crate::ids::TransitionId;
-use crate::kept::{FailedIn, Wait};
+use crate::kept::Wait;
 use crate::net::Net;
 
 /// Which pending timed transitions a noting notes.
@@ -219,10 +219,7 @@ impl Net {
                     let due = self.due_from(index, start);
                     let (due, panic) = match due {
                         Ok(due) => (Ok(due), None),
-                        Err(panic) => {
-                            let work = self.clock.work_under_way();
-                            (Err(work.map_or(FailedIn::NoneYet, FailedIn::Work)), panic)
-                        }
+                        Err(panic) => (Err(self.clock.work_under_way()), panic),
                     };
                     let mut waits = self.kept.waits();
                     waits.panics[index] = panic;

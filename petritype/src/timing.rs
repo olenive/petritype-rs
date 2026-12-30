@@ -35,9 +35,9 @@
 //! answers a later one fails.
 //!
 //! A timing that failed is asked again, for the same start, by the next
-//! choice, step, round of a run or reading of where the transition stands.
-//! One that failed between two of these, as a net is built or a token is
-//! put, has failed for the first after it.
+//! choice, step, round of a run or reading of where the transition stands,
+//! also where it failed between two of these, as a net is built or a token
+//! is put.
 //!
 //! ```
 //! use std::time::{Duration, SystemTime};

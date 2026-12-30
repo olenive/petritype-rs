@@ -10,12 +10,13 @@
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef, Selector,
-    Stepping, TakeArc, TieBreak, TransitionId,
+    Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef, ReadArc,
+    Selector, Stepping, TakeArc, TieBreak, TransitionId,
 };
 
 use crate::support;
 use support::Waiting;
+use support::gate::Gate;
 
 // ----- round robin -------------------------------------------------------------
 
@@ -740,4 +741,112 @@ fn a_failed_firing_moves_the_ring_s_cursor_too() {
         ["outer", "inner failed", "outer", "inner failed"],
         "the failure was the inner net's turn, and the next is the outer net's"
     );
+}
+
+// ----- a net that is held --------------------------------------------------------
+
+/// `Loads`, with a load for each of several firings of `Weigh`, inline, in `b`.
+fn weighing(b: &mut NetBuilder) {
+    let loads = b.place::<u32>("Loads");
+    b.seed(loads, 0..5);
+    b.transition(
+        "Weigh",
+        (TakeArc::new(loads).named("load"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+}
+
+/// The jobs of a car or of a subnet, two that are done at once, in `b`.
+fn two_jobs(b: &mut NetBuilder) {
+    let jobs = b.place::<u32>("Jobs");
+    b.seed(jobs, 0..2);
+    b.transition(
+        "Work",
+        (TakeArc::new(jobs).named("job"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+}
+
+/// A net that is held is passed over, and the turns go on after it.
+#[test]
+fn a_net_that_is_held_keeps_its_place_in_the_turns() {
+    let fires_in = |net: &mut Net| {
+        let fired = net
+            .fire(None)
+            .expect("nothing fails")
+            .expect("work is left");
+        fired_in(&fired)
+    };
+
+    // A carried net that is being read.
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.stepping(yard, Stepping::TakeTurns);
+    let cars = [(); 2].map(|()| {
+        let mut car = NetBuilder::new();
+        two_jobs(&mut car);
+        car.build().expect("a car")
+    });
+    let [car_1, car_2] = [cars[0].id(), cars[1].id()];
+    b.seed(yard, cars);
+    weighing(&mut b);
+    let held = gate.clone();
+    let inspect = b
+        .transition(
+            "Inspect",
+            (ReadArc::new(yard).named("car"),),
+            (),
+            move |_: &Net| held.pass(),
+        )
+        .id();
+    let mut net = b.build().expect("a scrapyard");
+    assert_eq!(fires_in(&mut net), None);
+    assert_eq!(fires_in(&mut net), Some(car_1));
+    let inspecting = net.fire(inspect).expect("nothing refused").expect("named");
+    assert_eq!(fires_in(&mut net), Some(car_2), "car 1 is being read");
+    gate.open();
+    assert!(net.wait(&[inspecting]).expect("its own")[0].landed());
+
+    // A subnet that is held at its port.
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let parcels = b.place::<u32>("Parcels");
+    b.seed(parcels, [1]);
+    let [(a, id_a), (_, id_b)] = ["A", "B"].map(|name| {
+        let mut inner = NetBuilder::new();
+        let door = inner.place::<u32>("Door");
+        inner.port(door);
+        two_jobs(&mut inner);
+        let inner = inner.build().expect("a subnet");
+        let id = inner.id();
+        let place = b.subnet_place(name, inner);
+        b.stepping(place, Stepping::TakeTurns);
+        (place, id)
+    });
+    let door = b.port_of::<u32>(a, "Door");
+    weighing(&mut b);
+    let held = gate.clone();
+    let deliver = b
+        .transition(
+            "Deliver",
+            (TakeArc::new(parcels).named("parcel"),),
+            (door.named("parcel").passing_on("parcel"),),
+            move |parcel: Lent<u32>| {
+                held.pass();
+                (parcel.pass_on(),)
+            },
+        )
+        .id();
+    let mut net = b.build().expect("a net with two subnets");
+    assert_eq!(fires_in(&mut net), None);
+    assert_eq!(fires_in(&mut net), Some(id_a));
+    let delivering = net.fire(deliver).expect("nothing refused").expect("named");
+    assert_eq!(fires_in(&mut net), Some(id_b), "A is held at its port");
+    gate.open();
+    assert!(net.wait(&[delivering]).expect("its own")[0].landed());
 }

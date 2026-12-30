@@ -4,8 +4,8 @@
 //! again there without asking, a panic with its words, and the next piece
 //! of work asks it again, whether or not its transition declares that it
 //! reads external state. A timing is asked as its transition is noted
-//! enabled; one that failed in no piece of work, at the build, stands for the
-//! next. A key function that panics refuses its token as it would land, and
+//! enabled; one that failed at the build, in no piece of work, is asked again
+//! by the first. A key function that panics refuses its token as it would land, and
 //! is asked again only of a token put again. Each function records its call.
 
 use crate::call_counts;
@@ -47,10 +47,10 @@ fn expected(fails: &str, external: bool) -> (&'static str, &'static str) {
             "filter(1) guard(1) priority(1)",
             "filter(1) guard(1) priority(1)",
         ),
-        // Its timing was asked as it was noted enabled, at the build.
-        ("timing", false) => ("priority(1)", "timing(+0s)"),
+        // Its timing failed first at the build, in no piece of work.
+        ("timing", false) => ("priority(1) timing(+0s)", "timing(+0s)"),
         ("timing", true) => (
-            "filter(1) guard(1) priority(1)",
+            "filter(1) guard(1) priority(1) timing(+0s)",
             "filter(1) guard(1) priority(1) timing(+0s)",
         ),
         _ => unreachable!("no bench fails {fails:?}"),

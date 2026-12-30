@@ -14,8 +14,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BuildError, Clock, Filter, Guard, Lent, Net, NetBuilder, NetError, Offered, Parameter,
-    Priority, SelectionFault, Selector, TakeArc, Timing, TimingRefusal, TransitionId,
+    BuildError, Clock, EndReason, Filter, Guard, Lent, Net, NetBuilder, NetError, Offered,
+    Parameter, PlaceRef, Priority, SelectionFault, Selector, TakeArc, Timing, TimingRefusal,
+    TransitionId, WaitedForKind,
 };
 
 /// 2027-01-15T09:00:00Z.
@@ -971,11 +972,9 @@ const PIECES_OF_WORK: [&str; 7] = [
     "what is firable",
 ];
 
-/// `Orders` holds an order, which `Ship` takes, due ten minutes after its start by
-/// a designer's function, on a clock that stands still at nine.
-struct Shop {
-    net: Net,
-    ship: TransitionId,
+/// What a test asks of a designer's timing, due ten minutes after its start.
+#[derive(Clone)]
+struct Schedule {
     /// The start the function was handed at each call.
     starts: Arc<Mutex<Vec<SystemTime>>>,
     /// Whether the function fails.
@@ -984,25 +983,54 @@ struct Shop {
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
-impl Shop {
-    /// The shop, whose function fails as the net is built.
-    fn failing() -> Shop {
-        let starts = Arc::new(Mutex::new(Vec::new()));
-        let fails = Arc::new(AtomicBool::new(true));
-        let (handed, switch) = (Arc::clone(&starts), Arc::clone(&fails));
-        let in_ten_minutes = Timing::function("in ten minutes", (), move |start: SystemTime| {
-            handed.lock().unwrap().push(start);
-            if switch.load(Ordering::SeqCst) {
+impl Schedule {
+    fn failing() -> Schedule {
+        Schedule {
+            starts: Arc::default(),
+            fails: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    fn timing(&self) -> Timing {
+        let Schedule { starts, fails } = self.clone();
+        Timing::function("in ten minutes", (), move |start: SystemTime| {
+            starts.lock().unwrap().push(start);
+            if fails.load(Ordering::SeqCst) {
                 std::panic::panic_any("the carrier has no answer".to_owned());
             }
             start.checked_add(TEN_MINUTES)
-        });
-        let (net, ship) = Shop::net(still(), in_ten_minutes);
+        })
+    }
+
+    fn answers_from_now_on(&self) {
+        self.fails.store(false, Ordering::SeqCst);
+    }
+
+    /// The starts of the calls since this was last asked, in order.
+    fn asked(&self) -> Vec<SystemTime> {
+        std::mem::take(&mut *self.starts.lock().unwrap())
+    }
+}
+
+/// `Orders` holds an order, which `Ship` takes when its [`Schedule`] says, on a
+/// clock that stands still at nine.
+struct Shop {
+    net: Net,
+    ship: TransitionId,
+    schedule: Schedule,
+}
+
+impl Shop {
+    /// The shop, whose function fails as the net is built, asked once there. The
+    /// calls are counted from then on.
+    fn failing() -> Shop {
+        let schedule = Schedule::failing();
+        let (net, ship) = Shop::net(still(), schedule.timing());
+        assert_eq!(schedule.asked(), [nine()], "as the net is built");
         Shop {
             net,
             ship,
-            starts,
-            fails,
+            schedule,
         }
     }
 
@@ -1025,7 +1053,7 @@ impl Shop {
     }
 
     fn asked(&self) -> usize {
-        self.starts.lock().unwrap().len()
+        self.schedule.starts.lock().unwrap().len()
     }
 }
 
@@ -1074,9 +1102,8 @@ fn met_the_failure(met: Result<(), Option<String>>, piece: &str) {
     }
 }
 
-/// The call that failed as the net was built, in no piece of work, is the first
-/// piece's: it is not made again there. The next piece makes it again, and an
-/// answer, once given, stands.
+/// The first piece of work asks again the timing that failed as the net was built,
+/// and each later piece asks it once until it answers. An answer stands.
 #[test]
 fn a_timing_that_failed_is_asked_again_in_a_new_piece_of_work() {
     for piece in PIECES_OF_WORK {
@@ -1084,7 +1111,7 @@ fn a_timing_that_failed_is_asked_again_in_a_new_piece_of_work() {
         let mut shop = Shop::failing();
         met_the_failure(piece_of_work(&mut shop.net, shop.ship, piece), piece);
         assert_eq!(shop.asked(), 1, "{piece}");
-        shop.fails.store(false, Ordering::SeqCst);
+        shop.schedule.answers_from_now_on();
         for _ in 0..4 {
             assert_eq!(
                 piece_of_work(&mut shop.net, shop.ship, piece),
@@ -1119,9 +1146,9 @@ fn a_timing_asked_again_after_a_failure_is_handed_the_same_start() {
         let mut shop = Shop::failing();
         met_the_failure(piece_of_work(&mut shop.net, shop.ship, piece), piece);
         shop.net.advance_by(secs(60)).unwrap();
-        shop.fails.store(false, Ordering::SeqCst);
+        shop.schedule.answers_from_now_on();
         piece_of_work(&mut shop.net, shop.ship, piece).unwrap();
-        assert_eq!(*shop.starts.lock().unwrap(), [nine(), nine()], "{piece}");
+        assert_eq!(shop.schedule.asked(), [nine(), nine()], "{piece}");
         let status = shop.net.transition_status(shop.ship).unwrap();
         assert_eq!(status.enabled_since, Some(nine()), "{piece}");
         assert_eq!(status.due, Some(nine() + TEN_MINUTES), "{piece}");
@@ -1146,4 +1173,130 @@ fn a_timing_that_cannot_use_its_parameter_is_asked_again_when_the_parameter_chan
         let status = net.transition_status(ship).unwrap();
         assert_eq!(status.due, Some(nine() + secs(300)), "{piece}");
     }
+}
+
+/// `Vans` holds a van, a [`Shop`] of its own whose timing failed as it came to stand
+/// there, on a clock that stands still at nine.
+struct Depot {
+    net: Net,
+    vans: PlaceRef<Net>,
+    ship: TransitionId,
+    schedule: Schedule,
+}
+
+impl Depot {
+    fn failing() -> Depot {
+        let Shop {
+            net: van,
+            ship,
+            schedule,
+        } = Shop::failing();
+        let mut b = still();
+        b.exposed();
+        let vans = b.place_nested::<Net>("Vans");
+        b.seed(vans, [van]);
+        let mut net = b.build().unwrap();
+        net.check_kept_answers(false);
+        // The calls are counted once the van stands in the depot.
+        schedule.asked();
+        Depot {
+            net,
+            vans,
+            ship,
+            schedule,
+        }
+    }
+
+    fn due(&self) -> Option<SystemTime> {
+        let (van, _) = self.net.tokens(self.vans.id()).next().unwrap();
+        let van = self.net.nested(self.vans.id(), van).unwrap()[0].1;
+        van.transition_status(self.ship).unwrap().due
+    }
+}
+
+#[test]
+fn a_net_inside_whose_timing_failed_is_asked_again_in_a_new_piece_of_work() {
+    for piece in ["a fire", "a sequential run", "a concurrent run"] {
+        // It fails every time.
+        let mut depot = Depot::failing();
+        for _ in 0..3 {
+            met_the_failure(piece_of_work(&mut depot.net, depot.ship, piece), piece);
+        }
+        assert_eq!(depot.schedule.asked(), [nine(); 3], "{piece}");
+
+        // It fails once, and then answers.
+        let mut depot = Depot::failing();
+        met_the_failure(piece_of_work(&mut depot.net, depot.ship, piece), piece);
+        depot.schedule.asked();
+        depot.schedule.answers_from_now_on();
+        piece_of_work(&mut depot.net, depot.ship, piece).unwrap();
+        assert_eq!(depot.schedule.asked(), [nine()], "{piece}");
+        assert_eq!(depot.due(), Some(nine() + TEN_MINUTES), "{piece}");
+        let ended = drivers::run(&mut depot.net, Mode::Concurrent, Limits::default()).unwrap();
+        assert_eq!(ended.reasons, [EndReason::Waiting], "{piece}");
+        let waits: Vec<_> = ended.waits_for.iter().map(|on| (on.kind, on.at)).collect();
+        assert_eq!(
+            waits,
+            [(WaitedForKind::Clock, Some(nine() + TEN_MINUTES))],
+            "{piece}"
+        );
+        for _ in 0..3 {
+            piece_of_work(&mut depot.net, depot.ship, piece).unwrap();
+        }
+        assert_eq!(depot.schedule.asked(), [], "{piece}");
+    }
+}
+
+#[test]
+fn a_net_taken_out_of_its_tree_after_its_timing_failed_is_asked_again() {
+    let mut depot = Depot::failing();
+    met_the_failure(
+        piece_of_work(&mut depot.net, depot.ship, "a fire"),
+        "a fire",
+    );
+    let mut van = depot.net.take(depot.vans, 1).pop().expect("the van");
+    depot.schedule.asked();
+    depot.schedule.answers_from_now_on();
+    van.advance_by(secs(60)).unwrap();
+    assert_eq!(van.step().unwrap(), []);
+    assert_eq!(depot.schedule.asked(), [nine()], "the start it had");
+    let status = van.transition_status(depot.ship).unwrap();
+    assert_eq!(status.due, Some(nine() + TEN_MINUTES));
+}
+
+#[test]
+fn a_fire_by_name_asks_no_failed_timing_that_it_does_not_need() {
+    let schedule = Schedule::failing();
+    let mut b = still();
+    let orders = b.place::<u32>("Orders");
+    b.seed(orders, [1, 2]);
+    let mut taking = |name: &str, timing: Timing, priority: f64| {
+        let arcs = (TakeArc::new(orders).named("order"),);
+        (b.transition(name, arcs, (), |_: Lent<u32>| {}).inline())
+            .timing(timing)
+            .priority(priority)
+            .id()
+    };
+    let pack = taking("Pack", Timing::after(Duration::ZERO), 2.0);
+    let ship = taking("Ship", schedule.timing(), 1.0);
+    let mut net = b.build().unwrap();
+    net.check_kept_answers(false);
+    assert!(net.transition_status(ship).unwrap().timing_failed);
+    schedule.asked();
+    let fired = net.fire(pack).unwrap().expect("named");
+    assert_eq!(fired.transition(), pack);
+    assert_eq!(net.counts().landed, 1);
+    assert_eq!(schedule.asked(), []);
+}
+
+/// The check asks every other function of the net again.
+#[test]
+fn the_check_of_what_a_net_keeps_passes_over_a_timing_that_failed_and_would_answer_now() {
+    let mut shop = Shop::failing();
+    shop.net.check_kept_answers(true);
+    assert!(shop.net.transition_statuses()[0].timing_failed);
+    shop.schedule.asked();
+    shop.schedule.answers_from_now_on();
+    assert_eq!(shop.net.next_due(), None);
+    assert_eq!(shop.schedule.asked(), []);
 }

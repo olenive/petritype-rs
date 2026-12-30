@@ -1,0 +1,1249 @@
+//! What a net holds still is up to date at two moments of a step, or of a
+//! fire with no transition named: as it makes its first offer, and as it
+//! ends, after its last launch (`rules/nets-inside-nets.md` 21). A round of a
+//! run does the same as a step. A step that a limit ends does both; one that
+//! a failure ends keeps the holds of its first offer.
+//!
+//! The tests are of one net, a [scrapyard](Yard), and each is named after its
+//! case, A to F.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
+use petritype::priority::{Offered, Priority, Selector};
+use petritype::{
+    BindingFunction, Candidates, Clock, Event, Filter, Firing, Guard, InhibitorArc, Inside, Launch,
+    Lent, Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, ResetArc,
+    Stepping, TakeArc, TransitionBuilder, TransitionId,
+};
+
+use crate::support;
+use support::executors::{ByHand, Pool};
+use support::gate::Gate;
+
+/// The places a case declares transitions at, beside `Crush`.
+#[derive(Clone, Copy)]
+struct Places {
+    yard: PlaceRef<Net>,
+    street: PlaceRef<Net>,
+    operators: PlaceRef<u32>,
+    loads: PlaceRef<u32>,
+}
+
+/// What a case adds to the scrapyard.
+type More<'m> = &'m dyn Fn(&mut NetBuilder, Places);
+
+/// What a case adds to `Crush`.
+type Declares<'m> = &'m dyn Fn(&mut TransitionBuilder<'_>);
+
+/// What a scrapyard starts with.
+struct Shape<'m> {
+    /// Whether car 1, idle, stands in the yard, before car 2, busy.
+    idle_car: bool,
+    /// The operators, by number.
+    operators: &'m [u32],
+    /// The loads `Weigh` takes, by number.
+    loads: &'m [u32],
+    /// Whether `Remove radio` is async, so that no call on a thread is in
+    /// flight while car 2 is busy.
+    async_radio: bool,
+    /// What `Crush` declares besides.
+    crush: Declares<'m>,
+    /// Declared before `Crush`, and so chosen before it.
+    before: More<'m>,
+    /// Declared after it.
+    after: More<'m>,
+}
+
+fn nothing(_: &mut NetBuilder, _: Places) {}
+
+impl Default for Shape<'_> {
+    fn default() -> Self {
+        Shape {
+            idle_car: false,
+            operators: &[1, 2, 3],
+            loads: &[],
+            async_radio: false,
+            crush: &|_| {},
+            before: &nothing,
+            after: &nothing,
+        }
+    }
+}
+
+/// A scrapyard. Each car in `Yard`, or on `Street`, is a token that carries
+/// its own net of jobs: `Remove radio`, whose function waits at the gate, and
+/// `Drain oil`, inline. `Crush` consumes a car and an operator, and may fire
+/// twice at once. The places of cars let the yard and the cars take turns,
+/// the yard first. Car 2 is busy: `Remove radio` runs there.
+struct Yard {
+    net: Net,
+    at: Places,
+    crush: TransitionId,
+    /// The id of car 2's net.
+    busy: petritype::NetId,
+    radio: Firing,
+    gate: Gate,
+    names: Names,
+    seen: Seen,
+    pool: Option<Pool>,
+}
+
+/// The names of the transitions of the yard, and of a car, as declared.
+#[derive(Clone)]
+struct Names {
+    yard: Vec<String>,
+    car: Vec<String>,
+}
+
+impl Names {
+    fn of(net: &Net) -> Vec<String> {
+        net.transitions()
+            .map(|(_, info)| info.name.to_owned())
+            .collect()
+    }
+
+    /// The name of `transition`, of the net at the end of `way` from the yard.
+    fn name(&self, way: &[PathStep], transition: TransitionId) -> &str {
+        let all = if way.is_empty() {
+            &self.yard
+        } else {
+            &self.car
+        };
+        &all[transition.index() as usize]
+    }
+}
+
+/// The name of each transition launched since the case began, in order.
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// A car's net: `Radio` and `Oil` hold a token each where it has `jobs` left.
+fn car(jobs: bool, async_radio: bool, gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let radio = b.place::<u32>("Radio");
+    let oil = b.place::<u32>("Oil");
+    if jobs {
+        b.seed(radio, [1]);
+        b.seed(oil, [1]);
+    }
+    let held = gate.clone();
+    if async_radio {
+        b.transition_async(
+            "Remove radio",
+            (TakeArc::new(radio).named("radio"),),
+            (),
+            move |_: Loan<u32>| {
+                let held = held.clone();
+                async move { held.pass() }
+            },
+        );
+    } else {
+        b.transition(
+            "Remove radio",
+            (TakeArc::new(radio).named("radio"),),
+            (),
+            move |_: Lent<u32>| held.pass(),
+        );
+    }
+    b.transition(
+        "Drain oil",
+        (TakeArc::new(oil).named("oil"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+    b.build().unwrap()
+}
+
+/// The scrapyard of `shape`, nothing held still yet: car 2's `Remove radio`
+/// was fired by name, there.
+fn scrapyard(shape: &Shape) -> Yard {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let at = Places {
+        yard: b.place_nested("Yard"),
+        street: b.place_nested("Street"),
+        operators: b.place("Operators"),
+        loads: b.place("Loads"),
+    };
+    b.stepping(at.yard, Stepping::TakeTurns);
+    b.stepping(at.street, Stepping::TakeTurns);
+    b.seed(at.operators, shape.operators.iter().copied());
+    b.seed(at.loads, shape.loads.iter().copied());
+    let car_2 = car(true, shape.async_radio, &gate);
+    let busy = car_2.id();
+    if shape.idle_car {
+        b.seed(at.yard, [car(false, false, &gate)]);
+    }
+    b.seed(at.yard, [car_2]);
+    (shape.before)(&mut b, at);
+    let mut crush = b.transition(
+        "Crush",
+        (
+            TakeArc::new(at.yard).named("car"),
+            TakeArc::new(at.operators).named("operator"),
+        ),
+        (),
+        |_: Lent<Net>, _: Lent<u32>| {},
+    );
+    crush.auto_concurrency(2).inline();
+    (shape.crush)(&mut crush);
+    let crush = crush.id();
+    (shape.after)(&mut b, at);
+    let mut net = b.build().unwrap();
+    let pool = shape.async_radio.then(|| Pool::new(1));
+    if let Some(pool) = &pool {
+        net.set_spawner(pool.spawner()).unwrap();
+    }
+    let radio = in_car(&mut net, at, busy, |car| {
+        let remove = car.transition_named("Remove radio").unwrap();
+        car.fire(remove).unwrap().expect("named")
+    })
+    .expect("car 2 is there");
+    gate.arrivals(1);
+    let names = Names {
+        yard: Names::of(&net),
+        car: in_car(&mut net, at, busy, |car| Names::of(car)).expect("car 2 is there"),
+    };
+    let all_names = names.clone();
+    let seen = Seen::default();
+    let noted = Arc::clone(&seen);
+    net.observe(move |event, way, _| {
+        if let Event::Launched { transition, .. } = event {
+            let name = names.name(way, *transition).to_owned();
+            noted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name);
+        }
+    });
+    Yard {
+        net,
+        at,
+        crush,
+        busy,
+        radio,
+        gate,
+        names: all_names,
+        seen,
+        pool,
+    }
+}
+
+/// `act` done in the net `id` of the car that carries it, in the yard or on
+/// the street; `None` where no car there does.
+fn in_car<R>(
+    net: &mut Net,
+    at: Places,
+    id: petritype::NetId,
+    act: impl FnOnce(&mut Net) -> R,
+) -> Option<R> {
+    let (place, token) = [at.yard, at.street].into_iter().find_map(|place| {
+        net.tokens(place.id())
+            .find(|(_, value)| {
+                value
+                    .downcast_ref::<Net>()
+                    .is_some_and(|net| net.id() == id)
+            })
+            .map(|(token, _)| (place.id(), token))
+    })?;
+    Some(
+        net.nested_scope(place, token, |nets| act(&mut *nets[0].1))
+            .unwrap(),
+    )
+}
+
+impl Yard {
+    /// Whether car 2 is held still, for `Crush`: a step asked of it, every
+    /// transition of it switched off, is refused.
+    fn is_held(&mut self) -> bool {
+        let crush = self.crush;
+        in_car(&mut self.net, self.at, self.busy, |car| {
+            let all: Vec<_> = car.transitions().map(|(id, _)| id).collect();
+            for &each in &all {
+                car.switch_off(each).unwrap();
+            }
+            let stepped = car.step();
+            for &each in &all {
+                car.switch_on(each).unwrap();
+            }
+            match stepped {
+                Ok(launched) => {
+                    assert_eq!(launched, []);
+                    false
+                }
+                Err(NetError::NetHeld(held)) => {
+                    assert_eq!(held.transition, crush);
+                    true
+                }
+                Err(other) => panic!("{other}"),
+            }
+        })
+        .expect("car 2 is there")
+    }
+
+    /// The names of the transitions launched since the last time this was
+    /// asked, in order.
+    fn launched(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Has `Remove radio` return once `name` has launched, `Drain oil` in car
+    /// 2 among them: what holds up the end of a run, which lands what is in
+    /// flight.
+    fn radio_returns_at(&mut self, name: &'static str) {
+        let (gate, names) = (self.gate.clone(), self.names.clone());
+        self.net.observe(move |event, way, _| {
+            if let Event::Launched { transition, .. } = event
+                && names.name(way, *transition) == name
+            {
+                gate.open();
+            }
+        });
+    }
+
+    /// The same, once a firing of the yard's own `name` has landed: after the
+    /// launch phase it launched in.
+    fn radio_returns_once_landed(&mut self, name: &'static str) {
+        let (gate, names) = (self.gate.clone(), self.names.clone());
+        self.net.observe(move |event, way, _| {
+            if let Event::Landed { transition, .. } = event
+                && way.is_empty()
+                && names.name(way, *transition) == name
+            {
+                gate.open();
+            }
+        });
+    }
+
+    /// Lands `Remove radio`, in car 2.
+    fn remove_the_radio(&mut self) {
+        self.gate.open();
+        let radio = self.radio.clone();
+        in_car(&mut self.net, self.at, self.busy, |car| {
+            car.wait(&[radio]).map(drop)
+        })
+        .expect("car 2 is there")
+        .unwrap();
+    }
+
+    fn run(&mut self, mode: Mode, limits: Limits) -> Result<RunSummary, DriverError> {
+        drivers::run(&mut self.net, mode, limits)
+    }
+
+    /// A step, which launches `names`.
+    fn step(&mut self, names: &[&str]) {
+        self.net.step().unwrap();
+        assert_eq!(self.launched(), names);
+    }
+}
+
+/// A limit of `launches` on a run, which ends it without a failure.
+fn stop_after(launches: u64) -> Limits {
+    Limits {
+        stop_after_n_firings: Some(launches),
+        ..Limits::default()
+    }
+}
+
+/// `Weigh`, inline, takes a load.
+fn weigh(b: &mut NetBuilder, at: Places) {
+    b.transition(
+        "Weigh",
+        (TakeArc::new(at.loads).named("load"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+}
+
+/// The scrapyard of case A: car 1 idle, car 2 busy, and `Crush` offered at the
+/// first offer, for car 1.
+fn a_with<'m>(after: More<'m>) -> Shape<'m> {
+    Shape {
+        idle_car: true,
+        after,
+        ..Shape::default()
+    }
+}
+
+/// The scrapyard of case C: `Crush` waits for car 2, and `Weigh` launches
+/// first.
+fn c_with<'m>(loads: &'m [u32], after: More<'m>) -> Shape<'m> {
+    Shape {
+        loads,
+        before: &weigh,
+        after,
+        ..Shape::default()
+    }
+}
+
+// ----- A: Crush takes car 1, then waits for car 2 -----------------------------------
+
+#[test]
+fn case_a_a_step_that_takes_car_1_holds_car_2_as_it_ends() {
+    let mut yard = scrapyard(&a_with(&nothing));
+    yard.step(&["Crush"]);
+    assert!(yard.is_held());
+    assert_eq!(yard.net.fire(None).unwrap(), None, "no Drain oil");
+}
+
+/// In the same round car 2 has its turn after the yard, and launches nothing.
+#[test]
+fn case_a_a_round_that_takes_car_1_holds_car_2_at_once() {
+    let mut yard = scrapyard(&a_with(&nothing));
+    yard.radio_returns_once_landed("Crush");
+    yard.run(Mode::Concurrent, Limits::default()).unwrap();
+    assert_eq!(yard.launched(), ["Crush", "Crush"], "no Drain oil");
+}
+
+#[test]
+fn case_a_a_fire_that_takes_car_1_holds_car_2() {
+    let mut yard = scrapyard(&a_with(&nothing));
+    let fired = yard.net.fire(None).unwrap().expect("Crush can fire");
+    assert!(fired.outcome().unwrap().landed());
+    assert!(yard.is_held());
+    assert_eq!(yard.net.fire(None).unwrap(), None, "no Drain oil");
+    assert_eq!(yard.launched(), ["Crush"]);
+}
+
+#[test]
+fn case_a_a_limit_that_ends_the_step_that_takes_car_1_holds_car_2() {
+    for mode in [Mode::Concurrent, Mode::Sequential] {
+        let mut yard = scrapyard(&a_with(&nothing));
+        yard.radio_returns_at("Crush");
+        let summary = yard.run(mode, stop_after(1)).unwrap();
+        assert_eq!(summary.counts.launched, 1);
+        assert_eq!(yard.launched(), ["Crush"], "{mode:?}: no Drain oil");
+        assert!(yard.is_held(), "{mode:?}");
+    }
+}
+
+// ----- B: Lunch takes the operator Crush waits with ---------------------------------
+
+fn lunch(b: &mut NetBuilder, at: Places) {
+    b.transition(
+        "Lunch",
+        (TakeArc::new(at.operators).named("operator"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+}
+
+/// One operator, whom `Lunch` takes.
+fn b_shape() -> Shape<'static> {
+    Shape {
+        operators: &[1],
+        before: &lunch,
+        ..Shape::default()
+    }
+}
+
+#[test]
+fn case_b_a_step_whose_lunch_takes_the_operator_lets_car_2_go() {
+    let mut yard = scrapyard(&b_shape());
+    yard.step(&["Lunch"]);
+    assert!(!yard.is_held());
+}
+
+#[test]
+fn case_b_a_step_whose_lunch_takes_the_operator_ends_a_hold_that_stood() {
+    let mut yard = scrapyard(&b_shape());
+    let lunch = yard.net.transition_named("Lunch").unwrap();
+    yard.net.switch_off(lunch).unwrap();
+    yard.step(&[]);
+    assert!(yard.is_held(), "Crush waits");
+    yard.net.switch_on(lunch).unwrap();
+    yard.step(&["Lunch"]);
+    assert!(!yard.is_held());
+}
+
+/// Car 2 is let go in time for its turn in that round.
+#[test]
+fn case_b_a_round_whose_lunch_takes_the_operator_lets_car_2_go() {
+    let mut yard = scrapyard(&b_shape());
+    yard.radio_returns_at("Drain oil");
+    yard.run(Mode::Concurrent, Limits::default()).unwrap();
+    assert_eq!(yard.launched(), ["Lunch", "Drain oil"]);
+}
+
+#[test]
+fn case_b_a_fire_whose_lunch_takes_the_operator_lets_car_2_go() {
+    let mut yard = scrapyard(&b_shape());
+    yard.net.fire(None).unwrap().expect("Lunch can fire");
+    assert_eq!(yard.launched(), ["Lunch"]);
+    assert!(!yard.is_held());
+}
+
+/// `Book` waits for its launch: a fire that reserves works the holds out as it
+/// ends too.
+#[test]
+fn case_b_a_fire_and_a_step_that_reserve_the_operator_let_car_2_go() {
+    let book = |b: &mut NetBuilder, at: Places| {
+        b.transition(
+            "Book",
+            (TakeArc::new(at.operators).named("operator"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .waits_for_launch();
+    };
+    for act in ["fire", "step"] {
+        let mut yard = scrapyard(&Shape {
+            operators: &[1],
+            before: &book,
+            ..Shape::default()
+        });
+        let booked = match act {
+            "fire" => yard.net.fire(None).unwrap().expect("Book can fire"),
+            _ => yard.net.step().unwrap().remove(0),
+        };
+        assert!(booked.is_reserved());
+        assert!(!yard.is_held(), "{act}: Crush has no operator");
+    }
+}
+
+// ----- C: Crush waits for car 2 as something else launches --------------------------
+
+#[test]
+fn case_c_a_limit_that_ends_the_step_once_weigh_launched_holds_car_2() {
+    for mode in [Mode::Concurrent, Mode::Sequential] {
+        let mut yard = scrapyard(&c_with(&[1, 2], &nothing));
+        yard.radio_returns_at("Weigh");
+        let summary = yard.run(mode, stop_after(1)).unwrap();
+        assert_eq!(summary.counts.launched, 1);
+        assert_eq!(yard.launched(), ["Weigh"], "{mode:?}: no Drain oil");
+        assert!(yard.is_held(), "{mode:?}");
+    }
+}
+
+/// Fire after fire, each of which launches one firing at most.
+#[test]
+fn case_c_fires_one_after_another_hold_car_2_throughout() {
+    let mut yard = scrapyard(&c_with(&[1, 2, 3], &nothing));
+    for _ in 0..3 {
+        yard.net.fire(None).unwrap().expect("Weigh can fire");
+        assert!(yard.is_held());
+    }
+    assert_eq!(yard.net.fire(None).unwrap(), None, "Crush waits");
+    assert_eq!(yard.launched(), ["Weigh"; 3], "no Drain oil");
+    yard.remove_the_radio();
+    assert!(yard.is_held(), "nothing has offered Crush yet");
+    yard.net.fire(None).unwrap().expect("Crush can fire");
+    assert_eq!(yard.launched(), ["Crush"], "no Drain oil");
+    assert_eq!(yard.net.count(yard.at.yard.id()), 0);
+}
+
+/// Run after run, each ended by a limit of one launch. The first lands
+/// `Remove radio` as it ends, as every run lands what is in flight; car 2 is
+/// held on, and the next run's launch takes it.
+#[test]
+fn case_c_runs_each_ended_by_a_limit_hold_car_2_until_crush_takes_it() {
+    for mode in [Mode::Concurrent, Mode::Sequential] {
+        let mut yard = scrapyard(&c_with(&[1], &nothing));
+        yard.radio_returns_at("Weigh");
+        yard.run(mode, stop_after(1)).unwrap();
+        assert!(yard.is_held(), "{mode:?}");
+        yard.run(mode, stop_after(1)).unwrap();
+        assert_eq!(yard.launched(), ["Weigh", "Crush"], "{mode:?}");
+    }
+}
+
+// ----- what the instant of a run and a thread refused do ----------------------------
+
+const NINE: SystemTime = SystemTime::UNIX_EPOCH;
+
+/// A run whose instant passes as a step goes, `Tick` taking the clock past it,
+/// ends without a failure, and leaves car 2 held still. Its last round, which
+/// comes after, works the holds out too.
+#[test]
+fn an_instant_that_passes_as_the_step_goes_leaves_the_holds_up_to_date() {
+    for takes_car_1 in [true, false] {
+        let hand = ManualTime::new(NINE);
+        let ticks = |b: &mut NetBuilder, at: Places| {
+            b.clock(Clock::simulated(NINE).rate(1.0).source(hand.clone()));
+            let hand = hand.clone();
+            b.transition(
+                "Tick",
+                (TakeArc::new(at.loads).named("load"),),
+                (),
+                move |_: Lent<u32>| hand.move_on(Duration::from_secs(15)),
+            )
+            .inline();
+        };
+        // With car 1 in the yard, Crush takes it before Tick has its turn.
+        let shape = Shape {
+            idle_car: takes_car_1,
+            loads: &[1, 2],
+            before: if takes_car_1 { &nothing } else { &ticks },
+            after: if takes_car_1 { &ticks } else { &nothing },
+            ..Shape::default()
+        };
+        let mut yard = scrapyard(&shape);
+        yard.radio_returns_at("Tick");
+        let limits = Limits {
+            until: Some(NINE + Duration::from_secs(10)),
+            ..Limits::default()
+        };
+        yard.run(Mode::Concurrent, limits).unwrap();
+        let expected: &[&str] = if takes_car_1 {
+            &["Crush", "Tick"]
+        } else {
+            &["Tick"]
+        };
+        assert_eq!(yard.launched(), expected);
+        assert!(yard.is_held(), "{takes_car_1}");
+    }
+}
+
+fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    Err(std::io::Error::other("no threads here"))
+}
+
+/// `Paint`, which needs a thread, takes an operator.
+fn paint(b: &mut NetBuilder, at: Places) {
+    b.transition(
+        "Paint",
+        (TakeArc::new(at.operators).named("operator"),),
+        (),
+        |_: Lent<u32>| {},
+    );
+}
+
+/// Where the system refuses `Paint` a thread with no call on one in flight, a
+/// step the program asks for answers what it launched, which is no failure.
+#[test]
+fn a_thread_refused_once_the_step_launched_leaves_the_holds_up_to_date() {
+    let mut yard = scrapyard(&Shape {
+        async_radio: true,
+        ..a_with(&paint)
+    });
+    yard.net.set_thread_starter(no_thread);
+    yard.step(&["Crush"]);
+    assert!(yard.is_held());
+    yard.gate.open();
+    drop(yard.pool.take());
+}
+
+// ----- D: Tow moves car 2 ------------------------------------------------------------
+
+/// `Tow` passes a car on from the yard to the street.
+fn tow(b: &mut NetBuilder, at: Places) {
+    b.transition(
+        "Tow",
+        (TakeArc::new(at.yard).named("car"),),
+        (at.street.named("towed").passing_on("car"),),
+        |car: Lent<Net>| (car.pass_on(),),
+    )
+    .inline();
+}
+
+fn d_shape() -> Shape<'static> {
+    Shape {
+        before: &tow,
+        ..Shape::default()
+    }
+}
+
+#[test]
+fn case_d_a_step_that_tows_car_2_away_lets_it_go() {
+    let mut yard = scrapyard(&d_shape());
+    yard.step(&["Tow"]);
+    assert_eq!(yard.net.count(yard.at.street.id()), 1);
+    assert!(!yard.is_held());
+}
+
+#[test]
+fn case_d_a_round_that_tows_car_2_away_lets_it_go() {
+    let mut yard = scrapyard(&d_shape());
+    yard.radio_returns_at("Drain oil");
+    yard.run(Mode::Concurrent, Limits::default()).unwrap();
+    assert_eq!(yard.launched(), ["Tow", "Drain oil"]);
+    assert!(!yard.is_held());
+}
+
+#[test]
+fn case_d_a_fire_that_tows_car_2_away_lets_it_go() {
+    let mut yard = scrapyard(&d_shape());
+    yard.net.fire(None).unwrap().expect("Tow can fire");
+    assert!(!yard.is_held());
+}
+
+// ----- E: a fire by name -------------------------------------------------------------
+
+#[test]
+fn case_e_a_fire_by_name_neither_applies_nor_releases_a_hold() {
+    let mut yard = scrapyard(&c_with(&[1, 2, 3], &nothing));
+    let weigh = yard.net.transition_named("Weigh").unwrap();
+    yard.net.fire(weigh).unwrap();
+    assert!(!yard.is_held(), "Crush waits, and none stood");
+    yard.net.switch_off(weigh).unwrap();
+    yard.step(&["Weigh"]);
+    assert!(yard.is_held());
+    yard.net.switch_on(weigh).unwrap();
+    // Crush waits no more: it is no longer firable.
+    yard.net.switch_off(yard.crush).unwrap();
+    yard.net.fire(weigh).unwrap();
+    assert!(yard.is_held(), "one stood");
+    yard.step(&["Weigh", "Weigh"]);
+    assert!(!yard.is_held(), "a step releases it");
+}
+
+// ----- F: a hold that stands ---------------------------------------------------------
+
+/// Car 2 held still for `Crush`, `loads` of `Weigh` left.
+fn f_held(loads: &[u32]) -> Yard {
+    let mut yard = scrapyard(&c_with(loads, &nothing));
+    let weigh = yard.net.transition_named("Weigh").unwrap();
+    yard.net.switch_off(weigh).unwrap();
+    yard.step(&[]);
+    yard.net.switch_on(weigh).unwrap();
+    assert!(yard.is_held());
+    yard
+}
+
+#[test]
+fn case_f_a_hold_stays_through_a_step_in_which_crush_still_waits() {
+    for loads in [&[][..], &[1]] {
+        let mut yard = f_held(loads);
+        yard.net.step().unwrap();
+        assert!(yard.is_held(), "{loads:?}");
+        yard.net.fire(None).unwrap();
+        assert!(yard.is_held(), "{loads:?}");
+        let mut yard = f_held(&[1, 2]);
+        yard.radio_returns_once_landed("Weigh");
+        yard.run(Mode::Concurrent, Limits::default()).unwrap();
+        assert!(yard.launched().iter().all(|name| name != "Drain oil"));
+        assert_eq!(yard.net.count(yard.at.yard.id()), 0, "Crush took car 2");
+    }
+}
+
+#[test]
+fn case_f_a_hold_ends_in_a_step_in_which_crush_waits_no_more() {
+    for act in ["step", "fire", "run"] {
+        // No longer firable.
+        let mut yard = f_held(&[]);
+        yard.net.switch_off(yard.crush).unwrap();
+        yard.radio_returns_at("Drain oil");
+        match act {
+            "step" => drop(yard.net.step().unwrap()),
+            "fire" => drop(yard.net.fire(None).unwrap()),
+            _ => drop(yard.run(Mode::Concurrent, Limits::default()).unwrap()),
+        }
+        assert!(!yard.is_held(), "{act}");
+    }
+}
+
+/// `Crush` is offered beside `Weigh`, which is chosen: car 2 is free from then on.
+#[test]
+fn case_f_a_hold_ends_as_crush_is_offered_though_weigh_is_chosen() {
+    for act in ["fire", "limit"] {
+        let mut yard = f_held(&[1]);
+        yard.remove_the_radio();
+        assert!(yard.is_held(), "{act}: nothing has offered Crush yet");
+        match act {
+            "fire" => drop(yard.net.fire(None).unwrap()),
+            _ => drop(yard.run(Mode::Concurrent, stop_after(1)).unwrap()),
+        }
+        assert_eq!(yard.launched(), ["Weigh"], "{act}");
+        assert!(!yard.is_held(), "{act}");
+    }
+}
+
+// ----- a failure keeps the holds of the first offer ----------------------------------
+
+/// How a call on the yard fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fails {
+    Guard,
+    Filter,
+    BindingFunction,
+    PriorityPanics,
+    PriorityIsNoNumber,
+    SelectorDeclines,
+    SelectorPanics,
+    SelectorAnswersAnother,
+    NoSpawner,
+    /// A failing limit on launches, of a run alone.
+    Fuse,
+    Observer,
+}
+
+impl Fails {
+    const IN_A_STEP: [Fails; 10] = [
+        Fails::Guard,
+        Fails::Filter,
+        Fails::BindingFunction,
+        Fails::PriorityPanics,
+        Fails::PriorityIsNoNumber,
+        Fails::SelectorDeclines,
+        Fails::SelectorPanics,
+        Fails::SelectorAnswersAnother,
+        Fails::NoSpawner,
+        Fails::Observer,
+    ];
+    /// Declares what fails: `Inspect`, which takes the number a launch before
+    /// it leaves at `from`, 2 or more, or the net's selector, asked again
+    /// once a launch leaves it `Inspect` alone to choose.
+    fn declare(self, b: &mut NetBuilder, from: PlaceRef<u32>, crush: &Arc<OnceLock<TransitionId>>) {
+        let first = |number: &u32| {
+            assert_eq!(*number, 1, "no answer today");
+            true
+        };
+        if self == Fails::NoSpawner {
+            b.transition_async(
+                "Inspect",
+                (TakeArc::new(from).named("number"),),
+                (),
+                |_: Loan<u32>| async {},
+            );
+            return;
+        }
+        if self == Fails::BindingFunction {
+            b.transition(
+                "Inspect",
+                (ResetArc::new(from).at_least(1).named("numbers"),),
+                (),
+                |_: Vec<Lent<u32>>| {},
+            )
+            .inline()
+            .binding_function(BindingFunction::function(
+                "every",
+                ("numbers",),
+                ("numbers",),
+                one_list(|numbers| {
+                    assert_eq!(*numbers[0], 1, "no answer today");
+                    Some((numbers.to_vec(),))
+                }),
+            ));
+            return;
+        }
+        let mut arc = TakeArc::new(from);
+        if self == Fails::Filter {
+            arc = arc.filter(Filter::function("first", first));
+        }
+        let mut inspect = b.transition("Inspect", (arc.named("number"),), (), |_: Lent<u32>| {});
+        inspect.inline();
+        match self {
+            Fails::Guard => {
+                inspect.guard(Guard::function("first", ("number",), first));
+            }
+            Fails::PriorityPanics | Fails::PriorityIsNoNumber => {
+                inspect.priority(Priority::function(
+                    "first",
+                    ("number",),
+                    move |number: &u32| match number {
+                        1 => 0.0,
+                        _ if self == Fails::PriorityPanics => panic!("no answer today"),
+                        _ => f64::NAN,
+                    },
+                ));
+            }
+            _ => {}
+        }
+        let crush = Arc::clone(crush);
+        let choose = move |offered: &[Offered]| {
+            if offered.len() > 1 {
+                return Some(offered[0].transition);
+            }
+            assert!(self != Fails::SelectorPanics, "no answer today");
+            crush
+                .get()
+                .copied()
+                .filter(|_| self == Fails::SelectorAnswersAnother)
+        };
+        if matches!(
+            self,
+            Fails::SelectorDeclines | Fails::SelectorPanics | Fails::SelectorAnswersAnother
+        ) {
+            b.selector(Selector::function("the first of two", (), choose));
+        }
+    }
+
+    /// The words the failure says.
+    fn says(self) -> &'static str {
+        match self {
+            Fails::PriorityIsNoNumber => "NaN",
+            Fails::SelectorDeclines => "chose nothing",
+            Fails::SelectorAnswersAnother => "answers with one of them",
+            Fails::NoSpawner => "no spawner",
+            Fails::Fuse => "1",
+            _ => "no answer today",
+        }
+    }
+
+    /// Prepares the net that was built for this failure.
+    fn prepare(self, yard: &mut Yard) {
+        if self == Fails::Observer {
+            yard.net.observe_with(
+                |event, way, _| {
+                    let launched = matches!(event, Event::Launched { .. }) && way.is_empty();
+                    assert!(!launched, "no answer today");
+                },
+                Observing {
+                    inside: Inside::Yes,
+                    stop_on_failure: true,
+                },
+            );
+        }
+    }
+
+    /// Asserts that `call` fails as this says, with an error or a panic.
+    fn meets(self, call: impl FnOnce() -> Result<(), String>) {
+        let said = match catch_unwind(AssertUnwindSafe(call)) {
+            Ok(ended) => ended.expect_err("the call fails"),
+            Err(panic) => panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|&said| said.to_owned()))
+                .unwrap_or_default(),
+        };
+        assert!(said.contains(self.says()), "{self:?}: {said}");
+    }
+}
+
+/// Ties what a binding function answers to what it is handed.
+fn one_list<F>(f: F) -> F
+where
+    F: for<'a> Fn(Candidates<'a, u32>) -> Option<(Vec<&'a u32>,)>,
+{
+    f
+}
+
+/// Case A or case C, ended by each failure once `first` has launched: whether
+/// car 2 is held still afterwards. A thread refused a run with none in flight
+/// is tested beside the driver, which can be given no worker.
+fn ended_by_a_failure(first: &'static str, held: bool) {
+    let kinds = Fails::IN_A_STEP
+        .into_iter()
+        .flat_map(|fails| [(fails, "step"), (fails, "run")])
+        .chain([(Fails::Fuse, "run")]);
+    for (fails, act) in kinds {
+        let crush = Arc::new(OnceLock::new());
+        // Inspect takes what the first launch takes, so that it is asked again
+        // of the next.
+        let fail = |b: &mut NetBuilder, at: Places| {
+            let from = if first == "Crush" {
+                at.operators
+            } else {
+                at.loads
+            };
+            fails.declare(b, from, &crush);
+        };
+        let shape = if first == "Crush" {
+            a_with(&fail)
+        } else {
+            c_with(&[1, 2], &fail)
+        };
+        let mut yard = scrapyard(&shape);
+        crush.set(yard.crush).unwrap();
+        yard.radio_returns_at(first);
+        fails.prepare(&mut yard);
+        fails.meets(|| match act {
+            "step" => yard.net.step().map(drop).map_err(|error| error.to_string()),
+            _ => {
+                let limits = Limits {
+                    error_after_n_firings: (fails == Fails::Fuse).then_some(1),
+                    ..Limits::default()
+                };
+                yard.run(Mode::Concurrent, limits)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            }
+        });
+        assert_eq!(yard.launched(), [first], "{fails:?}, {act}");
+        assert_eq!(yard.is_held(), held, "{fails:?}, {act}");
+    }
+}
+
+/// `Crush` was offered at the first offer, and so held nothing.
+#[test]
+fn case_a_a_failure_once_crush_took_car_1_leaves_car_2_free() {
+    ended_by_a_failure("Crush", false);
+}
+
+#[test]
+fn case_c_a_failure_once_weigh_launched_holds_car_2_by_the_first_offer() {
+    ended_by_a_failure("Weigh", true);
+}
+
+/// A fire has one launch, so what fails after its first offer is its choice,
+/// the start of its function, or an observer told of the launch.
+#[test]
+fn a_fire_that_fails_keeps_the_holds_of_its_first_offer() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ends {
+        Selector,
+        NoSpawner,
+        WouldBlock,
+        Observer,
+    }
+    for (ends, takes_car_1) in [
+        Ends::Selector,
+        Ends::NoSpawner,
+        Ends::WouldBlock,
+        Ends::Observer,
+    ]
+    .into_iter()
+    .flat_map(|ends| [(ends, true), (ends, false)])
+    {
+        let more = |b: &mut NetBuilder, at: Places| match ends {
+            Ends::Selector => {
+                b.selector(Selector::function("none", (), |_: &[Offered]| None));
+            }
+            Ends::NoSpawner | Ends::WouldBlock => {
+                b.transition_async(
+                    "Send",
+                    (TakeArc::new(at.loads).named("load"),),
+                    (),
+                    |_: Loan<u32>| async {},
+                );
+                b.selector(Selector::function("last", (), |offered: &[Offered]| {
+                    offered.last().map(|offered| offered.transition)
+                }));
+            }
+            Ends::Observer => {}
+        };
+        let mut yard = scrapyard(&Shape {
+            idle_car: takes_car_1,
+            before: if takes_car_1 { &nothing } else { &weigh },
+            loads: &[1],
+            after: &more,
+            ..Shape::default()
+        });
+        let executor = ByHand::new();
+        let launch = match ends {
+            Ends::WouldBlock => {
+                yard.net.set_spawner(executor.spawner()).unwrap();
+                Launch::WAIT
+            }
+            _ => Launch::default(),
+        };
+        if ends == Ends::Observer {
+            Fails::Observer.prepare(&mut yard);
+        }
+        let failed = catch_unwind(AssertUnwindSafe(|| yard.net.fire_with(None, launch)));
+        assert!(!matches!(failed, Ok(Ok(_))), "{ends:?}");
+        assert_eq!(yard.is_held(), !takes_car_1, "{ends:?}");
+    }
+}
+
+/// A step or a fire whose first offer cannot be made changes nothing.
+#[test]
+fn a_first_offer_that_fails_changes_no_hold() {
+    let refuses = |b: &mut NetBuilder, at: Places| {
+        b.transition(
+            "Inspect",
+            (TakeArc::new(at.loads).named("load"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .guard(Guard::function("never", ("load",), |_: &u32| {
+            panic!("no answer today")
+        }));
+    };
+    for act in ["step", "fire", "run"] {
+        for stands in [false, true] {
+            let mut yard = scrapyard(&Shape {
+                after: &refuses,
+                ..Shape::default()
+            });
+            if stands {
+                yard.step(&[]);
+            }
+            yard.net.put(yard.at.loads, 1);
+            if stands {
+                // It would be released, were the offer made.
+                yard.net.switch_off(yard.crush).unwrap();
+            }
+            let gate = yard.gate.clone();
+            Fails::Guard.meets(|| match act {
+                "step" => yard.net.step().map(drop).map_err(|error| error.to_string()),
+                "fire" => yard
+                    .net
+                    .fire(None)
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+                _ => {
+                    gate.open();
+                    yard.run(Mode::Concurrent, Limits::default())
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                }
+            });
+            assert_eq!(yard.is_held(), stands, "{act}");
+        }
+    }
+}
+
+/// What fails as the holds are worked out after the last launch, a function
+/// asked of the operator that `Lunch` left `Crush`, fails nothing: all that could
+/// launch has. The holds stay as they were, and the next step meets it.
+#[test]
+fn a_function_that_fails_as_the_step_ends_leaves_the_holds_to_the_next_step() {
+    let guard = |crush: &mut TransitionBuilder<'_>| {
+        crush.guard(Guard::function("first", ("operator",), |operator: &u32| {
+            assert_eq!(*operator, 1, "no answer today");
+            true
+        }));
+    };
+    let priority = |crush: &mut TransitionBuilder<'_>| {
+        crush.priority(Priority::function(
+            "first",
+            ("operator",),
+            |operator: &u32| {
+                if *operator == 1 { 0.0 } else { f64::NAN }
+            },
+        ));
+    };
+    let declared: [(Fails, Declares); 2] = [
+        (Fails::Guard, &guard),
+        (Fails::PriorityIsNoNumber, &priority),
+    ];
+    for (fails, crush) in declared {
+        for act in ["step", "fire"] {
+            // Priorities that are functions have each launch of a step ask that
+            // of whatever was firable as it began, Crush's among them.
+            if act == "step" && fails == Fails::PriorityIsNoNumber {
+                continue;
+            }
+            let mut yard = scrapyard(&Shape {
+                operators: &[1, 2],
+                before: &lunch,
+                crush,
+                ..Shape::default()
+            });
+            match act {
+                "step" => drop(yard.net.step().unwrap()),
+                _ => drop(yard.net.fire(None).unwrap()),
+            }
+            assert_eq!(yard.launched(), ["Lunch"], "{fails:?}, {act}");
+            assert!(yard.is_held(), "{fails:?}, {act}: by the first offer");
+            fails.meets(|| yard.net.step().map(drop).map_err(|error| error.to_string()));
+            assert!(yard.is_held(), "{fails:?}, {act}");
+        }
+    }
+}
+
+// ----- what it costs ------------------------------------------------------------------
+
+/// A designer's function is asked once for the same question, however many
+/// steps work the holds out again: `Crush`'s filter once of car 2, its guard
+/// once of the operator, its priority once of the binding.
+#[test]
+fn working_the_holds_out_again_asks_no_function_again() {
+    let asked = [(); 3].map(|()| Arc::new(AtomicUsize::new(0)));
+    let [filtered, guarded, ranked] = asked.clone();
+    let press = move |b: &mut NetBuilder, at: Places| {
+        let (filtered, guarded, ranked) = (filtered.clone(), guarded.clone(), ranked.clone());
+        b.transition(
+            "Press",
+            (
+                TakeArc::new(at.yard)
+                    .filter(Filter::function("any car", move |_: &Net| {
+                        filtered.fetch_add(1, Ordering::SeqCst);
+                        true
+                    }))
+                    .named("car"),
+                TakeArc::new(at.operators).named("operator"),
+            ),
+            (),
+            |_: Lent<Net>, _: Lent<u32>| {},
+        )
+        .inline()
+        .guard(Guard::function(
+            "any operator",
+            ("operator",),
+            move |_: &u32| {
+                guarded.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        ))
+        .priority(Priority::function("one", ("operator",), move |_: &u32| {
+            ranked.fetch_add(1, Ordering::SeqCst);
+            0.0
+        }));
+    };
+    let mut yard = scrapyard(&c_with(&[1, 2, 3], &press));
+    yard.net.check_kept_answers(false);
+    let calls = || asked.each_ref().map(|count| count.load(Ordering::SeqCst));
+    yard.step(&["Weigh"]);
+    let once = calls();
+    assert!(once.iter().all(|&count| count > 0), "{once:?}");
+    yard.step(&["Weigh"]);
+    yard.net.fire(None).unwrap();
+    yard.net.fire(None).unwrap();
+    assert_eq!(yard.launched(), ["Weigh"]);
+    assert_eq!(calls(), once, "nothing they were asked of has changed");
+}
+
+/// What the end of a step asks, the next one does not ask again: `Crush`'s guard
+/// is asked once of each operator that `Lunch` leaves it.
+#[test]
+fn the_next_step_asks_nothing_that_the_end_of_the_last_one_asked() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&asked);
+    let guard = move |crush: &mut TransitionBuilder<'_>| {
+        let noted = Arc::clone(&noted);
+        crush.guard(Guard::function(
+            "any",
+            ("operator",),
+            move |operator: &u32| {
+                noted.lock().unwrap().push(*operator);
+                true
+            },
+        ));
+    };
+    let mut yard = scrapyard(&Shape {
+        operators: &[1, 2, 3, 4],
+        before: &lunch,
+        crush: &guard,
+        ..Shape::default()
+    });
+    yard.net.check_kept_answers(false);
+    for last in [2, 3] {
+        yard.step(&["Lunch"]);
+        assert_eq!(*asked.lock().unwrap(), (1..=last).collect::<Vec<_>>());
+    }
+    let lunch = yard.net.transition_named("Lunch").unwrap();
+    yard.net.switch_off(lunch).unwrap();
+    yard.step(&[]);
+    assert_eq!(*asked.lock().unwrap(), [1, 2, 3]);
+    assert!(yard.is_held());
+}
+
+/// The end of a step asks nothing of a transition with no arc at a place of nets:
+/// `Paint`, which `Weigh` lets by taking the last load.
+#[test]
+fn the_end_of_a_step_asks_only_what_could_hold_a_net_still() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let paint = move |b: &mut NetBuilder, at: Places| {
+        let counted = Arc::clone(&counted);
+        b.transition(
+            "Paint",
+            (TakeArc::new(at.operators).named("operator"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inhibitor(InhibitorArc::new(at.loads).named("loads"))
+        .inline()
+        .guard(Guard::function("any", ("operator",), move |_: &u32| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+    };
+    let mut yard = scrapyard(&c_with(&[1], &paint));
+    yard.net.check_kept_answers(false);
+    yard.step(&["Weigh"]);
+    assert!(yard.is_held());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    yard.step(&["Paint"]);
+}

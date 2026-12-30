@@ -122,9 +122,9 @@ pub struct Net {
     /// ([`Stepping`]). In memory only: never saved or duplicated.
     pub(crate) ring_cursor: Option<crate::nested::RingCursor>,
     /// The nets this net's transitions hold still, each with the transition
-    /// that holds it, firable and waiting: set at each choice of this
-    /// net, an unnamed `fire`, a `step` or a step of a run, and kept until
-    /// the next. In memory only.
+    /// that holds it, firable and waiting: worked out as a `step`, a step of
+    /// a run or an unnamed `fire` of this net makes its first offer, and
+    /// again as it ends ([`update_holds`](Net::update_holds)). In memory only.
     pub(crate) holds: Vec<(TransitionId, NetId)>,
     /// What holds this net, or a net inside it, still, while a scope of a
     /// net around lends it: a [`Weak`](std::sync::Weak) to what the scope
@@ -219,6 +219,11 @@ pub struct Net {
     /// Fixed at build, as the places are, so a flat net's deep step is its
     /// own step and nothing more.
     pub(crate) holds_nets: bool,
+    /// The transitions, by declaration index, with an arc that takes or
+    /// reads at a place whose tokens carry nets: the only ones for which
+    /// this net may hold a net still ([`update_holds`](Net::update_holds)).
+    /// Fixed at build.
+    pub(crate) waits_for_nets: Arc<[usize]>,
     /// The entries with no most of the reaches of the net around's arcs
     /// that take from this net's ports, for the check on a net arriving at
     /// a port ([`admit_reaching`](Net::admit_reaching)). Filled as the net around

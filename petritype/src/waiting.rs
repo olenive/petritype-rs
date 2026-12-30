@@ -1053,19 +1053,14 @@ impl Net {
     }
 
     /// The nets this net's next choice would hold still, it offering
-    /// nothing: what [`set_holds`](Net::set_holds) would set then, what
-    /// does not `can_start` waiting for a thread.
+    /// nothing: what [`update_holds`](Net::update_holds) would set then,
+    /// what does not `can_start` waiting for a thread.
     fn held_next(&self, can_start: CanStart<'_>) -> Vec<NetId> {
-        if self.holds.is_empty() && !self.summary().in_flight_within {
-            return Vec::new();
-        }
-        self.holding_nets(
-            |transition| self.holds.iter().any(|&(by, _)| by == transition),
-            |transition| can_start(self, transition),
-        )
-        .into_iter()
-        .map(|(_, held)| held)
-        .collect()
+        self.holds_now(&[], can_start)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, held)| held)
+            .collect()
     }
 
     /// Whether a try whose function `can_start` is due by the clock's

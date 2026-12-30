@@ -1481,8 +1481,8 @@ impl Net {
     /// Given `blown`, a run's spent fuse: the first choice, in whichever net
     /// of the step, of a transition whose firing would launch rather than
     /// be reserved blows it, once the selector has chosen it and before it
-    /// launches. The step ends there, `Ok(None)`, nothing launched, no
-    /// cursor moved and no hold begun by that choice, and `blown` says which.
+    /// launches. The step ends there, `Ok(None)`, nothing launched and no
+    /// cursor moved by that choice, and `blown` says which.
     ///
     /// The firing, here or inside, launched or reserved, is added to
     /// `launched` before an observer's panic goes on.
@@ -1538,15 +1538,19 @@ impl Net {
                 let transition = chosen.transition;
                 // An observer that panics at the launch does so once the
                 // firing is in flight, and an inline one has landed.
-                let (firing, told) = self.keeping_panics(|net| {
-                    let firing = net.launch_started(transition, seat, chosen.priority);
+                let (firing, told) = self
+                    .keeping_panics(|net| net.launch_started(transition, seat, chosen.priority));
+                called.push(firing.clone());
+                if told.is_none() {
+                    self.holds_after_fire(&watch.thread_limit);
+                }
+                let ((), told_landing) = self.keeping_panics(|net| {
                     if net.lands_at_launch(transition, firing.id) {
                         net.land_alone(firing.id);
                     }
-                    firing
                 });
-                called.push(firing.clone());
                 resume(told);
+                resume(told_landing);
                 self.try_own_again(&firing, called)?;
                 Ok(Some(firing))
             }
@@ -1559,6 +1563,7 @@ impl Net {
                     self.keeping_panics(|net| net.reserve_now(chosen.transition, chosen.priority));
                 called.push(firing.clone());
                 resume(told);
+                self.holds_after_fire(&watch.thread_limit);
                 Ok(Some(firing))
             }
             Some(Staged::Inside(_)) => {
@@ -1580,12 +1585,14 @@ impl Net {
                     "the choice of a net inside is seated"
                 );
                 watch.reserve(self, chosen);
+                self.holds_after_fire(&watch.thread_limit);
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
             }
             Some(Staged::Chosen(chosen, Some(seat))) => {
                 watch.launch(self, chosen, seat);
+                self.holds_after_fire(&watch.thread_limit);
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
@@ -1761,10 +1768,11 @@ impl Net {
     /// watch's thread limit, and the seat of its transition function,
     /// unless it is the choice of the net the runner stepped, which it
     /// seats itself.
-    /// The choice moves the round robin's cursor and the ring's, and sets
-    /// what this net holds still; one that fails, or that a run's fuse ends,
-    /// ends the holds of what it was offered all the same
-    /// ([`end_holds`](Net::end_holds)).
+    /// The choice moves the round robin's cursor and the ring's. Once its
+    /// first offer is known this net works out what it holds still, whatever
+    /// the choice comes to ([`update_holds`](Net::update_holds)); it does so
+    /// again once the choice has launched
+    /// ([`holds_after_fire`](Net::holds_after_fire)).
     ///
     /// A transition whose function does not fit is not offered. Where the
     /// system refuses a thread for the choice, both cursors are put back,
@@ -1776,27 +1784,22 @@ impl Net {
         &mut self,
         watch: &mut Watch,
     ) -> Result<Option<(Choice, Option<Seat>)>, StepError> {
-        let mut offered_now = vec![false; self.transitions.len()];
-        // What the net held still before its first offer.
-        let mut held_before = None;
+        let mut first = true;
         let seated = !watch.path.is_empty() || watch.seat_own;
-        let chosen = loop {
+        loop {
             let before = (self.last_pick, self.ring_cursor);
             let thread_limit = &watch.thread_limit;
             let can_start =
                 |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
             let (offered, priority) = self.offered(&can_start)?;
-            for transition in &offered {
-                offered_now[transition.0 as usize] = true;
-            }
-            if held_before.is_none() {
-                held_before = Some(self.end_holds(&can_start));
+            if std::mem::take(&mut first) {
+                self.update_holds(&can_start);
             }
             let Some(chosen) = self.choose_among(&offered, priority)? else {
-                break None;
+                return Ok(None);
             };
             // A run's spent fuse blows at a choice that would launch: the
-            // choice is undone, nothing is launched and no hold begins.
+            // choice is undone and nothing is launched.
             if watch.fuse && !self.needs_no_seat(chosen.transition) {
                 (self.last_pick, self.ring_cursor) = before;
                 watch.blown = Some(Blown {
@@ -1810,7 +1813,7 @@ impl Net {
             // A transition that waits for its launch is reserved, with no
             // seat.
             if !seated || self.needs_no_seat(chosen.transition) {
-                break Some((chosen, None));
+                return Ok(Some((chosen, None)));
             }
             // A firing inside is run within the call, and the net stepped's
             // waited for when the call waits: an async one whose executor
@@ -1824,7 +1827,7 @@ impl Net {
                 ));
             }
             match self.seat_within(chosen.transition, &watch.thread_limit) {
-                Ok(seat) => break Some((chosen, Some(seat))),
+                Ok(seat) => return Ok(Some((chosen, Some(seat)))),
                 Err(NoSeat::Waiting(_)) => (self.last_pick, self.ring_cursor) = before,
                 // Its path is filled in one level at a time on the way back
                 // up.
@@ -1837,13 +1840,16 @@ impl Net {
                     return Err(StepError::NoSpawner(refused));
                 }
             }
-        };
-        self.holds = held_before.unwrap_or_default();
-        let thread_limit = &watch.thread_limit;
-        self.set_holds(&offered_now, &|net: &Net, transition| {
+        }
+    }
+
+    /// Works out what this net holds still as a fire with no transition named
+    /// ends, its own choice launched or reserved: after the launch, and
+    /// before an inline firing lands, as a step does.
+    fn holds_after_fire(&mut self, thread_limit: &ThreadLimit) {
+        self.update_holds_at_end(&[], &|net: &Net, transition| {
             fits(net, transition, thread_limit)
         });
-        Ok(chosen)
     }
 
     /// Changes the [`Stepping`] rule of a place that holds nets. Takes effect

@@ -21,6 +21,7 @@ mod an_observer_is_attached_to_a_held_subnet;
 mod carried_nets;
 mod deep_concurrent;
 mod encapsulated_nets;
+mod holds_are_up_to_date_as_a_step_begins_and_ends;
 mod nets_as_tokens;
 mod reach_into_carried_nets;
 mod reaches;

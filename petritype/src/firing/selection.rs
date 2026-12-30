@@ -1185,82 +1185,141 @@ impl Net {
     /// launched firing reads or an abandoned function keeps
     /// ([`kept_past_reservations`](Net::kept_past_reservations)). So a hold
     /// ends once the transition has been offered, is no longer firable, or
-    /// waits only for firings reserved or between tries. Nothing is held
-    /// where the choice could not be made. Each net comes with the transition that holds it.
+    /// waits only for firings reserved or between tries. Each net comes with
+    /// the transition that holds it.
+    ///
+    /// It asks only the transitions with an arc at a place of nets
+    /// ([`waits_for_nets`](Net::waits_for_nets)), and, only once one of them
+    /// waits so, the priorities of the rest, where they are not all the same.
+    /// Where the net checks what it keeps, what this gives is compared with
+    /// what every transition asked in turn gives.
+    ///
+    /// # Errors
+    ///
+    /// A priority or a timing that fails, as [`ranking`](Net::ranking)'s.
     pub(crate) fn holding_nets(
         &self,
         held: impl Fn(TransitionId) -> bool,
         can_start: impl Fn(TransitionId) -> bool,
-    ) -> Vec<(TransitionId, NetId)> {
+    ) -> Result<Vec<(TransitionId, NetId)>, SelectionFailed> {
         let mut holding = Vec::new();
-        if !self.holds_nets {
-            return holding;
+        // The priorities, asked for once one of these would hold: none where
+        // every transition has the same.
+        let mut ranking = None;
+        for &index in &*self.waits_for_nets {
+            if !self.kept_enabled(index) {
+                continue;
+            }
+            let Some(nets) = self.held_for(index, &held, &can_start) else {
+                continue;
+            };
+            if ranking.is_none() {
+                let uniform = self.uniform_priority().is_some();
+                ranking = Some((!uniform).then(|| self.ranking()).transpose()?);
+            }
+            let ranked = ranking.as_ref().and_then(Option::as_ref);
+            if ranked.is_none_or(|ranking| ranking.is_firable(index)) {
+                let transition = TransitionId::of(self.family(), index);
+                holding.extend(nets.into_iter().map(|net| (transition, net)));
+            }
         }
-        let Ok(ranking) = self.ranking() else {
-            return holding;
+        if self.kept.check {
+            self.check_holding(&holding, &held, &can_start);
+        }
+        Ok(holding)
+    }
+
+    /// Compares `holding`, what [`holding_nets`](Net::holding_nets) found, with
+    /// what every firable transition asked in turn holds, and panics where they
+    /// differ. A function that fails for a transition `holding` did not ask
+    /// leaves nothing to compare.
+    pub(crate) fn check_holding(
+        &self,
+        holding: &[(TransitionId, NetId)],
+        held: &dyn Fn(TransitionId) -> bool,
+        can_start: &dyn Fn(TransitionId) -> bool,
+    ) {
+        let all = catch_unwind(AssertUnwindSafe(|| {
+            let ranking = self.ranking().ok()?;
+            let firable = (0..self.transitions.len()).filter(|&index| ranking.is_firable(index));
+            let found = firable.flat_map(|index| {
+                let transition = TransitionId::of(self.family(), index);
+                let nets = self.held_for(index, held, can_start).unwrap_or_default();
+                nets.into_iter().map(move |net| (transition, net))
+            });
+            Some(found.collect::<Vec<_>>())
+        }));
+        if let Ok(Some(all)) = all {
+            assert_eq!(holding, all, "what the net {:?} holds still", self.id);
+        }
+    }
+
+    /// The nets the transition at `index`, enabled, would hold still were it
+    /// firable ([`holding_nets`](Net::holding_nets)); `None` where it waits for
+    /// nothing that has it hold any.
+    fn held_for(
+        &self,
+        index: usize,
+        held: &dyn Fn(TransitionId) -> bool,
+        can_start: &dyn Fn(TransitionId) -> bool,
+    ) -> Option<Vec<NetId>> {
+        let slot = &self.transitions[index];
+        let transition = TransitionId::of(self.family(), index);
+        let before = held(transition);
+        // Its tokens free: it holds only while it waits for a thread, having
+        // held before.
+        let free = self.kept_can_launch(index);
+        if free && !(before && !can_start(transition)) {
+            return None;
+        }
+        let binding = self.kept_enabling(index)?;
+        let looked = || {
+            slot.inputs
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, kind))| !kind.inhibits())
+                .filter_map(|(arc, &(place, kind))| {
+                    let holder = slot_of(&self.places, place)?;
+                    let positions = looked_at(slot, &binding, arc, holder);
+                    Some((arc, (place, kind, holder, positions)))
+                })
         };
-        for (index, slot) in self.transitions.iter().enumerate() {
-            let transition = TransitionId::of(self.family(), index);
-            if !ranking.is_firable(index) {
-                continue;
-            }
-            let before = held(transition);
-            // Its tokens free: it holds only while it waits for a thread,
-            // having held before.
-            let free = ranking.each[index].launch;
-            if free && !(before && !can_start(transition)) {
-                continue;
-            }
-            let Some(binding) = self.kept_enabling(index) else {
-                continue;
-            };
-            let looked = || {
-                slot.inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, kind))| !kind.inhibits())
-                    .filter_map(|(arc, &(place, kind))| {
-                        let holder = slot_of(&self.places, place)?;
-                        let positions = looked_at(slot, &binding, arc, holder);
-                        Some((arc, (place, kind, holder, positions)))
-                    })
-            };
-            let waits =
-                free || looked().any(|(arc, (_, _, holder, positions))| {
-                    holder.meta.nested.is_some()
-                        && !slot.moves(arc)
-                        && positions
-                            .into_iter()
-                            .any(|at| Busy::nets().holds(holder, at))
-                }) || before
-                    && looked().any(|(_, (place, kind, holder, positions))| {
-                        kind.consumes()
-                            && positions.into_iter().any(|at| {
-                                holder.tokens.get(at).is_some_and(|(token, value)| {
-                                    is_read(value) && self.kept_past_reservations(place, *token)
-                                })
+        let waits =
+            free || looked().any(|(arc, (_, _, holder, positions))| {
+                holder.meta.nested.is_some()
+                    && !slot.moves(arc)
+                    && positions
+                        .into_iter()
+                        .any(|at| Busy::nets().holds(holder, at))
+            }) || before
+                && looked().any(|(_, (place, kind, holder, positions))| {
+                    kind.consumes()
+                        && positions.into_iter().any(|at| {
+                            holder.tokens.get(at).is_some_and(|(token, value)| {
+                                is_read(value) && self.kept_past_reservations(place, *token)
                             })
-                    });
-            if !waits {
+                        })
+                });
+        if !waits {
+            return None;
+        }
+        let mut nets = Vec::new();
+        for (_, (_, _, holder, positions)) in looked() {
+            let Some(nested) = holder.meta.nested else {
                 continue;
-            }
-            for (_, (_, _, holder, positions)) in looked() {
-                let Some(nested) = holder.meta.nested else {
+            };
+            for at in positions {
+                let Some((_, value)) = holder.tokens.get(at) else {
                     continue;
                 };
-                for at in positions {
-                    let Some((_, value)) = holder.tokens.get(at) else {
-                        continue;
-                    };
-                    for (_, net) in (nested.nets)(&**value) {
-                        if !holding.contains(&(transition, net.id)) {
-                            holding.push((transition, net.id));
-                        }
+                for (_, net) in (nested.nets)(&**value) {
+                    if !nets.contains(&net.id) {
+                        nets.push(net.id);
                     }
                 }
             }
         }
-        holding
+        Some(nets)
     }
 
     /// Why a transition that is enabled cannot launch now, naming the first
@@ -2243,7 +2302,7 @@ mod tests {
                 .waiting_for_free_token
         );
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [],
             "Unload is outranked by Alarm"
         );
@@ -2251,7 +2310,7 @@ mod tests {
         net.switch_off(watch).unwrap();
         net.switch_off(count).unwrap();
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [(unload, ship_id)],
             "firable, a taker holds its ship"
         );
@@ -2259,7 +2318,7 @@ mod tests {
         net.switch_on(watch).unwrap();
         assert!(net.transition_status(watch).unwrap().waiting_for_free_token);
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [(watch, ship_id)],
             "a reader holds it as well"
         );
@@ -2267,13 +2326,13 @@ mod tests {
         net.switch_on(count).unwrap();
         assert!(net.transition_status(count).unwrap().waiting_for_free_token);
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [(count, ship_id)],
             "and a survey of the place"
         );
         net.switch_off(count).unwrap();
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [],
             "nothing waits, nothing is held"
         );
@@ -2298,20 +2357,282 @@ mod tests {
                 .waiting_for_free_token
         );
         assert_eq!(
-            net.holding_nets(none, every),
+            net.holding_nets(none, every).unwrap(),
             [],
             "free, it waits for nothing"
         );
         assert_eq!(
-            net.holding_nets(|transition| transition == unload, none),
+            net.holding_nets(|transition| transition == unload, none)
+                .unwrap(),
             [(unload, moored_id)],
             "held on"
         );
         assert_eq!(
-            net.holding_nets(|transition| transition == unload, every),
+            net.holding_nets(|transition| transition == unload, every)
+                .unwrap(),
             [],
             "a thread for it: it is offered, and lets go"
         );
+    }
+
+    /// The build says which transitions may hold a net still, and a net of
+    /// which none may never works it out: those with an arc that takes or
+    /// reads at a place whose tokens carry nets, a port of a subnet among
+    /// them. A duplicate has the same.
+    #[test]
+    fn the_build_says_which_transitions_wait_for_the_nets_of_tokens() {
+        use crate::arc::{InhibitorArc, ReadArc};
+
+        let berth = || {
+            let mut b = NetBuilder::new();
+            let quay = b.place_nested::<Net>("Quay");
+            let crates = b.place::<u32>("Crates");
+            b.port(quay);
+            b.port(crates);
+            b.build().expect("a berth")
+        };
+        let mut b = NetBuilder::new();
+        let desk = b.subnet_place("Desk", berth());
+        let (quay, crates) = (
+            b.port_of::<Net>(desk, "Quay"),
+            b.port_of::<u32>(desk, "Crates"),
+        );
+        let yard = b.place_nested::<Net>("Yard");
+        b.transition(
+            "Stack",
+            (TakeArc::new(crates).named("n"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        b.transition(
+            "Crush",
+            (TakeArc::new(yard).named("car"),),
+            (),
+            |_: Lent<Net>| {},
+        );
+        b.transition("Rest", (), (), || {})
+            .inhibitor(InhibitorArc::new(yard).named("none"));
+        b.transition(
+            "Look",
+            (ReadArc::new(quay).named("ship"),),
+            (),
+            |_: &Net| {},
+        );
+        let net = b.build().expect("a yard");
+        assert_eq!(*net.waits_for_nets, [1, 3]);
+
+        let mut b = NetBuilder::new();
+        let desk = b.subnet_place("Desk", berth());
+        let crates = b.port_of::<u32>(desk, "Crates");
+        b.transition(
+            "Stack",
+            (TakeArc::new(crates).named("n"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        let net = b.build().expect("a net with a subnet");
+        assert!(net.holds_nets, "it holds one");
+        assert!(net.waits_for_nets.is_empty(), "and waits for none");
+    }
+
+    /// The seats of a step that a limit of one launch ends.
+    struct OneLaunch(Option<crate::firing::Firing>);
+
+    impl crate::firing::Seats for OneLaunch {
+        fn can_start(&self, _: &Net, _: TransitionId) -> bool {
+            true
+        }
+
+        fn seat(
+            &mut self,
+            net: &Net,
+            transition: TransitionId,
+        ) -> Result<Option<crate::firing::Seat>, crate::firing::Unseated> {
+            net.seat_for(transition).map(Some)
+        }
+
+        fn more(&mut self) -> crate::firing::More {
+            match self.0 {
+                Some(_) => crate::firing::More::Ends,
+                None => crate::firing::More::Goes,
+            }
+        }
+
+        fn launched(&mut self, _: &Net, firing: crate::firing::Firing) {
+            self.0 = Some(firing);
+        }
+
+        fn reserved(&mut self, _: &Net, _: crate::firing::Firing) {}
+
+        fn tried(&mut self, _: &Net, _: crate::firing::Firing) {}
+    }
+
+    /// Case C of the scrapyard, repeated: step after step, each ended by a limit
+    /// of one launch, `Weigh`'s, `Crush` holds the busy car still, and takes it
+    /// once its function has returned. The step of a round is asked for here with
+    /// its limit, since a run that its limit ends lands first what is in flight.
+    #[test]
+    fn case_c_steps_each_ended_by_a_limit_of_one_launch_hold_the_car_until_crush_takes_it() {
+        let mut car = NetBuilder::new();
+        let radio = car.place::<u32>("Radio");
+        let oil = car.place::<u32>("Oil");
+        car.seed(radio, [1]);
+        car.seed(oil, [1]);
+        let remove = car
+            .transition(
+                "Remove radio",
+                (TakeArc::new(radio).named("radio"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .id();
+        car.transition(
+            "Drain oil",
+            (TakeArc::new(oil).named("oil"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline();
+        let car = car.build().expect("a car");
+        let id = car.id();
+        let mut b = NetBuilder::new();
+        let loads = b.place::<u32>("Loads");
+        let yard = b.place_nested::<Net>("Yard");
+        b.seed(loads, [1, 2]);
+        b.seed(yard, [car]);
+        let weigh = b
+            .transition(
+                "Weigh",
+                (TakeArc::new(loads).named("load"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline()
+            .id();
+        let crush = b
+            .transition(
+                "Crush",
+                (TakeArc::new(yard).named("car"),),
+                (),
+                |_: Lent<Net>| {},
+            )
+            .inline()
+            .id();
+        let mut net = b.build().expect("a yard");
+        let token = net.tokens(yard.id()).next().expect("the car").0;
+        let removing = net
+            .nested_scope(yard.id(), token, |nets| {
+                nets[0]
+                    .1
+                    .launch_by_hand(remove)
+                    .expect("the radio is there")
+            })
+            .expect("a nested place");
+        let limited = |net: &mut Net| {
+            let mut seats = OneLaunch(None);
+            net.maximal_step(&mut seats).expect("no failure");
+            let launched = seats.0.expect("one launch");
+            net.land_alone(launched.id());
+            launched.transition()
+        };
+        for _ in 0..2 {
+            assert_eq!(limited(&mut net), weigh);
+            assert_eq!(net.holds, [(crush, id)]);
+        }
+        net.nested_scope(yard.id(), token, |nets| {
+            nets[0]
+                .1
+                .land_handed_alone(removing.run())
+                .expect("it lands");
+        })
+        .expect("a nested place");
+        assert_eq!(net.holds, [(crush, id)], "nothing has offered Crush yet");
+        assert_eq!(limited(&mut net), crush);
+        assert_eq!(net.holds, []);
+        assert_eq!(net.count(yard.id()), 0);
+    }
+
+    /// A transition that held at a step's first offer, and was offered after
+    /// it, holds on for nothing: `Clear`, which takes every car, holds them all
+    /// while one is busy, is offered once `Tow` has moved that one, and waits
+    /// for the other as `Look`, chosen before it, reads that. A priority that is
+    /// a function has the step offer what waited as it began.
+    #[test]
+    fn a_hold_ends_as_its_transition_is_offered_later_in_the_step() {
+        use crate::arc::{ReadArc, ResetArc};
+
+        let a_car = || {
+            let mut b = NetBuilder::new();
+            let radio = b.place::<u32>("Radio");
+            b.seed(radio, [1]);
+            let remove = b
+                .transition(
+                    "Remove radio",
+                    (TakeArc::new(radio).named("radio"),),
+                    (),
+                    |_: Lent<u32>| {},
+                )
+                .id();
+            (b.build().expect("a car"), remove)
+        };
+        let level = || crate::Priority::function("level", ("car",), |_: &Net| 0.0);
+        for looks in [true, false] {
+            let ((busy, remove), (idle, _)) = (a_car(), a_car());
+            let ids = [busy.id(), idle.id()];
+            let mut b = NetBuilder::new();
+            let yard = b.place_nested::<Net>("Yard");
+            let street = b.place_nested::<Net>("Street");
+            let tickets = b.place::<u32>("Tickets");
+            b.seed(yard, [busy, idle]);
+            b.seed(tickets, [1]);
+            b.transition(
+                "Tow",
+                (
+                    TakeArc::new(tickets).named("ticket"),
+                    TakeArc::new(yard).named("car"),
+                ),
+                (street.named("towed").passing_on("car"),),
+                |_: Lent<u32>, car: Lent<Net>| (car.pass_on(),),
+            )
+            .inline();
+            let look = b
+                .transition("Look", (ReadArc::new(yard).named("car"),), (), |_: &Net| {})
+                .inline()
+                .priority(level())
+                .id();
+            let clear = b
+                .transition(
+                    "Clear",
+                    (ResetArc::new(yard).at_least(1).named("cars"),),
+                    (),
+                    |_: Vec<Lent<Net>>| {},
+                )
+                .inline()
+                .id();
+            let mut net = b.build().expect("a yard");
+            let token = net.tokens(yard.id()).next().expect("the busy car").0;
+            let _removing = net
+                .nested_scope(yard.id(), token, |nets| {
+                    nets[0]
+                        .1
+                        .launch_by_hand(remove)
+                        .expect("the radio is there")
+                })
+                .expect("a nested place");
+            net.switch_off(look).unwrap();
+            net.update_holds(&|_, _| true);
+            assert_eq!(
+                net.holds,
+                ids.map(|id| (clear, id)),
+                "it waits for the busy one"
+            );
+            if looks {
+                net.switch_on(look).unwrap();
+            }
+            let launched = net.step().unwrap();
+            assert_eq!(launched.len(), 2, "Tow, then Look or Clear");
+            assert_eq!(net.holds, [], "looks {looks}");
+        }
     }
 
     /// A transition that held before and was not offered holds on while it
@@ -2383,9 +2704,13 @@ mod tests {
             } else {
                 vec![(eat, carried_id)]
             };
-            assert_eq!(net.holding_nets(before, |_| true), expected, "{reader:?}");
             assert_eq!(
-                net.holding_nets(|_| false, |_| true),
+                net.holding_nets(before, |_| true).unwrap(),
+                expected,
+                "{reader:?}"
+            );
+            assert_eq!(
+                net.holding_nets(|_| false, |_| true).unwrap(),
                 [],
                 "{reader:?}: offered, or never held"
             );

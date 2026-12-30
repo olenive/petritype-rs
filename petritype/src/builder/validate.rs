@@ -1729,9 +1729,17 @@ impl NetBuilder {
         let holds_nets = self.places.iter().any(|slot| {
             slot.meta.window.is_none() && (slot.meta.nested.is_some() || slot.meta.subnet)
         });
+        let waits_for_nets = (0..self.transitions.len())
+            .filter(|&index| {
+                self.transitions[index].inputs.iter().any(|(place, kind)| {
+                    !kind.inhibits() && self.places[place.0 as usize].meta.nested.is_some()
+                })
+            })
+            .collect();
         let kept = crate::kept::Kept::new(&self.places, &self.transitions, &params);
         let mut net = Net {
             holds_nets,
+            waits_for_nets,
             id: self.net,
             takes: crate::ids::Takes::of_built(self.net),
             exposed: self.exposed,

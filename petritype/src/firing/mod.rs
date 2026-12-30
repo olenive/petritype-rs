@@ -131,7 +131,7 @@ use crate::place::{ErasedToken, is_read};
 use crate::transition::FlightMark;
 
 pub(crate) use abandon::{Elsewhere, LetGo};
-pub(crate) use fire::{NoSeat, OwnChange, Seats};
+pub(crate) use fire::{More, NoSeat, OwnChange, Seats};
 pub(crate) use hand_over::{
     Done, FunctionWatch, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
 };

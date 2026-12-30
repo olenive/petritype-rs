@@ -330,6 +330,7 @@ impl Net {
             own_change: Default::default(),
             landing_took: None,
             holds_nets: self.holds_nets,
+            waits_for_nets: self.waits_for_nets.clone(),
             reached_around: self.reached_around.clone(),
             stand_in: self.stand_in,
             stamp: self.stamp.clone(),
@@ -676,6 +677,7 @@ mod tests {
         }
         assert_eq!(copy.resettable, net.resettable);
         assert_eq!(copy.holds_nets, net.holds_nets);
+        assert_eq!(copy.waits_for_nets, net.waits_for_nets);
     }
 
     /// The selector of the copy chooses, and by the copy's own handles.

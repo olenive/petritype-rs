@@ -229,8 +229,9 @@
 //! nets of the tokens its oldest binding would take or read, or a filter
 //! over all of its reset arcs would be handed, at any depth, so that what is
 //! in flight lands and the tokens come free. The hold is the
-//! nets' own, set at each choice of the net around (an unnamed `fire`, a
-//! `step` or a run's), whoever drives them: a `fire` or a `step` asked of a
+//! nets' own, worked out as the net around makes the first offer of an
+//! unnamed `fire`, a `step` or a run's step, and again after its last
+//! launch, unless it fails first, whoever drives them: a `fire` or a `step` asked of a
 //! net held still is refused, and so is a run ([`NetHeld`]). The hold goes
 //! on while the transition, its tokens free, waits for a thread, and while
 //! it waits, on an arc that takes, for one of those tokens that a launched
@@ -401,7 +402,9 @@ use crate::error::{
     FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
     SelectionFailed, StepError, ThreadUnavailable, WaitWouldBlock,
 };
-use crate::firing::{Done, Firing, FunctionWatch, Job, Outcome, Ping, Seat, Seats, Unseated, Went};
+use crate::firing::{
+    Done, Firing, FunctionWatch, Job, More, Outcome, Ping, Seat, Seats, Unseated, Went,
+};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::{Member, RingCursor};
 use crate::net::Net;
@@ -2521,8 +2524,7 @@ impl Pass<'_> {
     /// `way`, which returns how many it launched. The firing limit and the
     /// fuse end it short, and a choice that cannot be made or a thread the
     /// system refuses with nothing in flight ends it, each recorded in
-    /// `ending`. Once a step not ended so is over, the net sets what it
-    /// holds still.
+    /// `ending`. The step works out what the net holds still.
     fn own(&mut self, net: &mut Net, way: &Way) -> u64 {
         let before = net.holds.clone();
         let mut seats = CrewSeats {
@@ -2599,18 +2601,23 @@ impl Seats for CrewSeats<'_> {
         self.crew.seat(net, transition)
     }
 
-    /// Asked before each launch: none once a failure has been told, the
-    /// run's instant has passed, but in the launch phase of its last round,
-    /// or the firing limit is reached.
-    fn more(&mut self) -> bool {
-        if !self.ending.is_clear() || !self.crew.clock.run_launches() {
-            return false;
+    /// Asked before each launch: none once a failure has been told, which
+    /// ends the step in one; nor once the run's instant has passed, but in
+    /// the launch phase of its last round, or the firing limit is reached,
+    /// which are no failure.
+    fn more(&mut self) -> More {
+        if self.ending.is_stopped() {
+            return More::Fails;
         }
-        if self.tally.capped(self.limits) {
-            self.ending.capped = true;
-            return false;
+        if self.ending.capped || !self.crew.clock.run_launches() {
+            return More::Ends;
         }
-        true
+        self.ending.capped = self.tally.capped(self.limits);
+        if self.ending.capped {
+            More::Ends
+        } else {
+            More::Goes
+        }
     }
 
     /// The fuse, asked of a choice before it launches, in whichever net:
@@ -4164,6 +4171,81 @@ mod tests {
         assert_eq!(net.count(inbox.id()), 1, "Away took nothing");
         assert_eq!(net.count(far.id()), 1, "Here landed");
         assert!(net.in_flight().is_empty());
+    }
+
+    /// A run that no worker can be had for, with none in flight, fails, though
+    /// it launched something: what it holds still stays as at its first offer
+    /// (`nets-inside-nets.md` 21). `Crush` takes the idle car, or `Weigh`
+    /// launches while `Crush` waits for the busy one, and then `Paint` is
+    /// refused. What is busy is an async function, on no thread, polled as
+    /// `Paint` is refused.
+    #[test]
+    fn without_a_worker_a_run_keeps_the_holds_of_its_first_offer() {
+        for takes_the_idle_car in [true, false] {
+            let car = |radios: u32| {
+                let mut b = NetBuilder::new();
+                b.exposed();
+                let radio = b.place::<u32>("Radio");
+                b.seed(radio, 0..radios);
+                let arc = (TakeArc::new(radio).named("radio"),);
+                b.transition_async("Remove radio", arc, (), |_: crate::Loan<u32>| async {});
+                b.build().unwrap()
+            };
+            let mut b = NetBuilder::new();
+            let yard = b.place_nested::<Net>("Yard");
+            let [loads, paints] = ["Loads", "Paints"].map(|name| b.place::<u32>(name));
+            let busy = car(1);
+            let busy_id = busy.id();
+            if takes_the_idle_car {
+                b.seed(yard, [car(0)]);
+            } else {
+                b.seed(loads, [1]);
+            }
+            b.seed(yard, [busy]);
+            b.seed(paints, [1]);
+            let arc = (TakeArc::new(yard).named("car"),);
+            let crush = b
+                .transition("Crush", arc, (), |_: Lent<Net>| {})
+                .auto_concurrency(2)
+                .inline()
+                .id();
+            let arc = (TakeArc::new(loads).named("load"),);
+            b.transition("Weigh", arc, (), |_: Lent<u32>| {}).inline();
+            let arc = (TakeArc::new(paints).named("paint"),);
+            b.transition("Paint", arc, (), |_: Lent<u32>| {});
+            let mut net = b.build().unwrap();
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let keeps = Arc::clone(&kept);
+            net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+                keeps.lock().unwrap().push(task);
+                Ok(())
+            }))
+            .unwrap();
+            let token = net.tokens(yard.id()).last().unwrap().0;
+            net.nested_scope(yard.id(), token, |nets| {
+                let remove = nets[0].1.transition_named("Remove radio").unwrap();
+                nets[0].1.fire(remove).unwrap();
+            })
+            .unwrap();
+            let refuses = move |_: Box<dyn FnOnce() + Send>| {
+                for mut task in kept.lock().unwrap().drain(..) {
+                    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::pin::Pin::new(&mut task).poll(&mut context).is_ready());
+                }
+                Err(std::io::Error::other("no threads here"))
+            };
+            let crew = Crew::new(&mut net, None, Box::new(refuses), None);
+            let error =
+                run_concurrent_with(&mut net, Limits::default(), &mut Tally::default(), crew)
+                    .expect_err("no worker for Paint");
+            assert!(matches!(error, DriverError::ThreadUnavailable { .. }));
+            let expected = if takes_the_idle_car {
+                vec![]
+            } else {
+                vec![(crush, busy_id)]
+            };
+            assert_eq!(net.holds, expected);
+        }
     }
 
     /// A try due that gets no worker, with nothing in flight, ends a run

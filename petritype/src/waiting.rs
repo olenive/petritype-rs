@@ -7,6 +7,7 @@
 //! [`words`](Waiting::words), which is for people.
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::amount_arcs::{AmountHeld, reads_words, waiting_words};
 use crate::clock::{Due, DueKind, SystemTime};
@@ -19,7 +20,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 use crate::quantity_place::AnyAmount;
-use crate::search::waits_inside;
+use crate::search::{refused_not_judged, waits_inside};
 use crate::summary::InFlight;
 use crate::thread_limit::{Call, InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
@@ -2189,19 +2190,21 @@ impl Net {
     }
 
     /// Why the first token that the filter of an arc of the transition at
-    /// `index` that needs a token refused for its key `quiescent` has that key
-    /// false, where a designer's function failed in a net it carries. `None` for a transition
-    /// with a binding, or that a place's limit alone holds back. Read from the
-    /// notes of its answer, and what failed fails again with nothing asked in
-    /// the piece of work under way.
+    /// `index` refused for its key `quiescent` has that key false, where a
+    /// designer's function failed in a net it carries and the filter accepts
+    /// fewer tokens than the arc needs ([`refused_not_judged`]). `None` for a
+    /// transition with a binding, or that a place's limit alone holds back, and
+    /// where a designer's filter fails of a token that no search came to, as
+    /// nothing says then whether the arc lacks a token. Read from the notes of
+    /// its answer, and what failed fails again with nothing asked in the piece of
+    /// work under way.
     pub(crate) fn failure_inside(&self, index: usize) -> Option<FailureInside> {
         if !self.kept.reads_quiescent() || self.kept_enabled(index) {
             return None;
         }
-        let refused = |notes: &std::cell::RefCell<crate::search::Notes>| {
-            crate::search::refused_not_judged(&self.transitions[index], &notes.borrow())
-        };
-        let (arc, at) = self.with_notes(index, refused)?;
+        let slot = &self.transitions[index];
+        let refused = || self.with_notes(index, |notes| refused_not_judged(self, slot, notes));
+        let (arc, at) = catch_unwind(AssertUnwindSafe(refused)).ok().flatten()?;
         let (place, _) = self.transitions[index].inputs[arc];
         let holder = crate::net::slot_of(&self.places, place)?;
         let (token, _) = holder.tokens.get(at)?;

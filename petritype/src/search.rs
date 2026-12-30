@@ -326,15 +326,44 @@ fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
 /// the searches `notes` keep asked it, for its key `quiescent`, false because a
 /// designer's function failed in a net the token carries: the arc, the first in
 /// the order declared, and the token's position in the arc's place. An arc that
-/// needs no token keeps its transition waiting for none, and is passed over.
+/// needs no token, or whose filter accepts as many as it needs, is passed over:
+/// that token is not why the transition has no binding. Its filter is asked of
+/// the tokens that no search came to, until it has accepted enough.
 pub(crate) fn refused_not_judged(
+    net: &Net,
     transition: &TransitionSlot,
-    notes: &Notes,
+    notes: &RefCell<Notes>,
 ) -> Option<(usize, usize)> {
-    let refused = notes.not_judged.iter().enumerate();
-    refused
-        .filter_map(|(arc, at)| Some((arc, (*at)?)))
-        .find(|(arc, _)| transition.inputs[*arc].1.requires_presence())
+    let aside = Aside::default();
+    let search = Search::new(net, transition, Busy::enabling(), &aside, false, notes);
+    transition
+        .inputs
+        .iter()
+        .enumerate()
+        .find_map(|(arc, &(place, _))| {
+            let first = notes.borrow().not_judged.get(arc).copied().flatten()?;
+            let needs = tokens_needed(transition, arc);
+            let accepted = search.tokens(arc, place, search.plain(arc));
+            (accepted.take(needs).count() < needs).then_some((arc, first))
+        })
+}
+
+/// How many tokens the input arc at `arc` of `transition` needs for the least
+/// that a firing does: of a batch firing, those of its least times, but where
+/// the arc reads, which reads the same tokens each time. None for an inhibitor
+/// arc.
+fn tokens_needed(transition: &TransitionSlot, arc: usize) -> usize {
+    let (_, kind) = transition.inputs[arc];
+    match (kind.count, transition.batch) {
+        _ if kind.inhibits() => 0,
+        (Count::Number(count), Some(batch)) if kind.consumes() => {
+            let times = usize::try_from(batch.at_least).unwrap_or(usize::MAX);
+            (count as usize).saturating_mul(times)
+        }
+        (Count::Number(count), _) => count as usize,
+        (Count::One, _) => 1,
+        (Count::All { at_least, .. }, _) => at_least as usize,
+    }
 }
 
 /// The position of the token whose work inside the input arc at `arc` of

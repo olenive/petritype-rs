@@ -14,7 +14,7 @@ use petritype::timing::Timing;
 use petritype::{
     BuildError, Clock, ExternalState, Filter, Firing, Guard, GuardRefusal, InhibitorArc, KeyInfo,
     KeyKind, KeyValue, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, Parameter,
-    PathStep, PlaceId, PlaceRef, Query, ResetArc, Stepping, SurveyArc, TakeArc, TokenId,
+    PathStep, PlaceId, PlaceRef, Query, ReadArc, ResetArc, Stepping, SurveyArc, TakeArc, TokenId,
     TransitionBuilder,
 };
 
@@ -931,6 +931,151 @@ fn an_arc_that_needs_no_token_names_no_failure_inside() {
     for meets in [Meets::Every(1), Meets::EveryByParameter(1), Meets::Reads(1)] {
         assert_eq!(named(meets, 0).as_deref(), Some("Cars"), "{meets:?}");
         assert_eq!(named(meets, 1).as_deref(), Some("Cars"), "{meets:?}");
+    }
+}
+
+/// The arc through which `Crush` of [`needing`] meets its cars.
+#[derive(Debug, Clone, Copy)]
+enum Needs {
+    One,
+    Two,
+    /// Every car, and at least two.
+    AtLeastTwo,
+    /// One for each time of a batch firing, of two times at least.
+    OneEachTime,
+    /// One, read once for every time of such a firing.
+    OneForAllTimes,
+}
+
+/// A yard whose `Crush` needs quiescent cars, and a permit for each time, a number.
+fn needing(needs: Needs, cars: Vec<Net>, permits: u32) -> Net {
+    let mut b = still();
+    let yard = b.place_nested::<Net>("Cars");
+    let permit = b.place::<u32>("Permits");
+    b.stepping(yard, Stepping::TakeTurns);
+    b.seed(yard, cars);
+    b.seed(permit, 0..permits);
+    let permit = TakeArc::new(permit);
+    let car = TakeArc::new(yard).filter(quiescent());
+    match needs {
+        Needs::OneEachTime => {
+            let arcs = (
+                car.list_of(1).named("car"),
+                permit.list_of(1).named("permit"),
+            );
+            b.transition("Crush", arcs, (), |_: Vec<Lent<Net>>, _: Vec<Lent<u32>>| ())
+                .batch()
+                .batch_at_least(2)
+                .inline();
+        }
+        Needs::OneForAllTimes => {
+            let arcs = (
+                ReadArc::new(yard).filter(quiescent()).named("car"),
+                permit.list_of(1).named("permit"),
+            );
+            b.transition("Crush", arcs, (), |_: &Net, _: Vec<Lent<u32>>| ())
+                .batch()
+                .batch_at_least(2)
+                .inline();
+        }
+        Needs::One => {
+            let arcs = (car.named("car"), permit.named("permit"));
+            b.transition("Crush", arcs, (), |_: Lent<Net>, _: Lent<u32>| ())
+                .inline();
+        }
+        Needs::Two => {
+            let arcs = (car.list_of(2).named("cars"), permit.named("permit"));
+            b.transition("Crush", arcs, (), |_: Vec<Lent<Net>>, _: Lent<u32>| ())
+                .inline();
+        }
+        Needs::AtLeastTwo => {
+            let every = ResetArc::new(yard).filter(quiescent()).at_least(2);
+            let arcs = (every.named("cars"), permit.named("permit"));
+            b.transition("Crush", arcs, (), |_: Vec<Lent<Net>>, _: Lent<u32>| ())
+                .inline();
+        }
+    }
+    b.build().unwrap()
+}
+
+/// `Crush` needs quiescent cars and a permit. Where its arc at the cars has found as
+/// many as it needs, the permit is what is missing, and the failure in another car is
+/// not named, whether that car stands before the quiescent ones or after them. Where
+/// the permits are there and one car more is needed, the failure is why it is not.
+#[test]
+fn an_arc_that_found_its_tokens_names_no_failure_inside() {
+    for (arc, needs) in [
+        (Needs::One, 1),
+        (Needs::Two, 2),
+        (Needs::AtLeastTwo, 2),
+        (Needs::OneEachTime, 2),
+        (Needs::OneForAllTimes, 1),
+    ] {
+        for failing_first in [true, false] {
+            for found in [needs - 1, needs] {
+                let what = format!("{arc:?}, {failing_first}, {found}");
+                let at = if failing_first { 0 } else { found };
+                let mut cars: Vec<Net> = (0..found).map(|_| car(0)).collect();
+                cars.insert(at, broken(false));
+                let mut net = needing(arc, cars, if found < needs { 2 } else { 0 });
+                let failing = ids(&net, "Cars")[at];
+                let crush = net.transition_named("Crush").unwrap();
+                let status = net.transition_status(crush).unwrap();
+                assert!(!status.enabled, "{what}");
+                assert_eq!(net.transition_statuses()[crush.index() as usize], status);
+                let named = status.failure_inside.map(|failure| failure.token.id);
+                let expected = (found < needs).then_some(failing);
+                assert_eq!(named, expected, "{what}");
+                let refused = try_fire(&mut net, "Crush").unwrap_err();
+                let NetError::NotEnabled { reason, .. } = refused else {
+                    panic!("{what}: {refused}")
+                };
+                match *reason {
+                    NotEnabledReason::NoBinding => assert_eq!(expected, None, "{what}"),
+                    NotEnabledReason::FailureInside { failure, .. } => {
+                        assert_eq!(expected, Some(failure.token.id), "{what}");
+                    }
+                    other => panic!("{what}: {other}"),
+                }
+            }
+        }
+    }
+}
+
+/// Each firing of `Crush` does its work for two cars at least, and there is no permit,
+/// so that the search asks for one car alone: car 1's guard fails, and car 2 is
+/// quiescent. A third would do, and the designer's filter fails of it. Nothing says
+/// then whether the arc lacks a car, so no failure is named, and the status and the
+/// refusal stand.
+#[test]
+fn a_filter_that_fails_of_a_further_car_names_no_failure_inside() {
+    for fails in [true, false] {
+        let mut b = still();
+        let yard = b.place_nested::<Net>("Cars");
+        let permit = b.place::<u32>("Permits");
+        b.stepping(yard, Stepping::TakeTurns);
+        b.seed(yard, [broken(false), car(0), still().build().unwrap()]);
+        let has_a_tank = Filter::function("has a tank", move |car: &Net| {
+            let tank = car.place_named("Oil").is_some();
+            assert!(tank || !fails, "no answer today");
+            tank
+        });
+        let car = TakeArc::new(yard).filter(Filter::all_of([quiescent(), has_a_tank]));
+        let arcs = (
+            car.list_of(1).named("car"),
+            TakeArc::new(permit).list_of(1).named("permit"),
+        );
+        b.transition("Crush", arcs, (), |_: Vec<Lent<Net>>, _: Vec<Lent<u32>>| ())
+            .batch()
+            .batch_at_least(2)
+            .inline();
+        let mut net = b.build().unwrap();
+        let crush = net.transition_named("Crush").unwrap();
+        let status = net.transition_status(crush).unwrap();
+        assert!(!status.enabled && !status.enabling_failed, "{fails}");
+        assert_eq!(status.failure_inside.is_none(), fails, "{fails}");
+        let refused = try_fire(&mut net, "Crush").unwrap_err();
+        assert!(matches!(refused, NetError::NotEnabled { .. }), "{refused}");
     }
 }
 

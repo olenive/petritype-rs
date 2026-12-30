@@ -452,7 +452,8 @@ outer-first nets.
 
 - The turns continue after the one that last fired in its turn: the net
   itself or a take-turns net. They begin with the net itself if none
-  has fired yet, or if the one that last fired has left.
+  has fired yet, or if the one that last fired has left. A net that
+  is held keeps its place in the turns and is passed over.
 - Nets are tried in the order in which their places are declared; then
   in the order of their tokens, oldest first; then in the order in
   which a token gives its nets. A net inside whose turn comes does the

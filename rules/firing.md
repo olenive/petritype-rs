@@ -66,7 +66,8 @@ for any function that is still running. What the call launched stays
 launched, and what it reserved stays reserved. Before it gives its
 error, it lands each firing it launched whose function had returned as
 that landing began, later tries included. It reports the firings that
-failed together with its own error.
+failed together with its own error. A run that fails reports them in
+the same way.
 
 ### 3. Firing a transition by name
 

@@ -93,6 +93,9 @@ transition is not firable before that instant.
 - If a timing fails, or reads a parameter whose value it cannot use,
   that is an error of the choice, as a failing priority is
   (`firing.md` 22). The transition is not firable.
+- A timing that failed is asked again as any function is
+  (`nets-and-tokens.md` 14): in a new piece of work. It is handed the
+  same start.
 
 ### 9. The standard timings
 

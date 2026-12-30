@@ -1270,8 +1270,9 @@ fn a_net_taken_out_of_its_tree_after_its_timing_failed_is_asked_again() {
     }
 }
 
-#[test]
-fn a_fire_by_name_asks_no_failed_timing_that_it_does_not_need() {
+/// What a fire of `Pack` by name asks the timing of `Ship`, which failed and
+/// which `Pack` outranks, with the check of kept answers on where `checks`.
+fn a_fire_by_name_beside_a_failed_timing(checks: bool) -> Vec<SystemTime> {
     let schedule = Schedule::failing();
     let mut b = still();
     let orders = b.place::<u32>("Orders");
@@ -1286,13 +1287,25 @@ fn a_fire_by_name_asks_no_failed_timing_that_it_does_not_need() {
     let pack = taking("Pack", Timing::after(Duration::ZERO), 2.0);
     let ship = taking("Ship", schedule.timing(), 1.0);
     let mut net = b.build().unwrap();
-    net.check_kept_answers(false);
+    net.check_kept_answers(checks);
     assert!(net.transition_status(ship).unwrap().timing_failed);
     schedule.asked();
     let fired = net.fire(pack).unwrap().expect("named");
     assert_eq!(fired.transition(), pack);
     assert_eq!(net.counts().landed, 1);
-    assert_eq!(schedule.asked(), []);
+    schedule.asked()
+}
+
+#[test]
+fn a_fire_by_name_asks_no_failed_timing_that_it_does_not_need() {
+    assert_eq!(a_fire_by_name_beside_a_failed_timing(false), []);
+}
+
+/// The fire begins a piece of work, in which the check runs.
+#[test]
+fn a_fire_by_name_with_the_check_of_what_a_net_keeps_on_asks_no_failed_timing_that_it_does_not_need()
+ {
+    assert_eq!(a_fire_by_name_beside_a_failed_timing(true), []);
 }
 
 /// The check asks every other function of the net again.

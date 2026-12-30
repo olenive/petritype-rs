@@ -402,7 +402,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{LandingBegan, RealTime, SharedClock, SystemTime};
+use crate::clock::{LandingBegan, RealTime, SharedClock, SystemTime, whole_milliseconds_up};
 use crate::deep::{Along, Level, Turn, Way};
 use crate::error::{
     FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
@@ -833,11 +833,12 @@ pub enum DriverError {
     /// as it starts, and launched nothing.
     #[error(
         "the run was refused: it was asked to run until {}, and the clock reads {} already",
-        crate::clock::written(*.until),
+        crate::clock::written(whole_milliseconds_up(*.until)),
         crate::clock::written(*.now)
     )]
     BeforeNow {
-        /// The instant asked, rounded up to a whole millisecond.
+        /// The instant asked, as it was given; the message has it rounded up to a
+        /// whole millisecond, which the run is judged by.
         until: SystemTime,
         /// The clock's reading.
         now: SystemTime,
@@ -850,10 +851,11 @@ pub enum DriverError {
     #[error(
         "the run was refused: it was asked to run until {}, and a clock reads \
          9999-12-31T23:59:59.999Z at the latest",
-        crate::clock::written(*.until)
+        crate::clock::written(whole_milliseconds_up(*.until))
     )]
     PastLastInstant {
-        /// The instant asked, rounded up to a whole millisecond.
+        /// The instant asked, as it was given; the message has it rounded up to a
+        /// whole millisecond, which the run is judged by.
         until: SystemTime,
         /// What the call had done: nothing.
         summary: Box<RunSummary>,
@@ -954,23 +956,25 @@ pub enum DriverError {
 /// (see [the module docs](self#nothing-is-left-in-flight)).
 pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, DriverError> {
     refuse_while_held(net)?;
-    // Rounded once, here: the whole run goes by a whole millisecond.
+    // Rounded once, here: the whole run goes by a whole millisecond. An error
+    // keeps the instant as given.
+    let given = limits.until;
     let limits = Limits {
-        until: limits.until.map(crate::clock::whole_milliseconds_up),
+        until: given.map(whole_milliseconds_up),
         ..limits
     };
-    if let Some(until) = limits.until {
+    if let (Some(given), Some(until)) = (given, limits.until) {
         let now = net.now();
         if until < now {
             return Err(DriverError::BeforeNow {
-                until,
+                until: given,
                 now,
                 summary: Box::default(),
             });
         }
         if until > crate::clock::last_instant() {
             return Err(DriverError::PastLastInstant {
-                until,
+                until: given,
                 summary: Box::default(),
             });
         }
@@ -5186,7 +5190,7 @@ mod tests {
     /// On a clock that moves, a run until half a millisecond on sleeps until the
     /// next whole millisecond, and launches what is due then (`time.md` 5).
     #[test]
-    fn on_a_clock_that_moves_a_run_until_half_a_millisecond_on_ends_at_the_next_whole_one() {
+    fn a_run_that_sleeps_until_the_rounded_instant_launches_what_is_due_then() {
         let milli = Duration::from_millis(1);
         let unlimited = |(_, limits): &(Mode, Limits)| limits.stop_after_n_firings.is_none();
         for (mode, limits) in runs(Some(milli / 2)).filter(unlimited) {

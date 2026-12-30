@@ -409,6 +409,17 @@ pub(crate) struct Kept {
     held_room: Mutex<Vec<(PlaceId, u32)>>,
 }
 
+/// The instant each of `rechecks`, those of `transitions` by index, is due,
+/// with that index, as [`Net::over_rechecks`] says.
+pub(crate) fn rechecks_due(
+    transitions: &[TransitionSlot],
+    rechecks: &[Option<SystemTime>],
+) -> impl Iterator<Item = (SystemTime, usize)> {
+    let each = transitions.iter().zip(rechecks).enumerate();
+    each.filter(|(_, (slot, _))| slot.switched_on && slot.room() > 0)
+        .filter_map(|(index, (_, until))| Some(((*until)?, index)))
+}
+
 /// A timed transition that is enabled: since when, and when it is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wait {
@@ -675,8 +686,21 @@ impl Kept {
         !self.external.is_empty()
     }
 
-    fn rechecks(&self) -> MutexGuard<'_, Vec<Option<SystemTime>>> {
+    pub(crate) fn rechecks(&self) -> MutexGuard<'_, Vec<Option<SystemTime>>> {
         self.rechecks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the net notes of each timed transition, and the instant each
+    /// recheck is due, per transition by index.
+    pub(crate) fn instants_mut(
+        &mut self,
+    ) -> (&mut Vec<Option<Wait>>, &mut Vec<Option<SystemTime>>) {
+        let waits = self.waits.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let rechecks = self
+            .rechecks
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        (&mut waits.each, rechecks)
     }
 
     /// Marks the answers of the transitions with an arc on `place`.
@@ -1179,18 +1203,7 @@ impl Net {
         &self,
         read: impl FnOnce(&mut dyn Iterator<Item = (SystemTime, usize)>) -> T,
     ) -> T {
-        read(
-            &mut self
-                .kept
-                .rechecks()
-                .iter()
-                .enumerate()
-                .filter(|&(index, _)| {
-                    let slot = &self.transitions[index];
-                    slot.switched_on && slot.room() > 0
-                })
-                .filter_map(|(index, until)| Some(((*until)?, index))),
-        )
+        read(&mut rechecks_due(&self.transitions, &self.kept.rechecks()))
     }
 
     /// Whether a kept answer still holds: one a function that reads

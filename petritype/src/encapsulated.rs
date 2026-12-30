@@ -71,7 +71,7 @@ use crate::nested::NestedVtable;
 use crate::net::Net;
 use crate::place::{ErasedToken, PlaceMeta, Window, exclusive};
 use crate::reach::Reach;
-use crate::runs_inside::{Around, LentNets};
+use crate::runs_inside::{LentBy, Opening};
 use crate::transition::OutputRule;
 
 /// What a refused token write was, as [`NetError::EncapsulatedNet`] says it.
@@ -462,9 +462,9 @@ pub(crate) struct Lending {
     /// returns, where that net has no wake of its own: the wake in force on
     /// the net the scope is opened on ([`Net::wake_in_force`]).
     wake: Option<crate::firing::Wake>,
-    /// What is ahead in the nets around the nets lent, for a run until an
-    /// instant.
-    runs: Option<Arc<Around>>,
+    /// The scope, for a run until an instant of a net lent: until it is
+    /// opened.
+    opening: Option<Opening>,
 }
 
 /// What holds still the nets a scope lends, and the nets inside them: the
@@ -503,12 +503,18 @@ pub(crate) struct Found {
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
     held_still: Option<Weak<HeldStill>>,
     wake_lent: Option<Weak<dyn Fn() + Send + Sync>>,
-    runs_around: Option<Weak<Around>>,
+    lent_by: Option<LentBy>,
 }
 
 impl Lending {
     /// Lends `net` with this lending's shield, and gives back what it had.
-    pub(crate) fn lend(&self, net: &mut Net) -> Found {
+    pub(crate) fn lend(&mut self, net: &mut Net) -> Found {
+        let opening = self.opening.as_mut();
+        let by = opening.map(|opening| opening.lend(std::iter::once(&*net)));
+        self.lend_with(net, by)
+    }
+
+    fn lend_with(&self, net: &mut Net, by: Option<LentBy>) -> Found {
         Found {
             shield: std::mem::replace(&mut net.shield, self.shield.as_ref().map(Arc::downgrade)),
             around: std::mem::replace(&mut net.around, self.abandoned.as_ref().map(Arc::downgrade)),
@@ -520,10 +526,7 @@ impl Lending {
                 &mut net.wake_lent,
                 self.wake.as_ref().map(Arc::downgrade),
             ),
-            runs_around: std::mem::replace(
-                &mut net.runs_around,
-                self.runs.as_ref().map(Arc::downgrade),
-            ),
+            lent_by: std::mem::replace(&mut net.lent_by, by),
         }
     }
 
@@ -532,17 +535,25 @@ impl Lending {
     /// [`restore_all`](Lending::restore_all). A token a firing reads lends
     /// nothing: a scope refuses it before it lends.
     pub(crate) fn lend_all(
-        &self,
+        &mut self,
         nested: NestedVtable,
         value: &mut ErasedToken,
     ) -> Vec<(NetId, Found)> {
         let Some(value) = exclusive(value) else {
             return Vec::new();
         };
-        (nested.nets_mut)(value)
-            .into_iter()
-            .map(|(_, inner)| (inner.id(), self.lend(inner)))
+        let nets = (nested.nets_mut)(value);
+        let opening = self.opening.as_mut();
+        let by = opening.map(|opening| opening.lend(nets.iter().map(|(_, inner)| &**inner)));
+        nets.into_iter()
+            .map(|(_, inner)| (inner.id(), self.lend_with(inner, by)))
             .collect()
+    }
+
+    /// The scope, now to be opened, where a run until an instant of a net lent
+    /// may move the clock.
+    pub(crate) fn opening(&mut self) -> Option<Opening> {
+        self.opening.take()
     }
 
     /// Puts back on `net` what [`lend`](Lending::lend) found there.
@@ -551,7 +562,7 @@ impl Lending {
         net.around = found.around;
         net.held_still = found.held_still;
         net.wake_lent = found.wake_lent;
-        net.runs_around = found.runs_around;
+        net.lent_by = found.lent_by;
     }
 
     /// [`restore`](Lending::restore) for every net of the token, matched by
@@ -579,7 +590,7 @@ impl Lending {
                     around: None,
                     held_still: None,
                     wake_lent: None,
-                    runs_around: None,
+                    lent_by: None,
                 }),
             );
         }
@@ -705,17 +716,17 @@ impl Net {
         self.shield.as_ref().and_then(Weak::upgrade)
     }
 
-    /// What a scope opened on this net lends `lent` with: through `window` for
+    /// What a scope opened on this net lends with: through `window` for
     /// [`nested_scope`](Net::nested_scope) on a window, whose tokens rest in
     /// a port of the subnet behind it, and `None` otherwise.
-    pub(crate) fn lending(&self, window: Option<Window>, lent: LentNets) -> Lending {
+    pub(crate) fn lending(&mut self, window: Option<Window>) -> Lending {
         let abandoned = self.abandoned_everywhere();
         Lending {
             shield: self.shield_for(window),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
             wake: self.wake_in_force(),
-            runs: self.around_lent(lent),
+            opening: self.opening(),
         }
     }
 

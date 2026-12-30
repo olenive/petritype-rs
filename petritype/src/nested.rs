@@ -1051,10 +1051,10 @@ impl Net {
         let mut lent = self.lend_token(place, token, window);
         // An encapsulated net shields the nets it lends, for the closure's
         // time (DESIGN §6.9).
-        let lending = self.lending(window, lent_nets);
+        let mut lending = self.lending(window);
         let around = self.stands_through(window);
         let open = self.in_one_call();
-        let (result, (lifted, summed, swapped), (holder_id, at, handed)) = {
+        let held = {
             let (holder, at) = self.holder_mut(place);
             let holder_id = holder.id;
             let slot = &mut holder.places[at.0 as usize];
@@ -1076,7 +1076,17 @@ impl Net {
                 .map(|(name, inner)| (name.to_owned(), inner.id()))
                 .collect();
             let kept_before = kept_of(nested, &*value);
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            (
+                (holder_id, at, handed),
+                (nested, index, arrival, rested, reached, first_due),
+                (found, kept_before),
+            )
+        };
+        let ((holder_id, at, handed), of_token, (found, kept_before)) = held;
+        let (nested, index, arrival, rested, reached, first_due) = of_token;
+        let closure = |value: &mut ErasedToken| {
+            let value = exclusive(value).expect("a token no firing reads, as just found");
+            catch_unwind(AssertUnwindSafe(|| {
                 let mut nets = (nested.nets_mut)(value);
                 for (_, inner) in &mut nets {
                     let id = inner.id();
@@ -1088,7 +1098,28 @@ impl Net {
                     inner.join_one_call(open);
                 }
                 f(&mut nets)
-            }));
+            }))
+        };
+        let result = match lending.opening() {
+            None => {
+                let (holder, at) = self.holder_mut(place);
+                closure(holder.places[at.0 as usize].tokens.value_open(index))
+            }
+            // Until the closure is done, the token's value is the closure's,
+            // and the net the scope is opened on is without it.
+            Some(opening) => {
+                let (holder, at) = self.holder_mut(place);
+                let slot = &mut holder.places[at.0 as usize];
+                let mut value = slot.tokens.take_open(index);
+                let result = opening.while_open(self, lent_nets, || closure(&mut value));
+                let (holder, at) = self.holder_mut(place);
+                *holder.places[at.0 as usize].tokens.value_open(index) = value;
+                result
+            }
+        };
+        let (lifted, summed, swapped) = {
+            let (holder, at) = self.holder_mut(place);
+            let slot = &mut holder.places[at.0 as usize];
             if open && let Some(value) = exclusive(slot.tokens.value_mut(index)) {
                 for (_, inner) in (nested.nets_mut)(value) {
                     inner.join_one_call(false);
@@ -1133,7 +1164,7 @@ impl Net {
             if summed && let Some(first_due) = first_due {
                 slot.tokens.keep_first_due(arrival, first_due);
             }
-            (result, (lifted, summed, swapped), (holder_id, at, handed))
+            (lifted, summed, swapped)
         };
         drop(lending);
         // What the closure had a net take on that is no change of it to
@@ -1433,7 +1464,7 @@ impl Net {
         let open = self.in_one_call();
         // An encapsulated net shields its subnet, for the closure's time
         // (DESIGN §6.9).
-        let lending = self.lending(None, LentNets::Subnet(place));
+        let mut lending = self.lending(None);
         let subnet = &mut self.places[place.0 as usize]
             .subnet
             .as_deref_mut()
@@ -1447,7 +1478,25 @@ impl Net {
         let kept_before = [subnet.kept_parts()];
         subnet.set_lent(lent);
         subnet.join_one_call(open);
-        let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet)));
+        let closure = |subnet: &mut Net| catch_unwind(AssertUnwindSafe(|| f(subnet)));
+        let result = match lending.opening() {
+            None => closure(subnet),
+            // Until the closure is done, the subnet is the closure's, and the
+            // net the scope is opened on is without it.
+            Some(opening) => {
+                let taken = self.places[place.0 as usize].subnet.take();
+                let mut subnet = taken.expect("the subnet, as just found");
+                let result =
+                    opening.while_open(self, LentNets::Subnet, || closure(&mut subnet.net));
+                self.places[place.0 as usize].subnet = Some(subnet);
+                result
+            }
+        };
+        let subnet = &mut self.places[place.0 as usize]
+            .subnet
+            .as_deref_mut()
+            .expect("the place was just found to hold a subnet")
+            .net;
         subnet.join_one_call(false);
         subnet.set_lent(None);
         encapsulated::Lending::restore(subnet, found);

@@ -560,6 +560,9 @@ pub(crate) struct SharedClock {
     /// as its thread or task is done with its firing: what a landing judges
     /// by which had as it began ([`LandingBegan`]).
     returns: AtomicU64,
+    /// The scopes open in the tree, for a run until an instant of a net one
+    /// lends.
+    pub(crate) scopes: crate::runs_inside::OpenScopes,
 }
 
 /// The moment a landing began, by which it judges, in every net of its tree,
@@ -908,6 +911,24 @@ impl NetClock {
     }
 
     /// How far a run of a net inside may move the clock, as this net, an
+    /// outermost one, says: `None` where the clock moves by itself or this net
+    /// lets none move it, and of a net inside.
+    pub(crate) fn horizon_if_it_stands(&mut self) -> Option<HorizonForRunsInside> {
+        let link = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let moved = link.outermost && link.horizon != HorizonForRunsInside::NotAtAll;
+        (moved && link.shared.rate() == Some(0.0)).then_some(link.horizon)
+    }
+
+    /// The clock of the tree this net is in, for one that holds the net alone.
+    pub(crate) fn shared_mut(&mut self) -> &SharedClock {
+        &self
+            .0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+    }
+
+    /// How far a run of a net inside may move the clock, as this net, an
     /// outermost one, says; `None` of a net inside.
     pub(crate) fn horizon(&self) -> Option<HorizonForRunsInside> {
         let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -997,12 +1018,6 @@ impl NetClock {
     pub(crate) fn real_time(&self) -> RealTime {
         self.shared().lock().source.clone()
     }
-
-    /// The rate of a simulated clock; `None` for the real clock.
-    pub(crate) fn rate(&self) -> Option<f64> {
-        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        link.shared.rate()
-    }
 }
 
 impl std::fmt::Debug for NetClock {
@@ -1059,6 +1074,7 @@ impl SharedClock {
             asks: AtomicU64::new(0),
             run: Mutex::new(None),
             returns: AtomicU64::new(0),
+            scopes: Default::default(),
         }
     }
 

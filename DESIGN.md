@@ -643,10 +643,12 @@ say how.
   its tree too**, where that stands still, as far as the outermost net's
   `HorizonForRunsInside` lets it. It does nothing in the nets around, which
   the scope borrows, so it stops at the first thing due there and while a
-  firing is in flight there. The scope lends what it goes by, looked for as
-  it opens; a place keeps what is first due in its tokens' nets, so that a
-  scope looks again only at those that changed. A scope on a clock that
-  moves, or under a horizon of not at all, looks for nothing.
+  firing is in flight there. The scope leaves the net it was opened on with
+  the clock while its closure runs, and the first run that asks looks there
+  for what is ahead, so that a scope in which none asks looks for nothing.
+  Only the nets of one token, lent together, tell each other as they change.
+  A place keeps what is first due in its tokens' nets once a run has asked,
+  so that the next looks again only at those that changed.
 - **Real time is read from the clock's source**: the real-time limit, a
   firing's time left, `wait`, and the drivers' waits and pace. A test gives
   it a `ManualTime`, whose every move wakes a wait on it, so that no test

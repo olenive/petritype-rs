@@ -26,6 +26,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::Stepping;
 use crate::net::Net;
 use crate::place::{ErasedToken, Look, is_read};
+use crate::transition::TransitionSlot;
 
 /// A net's summary of itself and every net inside it at any depth.
 #[derive(Debug, Clone, Default)]
@@ -416,6 +417,45 @@ pub(crate) struct Inside<'n> {
     /// Held still by a firing here: one that reads its token, or one on a
     /// window of its subnet.
     pub(crate) held: bool,
+}
+
+/// The net-time deadline of each firing of `transitions`, a net's own, that is
+/// between tries, or in flight as `in_flight` says, with its transition's index
+/// and its id, but for one whose cancel was asked.
+pub(crate) fn deadlines(
+    transitions: &[TransitionSlot],
+    in_flight: InFlight,
+) -> impl Iterator<Item = (SystemTime, usize, FiringId)> {
+    let counts = move |flight: &&crate::transition::Flight| {
+        flight.is_between_tries()
+            || match in_flight {
+                InFlight::None => false,
+                InFlight::Every => true,
+                InFlight::NotInTime => !flight.watch.returned_in_time(),
+            }
+    };
+    let each = transitions.iter().enumerate();
+    each.flat_map(move |(index, slot)| {
+        let flights = slot.flights.iter().filter(counts);
+        flights.filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
+    })
+}
+
+/// The next try of each firing of `transitions`, as [`Net::next_tries`] says.
+pub(crate) fn next_tries(
+    transitions: &[TransitionSlot],
+) -> impl Iterator<Item = (SystemTime, usize, FiringId)> {
+    let each = transitions.iter().enumerate();
+    each.filter(|(_, slot)| slot.switched_on)
+        .flat_map(|(index, slot)| {
+            let flights = slot.flights.iter().filter(|flight| !flight.is_left());
+            flights.filter_map(move |flight| match &flight.stage {
+                crate::transition::Stage::BetweenTries(between) => {
+                    Some((between.next_try_at, index, flight.id))
+                }
+                _ => None,
+            })
+        })
 }
 
 impl Net {
@@ -1010,7 +1050,7 @@ impl Net {
         self.over_waits(|each| own.extend(each.map(kinds(DueKind::Fire))));
         self.over_rechecks(|each| own.extend(each.map(kinds(DueKind::Recheck))));
         own.extend(
-            self.deadlines(InFlight::Every)
+            deadlines(&self.transitions, InFlight::Every)
                 .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing))),
         );
         own.extend(
@@ -1040,22 +1080,7 @@ impl Net {
         if !self.has_between_tries() {
             return Vec::new();
         }
-        self.transitions
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| slot.switched_on)
-            .flat_map(|(index, slot)| {
-                slot.flights
-                    .iter()
-                    .filter(|flight| !flight.is_left())
-                    .filter_map(move |flight| match &flight.stage {
-                        crate::transition::Stage::BetweenTries(between) => {
-                            Some((between.next_try_at, index, flight.id))
-                        }
-                        _ => None,
-                    })
-            })
-            .collect()
+        next_tries(&self.transitions).collect()
     }
 
     /// The net-time deadline of each firing of this net's own between
@@ -1108,33 +1133,7 @@ impl Net {
         &self,
         in_flight: InFlight,
     ) -> Option<(SystemTime, usize, FiringId)> {
-        self.deadlines(in_flight)
-            .min_by_key(|&(at, _, firing)| (at, firing.0))
-    }
-
-    /// The deadlines [`earliest_deadline`](Net::earliest_deadline) is the
-    /// first of, transition by transition.
-    fn deadlines(
-        &self,
-        in_flight: InFlight,
-    ) -> impl Iterator<Item = (SystemTime, usize, FiringId)> + '_ {
-        let counts = move |flight: &&crate::transition::Flight| {
-            flight.is_between_tries()
-                || match in_flight {
-                    InFlight::None => false,
-                    InFlight::Every => true,
-                    InFlight::NotInTime => !flight.watch.returned_in_time(),
-                }
-        };
-        self.transitions
-            .iter()
-            .enumerate()
-            .flat_map(move |(index, slot)| {
-                slot.flights
-                    .iter()
-                    .filter(counts)
-                    .filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
-            })
+        deadlines(&self.transitions, in_flight).min_by_key(|&(at, _, firing)| (at, firing.0))
     }
 
     /// [`NetError::InFlight`] for the first transition of this net with a

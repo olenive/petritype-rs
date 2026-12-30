@@ -1769,7 +1769,7 @@ impl NetBuilder {
             ring_cursor: None,
             holds: Vec::new(),
             held_still: None,
-            runs_around: None,
+            lent_by: None,
             resettable: self.resettable,
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),

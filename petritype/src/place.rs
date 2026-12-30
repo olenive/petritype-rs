@@ -16,6 +16,7 @@ use crate::net::Net;
 use crate::quantity_place::{AnyQuantity, QuantityKind};
 #[cfg(feature = "serde")]
 use crate::read_back::ReadBack;
+use crate::runs_inside::Ahead;
 use crate::style::{PlaceStyle, StyleFn};
 
 /// A token as the net stores it: type-erased, behind a pointer that can be
@@ -664,7 +665,7 @@ struct Awake {
     /// that a look at every token costs no more.
     reached: Option<HashSet<TokenId>>,
     /// What is first due in the nets of each token; `None` until first asked
-    /// ([`Queue::first_due`]), so that a place nobody asks it of keeps
+    /// ([`Queue::ahead`]), so that a place nobody asks it of keeps
     /// nothing.
     due: Option<FirstDue>,
 }
@@ -836,19 +837,16 @@ impl Queue {
         }
     }
 
-    /// The first instant at which something is due in the nets of a token
-    /// here, but of the one that arrived at `but`, and whether that stays so
-    /// until one of them changes. `look` says both of one token, and is asked
-    /// only of those that may have changed since it last was.
-    pub(crate) fn first_due(
+    /// What is ahead in the nets of the tokens here, but of the one that
+    /// arrived at `but`, and whether that stays so until one of them changes,
+    /// which it never does where a firing is in flight. `look` says both of one
+    /// token, and is asked only of those that may have changed since it last
+    /// was.
+    pub(crate) fn ahead(
         &self,
         but: Option<Arrival>,
-        look: &dyn Fn(&ErasedToken) -> (Option<SystemTime>, bool),
-    ) -> (Option<SystemTime>, bool) {
-        let least = |one: Option<SystemTime>, other: Option<SystemTime>| match (one, other) {
-            (Some(one), Some(other)) => Some(one.min(other)),
-            (one, other) => one.or(other),
-        };
+        look: &dyn Fn(&ErasedToken) -> (Ahead, bool),
+    ) -> (Ahead, bool) {
         // Not held while `look` goes down into the nets.
         let to_look_at: Vec<Arrival> = match self.awake() {
             Some(mut awake) => {
@@ -860,7 +858,7 @@ impl Queue {
             }
             None => self.order.iter().copied().collect(),
         };
-        let mut first = None;
+        let mut all = Ahead::default();
         let mut stay = true;
         let mut kept = Vec::new();
         for arrival in to_look_at {
@@ -870,11 +868,11 @@ impl Queue {
             let Some(at) = self.find(arrival) else {
                 continue;
             };
-            let (due, stays) = look(&self.tokens[at].1);
+            let (ahead, stays) = look(&self.tokens[at].1);
             if stays {
-                kept.push((arrival, due));
+                kept.push((arrival, ahead.due));
             }
-            first = least(first, due);
+            all = all.and(ahead);
             stay &= stays;
         }
         if let Some(mut awake) = self.awake()
@@ -884,9 +882,12 @@ impl Queue {
                 known.keep(arrival, due);
             }
             let soonest = known.by_instant.iter().find(|(_, each)| Some(*each) != but);
-            first = least(first, soonest.map(|(at, _)| *at));
+            all = all.and(Ahead {
+                in_flight: false,
+                due: soonest.map(|(at, _)| *at),
+            });
         }
-        (first, stay)
+        (all, stay)
     }
 
     /// What is kept as first due in the nets of the token that arrived so,
@@ -1043,6 +1044,25 @@ impl Queue {
             self.wake(self.tokens[at].0, self.arrival_at(at));
         }
         &mut self.tokens[at].1
+    }
+
+    /// The value of the token at `at`, which [`value_mut`](Queue::value_mut) has
+    /// opened to change already and nothing has read since: for the scope that
+    /// did, which takes it out for its closure and puts it back.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is.
+    pub(crate) fn value_open(&mut self, at: usize) -> &mut ErasedToken {
+        &mut self.tokens[at].1
+    }
+
+    /// Takes that value out, which leaves in the queue one that nothing reads,
+    /// until it is put back.
+    pub(crate) fn take_open(&mut self, at: usize) -> ErasedToken {
+        static NOTHING: OnceLock<ErasedToken> = OnceLock::new();
+        let nothing = Arc::clone(NOTHING.get_or_init(|| Arc::new(())));
+        std::mem::replace(self.value_open(at), nothing)
     }
 
     /// Where `token` stands, or `None` if the queue holds no such token.

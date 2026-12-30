@@ -139,9 +139,15 @@ impl Net {
     /// ([`tell_ahead`](Net::tell_ahead)).
     pub(crate) fn note_changes(&self) {
         self.note_as(Noting::Change);
-        if self.runs_around.is_some() && !self.changing() {
+        if self.lent_by.is_some() && !self.changing() {
             self.tell_ahead();
         }
+    }
+
+    /// Notes what a change reached and is not yet noted, as
+    /// [`note_changes`](Net::note_changes) does, telling no one.
+    pub(crate) fn note_own_changes(&self) {
+        self.note_as(Noting::Change);
     }
 
     /// The timed transitions pending, noted as `noting` says, the others
@@ -312,22 +318,6 @@ impl Net {
     /// is due here, read from what the net notes.
     pub(crate) fn earliest_wait(&self) -> Option<(SystemTime, usize)> {
         self.over_waits(|each| each.min())
-    }
-
-    /// The earliest due instant of a timed transition of this net's own as the
-    /// net last noted it, leaving one that reads external state to be noted
-    /// when next read: it asks nothing.
-    pub(crate) fn earliest_noted_wait(&self) -> Option<SystemTime> {
-        if !self.kept.any_timed() {
-            return None;
-        }
-        self.note_as(Noting::Change);
-        let waits = self.kept.waits();
-        waits
-            .each
-            .iter()
-            .filter_map(|wait| wait.as_ref()?.due?.ok())
-            .min()
     }
 
     /// What `read` makes of the due instant of each timed transition of this

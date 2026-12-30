@@ -19,4 +19,8 @@
 # Writing
 - Plain English: technical terms yes, jargon no. Say what is true rather than what is not. Name the thing, never an issue number.
 - Name a concept by the Petri net literature's term where one exists, and never use a term in a sense the literature does not give it. Check before coining a name; where no term exists, use plain words.
-- Keep the markdown files short. When you touch one, tidy it and shrink it where you can: say the same in fewer words without losing meaning, remove what the code now says, and keep decisions with their reasons and what is still open.
+- Say each thing once. Put it where a reader will look for it, and point to it from elsewhere instead of saying it again. When you touch a markdown file, remove what it says twice, what the code now says and what another document already covers. Keep decisions with their reasons and what is still open.
+- Write whole sentences that can be understood alone. A reader who knows the project's terms but did not follow the discussion must be able to say what the sentence means. It names who or what acts, what it does and when. If it allows or limits something, it says what follows from that.
+- Make a file smaller by removing sentences it does not need, never by removing words from the sentences it does need.
+  - Clipped: "The library may determine the holds in any way that produces the same holds and the same failures."
+  - Clear: "This rule fixes which nets are held and which failure a step gives. It does not fix how the library works them out. Any way that gives the same holds and the same failures is allowed."

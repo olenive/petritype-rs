@@ -23,7 +23,7 @@ use petritype::{
 };
 
 use crate::support;
-use support::gate::{Gate, PATIENCE, Returns};
+use support::gate::{Gate, PATIENCE, Returns, patiently};
 
 /// A limit a transition function held at a gate runs out of. Its function is
 /// abandoned whether or not its thread has called it by then.
@@ -233,6 +233,31 @@ fn a_net_with_no_function_runs_as_before() {
     let summary = drivers::run(&mut net, one, Limits::default()).expect("quiesces");
     assert_eq!(summary.counts.landed, 6);
     assert_eq!(net.count(out.id()), 6);
+}
+
+/// A run has one worker, and two firings to give it one after the other. The function that
+/// the net was given panics at each return: the worker goes on to the second firing, and both
+/// land.
+#[test]
+fn a_wake_that_panics_does_not_stall_a_concurrent_run() {
+    let (mut net, _, out) = work(&Gate::opened(), 2, None);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = Arc::clone(&calls);
+    net.wake_on_return(move || {
+        called.fetch_add(1, Ordering::SeqCst);
+        panic!("the bell is broken");
+    });
+    let one = Mode::ConcurrentWith {
+        threads: NonZeroUsize::MIN,
+    };
+    let summary = patiently("the run", &mut net, move |net| {
+        drivers::run(net, one, Limits::default())
+    });
+    assert_eq!(summary.expect("quiesces").counts.landed, 2);
+    assert_eq!(net.count(out.id()), 2);
+    drop(net);
+    // The worker may still be on its way to the last call as the run ends.
+    assert!(calls.load(Ordering::SeqCst) >= 1);
 }
 
 /// `act` on the net `levels` levels down, through the place `Desk` of each
@@ -951,8 +976,8 @@ fn a_task_in_a_car(heard: &Heard, panicking: Option<&'static str>) -> (Net, Firi
 
 /// An async function of a net inside calls both functions, each once, in
 /// the step of its task that returns, on the thread that polls it. Where one
-/// of them panics, the other is called all the same, the panic goes on out
-/// of that step, and the firing lands.
+/// of them panics, the other is called all the same, the step ends as it does
+/// without a panic, and the firing lands.
 #[test]
 fn an_async_function_inside_calls_both_functions() {
     for panicking in [None, Some("car"), Some("yard")] {
@@ -963,7 +988,10 @@ fn an_async_function_inside_calls_both_functions() {
         let polled = catch_unwind(AssertUnwindSafe(|| Pin::new(&mut task).poll(&mut cx)));
         let calls: Vec<&str> = heard.calls.try_iter().collect();
         assert_eq!(calls, ["car", "yard"], "{panicking:?}");
-        assert_eq!(polled.is_err(), panicking.is_some(), "{panicking:?}");
+        assert!(
+            polled.is_ok_and(|polled| polled.is_ready()),
+            "{panicking:?}"
+        );
         assert_eq!(yard.catch_up_deep().unwrap().len(), 1, "{panicking:?}");
     }
 }

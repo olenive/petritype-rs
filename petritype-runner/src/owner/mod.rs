@@ -831,7 +831,8 @@ impl Owner {
     /// be quick, and must not call the owner: sending on the caller's own
     /// channel is the use. Whatever input comes next lands what has
     /// returned first, so a wake the caller drops, its channel full, loses
-    /// nothing.
+    /// nothing. A panic of `wake` is logged and disturbs nothing else, as one
+    /// of the function given to `Net::wake_on_return` is.
     pub fn wake_on_return(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         let returned = Arc::clone(&self.returned);
         let wake: Wake = Arc::new(move || {

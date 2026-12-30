@@ -576,8 +576,10 @@ impl FunctionWatch {
     /// net was given, what the outermost net of the tree it was launched in
     /// was, and, where its net is in another tree since, what the outermost
     /// net there was, each once. On the function's thread, once its result
-    /// is with the net, and with no lock held. One that panics keeps no
-    /// other from being called; the first panic then goes on.
+    /// is with the net, and with no lock held. A panic of one stops here, as an
+    /// observer's does, and is logged at error level: the others are still
+    /// called, the firing lands, and a run's worker, which may have been handed
+    /// its next function already, goes on.
     pub(crate) fn wake(&self) {
         let (nearest, entered, taken_on) = {
             let wakes = self.wakes();
@@ -586,7 +588,6 @@ impl FunctionWatch {
         let launched_in = if taken_on { None } else { self.clock.wake() };
         let entered = entered.and_then(|tree| tree.wake());
         let calls = [nearest, launched_in, entered];
-        let mut panicked = None;
         for (at, wake) in calls.iter().enumerate() {
             let Some(wake) = wake else { continue };
             let called = |earlier: &Wake| Arc::ptr_eq(earlier, wake);
@@ -594,11 +595,14 @@ impl FunctionWatch {
                 continue;
             }
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| wake())) {
-                panicked.get_or_insert(panic);
+                log::error!(
+                    "the function given to wake_on_return failed when told that the function of \
+                     firing {} returned: it {}; the net carried on, and what that function was \
+                     to wake may not know of the return",
+                    self.firing,
+                    Panicked::from_payload(panic)
+                );
             }
-        }
-        if let Some(panic) = panicked {
-            resume_unwind(panic);
         }
     }
 

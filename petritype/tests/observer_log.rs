@@ -3,21 +3,26 @@
 //! observer failure, whether the net carries on or the panic goes on to the
 //! caller. Each firing that failed beside the failure of a call or a run is
 //! written once, with where its net is and how it stood as the call or the run
-//! failed. The test installs a logger of its own that keeps what it is given:
+//! failed. So is each panic of a function given to `Net::wake_on_return`. The test installs a logger of its own that keeps what it is given:
 //! one logger in this test binary, whose records each test tells apart by the
 //! net or the transition they name.
 
 use std::io::Error;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, Once, PoisonError, mpsc};
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, Once, PoisonError, mpsc};
+use std::task::{Context, Waker};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::priority::Selector;
 use petritype::{
-    Event, Inside, Lent, Net, NetBuilder, Observing, PathStep, PlaceRef, TakeArc, TransitionId,
+    Event, FiringTask, Inside, Lent, Loan, Net, NetBuilder, Observing, PathStep, PlaceRef, Spawner,
+    TakeArc, TransitionId,
 };
+
+mod support;
+use support::gate::{Gate, PATIENCE, patiently};
 
 /// A logger that keeps the level and the words of every record.
 struct Kept(Mutex<Vec<(Level, String)>>);
@@ -51,12 +56,16 @@ fn install() {
 
 /// What the logger kept that names `net`.
 fn logged_of(net: &Net) -> Vec<(Level, String)> {
-    let named = format!("of the net {:?}", net.id());
+    logged_with(&format!("of the net {:?}", net.id()))
+}
+
+/// What the logger kept whose words have `part` in them.
+fn logged_with(part: &str) -> Vec<(Level, String)> {
     KEPT.0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter(|(_, words)| words.contains(&named))
+        .filter(|(_, words)| words.contains(part))
         .cloned()
         .collect()
 }
@@ -177,9 +186,6 @@ fn everything_returned(net: &mut Net, firings: usize) {
         told.recv_timeout(PATIENCE).expect("each function returns");
     }
 }
-
-/// How long a test waits for what is bound to come, before it fails.
-const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Where `Harbour` is, in the log's words.
 const HARBOUR: &str = r#" (in the net of the subnet place "Harbour")"#;
@@ -444,4 +450,125 @@ fn a_firing_in_flight_as_a_run_stops_is_logged_as_that() {
             format!(r#"transition "Ship H"{HARBOUR}, {how}: parcel 3 broke"#),
         ]
     );
+}
+
+/// How a test launches `Load`, whose function returns on a thread or in a task.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Launched {
+    /// By a fire, on a thread of the firing's own.
+    OnItsThread,
+    /// By a concurrent run of two workers, on one of them.
+    OnAWorker,
+    /// As an async function, whose task the test polls.
+    AsATask,
+    /// By a fire, and abandoned before its function returns.
+    Abandoned,
+}
+
+/// The harbour, a subnet, and the net around it are each given a function to call as `Load`
+/// returns, and both panic. The harbour's is called first, and the other says that it is
+/// called, by when the first panic is logged. Every return is logged once for the harbour's,
+/// the net's function is called for every return too, and each firing lands.
+#[test]
+fn a_wake_that_panics_is_logged_and_the_firing_lands() {
+    install();
+    for how in [
+        Launched::OnItsThread,
+        Launched::OnAWorker,
+        Launched::AsATask,
+        Launched::Abandoned,
+    ] {
+        let gate = Gate::new();
+        let mut inner = NetBuilder::new();
+        let quay = inner.place::<u32>("Quay");
+        let hold = inner.place::<u32>("Hold");
+        inner.seed(quay, [1, 2]);
+        let crate_ = (TakeArc::new(quay).named("crate"),);
+        let loaded = (hold.named("loaded"),);
+        if how == Launched::AsATask {
+            inner.transition_async("Load", crate_, loaded, |n: Loan<u32>| async move { (*n,) });
+        } else {
+            let gate = gate.clone();
+            inner.transition("Load", crate_, loaded, move |n: Lent<u32>| {
+                gate.pass();
+                (*n,)
+            });
+        }
+        let mut b = NetBuilder::new();
+        let harbour = b.subnet_place("Harbour", inner.build().unwrap());
+        let mut net = b.build().unwrap();
+        let tasks: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
+        let handed = Arc::clone(&tasks);
+        let spawner = Spawner::on_calling_thread(move |task| {
+            handed.lock().unwrap().push(task);
+            Ok(())
+        });
+        net.set_spawner(spawner).unwrap();
+        net.subnet_scope(harbour.id(), |inner| {
+            inner.wake_on_return(move || panic!("the bell of {how:?} is broken"));
+        })
+        .unwrap();
+        let (tell, told) = mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+            panic!("the horn of {how:?} is broken");
+        });
+        let returns = |calls| {
+            for _ in 0..calls {
+                told.recv_timeout(PATIENCE)
+                    .expect("the net's is called too");
+            }
+        };
+        let firing = (how != Launched::OnAWorker).then(|| {
+            let fired = net.fire(None).unwrap();
+            fired.expect("the harbour's Load")
+        });
+        let calls = match how {
+            Launched::OnItsThread => {
+                gate.open();
+                returns(1);
+                1
+            }
+            Launched::OnAWorker => {
+                gate.open();
+                let run = |net: &mut Net| drivers::run(net, Mode::Concurrent, Limits::default());
+                let summary = patiently("the run", &mut net, run).expect("quiesces");
+                assert_eq!(summary.counts.landed, 2);
+                returns(2);
+                2
+            }
+            Launched::AsATask => {
+                let mut task = tasks.lock().unwrap().pop().expect("one task");
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(Pin::new(&mut task).poll(&mut cx).is_ready());
+                returns(1);
+                1
+            }
+            Launched::Abandoned => {
+                gate.arrivals(1);
+                net.cancel_in_flight();
+                gate.open();
+                returns(1);
+                1
+            }
+        };
+        net.catch_up_deep().unwrap();
+        if let Some(firing) = firing {
+            let landed = firing.outcome().expect("ended").landed();
+            assert_eq!(landed, how != Launched::Abandoned, "{how:?}");
+        }
+        let inside = net.subnet(harbour.id()).unwrap();
+        assert!(inside.abandoned().is_empty(), "{how:?}: its return is told");
+        let landed = if how == Launched::Abandoned { 0 } else { calls };
+        assert_eq!(inside.count(hold.id()), landed, "{how:?}");
+        let logged = logged_with(&format!("the bell of {how:?} is broken"));
+        assert_eq!(logged.len(), calls, "{logged:?}");
+        for (level, words) in logged {
+            assert_eq!(level, Level::Error);
+            assert!(
+                words.starts_with("the function given to wake_on_return failed "),
+                "{words}"
+            );
+        }
+    }
 }

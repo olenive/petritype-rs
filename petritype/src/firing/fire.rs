@@ -2267,9 +2267,11 @@ impl Net {
     /// inside it where neither that net nor one between the two was given
     /// anything. So a return calls two functions at most: that of the
     /// nearest net that was given one, and then that of the outermost net,
-    /// or one, once, where the two are one net. If the first panics, the
-    /// other is called all the same, and the panic then goes on in the
-    /// thread, or in the step of the task.
+    /// or one, once, where the two are one net.
+    ///
+    /// A panic of one of these functions disturbs nothing, as an
+    /// [observer](Net::observe)'s does not: it is logged at error level, the
+    /// other is still called, and the firing lands as it would have.
     ///
     /// A net may leave its tree with its token while a transition function
     /// of it runs, once the engine has abandoned that function. Its return

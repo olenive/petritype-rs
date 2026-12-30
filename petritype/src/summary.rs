@@ -75,7 +75,8 @@ pub(crate) struct Summary {
     /// step enters, holds until, on the tree's clock.
     pub(crate) until: Option<SystemTime>,
     /// Whether a transition here or in a net at rest inside reads external
-    /// state: then what can launch is asked again in every piece of work.
+    /// state, or its timing failed: then what can launch is asked again in
+    /// every piece of work.
     pub(crate) external: bool,
     /// The piece of work of the tree it was worked out in
     /// ([`Work`](crate::clock::Work)).
@@ -676,6 +677,7 @@ impl Net {
                 .map_or(true, |ranking| !ranking.offer().is_empty()),
         };
         // Once every answer it reads has been worked out.
+        readiness.external |= self.kept.waits().any_failed();
         readiness.until = self.earliest_recheck().map(|(until, _)| until);
         // A timed transition not yet due waits for the clock, and the
         // readiness holds until it is due.

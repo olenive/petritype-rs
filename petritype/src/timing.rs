@@ -34,6 +34,11 @@
 //! 9999-12-31T23:59:59.999Z, the last instant a clock keeps: a timing that
 //! answers a later one fails.
 //!
+//! A timing that failed is asked again, for the same start, by the next
+//! choice, step, round of a run or reading of where the transition stands.
+//! One that failed between two of these, as a net is built or a token is
+//! put, has failed for the first after it.
+//!
 //! ```
 //! use std::time::{Duration, SystemTime};
 //! use petritype::{Clock, Lent, NetBuilder, TakeArc, Timing};

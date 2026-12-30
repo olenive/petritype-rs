@@ -427,8 +427,22 @@ pub(crate) struct Wait {
     pub(crate) start: SystemTime,
     /// Its due instant, worked out from the start and kept until the start
     /// or a parameter its timing reads changes: `Err` where its timing
-    /// failed, `None` until worked out again.
-    pub(crate) due: Option<Result<SystemTime, ()>>,
+    /// failed, which is asked again in a new piece of work; `None` until
+    /// worked out again.
+    pub(crate) due: Option<Result<SystemTime, FailedIn>>,
+}
+
+/// The piece of work a timing failed in, for the rest of which it is not
+/// asked again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailedIn {
+    /// None was under way, as where a net is built or a token is put: the
+    /// failure is the next one's to read it ([`Net::note_waits`]).
+    NoneYet,
+    /// The one of this number.
+    Work(u64),
+    /// One of a tree the net has left, whose numbers mean nothing here.
+    AnotherTree,
 }
 
 /// What a net notes of its timed transitions.
@@ -445,9 +459,65 @@ pub(crate) struct Waits {
     /// Per transition, by index: what its timing's function panicked with
     /// as the due instant of its wait was last worked out, if it did.
     pub(crate) panics: Vec<Option<Arc<str>>>,
+    /// The transitions whose timing failed as last asked, by index, and
+    /// some whose wait has ended since.
+    pub(crate) failed: Vec<usize>,
 }
 
 impl Waits {
+    /// Whether the timing of a transition that is noted enabled failed as
+    /// last asked.
+    pub(crate) fn any_failed(&self) -> bool {
+        self.failed.iter().any(|&index| {
+            let wait = self.each.get(index).copied().flatten();
+            wait.is_some_and(|wait| matches!(wait.due, Some(Err(_))))
+        })
+    }
+
+    /// Before the waits of the transitions `reads` says are read in the
+    /// pieces of work `works`: has each whose timing failed in another asked
+    /// again, from the same start. One that failed in none counts as having
+    /// failed in this one.
+    pub(crate) fn ask_failed_again(
+        &mut self,
+        works: &RangeInclusive<u64>,
+        reads: impl Fn(usize) -> bool,
+    ) {
+        let Waits {
+            each,
+            pending,
+            failed,
+            ..
+        } = self;
+        failed.retain(|&index| {
+            // A scope that lends the net keeps its waits meanwhile.
+            let Some(wait) = each.get_mut(index) else {
+                return true;
+            };
+            let Some(Wait { due, .. }) = wait else {
+                return false;
+            };
+            let Some(Err(failed_in)) = due else {
+                return false;
+            };
+            if !reads(index) {
+                return true;
+            }
+            match *failed_in {
+                FailedIn::NoneYet => *failed_in = FailedIn::Work(*works.end()),
+                FailedIn::Work(work) if works.contains(&work) => {}
+                FailedIn::Work(_) | FailedIn::AnotherTree => {
+                    *due = None;
+                    if !pending.iter().any(|&(at, _)| at == index) {
+                        pending.push((index, false));
+                    }
+                    return false;
+                }
+            }
+            true
+        });
+    }
+
     /// Pends the transition at `index`, which a change reached.
     pub(crate) fn pend_changed(&mut self, index: usize) {
         match self.pending.iter_mut().find(|(at, _)| *at == index) {
@@ -552,6 +622,7 @@ impl Kept {
                     .filter(|(_, slot)| slot.timing.is_some())
                     .map(|(index, _)| (index, true))
                     .collect(),
+                failed: Vec::new(),
             }),
             subnets_to_note: std::sync::atomic::AtomicBool::new(false),
             changing: 0,
@@ -1667,6 +1738,11 @@ impl Net {
     pub(crate) fn forget_raised(&self) {
         self.kept.filter_answers.clear();
         self.kept.shared_answers.clear();
+        for wait in self.kept.waits().each.iter_mut().flatten() {
+            if let Some(Err(failed_in @ FailedIn::Work(_))) = &mut wait.due {
+                *failed_in = FailedIn::AnotherTree;
+            }
+        }
         for answer in self.kept.lock().iter_mut().flatten() {
             answer.raised = None;
             // A count that stopped at a failure is counted again.

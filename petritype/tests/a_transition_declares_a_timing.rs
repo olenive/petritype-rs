@@ -8,8 +8,8 @@
 //! timing that fails leaves its transition not firable, as a priority
 //! function that fails does.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
@@ -956,4 +956,194 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
         net.fire(None).unwrap().unwrap().due_at(),
         Some(nine() + secs(10))
     );
+}
+
+// ----- a timing that failed is asked again ------------------------------------------
+
+/// Every piece of work of a net: what it is told by here.
+const PIECES_OF_WORK: [&str; 7] = [
+    "a step",
+    "a fire",
+    "a concurrent run",
+    "a sequential run",
+    "every status",
+    "one status",
+    "what is firable",
+];
+
+/// `Orders` holds an order, which `Ship` takes, due ten minutes after its start by
+/// a designer's function, on a clock that stands still at nine.
+struct Shop {
+    net: Net,
+    ship: TransitionId,
+    /// The start the function was handed at each call.
+    starts: Arc<Mutex<Vec<SystemTime>>>,
+    /// Whether the function fails.
+    fails: Arc<AtomicBool>,
+}
+
+const TEN_MINUTES: Duration = Duration::from_secs(600);
+
+impl Shop {
+    /// The shop, whose function fails as the net is built.
+    fn failing() -> Shop {
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let fails = Arc::new(AtomicBool::new(true));
+        let (handed, switch) = (Arc::clone(&starts), Arc::clone(&fails));
+        let in_ten_minutes = Timing::function("in ten minutes", (), move |start: SystemTime| {
+            handed.lock().unwrap().push(start);
+            if switch.load(Ordering::SeqCst) {
+                std::panic::panic_any("the carrier has no answer".to_owned());
+            }
+            start.checked_add(TEN_MINUTES)
+        });
+        let (net, ship) = Shop::net(still(), in_ten_minutes);
+        Shop {
+            net,
+            ship,
+            starts,
+            fails,
+        }
+    }
+
+    fn net(mut b: NetBuilder, timing: impl Into<Timing>) -> (Net, TransitionId) {
+        let orders = b.place::<u32>("Orders");
+        b.seed(orders, [1]);
+        let ship = b
+            .transition(
+                "Ship",
+                (TakeArc::new(orders).named("order"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline()
+            .timing(timing)
+            .id();
+        let mut net = b.build().unwrap();
+        net.check_kept_answers(false);
+        (net, ship)
+    }
+
+    fn asked(&self) -> usize {
+        self.starts.lock().unwrap().len()
+    }
+}
+
+/// One piece of work of `net`: the words `Ship`'s timing fails with, if it does. A
+/// status says that it failed, and has no words for it.
+fn piece_of_work(net: &mut Net, ship: TransitionId, piece: &str) -> Result<(), Option<String>> {
+    let said = |error: &dyn std::fmt::Display| Some(error.to_string());
+    let mut run = |mode| match drivers::run(net, mode, Limits::default()) {
+        Err(DriverError::SelectionFailed { error, .. }) => Err(said(&error)),
+        other => {
+            other.unwrap();
+            Ok(())
+        }
+    };
+    match piece {
+        "a step" => net.step().map(drop).map_err(|error| said(&error)),
+        "a fire" => net.fire(None).map(drop).map_err(|error| said(&error)),
+        "a concurrent run" => run(Mode::Concurrent),
+        "a sequential run" => run(Mode::Sequential),
+        "what is firable" => net.firable().map(drop).map_err(|error| said(&error)),
+        _ => {
+            let status = match piece {
+                "every status" => net.transition_statuses().remove(ship.index() as usize),
+                _ => net.transition_status(ship).unwrap(),
+            };
+            assert!(status.enabled, "{piece}");
+            assert_eq!(status.due.is_none(), status.timing_failed, "{piece}");
+            if status.timing_failed {
+                Err(None)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Asserts that a piece of work met the failure of the function itself.
+fn met_the_failure(met: Result<(), Option<String>>, piece: &str) {
+    match met {
+        Err(Some(said)) => assert!(
+            said.ends_with(" panicked: the carrier has no answer"),
+            "{piece}: {said}"
+        ),
+        Err(None) => assert!(piece.ends_with("status"), "{piece}"),
+        Ok(()) => panic!("{piece} met no failure"),
+    }
+}
+
+/// The call that failed as the net was built, in no piece of work, is the first
+/// piece's: it is not made again there. The next piece makes it again, and an
+/// answer, once given, stands.
+#[test]
+fn a_timing_that_failed_is_asked_again_in_a_new_piece_of_work() {
+    for piece in PIECES_OF_WORK {
+        // It fails once, and then answers.
+        let mut shop = Shop::failing();
+        met_the_failure(piece_of_work(&mut shop.net, shop.ship, piece), piece);
+        assert_eq!(shop.asked(), 1, "{piece}");
+        shop.fails.store(false, Ordering::SeqCst);
+        for _ in 0..4 {
+            assert_eq!(
+                piece_of_work(&mut shop.net, shop.ship, piece),
+                Ok(()),
+                "{piece}"
+            );
+            assert_eq!(shop.asked(), 2, "{piece}");
+            assert_eq!(shop.net.counts().launched, 0, "{piece}: not due yet");
+        }
+        assert_eq!(shop.net.advance().unwrap(), nine() + TEN_MINUTES, "{piece}");
+        assert_eq!(shop.net.firable().unwrap(), [shop.ship], "{piece}");
+        piece_of_work(&mut shop.net, shop.ship, piece).unwrap();
+        if shop.net.counts().launched == 0 {
+            assert!(piece.ends_with("status") || piece == "what is firable");
+            shop.net.step().unwrap();
+        }
+        assert_eq!(shop.net.counts().launched, 1, "{piece}");
+        assert_eq!(shop.asked(), 2, "{piece}");
+
+        // It fails every time.
+        let mut shop = Shop::failing();
+        for times in 1..=3 {
+            met_the_failure(piece_of_work(&mut shop.net, shop.ship, piece), piece);
+            assert_eq!(shop.asked(), times, "{piece}");
+        }
+    }
+}
+
+#[test]
+fn a_timing_asked_again_after_a_failure_is_handed_the_same_start() {
+    for piece in PIECES_OF_WORK {
+        let mut shop = Shop::failing();
+        met_the_failure(piece_of_work(&mut shop.net, shop.ship, piece), piece);
+        shop.net.advance_by(secs(60)).unwrap();
+        shop.fails.store(false, Ordering::SeqCst);
+        piece_of_work(&mut shop.net, shop.ship, piece).unwrap();
+        assert_eq!(*shop.starts.lock().unwrap(), [nine(), nine()], "{piece}");
+        let status = shop.net.transition_status(shop.ship).unwrap();
+        assert_eq!(status.enabled_since, Some(nine()), "{piece}");
+        assert_eq!(status.due, Some(nine() + TEN_MINUTES), "{piece}");
+    }
+}
+
+/// The parameter's type holds no length below 0. A length so long that no clock
+/// keeps the due instant is a value the timing cannot use.
+#[test]
+fn a_timing_that_cannot_use_its_parameter_is_asked_again_when_the_parameter_changes() {
+    for piece in PIECES_OF_WORK {
+        let mut b = still();
+        b.param("wait", secs(1 << 40));
+        let (mut net, ship) = Shop::net(b, Timing::after(Parameter::named("wait")));
+        match piece_of_work(&mut net, ship, piece) {
+            Err(Some(said)) => assert!(said.contains("it answered no instant"), "{said}"),
+            other => assert_eq!(other, Err(None), "{piece}"),
+        }
+        net.advance_by(secs(60)).unwrap();
+        net.set_param("wait", secs(300)).unwrap();
+        piece_of_work(&mut net, ship, piece).unwrap();
+        let status = net.transition_status(ship).unwrap();
+        assert_eq!(status.due, Some(nine() + secs(300)), "{piece}");
+    }
 }

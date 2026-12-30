@@ -24,7 +24,9 @@
 //! A wait's start is set to the clock's reading when it is noted enabled
 //! with none, set again each time it is chosen to fire, and cleared when it
 //! is noted not enabled. Its due instant is the timing's answer for the
-//! start, kept until the start or a parameter the timing reads changes.
+//! start, kept until the start or a parameter the timing reads changes. A
+//! timing that failed gave none, and is asked again, from the same start, as
+//! the wait is read in a new piece of work.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
@@ -32,7 +34,7 @@ use std::sync::Arc;
 use crate::clock::SystemTime;
 use crate::error::{Panicked, SelectionFailed, SelectionFault};
 use crate::ids::TransitionId;
-use crate::kept::Wait;
+use crate::kept::{FailedIn, Wait};
 use crate::net::Net;
 
 /// Which pending timed transitions a noting notes.
@@ -47,6 +49,9 @@ enum Noting {
     /// index, or a fire of it by name, notes, asking nothing of those
     /// ([`wait_alone`](Net::wait_alone)).
     Alone(usize),
+    /// Every one, asking no timing that failed again: the check of what the
+    /// net keeps, which is no question of the call it is made in.
+    Check,
 }
 
 /// Where a timed transition stands against the clock.
@@ -125,7 +130,8 @@ impl Net {
     /// loses its start, and each whose due instant is not worked out has
     /// it worked out. Nothing while a change is not yet whole. A guard,
     /// filter or key function that panics leaves the transition not enabled
-    /// here, as in a transition's status; a timing that panics fails.
+    /// here, as in a transition's status; a timing that panics fails, and is
+    /// asked again here in a new piece of work.
     pub(crate) fn note_waits(&self) {
         self.note_as(Noting::Reading);
     }
@@ -166,6 +172,7 @@ impl Net {
                     match noting {
                         Noting::Change => subnet.net.note_changes(),
                         Noting::Reading | Noting::Alone(_) => subnet.net.note_waits(),
+                        Noting::Check => subnet.net.note_as(noting),
                     }
                 }
             }
@@ -175,10 +182,19 @@ impl Net {
         }
         let pending = {
             let mut waits = self.kept.waits();
+            if matches!(noting, Noting::Reading | Noting::Alone(_))
+                && !waits.failed.is_empty()
+                && let Some(works) = self.clock.works_under_way()
+            {
+                waits.ask_failed_again(&works, |index| match noting {
+                    Noting::Alone(alone) => index == alone,
+                    _ => true,
+                });
+            }
             let (left, noted): (Vec<_>, Vec<_>) = std::mem::take(&mut waits.pending)
                 .into_iter()
                 .partition(|&(index, changed)| match noting {
-                    Noting::Reading => false,
+                    Noting::Reading | Noting::Check => false,
                     Noting::Change => !changed,
                     Noting::Alone(alone) => {
                         index != alone && self.transitions[index].external.is_some()
@@ -203,9 +219,17 @@ impl Net {
                     let due = self.due_from(index, start);
                     let (due, panic) = match due {
                         Ok(due) => (Ok(due), None),
-                        Err(panic) => (Err(()), panic),
+                        Err(panic) => {
+                            let work = self.clock.work_under_way();
+                            (Err(work.map_or(FailedIn::NoneYet, FailedIn::Work)), panic)
+                        }
                     };
-                    self.kept.waits().panics[index] = panic;
+                    let mut waits = self.kept.waits();
+                    waits.panics[index] = panic;
+                    if due.is_err() && !waits.failed.contains(&index) {
+                        waits.failed.push(index);
+                    }
+                    drop(waits);
                     Some(Wait {
                         start,
                         due: Some(due),
@@ -348,7 +372,7 @@ impl Net {
         if !self.kept.any_timed() || self.changing() {
             return;
         }
-        self.note_waits();
+        self.note_as(Noting::Check);
         for index in 0..self.transitions.len() {
             if !self.kept.is_timed(index) {
                 continue;

@@ -82,12 +82,12 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::amount_arcs::{Amounts, AmountsFit, AnyAmountArc, CountedAmounts, Moves, Moving};
-use crate::arc::Count;
+use crate::arc::{ArcKind, Count};
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
 use crate::deep::Busy;
@@ -225,10 +225,11 @@ pub(crate) struct Notes {
     /// refused for a firing in flight in a net the token carries alone
     /// ([`Filter::nothing_in_flight_inside`]).
     inside: Vec<Option<usize>>,
-    /// Per input arc, the first position in its place of a token its filter
-    /// refused for its key `quiescent`, false because a designer's function
-    /// failed in one of the nets the token carries.
-    not_judged: Vec<Option<usize>>,
+    /// Per input arc, the positions in its place of the tokens its filter
+    /// refused, or, for an inhibitor arc, counts, for their key `quiescent`,
+    /// false because a designer's function failed in one of the nets the token
+    /// carries.
+    not_judged: Vec<BTreeSet<usize>>,
     /// Whether a filter read a key `quiescent` that holds for the piece of
     /// work under way alone
     /// ([`Quiescence::of_this_work`](crate::quiescent::Quiescence)): then so
@@ -322,40 +323,63 @@ fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
     *first = at.min(*first);
 }
 
-/// The first token that the filter of an input arc of `transition` refused, as
-/// the searches `notes` keep asked it, for its key `quiescent`, false because a
-/// designer's function failed in a net the token carries: the arc, the first in
-/// the order declared, and the token's position in the arc's place. An arc that
-/// needs no token, or whose filter accepts as many as it needs, is passed over:
-/// that token is not why the transition has no binding. Its filter is asked of
-/// the tokens that no search came to, until it has accepted enough.
-pub(crate) fn refused_not_judged(
+/// The first token on account of which `transition` has no binding, as the
+/// searches `notes` keep asked the filters of its input arcs, for its key
+/// `quiescent`, false because a designer's function failed in a net the token
+/// carries: the arc, the first in the order declared, and the token's position
+/// in the arc's place. It is one that the filter refused for that, where it
+/// accepts fewer than the arc needs, or one that an inhibitor arc counts for
+/// that, where the arc would be met without such tokens. The filter is asked of
+/// the tokens that no search came to, until that is known.
+pub(crate) fn held_back_by_not_judged(
     net: &Net,
     transition: &TransitionSlot,
     notes: &RefCell<Notes>,
 ) -> Option<(usize, usize)> {
     let aside = Aside::default();
     let search = Search::new(net, transition, Busy::enabling(), &aside, false, notes);
-    transition
-        .inputs
-        .iter()
-        .enumerate()
-        .find_map(|(arc, &(place, _))| {
-            let first = notes.borrow().not_judged.get(arc).copied().flatten()?;
+    let mut inputs = transition.inputs.iter().enumerate();
+    inputs.find_map(|(arc, &(place, kind))| {
+        let first = *notes.borrow().not_judged.get(arc)?.first()?;
+        let mut accepted = search.tokens(arc, place, search.plain(arc));
+        let is_why = if kind.inhibits() {
+            let closes = closes_at(kind);
+            let (mut not_judged, mut others) = (0, 0);
+            while others < closes
+                && let Some((at, _)) = accepted.next()
+            {
+                let counted_for_it = notes.borrow().not_judged[arc].contains(&at);
+                *(if counted_for_it {
+                    &mut not_judged
+                } else {
+                    &mut others
+                }) += 1;
+            }
+            others < closes && others + not_judged >= closes
+        } else {
             let needs = tokens_needed(transition, arc);
-            let accepted = search.tokens(arc, place, search.plain(arc));
-            (accepted.take(needs).count() < needs).then_some((arc, first))
-        })
+            accepted.take(needs).count() < needs
+        };
+        is_why.then_some((arc, first))
+    })
+}
+
+/// How many tokens an inhibitor arc of `kind` finds where it holds its
+/// transition back.
+fn closes_at(kind: ArcKind) -> usize {
+    match kind.count {
+        Count::One => 1,
+        Count::Number(count) => count as usize,
+        Count::All { at_least, .. } => at_least as usize,
+    }
 }
 
 /// How many tokens the input arc at `arc` of `transition` needs for the least
 /// that a firing does: of a batch firing, those of its least times, but where
-/// the arc reads, which reads the same tokens each time. None for an inhibitor
-/// arc.
+/// the arc reads, which reads the same tokens each time.
 fn tokens_needed(transition: &TransitionSlot, arc: usize) -> usize {
     let (_, kind) = transition.inputs[arc];
     match (kind.count, transition.batch) {
-        _ if kind.inhibits() => 0,
         (Count::Number(count), Some(batch)) if kind.consumes() => {
             let times = usize::try_from(batch.at_least).unwrap_or(usize::MAX);
             (count as usize).saturating_mul(times)
@@ -1009,10 +1033,11 @@ impl<'s> Search<'s> {
             &mut Asked {
                 function: &mut |function| self.accepted_by(function, arc, slot, at),
                 quiescent: &mut |wanted| {
-                    let place = self.transition.inputs[arc].0;
+                    let (place, kind) = self.transition.inputs[arc];
                     let read = read.get_or_insert_with(|| of_token(slot, at, place));
                     let accepts = read.quiescent == wanted;
-                    not_judged = !accepts && read.failure.is_some();
+                    // What an inhibitor arc's filter accepts closes the arc.
+                    not_judged = accepts == kind.inhibits() && read.failure.is_some();
                     accepts
                 },
             },
@@ -1026,8 +1051,11 @@ impl<'s> Search<'s> {
         if busy {
             note_first(&mut notes.inside, arc, at);
         }
-        if not_judged {
-            note_first(&mut notes.not_judged, arc, at);
+        if not_judged && kept == self.transition.inputs[arc].1.inhibits() {
+            if notes.not_judged.len() <= arc {
+                notes.not_judged.resize(arc + 1, BTreeSet::new());
+            }
+            notes.not_judged[arc].insert(at);
         }
         if notes.filtered.len() <= arc {
             notes
@@ -1818,11 +1846,7 @@ impl<'s> Search<'s> {
             .enumerate()
             .filter(|(_, (_, kind))| kind.inhibits())
             .all(|(arc, &(place, kind))| {
-                let needed = match kind.count {
-                    Count::One => 1,
-                    Count::Number(count) => count as usize,
-                    Count::All { at_least, .. } => at_least as usize,
-                };
+                let needed = closes_at(kind);
                 self.free_matches(arc, place, None, &[], needed).len() < needed
             })
     }

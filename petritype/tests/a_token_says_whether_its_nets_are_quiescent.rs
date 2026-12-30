@@ -1079,6 +1079,170 @@ fn a_filter_that_fails_of_a_further_car_names_no_failure_inside() {
     }
 }
 
+/// A yard that `Close yard`, asked once, closes unless `count` cars that `unless`
+/// accepts are there. An evening is what it takes, and there are `evenings`.
+fn closing(cars: Vec<Net>, count: u32, unless: Filter, evenings: u32) -> Net {
+    let mut b = still();
+    let yard = b.place_nested::<Net>("Cars");
+    let evening = b.place::<u32>("Evenings");
+    b.stepping(yard, Stepping::TakeTurns);
+    b.key(yard, "seats", |car: &Net| {
+        car.place_named("Seats")
+            .map_or(0, |seats| car.count(seats) as i64)
+    });
+    b.seed(yard, cars);
+    b.seed(evening, 0..evenings);
+    let arcs = (TakeArc::new(evening).named("evening"),);
+    b.transition("Close yard", arcs, (), |_: Lent<u32>| ())
+        .inhibitor(
+            InhibitorArc::new(yard)
+                .filter(unless)
+                .count(count)
+                .named("busy"),
+        )
+        .inline();
+    b.build().unwrap()
+}
+
+fn has_work() -> Filter {
+    Filter::equal("quiescent", false)
+}
+
+/// The key of a car whose guard fails is false, so an inhibitor arc whose filter asks
+/// for false counts it. Where the arc would be met without such cars, the failure in
+/// the first of them is why `Close yard` is not enabled. Where cars with real work
+/// close the arc anyway, or it is met, no failure is.
+#[test]
+fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
+    #[derive(Debug, Clone, Copy)]
+    enum Car {
+        Fails,
+        Works,
+        Rests,
+    }
+    use Car::{Fails, Rests, Works};
+    let cases: &[(u32, &[Car], Option<usize>)] = &[
+        (1, &[Fails], Some(0)),
+        (1, &[Rests, Fails, Fails], Some(1)),
+        (1, &[Fails, Works], None),
+        (1, &[Works, Fails], None),
+        (2, &[Fails, Fails], Some(0)),
+        (2, &[Fails, Works], Some(0)),
+        (2, &[Works, Rests, Fails], Some(2)),
+        (2, &[Fails, Works, Works], None),
+        (2, &[Works, Fails, Works], None),
+    ];
+    for &(count, cars, named) in cases {
+        for not_true in [false, true] {
+            let what = format!("{count}, {cars:?}, {not_true}");
+            let nets = cars.iter().map(|each| match each {
+                Fails => broken(false),
+                Works => car(1),
+                Rests => car(0),
+            });
+            let unless = match not_true {
+                true => Filter::not_equal("quiescent", true),
+                false => has_work(),
+            };
+            let mut net = closing(nets.collect(), count, unless, 1);
+            let close = net.transition_named("Close yard").unwrap();
+            let token = named.map(|at| ids(&net, "Cars")[at]);
+            let status = net.transition_status(close).unwrap();
+            assert!(!status.enabled && !status.enabling_failed, "{what}");
+            assert_eq!(net.transition_statuses()[close.index() as usize], status);
+            let failure = status.failure_inside;
+            assert_eq!(failure.as_ref().map(|it| it.token.id), token, "{what}");
+            let refused = try_fire(&mut net, "Close yard").unwrap_err();
+            let words = refused.to_string();
+            let NetError::NotEnabled { reason, .. } = refused else {
+                panic!("{what}: {words}")
+            };
+            let (Some(token), Some(failure)) = (token, failure) else {
+                assert_eq!(*reason, NotEnabledReason::NoBinding, "{what}");
+                continue;
+            };
+            let NotEnabledReason::FailureInside { failure: said, .. } = *reason else {
+                panic!("{what}: {words}")
+            };
+            assert_eq!(*said, failure, "{what}");
+            let sentence = format!(
+                "; key \"quiescent\" of token {token} at place \"Cars\" is false because \
+                 transition \"Drain oil\" in its net could not be judged: panicked: {BROKEN}"
+            );
+            assert!(words.ends_with(&sentence), "{what}: {words}");
+        }
+    }
+}
+
+/// The arc is met, with fewer cars than its count, and what is missing is an evening.
+#[test]
+fn an_inhibitor_arc_that_is_met_names_no_failure_inside() {
+    let net = closing(vec![broken(false)], 2, has_work(), 0);
+    let close = net.transition_named("Close yard").unwrap();
+    let status = net.transition_status(close).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.failure_inside, None);
+}
+
+/// The filter of the arc counts a car by a further part of it too: one that this part
+/// refuses is not counted, whatever its key `quiescent` says. A designer's filter is
+/// asked of the cars after the failing one, which say whether they close the arc
+/// anyway, and where it fails of one of them, no failure inside is named.
+#[test]
+fn an_inhibitor_arc_with_a_further_filter_names_the_failure_of_a_car_that_it_counts() {
+    // The car with a seat is not quiescent for its own work, and the failing one has none.
+    let named = |cars: Vec<Net>, further: Filter| {
+        let unless = Filter::all_of([has_work(), further]);
+        let net = closing(cars, 1, unless, 1);
+        let close = net.transition_named("Close yard").unwrap();
+        let status = net.transition_status(close).unwrap();
+        assert!(!status.enabled && !status.enabling_failed);
+        let token = status.failure_inside.map(|failure| failure.token.id);
+        token.map(|token| {
+            ids(&net, "Cars")
+                .iter()
+                .position(|&id| id == token)
+                .unwrap()
+        })
+    };
+    let with_a_seat = || Filter::equal("seats", 1);
+    let with_none = || Filter::equal("seats", 0);
+    assert_eq!(
+        named(vec![broken(false), broken(true)], with_none()),
+        Some(0)
+    );
+    assert_eq!(
+        named(vec![broken(false), broken(true)], with_a_seat()),
+        None
+    );
+    // Two cars whose guard fails, and the filter counts the second alone.
+    let two_oils = Filter::function("two oils", |car: &Net| {
+        car.count(car.place_named("Oil").unwrap()) == 2
+    });
+    let fails_with_two = car_with(2, &Gate::opened(), |drain| {
+        let warm = |_: &u32| -> bool { panic!("{BROKEN}") };
+        drain
+            .inline()
+            .guard(Guard::function("warm", ("oil",), warm));
+    });
+    assert_eq!(
+        named(vec![broken(false), fails_with_two], two_oils),
+        Some(1)
+    );
+    let asked = |fails: bool| {
+        Filter::function("no seat", move |car: &Net| {
+            let seat = car.place_named("Seats").is_some();
+            assert!(!(fails && seat), "no answer today");
+            !seat
+        })
+    };
+    assert_eq!(
+        named(vec![broken(false), broken(true)], asked(false)),
+        Some(0)
+    );
+    assert_eq!(named(vec![broken(false), broken(true)], asked(true)), None);
+}
+
 #[test]
 fn a_designers_key_of_the_reserved_name_is_refused() {
     let mut b = NetBuilder::new();

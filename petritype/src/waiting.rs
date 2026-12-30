@@ -20,7 +20,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 use crate::quantity_place::AnyAmount;
-use crate::search::{refused_not_judged, waits_inside};
+use crate::search::{held_back_by_not_judged, waits_inside};
 use crate::summary::InFlight;
 use crate::thread_limit::{Call, InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
@@ -294,13 +294,14 @@ pub struct WorkInside {
 }
 
 /// Why the filter of an arc refused a token that carries nets for its key
-/// `quiescent`: a guard, a filter or a binding function failed as the
-/// transitions in those nets were judged, so the key is false
+/// `quiescent`, or, for an inhibitor arc, counted it for that: a guard, a
+/// filter or a binding function failed as the transitions in those nets were
+/// judged, so the key is false
 /// ([`TransitionStatus::failure_inside`](crate::TransitionStatus::failure_inside)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FailureInside {
-    /// The token refused.
+    /// The token refused, or counted by an inhibitor arc.
     pub token: WaitingToken,
     /// The way down, from the net of the transition that lacks a binding, to
     /// the net in which the function failed: its first step is the token's.
@@ -2189,22 +2190,23 @@ impl Net {
         })
     }
 
-    /// Why the first token that the filter of an arc of the transition at
-    /// `index` refused for its key `quiescent` has that key false, where a
-    /// designer's function failed in a net it carries and the filter accepts
-    /// fewer tokens than the arc needs ([`refused_not_judged`]). `None` for a
-    /// transition with a binding, or that a place's limit alone holds back, and
-    /// where a designer's filter fails of a token that no search came to, as
-    /// nothing says then whether the arc lacks a token. Read from the notes of
-    /// its answer, and what failed fails again with nothing asked in the piece of
-    /// work under way.
+    /// Why the first token on account of which the transition at `index` has no
+    /// binding has its key `quiescent` false, where a designer's function failed
+    /// in a net it carries: one that the filter of an arc refused for that, the
+    /// arc lacking a token, or one that an inhibitor arc counts for that, where
+    /// that closes it ([`held_back_by_not_judged`]). `None` for a transition with
+    /// a binding, or that a place's limit alone holds back, and where a
+    /// designer's filter fails of a token that no search came to, as nothing says
+    /// then whether the first is the reason. Read from the notes of its answer,
+    /// and what failed fails again with nothing asked in the piece of work under
+    /// way.
     pub(crate) fn failure_inside(&self, index: usize) -> Option<FailureInside> {
         if !self.kept.reads_quiescent() || self.kept_enabled(index) {
             return None;
         }
         let slot = &self.transitions[index];
-        let refused = || self.with_notes(index, |notes| refused_not_judged(self, slot, notes));
-        let (arc, at) = catch_unwind(AssertUnwindSafe(refused)).ok().flatten()?;
+        let found = || self.with_notes(index, |notes| held_back_by_not_judged(self, slot, notes));
+        let (arc, at) = catch_unwind(AssertUnwindSafe(found)).ok().flatten()?;
         let (place, _) = self.transitions[index].inputs[arc];
         let holder = crate::net::slot_of(&self.places, place)?;
         let (token, _) = holder.tokens.get(at)?;

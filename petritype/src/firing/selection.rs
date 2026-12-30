@@ -161,9 +161,10 @@ pub struct TransitionStatus {
     pub waiting_for_work_inside: Option<crate::WorkInside>,
     /// Where it has no binding, the failure that makes the key `quiescent`
     /// false of the first token that the filter of an arc of it refused for
-    /// that, where the filter accepted fewer tokens than the arc needs:
-    /// a guard, a filter or a binding function that failed as the nets the
-    /// token carries were judged
+    /// that, where the filter accepted fewer tokens than the arc needs, or that
+    /// an inhibitor arc counts for that, where the arc would be met without such
+    /// tokens: a guard, a filter or a binding function that failed as the nets
+    /// the token carries were judged
     /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
     /// where something else also keeps those nets from being quiescent.
     pub failure_inside: Option<crate::FailureInside>,

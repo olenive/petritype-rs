@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use petritype::{ExternalState, Filter, Guard, Lent, Net, NetBuilder, Stepping, TakeArc};
+use petritype::{
+    ExternalState, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Stepping, TakeArc,
+};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -196,6 +198,49 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
     let mut h = H::of(|| yard(vec![car(1, false)?]));
     let state = h.ask("get_state", json!({}))["result"].clone();
     assert!(state["transitions"]["Crush"]["failure_inside"].is_null());
+}
+
+/// `Close yard` waits until no car has work left. The car whose guard fails counts as
+/// one that has, and the state and the refusal name that failure.
+#[test]
+fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
+    let closing = || {
+        let mut b = NetBuilder::new();
+        let cars = b.place_nested::<Net>("Cars");
+        let evening = b.place::<u32>("Evenings");
+        b.stepping(cars, Stepping::TakeTurns);
+        b.seed(cars, [car(0, false)?, car(1, true)?]);
+        b.seed(evening, [1]);
+        let arcs = (TakeArc::new(evening).named("evening"),);
+        let has_work = Filter::equal("quiescent", false);
+        b.transition("Close yard", arcs, (), |_: Lent<u32>| ())
+            .inhibitor(InhibitorArc::new(cars).filter(has_work).named("busy"))
+            .inline();
+        Ok(b.build()?)
+    };
+    let mut h = H::of(closing);
+    let state = h.ask("get_state", json!({}))["result"].clone();
+    let token = &state["marking"]["places"]["Cars"]["tokens"][1];
+    let close = &state["transitions"]["Close yard"];
+    assert_eq!(close["enabled"], false);
+    assert_eq!(
+        close["failure_inside"],
+        json!({
+            "place": "Cars", "token": token["id"],
+            "path": [{"place": "Cars", "token": token["id"], "net": ""}],
+            "nested_id": token["nets"][0]["nested_id"],
+            "transition": "Drain oil", "error_type": "panic", "message": BROKEN,
+        })
+    );
+    let refused = h.ask("fire", json!({"transition": "Close yard"}));
+    assert_eq!(refused["error"]["code"], "not_enabled");
+    let words = refused["error"]["message"].as_str().unwrap();
+    let ending = format!(
+        "; key \"quiescent\" of token {} at place \"Cars\" is false because transition \
+         \"Drain oil\" in its net could not be judged: panicked: {BROKEN}",
+        token["id"].as_str().unwrap()
+    );
+    assert!(words.ends_with(&ending), "{words}");
 }
 
 /// Each request that needs to know whether the car is quiescent asks its

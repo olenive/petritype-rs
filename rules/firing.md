@@ -25,10 +25,15 @@ now. A timed transition is launched once in a step.
 
 ### 2. When a call answers, and what a call does first
 
-**When a fire or a step answers.** A fire and a step answer at launch,
-unless the caller asks them to wait for the end. By the time they
-answer, an inline firing has landed or failed, or is between tries. The
-same holds for a firing that a fire launches in a net inside.
+**When a fire, a step or a launch answers.** A fire, a step and a
+launch of a reserved firing answer at launch, unless the caller asks
+them to wait for the end. This is the same for a firing of the net
+itself and for a firing of any net inside it.
+
+By the time the call answers, an inline firing has landed or failed,
+or is between tries. A firing that is only reserved is not waited for:
+the call answers with it reserved, even if the caller asked to wait
+for the end.
 
 **A net changes only inside a call or a run.** A net changes only
 inside a call on a net of its tree, or inside a run.
@@ -127,8 +132,11 @@ one net inside, can be in flight together.
 - The run is at rest only when nothing is in flight in its tree. Only
   then does it advance a clock that stands still (`time.md`).
 
-**A run that fires one firing at a time.** Such a run chooses a new
-firing only when no firing of its net is in flight.
+**A run that fires one firing at a time.** Such a run chooses its next
+firing only when both of these hold:
+
+- no firing of its own net is in flight;
+- no firing that the run launched in a net inside is in flight.
 
 A net started on a runner fires in the same way. It waits for the
 firing it launched last, and for every later try of any firing, whoever
@@ -711,13 +719,23 @@ that call launched the firing or found its try due.
 A step does this only after every inline firing that it launched has
 ended its first try.
 
-**Waiting for a firing's end.** A wait for a firing's end, and a fire
-that waits for the end, behave as follows:
+**Waiting for a firing's end.** A wait for a firing's end, and a fire,
+a step or a launch that waits for the end, behave as follows:
 
 - On a clock that moves, they wait through the firing's tries.
 - On a clock that stands still, they answer while the firing is between
   tries. The exception is a try that is due and waits for a thread or
   for an abandoned function (rule 19): they wait for that try.
+- A wait names a firing by its net and its id (rule 6). A wait that is
+  asked of a net may name a firing of any net in that net's tree,
+  wherever in the tree the firing's net now is.
+- A wait for a firing that has already ended answers at once with what
+  the firing came to. This holds also if the firing's net has since
+  left the tree.
+- A wait for a firing that has not ended is refused if the call cannot
+  reach the firing's net: the net is in another tree, or the call is
+  made on a net that a scope lends and the firing's net is around it
+  (`in-rust.md` 19). The refusal says why.
 
 ### 28. A failure that switches its transition off
 

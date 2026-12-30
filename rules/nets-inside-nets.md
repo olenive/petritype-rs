@@ -389,10 +389,10 @@ in the net around neither applies nor releases one.
 
 ### 22. Where a fire, a step and a run fire
 
-**A fire with no transition named** fires one transition anywhere in
-the tree, except in the nets of passive places. A firing inside is
-launched and landed within the call. Or it is left reserved, if it
-waits for its launch; or between tries, if a try failed.
+**A fire with no transition named** chooses one transition anywhere in
+the tree, except in the nets of passive places, and fires it. The
+rules for reserving, launching and waiting are the same in whichever
+net the transition is (`firing.md` 1, 2 and 27).
 
 **A step** launches only the net's own transitions.
 

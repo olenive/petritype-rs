@@ -357,7 +357,9 @@ the scope until the scope ends. In the nets around, until the scope
 ends:
 
 - a result that has come back keeps its thread;
-- a try that is due is not launched (`firing.md` 2).
+- a try that is due is not launched (`firing.md` 2);
+- a wait for a firing that has not ended there is refused
+  (`firing.md` 27).
 
 A run until an instant of a net that a scope lends, on a clock that
 stands still (`time.md` 26), does nothing in the nets around. A try, a

@@ -554,7 +554,8 @@ pub struct Limits {
     /// ([`HorizonForRunsInside`](crate::HorizonForRunsInside)), to any instant
     /// unless it says otherwise. What is due around it then waits
     /// for a call on that net once the scope has ended, and the summary names
-    /// it ([`RunSummary::waits_for`]).
+    /// it, with every firing in flight there as the run ends
+    /// ([`RunSummary::waits_for`]).
     ///
     /// On either clock, a run that ends at `until`, or short of it on a
     /// clock that stands still, with something due by then that did not

@@ -1009,6 +1009,15 @@ fn on_a_thread<'b>(b: &'b mut NetBuilder, name: &str) -> TransitionBuilder<'b> {
     )
 }
 
+/// `name`, whose function waits at `gate` on a thread.
+fn on_a_thread_at(b: &mut NetBuilder, name: &str, gate: Gate) {
+    let left = b.place::<u32>(format!("{name} left"));
+    b.seed(left, [1]);
+    let arc = (TakeArc::new(left).named("x"),);
+    b.transition(name, arc, (), move |_: Lent<u32>| gate.pass())
+        .real_time_limit(MINUTE * 600);
+}
+
 /// On a clock that moves too, where nothing but a scope says where the car is.
 #[test]
 fn r24_every_launch_that_waits_for_a_thread_is_named() {
@@ -1273,7 +1282,7 @@ fn what_is_due_around_in_a_net_that_a_firing_holds_names_the_firing() {
 }
 
 /// It keeps the run from moving the clock, and the run neither lands it nor
-/// waits for it. Where the clock had no way to go, it is no reason.
+/// waits for it. It is named too where the run has come to its instant.
 #[test]
 fn a_firing_in_flight_around_that_holds_the_clock_is_named() {
     for mode in MODES {
@@ -1287,9 +1296,132 @@ fn a_firing_in_flight_around_that_holds_the_clock_is_named() {
         );
         assert_eq!(net.now(), at(0));
         let summary = in_car(&mut net, 1, |car| run(car, mode, until(0)));
-        assert_told(&net, &summary, &[InstantReached], &[]);
+        assert_told(&net, &summary, &[InstantReached, Waits], &named);
         gate.open();
         returns.next();
+    }
+}
+
+/// Whatever else kept the run from moving the clock, the firing in flight
+/// around it is named (`in-rust.md` 19): something due around, or of its own
+/// that it does not fire, the horizon, and its limit on launches.
+#[test]
+fn a_firing_in_flight_around_is_named_whatever_else_kept_the_clock() {
+    let mix = || said("in_flight", "Mix", 1, None, &[], &["around"]);
+    // A net on one thread, `Mix` of which is in flight.
+    let in_flight = |horizon, car: Net, declare: &dyn Fn(&mut NetBuilder)| {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut net = yard(horizon, [car], |b| {
+            on_a_thread_at(b, "Mix", held);
+            declare(b);
+        });
+        let returns = Returns::of(&mut net);
+        begin(&mut net, "Mix");
+        gate.arrivals(1);
+        (net, gate, returns)
+    };
+    let any = HorizonForRunsInside::ToAnyInstant;
+    let turns = |b: &mut NetBuilder| {
+        fire(b, "Turn");
+    };
+    let tunes = |b: &mut NetBuilder| {
+        let radios = b.place_nested::<Net>("Radios");
+        b.stepping(radios, Stepping::Passive);
+        b.seed(radios, [inner(|b| timed(b, "Tune", 0))]);
+    };
+    let once = Limits {
+        stop_after_n_firings: Some(1),
+        ..until(10)
+    };
+    let ring = said("fire", "Ring", None, 0, &[], &["around"]);
+    let tune = said("fire", "Tune", None, 0, &["Cars", "Radios"], &["passive"]);
+    for mode in MODES {
+        type Case<'a> = (
+            HorizonForRunsInside,
+            Net,
+            &'a dyn Fn(&mut NetBuilder),
+            Limits,
+            Vec<EndReason>,
+            Vec<Said>,
+        );
+        let cases: [Case<'_>; 4] = [
+            (
+                any,
+                inner(|_| {}),
+                &|b| timed(b, "Ring", 0),
+                until(10),
+                vec![Waits],
+                vec![ring.clone(), mix()],
+            ),
+            (
+                any,
+                inner(tunes),
+                &|_| {},
+                until(10),
+                vec![Waits],
+                vec![tune.clone(), mix()],
+            ),
+            (
+                HorizonForRunsInside::NotAtAll,
+                inner(|_| {}),
+                &|_| {},
+                until(10),
+                vec![Waits, HorizonReached],
+                vec![mix()],
+            ),
+            (
+                any,
+                inner(turns),
+                &|_| {},
+                once,
+                vec![LaunchLimitReached, Waits],
+                vec![mix()],
+            ),
+        ];
+        for (horizon, car, declare, limits, reasons, named) in cases {
+            let (mut net, gate, returns) = in_flight(horizon, car, declare);
+            let summary = in_car(&mut net, 1, |car| run(car, mode, limits));
+            assert_told(&net, &summary, &reasons, &named);
+            assert_eq!(net.now(), at(0));
+            gate.open();
+            returns.next();
+        }
+    }
+}
+
+/// So is every one, of the net around and of the net beside, each by its net.
+#[test]
+fn every_firing_in_flight_around_is_named_net_by_net() {
+    for mode in MODES {
+        let gates = [Gate::new(), Gate::new(), Gate::new()];
+        let beside = inner(|b| on_a_thread_at(b, "Polish", gates[2].clone()));
+        let mut net = yard(
+            HorizonForRunsInside::ToAnyInstant,
+            [beside, inner(|_| {})],
+            |b| {
+                on_a_thread_at(b, "Mix", gates[0].clone());
+                on_a_thread_at(b, "Sweep", gates[1].clone());
+                timed(b, "Ring", 0);
+            },
+        );
+        let returns = Returns::of(&mut net);
+        begin(&mut net, "Sweep");
+        begin(&mut net, "Mix");
+        in_car(&mut net, 1, |car| drop(begin(car, "Polish")));
+        gates.iter().for_each(|gate| gate.arrivals(1));
+        for (minute, reasons) in [(10, &[Waits][..]), (0, &[InstantReached, Waits])] {
+            let summary = in_car(&mut net, 2, |car| run(car, mode, until(minute)));
+            let named = [
+                said("fire", "Ring", None, 0, &[], &["around"]),
+                said("in_flight", "Mix", 2, None, &[], &["around"]),
+                said("in_flight", "Sweep", 1, None, &[], &["around"]),
+                said("in_flight", "Polish", 1, None, &["Cars"], &["around"]),
+            ];
+            assert_told(&net, &summary, reasons, &named);
+        }
+        gates.iter().for_each(Gate::open);
+        returns.take(3);
     }
 }
 

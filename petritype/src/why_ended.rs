@@ -108,8 +108,8 @@ pub enum WaitedForKind {
     Held,
     /// A function that the engine abandoned and that has not returned.
     AbandonedFunction,
-    /// A firing in flight that cannot land, its net held; or, in a net around
-    /// the run's, one that keeps the run from moving the clock.
+    /// A firing in flight that cannot land, its net held; or one in a net around
+    /// the run's, which a run until an instant leaves in flight.
     InFlight,
 }
 
@@ -1020,19 +1020,11 @@ impl Net {
         if waiting.is_none() && self.may_launch_beside_others() {
             return None;
         }
-        let stuck = own.is_some() || first_around.is_some();
         let reached = until.is_some_and(|until| self.clock.shared().has_come_to(until));
-        let may_move = until
-            .zip(horizon)
-            .is_some_and(|(until, horizon)| horizon.as_far_as(until, now).is_some());
-        // A firing in flight around holds the clock where nothing else does.
-        let clock_held = !stuck && !reached && may_move && !around.is_empty();
-        let around = around
-            .into_iter()
-            .filter(|thing| clock_held || thing.due.is_some())
-            .collect();
         let (rests, waiting) = self.ended(waiting);
-        let waits_for = match rests && !clock_held {
+        // Whatever is in flight around is named, whatever kept the clock.
+        let rests = rests && around.is_empty();
+        let waits_for = match rests {
             true => Vec::new(),
             false => self.waited_for(&Named {
                 until,
@@ -1062,7 +1054,7 @@ impl Net {
             &[
                 (EndReason::InstantReached, reached),
                 (EndReason::HorizonReached, at_horizon),
-                (EndReason::AtRest, rests && !clock_held),
+                (EndReason::AtRest, rests),
             ],
         ))
     }
@@ -1127,11 +1119,10 @@ impl Net {
         let still = until.filter(|_| self.clock_rate() == Some(0.0));
         let around = still.and_then(|until| Some((until, self.around_a_run()?)));
         let now = self.now();
-        let (at_horizon, mut around) = match around {
+        let (at_horizon, around) = match around {
             Some((until, (horizon, things))) => (horizon.is_reached(until, now), things),
             None => (false, Vec::new()),
         };
-        around.retain(|thing| thing.due.is_some());
         let waits_for = self.waited_for(&Named {
             until,
             around,

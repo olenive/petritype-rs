@@ -933,6 +933,55 @@ fn a_concurrent_run_launches_nothing_lower_while_a_higher_firing_is_in_flight() 
     );
 }
 
+/// `Sized`, whose priority is its job, may have two firings in flight. A step
+/// launches it at 5, and asks its priority again of its next job, of 0, which does
+/// not launch in that step: `Low`, of 1, goes before it. Where the next job is of 5
+/// too, one step launches both.
+#[test]
+fn a_priority_function_is_asked_again_and_launches_only_at_the_steps_level() {
+    for (jobs, steps) in [
+        ([5, 0], &[&["Sized"][..], &["Low"], &["Sized"]][..]),
+        ([5, 5], &[&["Sized", "Sized"], &["Low"]]),
+    ] {
+        let mut b = NetBuilder::new();
+        let sizes = b.place::<u32>("Sizes");
+        let lows = b.place::<u32>("Lows");
+        b.seed(sizes, jobs);
+        b.seed(lows, [1]);
+        b.transition(
+            "Sized",
+            (TakeArc::new(sizes).named("job"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .inline()
+        .auto_concurrency(2)
+        .priority(Priority::function("size", ("job",), |job: &u32| {
+            f64::from(*job)
+        }));
+        b.transition(
+            "Low",
+            (TakeArc::new(lows).named("low"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .inline()
+        .priority(1.0);
+        let mut net = b.build().unwrap();
+        for launches in steps {
+            let launched = net.step().unwrap();
+            let names: Vec<String> = launched
+                .iter()
+                .map(|firing| {
+                    let at = firing.transition().index() as usize;
+                    net.transitions().nth(at).unwrap().1.name.to_owned()
+                })
+                .collect();
+            assert_eq!(names, *launches, "{jobs:?}");
+        }
+    }
+}
+
 /// `Serve` is held at a gate until `Restock` has landed, so that Restock's
 /// whole flight falls within Serve's.
 #[test]

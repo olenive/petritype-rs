@@ -64,13 +64,13 @@ pub(crate) trait Seats {
     /// flight, and [`NoSpawner`] when no executor took an async function's
     /// task.
     fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated>;
-    /// Asked once before the first choice, with the step's `members`, the
-    /// transitions it may launch: an error ends the step there, nothing
-    /// launched and no hold changed.
+    /// Asked once before the first choice, with those `firable` as the step
+    /// starts ([`StepMembers::firable`]): an error ends the step there,
+    /// nothing launched and no hold changed.
     fn before_choices(
         &self,
         _net: &Net,
-        _members: &[TransitionId],
+        _firable: &[TransitionId],
     ) -> Result<(), crate::error::StepError> {
         Ok(())
     }
@@ -206,10 +206,10 @@ impl Seats for OwnSeats {
     fn before_choices(
         &self,
         net: &Net,
-        members: &[TransitionId],
+        firable: &[TransitionId],
     ) -> Result<(), crate::error::StepError> {
         if self.wait {
-            net.refuse_step_that_would_block(members)
+            net.refuse_step_that_would_block(firable)
         } else {
             Ok(())
         }
@@ -559,13 +559,16 @@ impl Net {
     /// which is not an error.
     ///
     /// It is one step of a run's launch phase in this net: the transitions
-    /// that may launch in it are those [firable](crate::TransitionStatus::firable) when it
-    /// starts, which share one priority, and a launch never lets another
-    /// in. Each launch is the net's own choice among those of them that can
-    /// launch now, within their auto-concurrency, whose transition function
-    /// fits the thread limit: its selector's, or its tie-break's,
-    /// the round robin's cursor moving with each, asked afresh after each
-    /// launch until none is offered. A timed transition launches once in a
+    /// that may launch in it are those [firable](crate::TransitionStatus::firable)
+    /// and able to launch when it starts, which share one priority, and a launch
+    /// never lets another in. Each launch is the net's own choice among those of
+    /// them that can launch now, within their auto-concurrency, whose transition
+    /// function fits the thread limit: its selector's, or its tie-break's, the
+    /// round robin's cursor moving with each, asked afresh after each launch until
+    /// none is offered. A priority that is a function is asked again after a
+    /// launch, of the binding its transition has then, and the transition
+    /// launches only where it is still the priority they share. A timed
+    /// transition launches once in a
     /// step, and in a run once a round. Nothing in the nets inside this one
     /// launches: they are reached by an unnamed [`fire`](Net::fire), or a
     /// run. A net whose own transitions wait for a net inside answers with
@@ -1640,12 +1643,12 @@ impl Net {
     /// launches, is async and the tree's executor runs on the calling
     /// thread ([`waits_on_calling_thread`](Net::waits_on_calling_thread)):
     /// which of them it launches is known only as it launches. Firable as
-    /// the step read it when it started: its `members`, or, in a net of one
-    /// priority, whose members are those that can launch now, every enabled
+    /// the step read it when it started: `firable`, or, in a net of one
+    /// priority, for which that lists those that can launch now, every enabled
     /// transition, those that wait for a free token included.
     fn refuse_step_that_would_block(
         &self,
-        members: &[TransitionId],
+        firable: &[TransitionId],
     ) -> Result<(), crate::error::StepError> {
         if !self
             .spawner()
@@ -1655,7 +1658,7 @@ impl Net {
         }
         let firable = match self.uniform_priority() {
             Some(_) => self.ranking()?.firable(),
-            None => members.to_vec(),
+            None => firable.to_vec(),
         };
         match firable
             .into_iter()
@@ -2561,10 +2564,10 @@ impl Net {
     /// and handed on by `seats`: what [`step`](Net::step) launches, and a
     /// run's sweep of this net.
     ///
-    /// The transitions that may launch in it are those firable when it
-    /// starts, which share one priority, the step's level, and a launch
-    /// never lets another in. Each launch is the net's own choice among
-    /// those of them that can launch now at the step's level
+    /// The transitions that may launch in it are those firable and able to
+    /// launch when it starts, which share one priority, the step's level, and
+    /// a launch never lets another in. Each launch is the net's own choice
+    /// among those of them that can launch now at the step's level
     /// ([`step_offer`](Net::step_offer)), whose transition function `seats`
     /// can start, that this step has not found unable to launch, in
     /// declaration order, made afresh after each launch, a designer's
@@ -2595,56 +2598,43 @@ impl Net {
         &mut self,
         seats: &mut dyn Seats,
     ) -> Result<(), crate::error::StepError> {
-        let stepping = self.step_members()?;
-        seats.before_choices(self, stepping.as_ref().map_or(&[], |(members, _)| members))?;
-        let Some((members, level)) = stepping else {
+        let step = self.step_members()?;
+        seats.before_choices(self, step.as_ref().map_or(&[], |step| &step.firable))?;
+        let Some(mut step) = step else {
             self.update_holds(&|net: &Net, transition| {
                 net.needs_no_seat(transition) || seats.can_start(net, transition)
             });
             return Ok(());
         };
-        // The transitions that have had their turn in this step, by
-        // declaration index: found no longer enabled when launched, or timed
-        // and launched or reserved once, in this step or earlier in the
-        // run's round. An untimed one that launched is offered again while
-        // it can launch, up to its auto-concurrency. A timed one is not:
-        // chosen, its start is set again, and a timing that answers its own
-        // start, such as a delay of 0, is due again at once.
-        let mut had_turn: Vec<bool> = (0..self.transitions.len())
-            .map(|index| seats.timed_launched_earlier(self, TransitionId::of(self.family(), index)))
-            .collect();
-        // Those that held at the first offer and were offered after it, and
-        // whether the end has holds to look at; `None` before that offer.
-        let mut since: Option<(Vec<TransitionId>, bool)> = None;
+        let level = step.level;
+        // An untimed transition that launched is offered again while it can
+        // launch, up to its auto-concurrency. A timed one has its turn once, in
+        // this step or earlier in the run's round: chosen, its start is set
+        // again, and a timing that answers its own start, such as a delay of
+        // 0, is due again at once. One found no longer enabled when launched
+        // has had its turn too.
+        step.members
+            .retain(|&transition| !seats.timed_launched_earlier(self, transition));
+        // Whether the end has holds to look at; `None` before the first offer.
+        let mut looks: Option<bool> = None;
         // Whether it has launched or reserved something, without which its end
         // finds what its first offer did.
         let mut launched = false;
         loop {
             match seats.more() {
                 More::Goes => {}
-                More::Ends if since.is_some() => break,
+                More::Ends if looks.is_some() => break,
                 More::Ends | More::Fails => return Ok(()),
             }
             // A transition whose function cannot start now, for
             // want of a thread, is not offered: it waits, firable still.
-            let offered: Vec<TransitionId> = self
-                .step_offer(&members, level)?
-                .into_iter()
-                .filter(|transition| {
-                    !had_turn[transition.0 as usize]
-                        && (self.needs_no_seat(*transition) || seats.can_start(self, *transition))
-                })
-                .collect();
-            match &mut since {
-                None => {
-                    let looks = self.update_holds(&|net: &Net, transition| {
-                        net.needs_no_seat(transition) || seats.can_start(net, transition)
-                    });
-                    since = Some((Vec::new(), looks));
-                }
-                Some((since, _)) => {
-                    since.extend(offered.iter().filter(|&&each| self.holds_for(each)));
-                }
+            let offered = self.step_offer(&step, &|transition| {
+                self.needs_no_seat(transition) || seats.can_start(self, transition)
+            })?;
+            if looks.is_none() {
+                looks = Some(self.update_holds(&|net: &Net, transition| {
+                    net.needs_no_seat(transition) || seats.can_start(net, transition)
+                }));
             }
             let Some(chosen) = self.select_among(&offered)? else {
                 break;
@@ -2660,14 +2650,16 @@ impl Net {
                     Ok(firing) => {
                         launched = true;
                         self.count_choice(chosen);
-                        had_turn[chosen.0 as usize] |= self.kept.is_timed(chosen.0 as usize);
+                        if self.kept.is_timed(chosen.0 as usize) {
+                            step.had_turn(chosen);
+                        }
                         seats.reserved(self, firing);
                     }
                     Err(
                         NetError::NotEnabled { .. }
                         | NetError::TokensBeingRead { .. }
                         | NetError::CarrierBusy { .. },
-                    ) => had_turn[chosen.0 as usize] = true,
+                    ) => step.had_turn(chosen),
                     Err(misuse) => unreachable!("a step reserves only what it chose: {misuse}"),
                 }
                 resume(told);
@@ -2694,21 +2686,22 @@ impl Net {
                     | NetError::TokensBeingRead { .. }
                     | NetError::CarrierBusy { .. },
                 ) => {
-                    had_turn[chosen.0 as usize] = true;
+                    step.had_turn(chosen);
                     continue;
                 }
                 Err(misuse) => unreachable!("a step launches only what it chose: {misuse}"),
             };
             launched = true;
             self.count_choice(chosen);
-            had_turn[chosen.0 as usize] |= self.kept.is_timed(chosen.0 as usize);
+            if self.kept.is_timed(chosen.0 as usize) {
+                step.had_turn(chosen);
+            }
             launch.wake_if_none(seats.wake());
             let firing = self.start(launch);
             seats.launched(self, firing);
             resume(told);
         }
-        let (since, looks) = since.unwrap_or_default();
-        self.update_holds_at_end(launched && looks, &since, &|net: &Net, transition| {
+        self.update_holds_at_end(launched && looks == Some(true), &|net, transition| {
             net.needs_no_seat(transition) || seats.can_start(net, transition)
         })?;
         Ok(())
@@ -2750,8 +2743,9 @@ impl Net {
 
     /// [`update_holds`](Net::update_holds) as a step, or a fire with no
     /// transition named, ends after its last launch, where a failure has not
-    /// ended it: `looks` what that said at the first offer, `since` the
-    /// transitions that held then and were offered after it, chosen or not.
+    /// ended it: `looks` what that said at the first offer. A transition that
+    /// held then has not been offered since: one that waited for a token is no
+    /// part of the step, and no thread is given back while it launches.
     ///
     /// A designer's function that fails here fails the step or the fire,
     /// though all that could launch has, and the holds stay as they are.
@@ -2762,10 +2756,9 @@ impl Net {
     pub(crate) fn update_holds_at_end(
         &mut self,
         looks: bool,
-        since: &[TransitionId],
         can_start: &dyn Fn(&Net, TransitionId) -> bool,
     ) -> Result<(), crate::SelectionFailed> {
-        let held = |transition| !since.contains(&transition) && self.holds_for(transition);
+        let held = |transition| self.holds_for(transition);
         let can_start = |transition| can_start(self, transition);
         if !looks {
             if self.kept.check {

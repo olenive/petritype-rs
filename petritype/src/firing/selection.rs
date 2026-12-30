@@ -339,6 +339,31 @@ pub(crate) struct Choice {
     pub(crate) transition: TransitionId,
     pub(crate) priority: f64,
 }
+
+/// What a step goes by, fixed as it starts.
+pub(crate) struct StepMembers {
+    /// The firable transitions, which share one priority, in declaration
+    /// order; in a net of one priority, those of them that can launch.
+    pub(crate) firable: Vec<TransitionId>,
+    /// Those of them that could launch then, whenever each is due, and have not
+    /// had their turn: the only ones that may launch in the step.
+    pub(crate) members: Vec<TransitionId>,
+    /// The timed ones of `firable` that have had no turn in the step, each with
+    /// its due instant as the step started.
+    timed: Vec<(TransitionId, crate::SystemTime)>,
+    /// The step's priority, which each of its firings keeps.
+    pub(crate) level: f64,
+}
+
+impl StepMembers {
+    /// Notes that `transition` has had its turn in the step, and launches no
+    /// more in it.
+    pub(crate) fn had_turn(&mut self, transition: TransitionId) {
+        self.members.retain(|&each| each != transition);
+        self.timed.retain(|&(each, _)| each != transition);
+    }
+}
+
 impl Net {
     // ----- the enabling check ---------------------------------------------
 
@@ -1860,48 +1885,81 @@ impl Net {
     }
 
     /// What a step launching several firings together may launch, fixed as
-    /// it starts: the firable transitions, which share one priority, in
-    /// declaration order, and that priority. `None` when none is firable.
-    pub(crate) fn step_members(&self) -> Result<Option<(Vec<TransitionId>, f64)>, SelectionFailed> {
+    /// it starts ([`StepMembers`]). `None` when nothing is firable, or, in a
+    /// net of one priority, when nothing can launch.
+    pub(crate) fn step_members(&self) -> Result<Option<StepMembers>, SelectionFailed> {
         let _work = self.begin_need();
-        if let Some(priority) = self.uniform_priority() {
+        if let Some(level) = self.uniform_priority() {
             let members = self.launchable();
-            return Ok((!members.is_empty()).then_some((members, priority)));
+            return Ok((!members.is_empty()).then(|| StepMembers {
+                firable: members.clone(),
+                members,
+                timed: Vec::new(),
+                level,
+            }));
         }
         let ranking = self.ranking()?;
-        let members = ranking.firable();
-        Ok(ranking
-            .top
-            .filter(|_| !members.is_empty())
-            .map(|top| (members, top)))
+        let firable = ranking.firable();
+        let (Some(level), false) = (ranking.top, firable.is_empty()) else {
+            return Ok(None);
+        };
+        let (mut members, mut timed) = (Vec::new(), Vec::new());
+        for &transition in &firable {
+            let ranked = ranking.each[transition.0 as usize];
+            if ranked.launch {
+                members.push(transition);
+            }
+            timed.extend(ranked.due.map(|due| (transition, due)));
+        }
+        Ok(Some(StepMembers {
+            firable,
+            members,
+            timed,
+            level,
+        }))
     }
 
-    /// Of a step's `members`, those that can launch now at the step's
-    /// `level`, in declaration order: what the selector is offered after
-    /// each launch of the step.
+    /// Of the members of `step`, those that can launch now at the step's
+    /// priority, in declaration order: what the selector is offered after
+    /// each launch of the step. A priority is asked of these alone, and of a
+    /// timed transition that is due before one of them: it cannot launch, and
+    /// keeps that one off the offer while it is firable at the step's priority.
     pub(crate) fn step_offer(
         &self,
-        members: &[TransitionId],
-        level: f64,
+        step: &StepMembers,
+        can_start: &dyn Fn(TransitionId) -> bool,
     ) -> Result<Vec<TransitionId>, SelectionFailed> {
+        let can_launch = |transition: TransitionId| {
+            can_start(transition) && self.kept_can_launch(transition.0 as usize)
+        };
+        let members = step.members.iter().copied();
         if self.uniform_priority().is_some() {
-            return Ok(members
-                .iter()
-                .copied()
-                .filter(|transition| self.kept_can_launch(transition.0 as usize))
-                .collect());
+            return Ok(members.filter(|&each| can_launch(each)).collect());
         }
-        // Firable still at the step's level, each with whether it can
-        // launch and when it came due: the earliest due first.
         let now = self.timed_now();
-        let mut firable = Vec::new();
-        for &transition in members {
+        let at_level = |transition: TransitionId| {
             let ranked = self.ranked_in_time(transition.0 as usize, now)?;
-            if ranked.priority == Some(level) {
-                firable.push((transition, ranked.launch, ranked.due));
+            Ok((ranked.priority == Some(step.level)).then_some(ranked.due))
+        };
+        let mut able = Vec::new();
+        for transition in members.filter(|&each| can_launch(each)) {
+            if let Some(due) = at_level(transition)? {
+                able.push((transition, due));
             }
         }
-        Ok(due_first(&firable))
+        let mut earliest = able.iter().filter_map(|&(_, due)| due).min();
+        // One not due before `earliest` as the step started is not due before
+        // it now: a start set again since then makes it due later still.
+        for &(transition, due) in &step.timed {
+            if earliest.is_some_and(|earliest| due < earliest)
+                && !able.iter().any(|&(each, _)| each == transition)
+                && let Some(due) = at_level(transition)?
+            {
+                earliest = earliest.min(due);
+            }
+        }
+        able.retain(|&(_, due)| due.is_none() || due == earliest);
+        Ok(able.into_iter().map(|(transition, _)| transition).collect())
     }
 
     /// The choice of one launch of a step that launches several, among
@@ -2779,13 +2837,13 @@ mod tests {
         assert!(!net.update_holds(&every), "no place of nets");
     }
 
-    /// A transition that held at a step's first offer, and was offered after
-    /// it, holds on for nothing: `Clear`, which takes every car, holds them all
-    /// while one is busy, is offered once `Tow` has moved that one, and waits
-    /// for the other as `Look`, chosen before it, reads that. A priority that is
-    /// a function has the step offer what waited as it began.
+    /// A transition that waits as a step begins is no part of the step, and its
+    /// hold is judged as the step ends: `Clear`, which takes every car, holds
+    /// them all while one is busy, and can launch once `Tow` has moved that one.
+    /// It holds the other car on where `Look` reads that one in the same step,
+    /// and else holds nothing, and launches in the next step.
     #[test]
-    fn a_hold_ends_as_its_transition_is_offered_later_in_the_step() {
+    fn the_hold_of_a_transition_that_waits_as_a_step_begins_is_judged_as_the_step_ends() {
         use crate::arc::{ReadArc, ResetArc};
 
         let a_car = || {
@@ -2857,8 +2915,14 @@ mod tests {
                 net.switch_on(look).unwrap();
             }
             let launched = net.step().unwrap();
-            assert_eq!(launched.len(), 2, "Tow, then Look or Clear");
-            assert_eq!(net.holds, [], "looks {looks}");
+            if looks {
+                assert_eq!(launched.len(), 2, "Tow and Look");
+                assert_eq!(net.holds, [(clear, ids[1])]);
+            } else {
+                assert_eq!(launched.len(), 1, "Tow");
+                assert_eq!(net.holds, []);
+                assert_eq!(net.step().unwrap()[0].transition(), clear);
+            }
         }
     }
 

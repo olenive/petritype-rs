@@ -18,9 +18,9 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     AskFiring, BuildError, Clock, DeadlinePassed, Event, FailureKind, Firing, FiringFailed,
     FiringInfo, Launch, Lent, Loan, ManualTime, Net, NetBuilder, NetError, NoSpawner, Outcome,
-    PassOnAll, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, ReadLoan, SpawnRefused,
-    Spawner, SurveyArc, TakeArc, TimedOut, Timing, TransitionId, WaitWouldBlock, Waited,
-    control::Value,
+    PassOnAll, PlaceRef, Placement, PlacementFunction, Priority, Reach, ReadArc, ReadLoan,
+    SpawnRefused, Spawner, SurveyArc, TakeArc, TimedOut, Timing, TransitionId, WaitWouldBlock,
+    Waited, control::Value,
 };
 
 use crate::support;
@@ -1683,51 +1683,56 @@ fn a_refused_wait_and_a_refused_step_have_first_landed_and_launched_the_tries_du
 
 /// Firable takes in a transition that waits for a free token, which no
 /// step could launch: async `Fetch`, whose token `Look`, on a thread, is
-/// reading. A step that waits is refused all the same.
+/// reading. A step that waits is refused all the same, whether the priorities
+/// are numbers or one is a function.
 #[test]
 fn a_step_that_waits_is_refused_where_an_async_transition_waits_for_a_free_token() {
-    let gate = Gate::new();
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let out = b.place::<u32>("Out");
-    b.seed(inbox, [7]);
-    let held = gate.clone();
-    let look = b
-        .transition(
-            "Look",
-            (ReadArc::new(inbox).named("n"),),
-            (),
-            move |_: &u32| held.pass(),
-        )
-        .id();
-    let fetch = b
-        .transition_async(
+    for by_function in [false, true] {
+        let gate = Gate::new();
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let held = gate.clone();
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(inbox).named("n"),),
+                (),
+                move |_: &u32| held.pass(),
+            )
+            .id();
+        let mut fetch = b.transition_async(
             "Fetch",
             (TakeArc::new(inbox).named("n"),),
             (out.named("out"),),
             |n: Loan<u32>| async move { (*n,) },
-        )
-        .id();
-    let mut net = b.build().unwrap();
-    let by_hand = ByHand::new();
-    net.set_spawner(by_hand.spawner()).unwrap();
-    let reading = net.fire(look).unwrap().unwrap();
-    assert!(net.transition_status(fetch).unwrap().waiting_for_free_token);
-    assert!(net.firable().unwrap().contains(&fetch));
+        );
+        if by_function {
+            fetch.priority(Priority::function("none", ("n",), |_: &u32| 0.0));
+        }
+        let fetch = fetch.id();
+        let mut net = b.build().unwrap();
+        let by_hand = ByHand::new();
+        net.set_spawner(by_hand.spawner()).unwrap();
+        let reading = net.fire(look).unwrap().unwrap();
+        assert!(net.transition_status(fetch).unwrap().waiting_for_free_token);
+        assert!(net.firable().unwrap().contains(&fetch));
 
-    let refused = net.step_with(Launch::WAIT);
-    assert!(
-        matches!(
-            &refused,
-            Err(NetError::WaitWouldBlock(WaitWouldBlock { transition, .. })) if *transition == fetch
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(net.in_flight(), [look], "nothing launched");
-    assert_eq!(by_hand.tasks(), 0);
+        let refused = net.step_with(Launch::WAIT);
+        assert!(
+            matches!(
+                &refused,
+                Err(NetError::WaitWouldBlock(WaitWouldBlock { transition, .. })) if *transition == fetch
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(net.in_flight(), [look], "nothing launched");
+        assert_eq!(by_hand.tasks(), 0);
 
-    gate.open();
-    net.wait(&[reading]).unwrap();
+        gate.open();
+        net.wait(&[reading]).unwrap();
+    }
 }
 
 /// Where no async transition is firable, a step that waits launches and

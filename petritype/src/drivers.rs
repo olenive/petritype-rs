@@ -58,8 +58,9 @@
 //!
 //! - **A sweep is the literature's maximal step**, the one [`Net::step`]
 //!   launches: the transitions that may launch in it are those
-//!   [firable](crate::TransitionStatus::firable) when it starts, which share one
-//!   [priority](crate::priority), and a launch never lets another into it.
+//!   [firable](crate::TransitionStatus::firable) and able to launch when it
+//!   starts, which share one [priority](crate::priority), and a launch never
+//!   lets another into it.
 //!   Each launch is the net's own choice among them, made as an unnamed
 //!   `fire` makes it: its [selector](crate::NetBuilder::selector) if it has
 //!   one, else its [`TieBreak`](crate::TieBreak), the round robin's cursor

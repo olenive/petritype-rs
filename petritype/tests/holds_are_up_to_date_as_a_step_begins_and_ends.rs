@@ -1322,8 +1322,7 @@ impl Yard {
 /// `Lunch` takes the operator `Crush` waits with, and a function of `Crush` fails
 /// of the other as the holds are worked out: the act fails with that, `Lunch`
 /// having launched and landed. Car 2 is held as by the first offer, and the next
-/// step asks again only what failed, and fails too. Of a step whose priorities are
-/// functions, the launch of `Lunch` asks it already.
+/// step asks again only what failed, and fails too.
 #[test]
 fn a_function_that_fails_in_the_check_after_the_last_launch_fails_the_step_there() {
     for fails in OF_AN_OPERATOR {
@@ -1348,6 +1347,32 @@ fn a_function_that_fails_in_the_check_after_the_last_launch_fails_the_step_there
                 assert!(yard.is_held(), "{fails:?}, {act}");
             }
         }
+    }
+}
+
+/// `Lunch` and `Weigh` can launch, and the priority of `Crush`, which waits for car 2,
+/// fails for the operator that `Lunch` leaves. The step launches both of them, and
+/// then fails in the check, which needs that priority.
+#[test]
+fn a_step_launches_all_it_can_before_the_priority_of_a_waiting_transition_fails_it() {
+    for fails in [Fails::PriorityPanics, Fails::PriorityIsNoNumber] {
+        let asked = Asked::default();
+        let lunch_and_weigh = |b: &mut NetBuilder, at: Places| {
+            lunch(b, at);
+            weigh(b, at);
+        };
+        let mut yard = scrapyard(&Shape {
+            operators: &[1, 2],
+            loads: &[1],
+            before: &lunch_and_weigh,
+            crush: &|crush, _| judges::<false>(crush, fails, &asked),
+            ..Shape::default()
+        });
+        yard.net.check_kept_answers(false);
+        fails.meets(|| yard.acts("step", Limits::default()));
+        assert_eq!(yard.launched(), ["Lunch", "Weigh"], "{fails:?}");
+        assert_eq!(*asked.lock().unwrap(), [1, 2], "{fails:?}: once each");
+        assert!(yard.is_held(), "{fails:?}: by the first offer");
     }
 }
 
@@ -1870,8 +1895,6 @@ struct NoHoldNeeds {
     /// How often it has as the act ends: once for a timing, which is asked as its
     /// transition is enabled.
     by_then: usize,
-    /// Whether a step asks it after its launch as it looks for more to launch.
-    a_step_asks: bool,
 }
 
 /// Each function that fails, where no hold needs its answer.
@@ -1900,7 +1923,6 @@ fn no_hold_needs() -> Vec<NoHoldNeeds> {
                     asked.lock().unwrap_or_else(PoisonError::into_inner).len()
                 }),
                 by_then: 0,
-                a_step_asks: false,
             });
         }
     }
@@ -1918,7 +1940,6 @@ fn no_hold_needs() -> Vec<NoHoldNeeds> {
                 asked.iter().filter(|&&operator| operator != 1).count()
             }),
             by_then: usize::from(what.ends_with("Timing")),
-            a_step_asks: what.ends_with("its priority"),
         });
     };
     for fails in [Fails::Filter, Fails::BindingFunction, Fails::Timing] {
@@ -1940,7 +1961,12 @@ fn no_hold_needs() -> Vec<NoHoldNeeds> {
         idle_car: true,
         operators: &[1, 2],
         before: &lunch,
-        crush: &|crush, _| judges::<false>(crush, Fails::PriorityPanics, &asked),
+        // Lower than `Lunch`'s, so that `Crush` is no part of the step.
+        crush: &|crush, _| {
+            let judge = judge::<false>(&asked);
+            let rank = move |number: &u32| -f64::from(u8::from(judge(*number)));
+            crush.priority(Priority::function("rank", ("operator",), rank));
+        },
         ..Shape::default()
     };
     let what = "Crush can launch, its priority";
@@ -1982,9 +2008,6 @@ fn no_hold_needs() -> Vec<NoHoldNeeds> {
 /// place of nets that cannot outrank `Crush`, `Scan` or `Paint`; and where `Crush`
 /// can launch, or waits for a reservation alone, neither its own priority nor
 /// `Inspect`, which could outrank it. The next step meets each.
-///
-/// A step asks each priority that is a function after each launch, as it looks for
-/// more to launch, and so meets that of `Crush` before it comes to the check.
 #[test]
 fn a_function_that_no_hold_needs_fails_nothing_in_the_check_after_the_last_launch() {
     for act in ACTS {
@@ -1995,13 +2018,8 @@ fn a_function_that_no_hold_needs_fails_nothing_in_the_check_after_the_last_launc
                 yard.net.fire(look).unwrap();
             }
             yard.radio_returns_at(case.launches);
-            let mut failures = case.by_then;
-            if act == "step" && case.a_step_asks {
-                Fails::Guard.meets(|| yard.acts(act, Limits::default()));
-                failures += 1;
-            } else {
-                yard.acts(act, stop_after(1)).unwrap();
-            }
+            let failures = case.by_then;
+            yard.acts(act, stop_after(1)).unwrap();
             assert_eq!(yard.launched(), [case.launches], "{what}");
             assert_eq!(yard.is_held(), case.held, "{what}");
             assert_eq!((case.failures)(), failures, "{what}");
@@ -2036,12 +2054,9 @@ fn a_function_of_a_transition_at_the_cars_fails_nothing_in_the_check_while_no_ca
 /// `Crush`, timed and due at 9:02, waits for car 2. `Wash`, due at 9:01, of the same
 /// priority, takes a load, and a van that `Look`, reserved, reads. Once `Weigh` has
 /// load 1, the guard of `Wash` fails for load 2. The check does not ask it: `Wash`
-/// ranks no higher than `Crush`, which holds car 2.
-///
-/// A step asks every transition after each launch, as it looks for more to launch,
-/// and so meets the guard before it comes to the check.
+/// ranks no higher than `Crush`, which holds car 2. The next step meets it.
 #[test]
-fn today_a_failing_guard_of_a_timed_transition_due_earlier_fails_nothing_in_the_check_after_the_last_launch()
+fn a_failing_guard_of_a_timed_transition_due_earlier_fails_nothing_in_the_check_after_the_last_launch()
  {
     const MINUTE: Duration = Duration::from_secs(60);
     for act in ACTS {
@@ -2073,11 +2088,7 @@ fn today_a_failing_guard_of_a_timed_transition_due_earlier_fails_nothing_in_the_
         yard.net.fire(look).unwrap();
         hand.move_on(2 * MINUTE);
         yard.radio_returns_at("Weigh");
-        if act == "step" {
-            Fails::Guard.meets(|| yard.acts(act, Limits::default()));
-        } else {
-            yard.acts(act, stop_after(1)).unwrap();
-        }
+        yard.acts(act, stop_after(1)).unwrap();
         assert_eq!(yard.launched(), ["Weigh"], "{act}");
         assert!(yard.is_held(), "{act}");
         Fails::Guard.meets(|| yard.acts("step", Limits::default()));

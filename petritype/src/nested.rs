@@ -1782,7 +1782,7 @@ impl Net {
     /// As [`update_holds_at_end`](Net::update_holds_at_end)'s, which end the
     /// fire.
     fn holds_after_fire(&mut self, watch: &Watch) -> Result<(), crate::SelectionFailed> {
-        self.update_holds_at_end(watch.looks_at_holds, &[], &|net: &Net, transition| {
+        self.update_holds_at_end(watch.looks_at_holds, &|net: &Net, transition| {
             fits(net, transition, &watch.thread_limit)
         })
     }

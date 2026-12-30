@@ -155,6 +155,26 @@ fn a1_so_does_a_run_of_a_net_that_two_scopes_lend() {
     }
 }
 
+/// What is due around the car holds a run of the car's own engine too, and
+/// what is due in the car.
+#[test]
+fn a2_so_does_a_run_of_a_net_that_two_scopes_lend() {
+    for (in_the_yard, in_the_car) in [(6, 7), (7, 6)] {
+        let mut b = car_builder(&[in_the_car]);
+        b.subnet_place("Engine", car(&[4, 8]));
+        let mut net = yard(&[in_the_yard], vec![b.build().unwrap()]);
+        in_car(&mut net, 1, |car| {
+            let engine = car.place_named("Engine").unwrap();
+            car.subnet_scope(engine, |engine| {
+                ran(engine, until(10));
+                assert_eq!(rung(engine), [4]);
+            })
+            .unwrap();
+        });
+        assert_eq!(net.now(), at(6));
+    }
+}
+
 #[test]
 fn a2_it_ends_at_an_instant_at_which_something_is_due_in_the_net_around() {
     for mode in MODES {
@@ -355,18 +375,7 @@ fn a10_a_run_of_the_outermost_net_launches_all_that_is_due_in_its_tree() {
 fn a2_it_ends_at_a_recheck_that_is_due_in_the_net_around() {
     for mode in MODES {
         let (mut b, _) = yard_builder(&[], vec![car(&[4, 8])]);
-        let sky = b.place::<u64>("Sky");
-        b.seed(sky, [1]);
-        let look = b
-            .transition(
-                "Look",
-                (TakeArc::new(sky).named("sky"),),
-                (),
-                |_: Lent<u64>| {},
-            )
-            .guard(Guard::function("clear", ("sky",), |_: &u64| false))
-            .reads_external_state(ExternalState::new().recheck_every(minutes(3)))
-            .id();
+        let look = looking(&mut b);
         let mut net = b.build().unwrap();
         assert!(!net.transition_status(look).unwrap().enabled, "asked");
         assert_eq!(net.next_due(), Some(at(3)));
@@ -406,6 +415,40 @@ fn a4_a_run_goes_by_what_is_due_beside_it_as_its_scope_opens() {
         net.remove(yard.id(), token).unwrap();
         local_run(&mut net, 2, mode, until(20));
         assert_eq!(net.now(), at(20), "{mode:?}");
+    }
+}
+
+/// Adds `Look`, whose guard refuses and is asked again three minutes after.
+fn looking(b: &mut NetBuilder) -> petritype::TransitionId {
+    let sky = b.place::<u64>("Sky");
+    b.seed(sky, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(sky).named("sky"),),
+        (),
+        |_: Lent<u64>| {},
+    )
+    .guard(Guard::function("clear", ("sky",), |_: &u64| false))
+    .reads_external_state(ExternalState::new().recheck_every(minutes(3)))
+    .id()
+}
+
+/// A recheck beside it is set again as it is asked, which changes no net.
+#[test]
+fn a4_a_run_goes_by_a_recheck_that_was_asked_again_beside_it() {
+    let mut beside = car_builder(&[]);
+    let look = looking(&mut beside);
+    let (b, yard) = yard_builder(&[], vec![car(&[]), beside.build().unwrap()]);
+    let mut net = b.build().unwrap();
+    let asked = |net: &Net| {
+        let (token, _) = net.tokens(yard.id()).nth(1).unwrap();
+        let beside = net.nested(yard.id(), token).unwrap()[0].1;
+        assert!(!beside.transition_status(look).unwrap().enabled);
+    };
+    for ends_at in [3, 6, 9] {
+        asked(&net);
+        local_run(&mut net, 1, Mode::Sequential, until(10));
+        assert_eq!(net.now(), at(ends_at));
     }
 }
 
@@ -523,6 +566,62 @@ fn a4_a_run_goes_by_what_is_due_in_a_net_lent_beside_its_own() {
         ran(cab, until(10));
     });
     assert_eq!(now, at(9), "switched on at 09:03, it waits from there");
+
+    let mut b = car_builder(&[]);
+    looking(&mut b);
+    let now = in_rig(car(&[]), b.build().unwrap(), |cab, trailer| {
+        assert!(trailer.fire(None).unwrap().is_none());
+        ran(cab, until(10));
+    });
+    assert_eq!(now, at(3), "a fire that fired nothing set a recheck");
+}
+
+/// Whatever a call does there: a try that failed has its next one due, and a
+/// call that fails has done what it did.
+#[test]
+fn c5_a_run_goes_by_a_try_due_in_a_net_lent_beside_its_own() {
+    let mut b = car_builder(&[]);
+    slipping(&mut b);
+    let trailer = b.build().unwrap();
+    let now = in_rig(car(&[4]), trailer, |cab, trailer| {
+        let tow = trailer.transition_named("Tow").unwrap();
+        let firing = trailer.fire(tow).unwrap().expect("named");
+        assert!(firing.is_between_tries());
+        ran(cab, until(10));
+        assert_eq!((cab.now(), rung(cab)), (at(5), vec![4]));
+        trailer.catch_up().expect("nothing is refused");
+        assert!(firing.outcome().is_some());
+        ran(cab, until(7));
+        assert_eq!(cab.now(), at(7));
+    });
+    assert_eq!(now, at(7));
+
+    let mut b = car_builder(&[]);
+    slipping(&mut b);
+    let trailer = b.build().unwrap();
+    let now = in_rig(car(&[]), trailer, |cab, trailer| {
+        let tow = trailer.transition_named("Tow").unwrap();
+        let firing = trailer.fire(tow).unwrap().expect("named");
+        trailer.cancel(firing.id()).expect("it is between tries");
+        assert!(firing.outcome().is_some());
+        ran(cab, until(10));
+    });
+    assert_eq!(now, at(10));
+}
+
+/// Adds `Tow`, inline, whose tries fail, the next due five minutes after.
+fn slipping(b: &mut NetBuilder) {
+    let order = b.place::<u64>("Order");
+    b.seed(order, [1]);
+    b.transition(
+        "Tow",
+        (TakeArc::new(order).named("order"),),
+        (),
+        |_: Lent<u64>| -> Result<(), std::io::Error> { Err(std::io::Error::other("slipped")) },
+    )
+    .tries(2)
+    .wait_between_tries(Timing::after(minutes(5)))
+    .inline();
 }
 
 #[test]

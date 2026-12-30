@@ -496,8 +496,9 @@ struct Link {
     shared: Arc<SharedClock>,
     outermost: bool,
     /// How far a run of a net inside may move the clock, by an outermost net:
-    /// the net's and not its clock's, so kept as the clock is made again. No
-    /// say of a net inside.
+    /// the net's and not its clock's, so kept as the clock is made again. A
+    /// net inside another has the default, set as it enters, and has it still
+    /// as it leaves.
     horizon: HorizonForRunsInside,
 }
 
@@ -947,7 +948,6 @@ impl NetClock {
         let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
-        link.horizon = HorizonForRunsInside::default();
         copy
     }
 

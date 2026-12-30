@@ -340,15 +340,12 @@ impl Net {
         }
         let shared = self.clock.shared();
         let now = shared.now();
-        let own = self.next_due();
-        if own.is_some_and(|due| due <= now) {
-            return false;
-        }
         let Some(far) = horizon.as_far_as(until, now) else {
             return false;
         };
         let far = around.due.map_or(far, |due| due.min(far));
-        let next = own.filter(|&due| due <= far);
+        // One that is due already leaves the clock where it is.
+        let next = self.next_due().filter(|&due| due <= far);
         let to = next.unwrap_or(far);
         if to <= now {
             return false;

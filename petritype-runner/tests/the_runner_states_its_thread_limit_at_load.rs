@@ -510,7 +510,8 @@ fn a_request_that_launches_is_judged_by_the_one_thread() {
 /// A launch in a net inside the loaded one is judged by the one thread of
 /// the loaded tree: while `Work` runs on it in the loaded net, the launch
 /// of `Booked`, reserved in the subnet, is refused for want of a thread,
-/// and it launches once `Work` has landed.
+/// and it launches once `Work` has landed. The thread is free again once the
+/// function of `Booked` has returned too.
 #[test]
 fn a_launch_in_a_net_inside_is_judged_by_the_one_thread() {
     let mut h = H::loaded("annex");
@@ -540,6 +541,7 @@ fn a_launch_in_a_net_inside_is_judged_by_the_one_thread() {
     assert_eq!(told(&h.let_one(), "landed"), [1]);
     let answer = h.result("launch", launch);
     assert_eq!(answer["firings"][0]["transition"], "Booked", "{answer}");
+    h.returned(false);
     assert_eq!(h.threads(), json!({"limit": 1, "in_use": []}));
 }
 

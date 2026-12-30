@@ -6119,9 +6119,10 @@ fn nap_ms() -> f64 {
     NAP.as_secs_f64() * 1000.0
 }
 
-/// `In -Nap-> Out`, with `items` in `In`: `Nap` sleeps for [`NAP`], then
-/// passes its number on, or refuses 13.
-fn napping(items: &[u32]) -> Net {
+/// `In -Nap-> Out`, with `items` in `In`: `Nap` waits at `gate`, sleeps for
+/// [`NAP`], then passes its number on, or refuses 13.
+fn napping(items: &[u32], gate: &Gate) -> Net {
+    let gate = gate.clone();
     let mut b = NetBuilder::new();
     let input = b.place::<u32>("In");
     let output = b.place::<u32>("Out");
@@ -6130,7 +6131,8 @@ fn napping(items: &[u32]) -> Net {
         "Nap",
         (TakeArc::new(input).named("input"),),
         (output.named("output"),),
-        |n: Lent<u32>| -> Result<(u32,), Refused> {
+        move |n: Lent<u32>| -> Result<(u32,), Refused> {
+            gate.pass();
             std::thread::sleep(NAP);
             if *n == 13 { Err(Refused) } else { Ok((*n,)) }
         },
@@ -6138,23 +6140,24 @@ fn napping(items: &[u32]) -> Net {
     b.build().expect("the napping net builds")
 }
 
-/// Functions inside, which the call that fires them waits for, and one of
-/// the loaded net, each taking [`NAP`]: `cot`, a napping net in a token of
+/// Functions inside, each held at `gate` first, and one of the loaded net,
+/// each taking [`NAP`]: `cot`, a napping net in a token of
 /// `Cots`, with 1 then 13 in it; `den`, the same net as the subnet of the
 /// subnet place `Den`; and `tender`, whose `Tend` takes a number from
 /// `Ticks` (1, then 13) and reads the `Chart`, sleeping, and refuses 13,
 /// with the control `tend` that fires it.
-fn sleepy_registry() -> Vec<NetEntry> {
+fn sleepy_registry(gate: &Gate) -> Vec<NetEntry> {
+    let (cot, den) = (gate.clone(), gate.clone());
     vec![
-        NetEntry::new("cot", |_: &Params| {
+        NetEntry::new("cot", move |_: &Params| {
             let mut b = NetBuilder::new();
             let cots = b.place_nested::<Net>("Cots");
-            b.seed(cots, [napping(&[1, 13])]);
+            b.seed(cots, [napping(&[1, 13], &cot)]);
             Ok(b.build()?)
         }),
-        NetEntry::new("den", |_: &Params| {
+        NetEntry::new("den", move |_: &Params| {
             let mut b = NetBuilder::new();
-            b.subnet_place("Den", napping(&[1, 13]));
+            b.subnet_place("Den", napping(&[1, 13], &den));
             Ok(b.build()?)
         }),
         NetEntry::new("tender", |_: &Params| {
@@ -6184,8 +6187,8 @@ fn sleepy_registry() -> Vec<NetEntry> {
     ]
 }
 
-fn sleepy(net: &str) -> H {
-    let mut h = H::over(sleepy_registry());
+fn sleepy(net: &str, gate: &Gate) -> H {
+    let mut h = H::over(sleepy_registry(gate));
     h.result("load", json!({"net": net, "threads": 4}));
     h
 }
@@ -6206,19 +6209,22 @@ fn ms(value: &Value) -> f64 {
         .unwrap_or_else(|| panic!("no duration_ms in {value}"))
 }
 
-/// A firing inside a token's net and one inside a subnet are waited for
-/// within the `fire` or the tick that fired them: each `landed` and log entry
-/// carries the time the transition function took, and so does the log entry
-/// of one that failed.
+/// Each `landed` and log entry of a firing inside a token's net, and of one
+/// inside a subnet, carries the time the transition function took, and so does
+/// the log entry of one that failed. That one counts from the `launched` line,
+/// so each function begins its nap once the runner has written it.
 #[test]
 fn a_firing_inside_carries_the_time_its_transition_function_took() {
     for net in ["cot", "den"] {
-        let mut h = sleepy(net);
-        let lines = h.send("fire", json!({"wait": true}));
+        let gate = Gate::new();
+        let mut h = sleepy(net, &gate);
+        h.follow = false;
+        h.send("fire", json!({"wait": true}));
+        let lines = h.let_one(&gate);
         let landed = nested_event(&lines, "landed");
         assert!(ms(landed) >= nap_ms(), "{net}: {landed}");
-        let lines = h.send("fire", json!({"wait": true}));
-        nested_event(&lines, "failed");
+        h.send("fire", json!({"wait": true}));
+        nested_event(&h.let_one(&gate), "failed");
         let log = h.result("get_log", json!({}));
         let entries = log["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 2, "{net}: {log}");
@@ -6231,10 +6237,13 @@ fn a_firing_inside_carries_the_time_its_transition_function_took() {
             assert!(ms(entry) >= nap_ms(), "{net}: {entry}");
         }
 
-        // A run fires inside the same way, one firing a tick.
-        let mut h = sleepy(net);
-        let lines = h.send("start", json!({}));
+        // A run fires inside the same way, one firing at a time.
+        let mut h = sleepy(net, &gate);
+        h.follow = false;
+        h.send("start", json!({}));
+        let lines = h.let_one(&gate);
         assert!(ms(nested_event(&lines, "landed")) >= nap_ms(), "{net}");
+        nested_event(&h.let_one(&gate), "failed");
         let log = h.result("get_log", json!({}));
         let entries = log["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 2, "{net}: {log}");
@@ -6249,7 +6258,7 @@ fn a_firing_inside_carries_the_time_its_transition_function_took() {
 /// `failed`, and logged as fired or failed.
 #[test]
 fn an_outer_transition_function_with_a_read_arc_is_launched_and_landed() {
-    let mut h = sleepy("tender");
+    let mut h = sleepy("tender", &Gate::new());
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         tags(&lines),
@@ -6299,7 +6308,7 @@ fn an_outer_transition_function_with_a_read_arc_is_launched_and_landed() {
 /// as any firing's does.
 #[test]
 fn a_pressed_firing_carries_the_time_its_transition_function_took() {
-    let mut h = sleepy("tender");
+    let mut h = sleepy("tender", &Gate::new());
     let lines = h.send("press", json!({"control": "tend"}));
     assert_eq!(
         tags(&lines),

@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use crate::clock::SystemTime;
+use crate::clock::{LandingBegan, SystemTime};
 use crate::control::Value;
 use crate::deep::Level;
 use crate::error::{
@@ -895,13 +895,17 @@ impl Net {
 
     /// Lands each firing of `launched`, which a call that failed launched
     /// here or in a net inside, in launch order, whose transition function
-    /// has returned and that no call has landed. It waits for no function
-    /// still running, launches nothing and ends no other firing. The call's
-    /// own failure goes on: an observer's as one lands is logged and
-    /// counted, as every one is, and any other panic as one lands is
+    /// had returned as this began and that no call has landed. It waits for
+    /// no function still running, launches nothing and ends no other firing.
+    /// The call's own failure goes on: an observer's as one lands is logged
+    /// and counted, as every one is, and any other panic as one lands is
     /// logged; a key that a landing's change fails is met as the call ends
     /// ([`one_call`](Net::one_call)).
     fn land_launched(&mut self, launched: &[Firing]) {
+        if launched.is_empty() {
+            return;
+        }
+        let began = self.clock.shared().landing_begins();
         // What the observers let go of is logged, and goes no further.
         let ((), _) = self.keeping_panics(|net| {
             for firing in launched {
@@ -916,7 +920,13 @@ impl Net {
                 // passed over.
                 let landed = catch_unwind(AssertUnwindSafe(|| {
                     let _ = net.within_way(&way, |inner: &mut Net, _: &[_]| {
-                        inner.keeping_panics(|inner| inner.land_alone(firing.id))
+                        let slot = &inner.transitions[firing.transition.0 as usize];
+                        let lands = slot
+                            .flight(firing.id)
+                            .is_some_and(|flight| flight.returned_by(&began));
+                        if lands {
+                            inner.keeping_panics(|inner| inner.land_alone(firing.id));
+                        }
                     });
                 }));
                 if let Err(panic) = landed {
@@ -1925,21 +1935,13 @@ impl Net {
     }
 
     /// [`catch_up`](Net::catch_up) but for the tries due, which it leaves:
-    /// what has returned landed and what is out of time failed.
-    pub(crate) fn land_and_fail(&mut self) -> Vec<Firing> {
-        self.land_and_fail_but(&|_, _| false)
-    }
-
-    /// [`land_and_fail`](Net::land_and_fail), landing no firing `later`
-    /// names ([`land_returned`](Net::land_returned)).
-    pub(super) fn land_and_fail_but(
-        &mut self,
-        later: &dyn Fn(NetId, FiringId) -> bool,
-    ) -> Vec<Firing> {
-        let mut ended = self.land_returned(later);
+    /// what had returned as the landing `began` landed, and what is out of
+    /// time failed.
+    pub(super) fn land_and_fail(&mut self, began: &LandingBegan) -> Vec<Firing> {
+        let mut ended = self.land_returned(began);
         // A firing that tries again has not ended.
         ended.retain(|firing| firing.outcome().is_some());
-        ended.extend(self.sweep_firings());
+        ended.extend(self.sweep_firings_but(None, Some(began)));
         ended.sort_by_key(|firing| firing.id.0);
         ended.dedup();
         ended

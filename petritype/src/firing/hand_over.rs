@@ -5,13 +5,14 @@
 //! net-time deadline, if it has one.
 
 use std::any::Any;
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{RealTime, SharedClock, SystemTime};
+use crate::clock::{LandingBegan, RealTime, SharedClock, SystemTime};
 use crate::control::Value;
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ErasedOutcome, Function};
@@ -274,8 +275,9 @@ struct Phase {
     /// not the thread has called it.
     on_thread: bool,
     /// The transition function's thread is done with the firing
-    /// ([`release`](FunctionWatch::release)).
-    released: bool,
+    /// ([`release`](FunctionWatch::release)): the number it was as, among
+    /// the returns of its tree.
+    released: Option<NonZeroU64>,
     /// The engine stopped its async function between two of its steps as it
     /// abandoned the firing ([`FunctionWatch::abandon`]): nothing runs on.
     stopped: bool,
@@ -1077,7 +1079,10 @@ impl FunctionWatch {
     /// function has returned, and every share of a token it held is let go
     /// of or handed on.
     pub(crate) fn release(&self) {
-        self.phase().released = true;
+        {
+            let mut phase = self.phase();
+            phase.released.get_or_insert_with(|| self.clock.returned());
+        }
         let waiter = self
             .waiter
             .lock()
@@ -1105,7 +1110,19 @@ impl FunctionWatch {
     /// ([`release`](FunctionWatch::release)): what lets a net count an
     /// abandoned function returned and the tokens it held free.
     pub(crate) fn released(&self) -> bool {
-        self.phase().released
+        self.phase().released.is_some()
+    }
+
+    /// [`released`](FunctionWatch::released), as the landing `began` judges
+    /// it.
+    pub(crate) fn released_by(&self, began: &LandingBegan) -> bool {
+        let released = self.phase().released;
+        released.is_some_and(|number| began.after(&self.clock, number))
+    }
+
+    /// The clock of the tree the firing was launched in.
+    pub(crate) fn clock(&self) -> &Arc<SharedClock> {
+        &self.clock
     }
 
     /// Whether a thread the transition function was handed to may still
@@ -1113,7 +1130,7 @@ impl FunctionWatch {
     /// done with the firing.
     pub(crate) fn held_by_thread(&self) -> bool {
         let phase = self.phase();
-        phase.handed && !phase.released
+        phase.handed && phase.released.is_none()
     }
 
     /// The net's verdict on a firing in flight whose result it has not

@@ -669,6 +669,11 @@ impl Flight {
             && (self.end.has_returned() || self.watch.is_late())
     }
 
+    /// Whether its transition function had returned as the landing `began`.
+    pub(crate) fn returned_by(&self, began: &crate::clock::LandingBegan) -> bool {
+        self.end.returned_by(began, &self.watch)
+    }
+
     /// Which of the three it is.
     pub(crate) fn under_way(&self) -> UnderWay {
         match self.stage {

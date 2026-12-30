@@ -9,7 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
 
-use crate::clock::{DueKind, SystemTime};
+use crate::clock::{DueKind, LandingBegan, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{
     FiringFailed, HeldLate, LaterFailure, NetError, Panicked, Stays, WaitFailed, failure_text,
@@ -1203,37 +1203,39 @@ impl Net {
     /// into the net around it. So no call on a thread that has come back
     /// anywhere in the tree holds a thread when the call judges. Of a net a
     /// scope lends, that net is the top of what it reaches: the nets around
-    /// it are the scope's. Hands back what it ended, net by net in the order
+    /// it are the scope's. Which functions have returned is judged once, as
+    /// this begins: what returns while it goes on is the next landing's, so
+    /// that a net lands before the nets inside it whenever their functions
+    /// return. Hands back what it ended, net by net in the order
     /// it came to them, this net's first, each by the ids of the way down to
     /// it.
     pub(crate) fn land_down(&mut self) -> EndedByNet {
-        self.land_down_but(&|_, _| false)
+        let began = self.clock.shared().landing_begins();
+        self.land_down_as(&began)
     }
 
-    /// [`land_down`](Net::land_down), landing no firing `later` names by its
-    /// net and its id: for a run, whose landing leaves what returns while it
-    /// goes on to the next.
-    pub(crate) fn land_down_but(&mut self, later: &dyn Fn(NetId, FiringId) -> bool) -> EndedByNet {
+    /// [`land_down`](Net::land_down), of the landing that `began`.
+    pub(crate) fn land_down_as(&mut self, began: &LandingBegan) -> EndedByNet {
         let mut ended = EndedByNet::new();
-        self.land_down_from(&[], later, &mut ended);
+        self.land_down_from(&[], began, &mut ended);
         ended
     }
 
-    /// [`land_down_but`](Net::land_down_but) from this net, `way` the way
+    /// [`land_down_as`](Net::land_down_as) from this net, `way` the way
     /// down to it from the net asked, into `ended`.
     fn land_down_from(
         &mut self,
         way: &[crate::deep::Level],
-        later: &dyn Fn(NetId, FiringId) -> bool,
+        began: &LandingBegan,
         ended: &mut EndedByNet,
     ) {
-        let own = self.land_and_fail_but(later);
+        let own = self.land_and_fail(began);
         ended.push((
             way.iter().map(|level| level.id).collect(),
             own.into_iter().map(|firing| along(way, firing)).collect(),
         ));
         let mut inside = Vec::new();
-        let left = self.clock.shared().cancel_asked();
+        let left = began.clock().cancel_asked();
         self.each_at_work(&mut |each, summary| {
             if summary.flights > 0
                 || summary.between_tries > 0
@@ -1252,7 +1254,7 @@ impl Net {
             // A net no longer where it was listed, or one a firing reads, is
             // passed over.
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.land_down_from(&deeper, later, ended);
+                inner.land_down_from(&deeper, began, ended);
             });
         }
     }

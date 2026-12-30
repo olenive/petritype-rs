@@ -13,7 +13,7 @@
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -485,6 +485,37 @@ pub(crate) struct SharedClock {
     /// The instant a run of a net of the tree goes until, while it goes and
     /// the clock moves.
     run: Mutex<Option<RunInstant>>,
+    /// Counts up as each transition function of the tree returns, and again
+    /// as its thread or task is done with its firing: what a landing judges
+    /// by which had as it began ([`LandingBegan`]).
+    returns: AtomicU64,
+}
+
+/// The moment a landing began, by which it judges, in every net of its tree,
+/// which transition functions have returned (`firing.md` 2): the count of
+/// returns as it stood. Each function keeps the number it returned as
+/// ([`returned`](SharedClock::returned)), taken under the lock that marks it
+/// returned, so that a landing that finds it returned finds its number, and
+/// a higher one than this says that it returned while the landing went on.
+/// A number and no walk: it costs a net with nothing in flight one read.
+pub(crate) struct LandingBegan {
+    clock: Arc<SharedClock>,
+    returns: u64,
+}
+
+impl LandingBegan {
+    /// Whether a function that returned as the `number`th on `clock` had as
+    /// the landing began. One on another clock always had: its net left the
+    /// tree it was launched in, which one with a firing in flight never does,
+    /// so that it is a function the engine abandoned there.
+    pub(crate) fn after(&self, clock: &Arc<SharedClock>, number: NonZeroU64) -> bool {
+        number.get() <= self.returns || !Arc::ptr_eq(clock, &self.clock)
+    }
+
+    /// The clock of the tree the landing is in.
+    pub(crate) fn clock(&self) -> &SharedClock {
+        &self.clock
+    }
 }
 
 /// The instant a run goes until on a clock that moves, and where the run
@@ -526,6 +557,21 @@ impl Drop for RunUntil {
 }
 
 impl SharedClock {
+    /// A landing in this clock's tree begins now.
+    pub(crate) fn landing_begins(self: &Arc<Self>) -> LandingBegan {
+        LandingBegan {
+            clock: Arc::clone(self),
+            returns: self.returns.load(Ordering::SeqCst),
+        }
+    }
+
+    /// A transition function of the tree returns now, or its thread or task
+    /// is done with its firing: the number it does so as, the first 1.
+    pub(crate) fn returned(&self) -> NonZeroU64 {
+        let before = self.returns.fetch_add(1, Ordering::SeqCst);
+        NonZeroU64::MIN.saturating_add(before)
+    }
+
     fn run(&self) -> MutexGuard<'_, Option<RunInstant>> {
         self.run.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -912,6 +958,7 @@ impl SharedClock {
             cancels_asked: AtomicUsize::new(0),
             asks: AtomicU64::new(0),
             run: Mutex::new(None),
+            returns: AtomicU64::new(0),
         }
     }
 

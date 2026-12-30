@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::amount_given::{AmountsRefused, Given, Position};
 use crate::carried::{Act, Write};
+use crate::clock::LandingBegan;
 use crate::deep::Level;
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
@@ -204,7 +205,7 @@ impl Net {
     #[cfg(test)]
     pub(crate) fn land(&mut self, completed: Completed) -> Result<(), LandError> {
         self.one_call(Result::is_err, |net| {
-            net.land_handed_into(completed, &mut Vec::new())
+            net.land_handed_into(completed, &mut Vec::new(), None)
         })
     }
 
@@ -218,14 +219,15 @@ impl Net {
     }
 
     /// Lands `completed`, every other firing out of time failed first and
-    /// appended to `swept`.
+    /// appended to `swept`, within the landing that `began`, if in one.
     fn land_handed_into(
         &mut self,
         completed: Completed,
         swept: &mut Vec<Firing>,
+        began: Option<&LandingBegan>,
     ) -> Result<(), LandError> {
         let completed = self.lands_here(completed)?;
-        swept.extend(self.sweep_firings_but(Some(completed.id)));
+        swept.extend(self.sweep_firings_but(Some(completed.id), began));
         self.land_completed(completed).map_err(LandError::failed)
     }
 
@@ -257,20 +259,19 @@ impl Net {
         Ok(completed)
     }
 
-    /// Lands every firing of this net whose transition function has
-    /// returned and whose result waits here, in the order the firings were
-    /// launched: what every call that lands does first. Hands back what it
-    /// landed or failed, each with its outcome, together with any other
-    /// firing swept while doing so. Each firing `later` names by its net and
-    /// its id stays in flight.
-    pub(crate) fn land_returned(&mut self, later: &dyn Fn(NetId, FiringId) -> bool) -> Vec<Firing> {
+    /// Lands every firing of this net whose transition function had
+    /// returned as the landing `began`, and whose result waits here, in the
+    /// order the firings were launched: what every call that lands does
+    /// first. Hands back what it landed or failed, each with its outcome,
+    /// together with any other firing swept while doing so. One whose
+    /// function returned since stays in flight, for the next landing.
+    pub(crate) fn land_returned(&mut self, began: &LandingBegan) -> Vec<Firing> {
         let mut ready: Vec<FiringId> = self
             .transitions
             .iter()
             .flat_map(|slot| slot.flights.iter())
-            .filter(|flight| flight.end.has_returned())
+            .filter(|flight| flight.returned_by(began))
             .map(|flight| flight.id)
-            .filter(|&firing| !later(self.id, firing))
             .collect();
         if ready.is_empty() {
             return Vec::new();
@@ -278,7 +279,7 @@ impl Net {
         ready.sort_unstable_by_key(|id| id.0);
         let mut ended = Vec::new();
         for id in ready {
-            if let Some(handle) = self.land_firing_into(id, &mut ended) {
+            if let Some(handle) = self.land_firing_into(id, &mut ended, Some(began)) {
                 ended.push(handle);
             }
         }
@@ -289,8 +290,13 @@ impl Net {
     /// returned and its result waits here: its handle, with its outcome.
     /// `None` when it is not in flight here, or its result does not wait
     /// here.
-    pub(crate) fn land_firing(&mut self, firing: FiringId) -> Option<Firing> {
-        self.land_firing_into(firing, &mut Vec::new())
+    /// Within the landing that `began`, if in one.
+    pub(crate) fn land_firing(
+        &mut self,
+        firing: FiringId,
+        began: Option<&LandingBegan>,
+    ) -> Option<Firing> {
+        self.land_firing_into(firing, &mut Vec::new(), began)
     }
 
     /// [`land_firing`](Net::land_firing), appending every firing swept before
@@ -299,11 +305,12 @@ impl Net {
         &mut self,
         firing: FiringId,
         swept: &mut Vec<Firing>,
+        began: Option<&LandingBegan>,
     ) -> Option<Firing> {
         let handle = self.firing_in_flight(firing)?;
         if handle.end.cancel_asked() {
             // Whichever call lands it ends it as the cancel would.
-            swept.extend(self.sweep_firings());
+            swept.extend(self.sweep_firings_but(None, began));
             return Some(handle);
         }
         let completed = handle.end.take()?;
@@ -311,7 +318,7 @@ impl Net {
         self.one_call(
             |()| false,
             |net| {
-                let _ = net.land_handed_into(completed, swept);
+                let _ = net.land_handed_into(completed, swept, began);
             },
         );
         Some(handle)

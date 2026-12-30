@@ -3,16 +3,16 @@
 //! lands it.
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::clock::SystemTime;
+use crate::clock::{LandingBegan, SystemTime};
 use crate::error::{FiringFailed, PathStep};
 use crate::event::PlacedToken;
 use crate::ids::{Family, FiringId, NetId, TransitionId};
 
-use super::Completed;
+use super::{Completed, FunctionWatch};
 
 /// How a [`fire`](crate::Net::fire_with) or a [`step`](crate::Net::step_with)
 /// launches: the thread limit it states, if any, and whether it waits for
@@ -441,8 +441,9 @@ struct Came {
     try_number: u32,
     /// The firing is between tries.
     between: bool,
-    /// The transition function has returned.
-    returned: bool,
+    /// The transition function has returned: the number it did so as, among
+    /// the returns of its tree.
+    returned: Option<NonZeroU64>,
     /// What it handed back, until the net takes it to land.
     completed: Option<Completed>,
     /// Who to tell when it returns.
@@ -455,7 +456,7 @@ impl Default for Came {
             minded: false,
             try_number: 1,
             between: false,
-            returned: false,
+            returned: None,
             completed: None,
             tell: None,
         }
@@ -483,7 +484,7 @@ impl End {
                 drop(completed);
                 return;
             }
-            came.returned = true;
+            came.returned = Some(completed.watch.clock().returned());
             let late = if self.outcome.get().is_some() {
                 Some(completed)
             } else {
@@ -505,7 +506,7 @@ impl End {
     /// nothing is sent.
     pub(crate) fn arm(&self, tell: &Sender<Ping>) -> bool {
         let mut came = self.came();
-        if came.returned {
+        if came.returned.is_some() {
             return true;
         }
         came.tell = Some(tell.clone());
@@ -518,7 +519,7 @@ impl End {
     pub(crate) fn nudge(&self) {
         let tell = {
             let came = self.came();
-            if came.returned {
+            if came.returned.is_some() {
                 return;
             }
             came.tell.clone()
@@ -542,7 +543,14 @@ impl End {
 
     /// Whether the transition function has returned.
     pub(crate) fn has_returned(&self) -> bool {
-        self.came().returned
+        self.came().returned.is_some()
+    }
+
+    /// Whether the transition function `watch` watches had returned as the
+    /// landing `began`.
+    pub(crate) fn returned_by(&self, began: &LandingBegan, watch: &FunctionWatch) -> bool {
+        let returned = self.came().returned;
+        returned.is_some_and(|number| began.after(watch.clock(), number))
     }
 
     /// What the transition function handed back, taken to be landed.
@@ -558,7 +566,7 @@ impl End {
             let mut came = self.came();
             came.try_number = try_number;
             came.between = true;
-            came.returned = false;
+            came.returned = None;
             came.completed.take()
         };
         drop(earlier);

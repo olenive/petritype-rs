@@ -7,7 +7,7 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
-use crate::clock::SystemTime;
+use crate::clock::{LandingBegan, SystemTime};
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
 use crate::error::{
@@ -202,13 +202,19 @@ impl Net {
     /// inside this one notices its own at its own calls and at those of the
     /// nets around it.
     pub(crate) fn sweep_firings(&mut self) -> Vec<Firing> {
-        self.sweep_firings_but(None)
+        self.sweep_firings_but(None, None)
     }
 
     /// [`sweep_firings`](Net::sweep_firings), leaving out the firing
-    /// `but`, which the caller is landing.
-    pub(crate) fn sweep_firings_but(&mut self, but: Option<FiringId>) -> Vec<Firing> {
-        self.tell_returned();
+    /// `but`, which the caller is landing. Within the landing that `began`,
+    /// if in one, which tells the return of no abandoned function that has
+    /// returned since.
+    pub(crate) fn sweep_firings_but(
+        &mut self,
+        but: Option<FiringId>,
+        began: Option<&LandingBegan>,
+    ) -> Vec<Firing> {
+        self.tell_returned(began);
         let mut ended: Vec<(FiringId, TransitionId, Ending)> = self
             .transitions
             .iter()
@@ -729,7 +735,8 @@ impl Net {
             |net| {
                 let mut ended = Vec::new();
                 let mut landed = Vec::new();
-                net.land_for_cancel(&[], &mut ended, &mut landed);
+                let began = net.clock.shared().landing_begins();
+                net.land_for_cancel(&[], &began, &mut ended, &mut landed);
                 net.ask_cancels(false);
                 let (first, panicked) =
                     net.keeping_panics(|net| net.cancel_from(&[], &landed, &mut ended));
@@ -746,12 +753,18 @@ impl Net {
     /// inside it with a firing in flight, reserved or between tries, a
     /// function listed as abandoned, or a token let go of by a try that had
     /// ended, there or below, in walk order, into
-    /// `ended`, each net reached kept in `landed`.
-    fn land_for_cancel(&mut self, way: &[Level], ended: &mut Vec<Firing>, landed: &mut Vec<NetId>) {
+    /// `ended`, each net reached kept in `landed`; one landing, that `began`.
+    fn land_for_cancel(
+        &mut self,
+        way: &[Level],
+        began: &LandingBegan,
+        ended: &mut Vec<Firing>,
+        landed: &mut Vec<NetId>,
+    ) {
         landed.push(self.id);
         // No try launches here, to be cancelled at once.
         ended.extend(
-            self.land_and_fail()
+            self.land_and_fail(began)
                 .into_iter()
                 .map(|firing| along(way, firing)),
         );
@@ -764,7 +777,7 @@ impl Net {
             let _ = self.within_way(
                 std::slice::from_ref(&level),
                 |inner: &mut Net, _: &[Level]| {
-                    inner.land_for_cancel(&deeper, ended, landed);
+                    inner.land_for_cancel(&deeper, began, ended, landed);
                 },
             );
         }
@@ -807,7 +820,8 @@ impl Net {
     /// ([`ask_and_leave`](Net::ask_and_leave)). A net not in
     /// `landed`, found only once a firing that held its token was cancelled,
     /// lands and fails first, as every other did before the cancels were
-    /// asked, and gives those among the cancelled in the order launched.
+    /// asked, a landing of its own, and gives those among the cancelled in the
+    /// order launched.
     /// The first panic of an observer attached to stop in a net
     /// inside, kept until all is cancelled, is handed back.
     fn cancel_from(
@@ -819,7 +833,7 @@ impl Net {
         let mut own = if landed.contains(&self.id) {
             Vec::new()
         } else {
-            self.land_and_fail()
+            self.land_and_fail(&self.clock.shared().landing_begins())
         };
         own.extend(self.cancel_own());
         own.sort_by_key(|firing| firing.id.0);
@@ -1343,17 +1357,22 @@ impl Net {
     /// Logs [`Event::FunctionReturned`] for each of this net's abandoned
     /// functions that has returned, in the order they were abandoned, and
     /// forgets those of other nets that have; and frees what a thread done
-    /// with a failed firing kept in use ([`Unreleased`]).
-    fn tell_returned(&mut self) {
+    /// with a failed firing kept in use ([`Unreleased`]). Within a landing,
+    /// one that had returned as it `began`.
+    fn tell_returned(&mut self, began: Option<&LandingBegan>) {
         self.elsewhere.retain(|other| !other.watch.released());
         self.let_go_released();
         self.let_go_loaned();
-        if self.abandoned.iter().all(|each| !each.watch.released()) {
+        let has_returned = |each: &AbandonedFunction| match began {
+            Some(began) => each.watch.released_by(began),
+            None => each.watch.released(),
+        };
+        if !self.abandoned.iter().any(has_returned) {
             return;
         }
         let (mut returned, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.abandoned)
             .into_iter()
-            .partition(|each| each.watch.released());
+            .partition(has_returned);
         self.abandoned = running;
         self.kept.forget_summary();
         for each in returned.iter().filter(|each| each.net == self.id) {
@@ -1418,7 +1437,7 @@ impl Net {
         });
         for level in returned {
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.tell_returned();
+                inner.tell_returned(None);
                 inner.tell_returned_within();
             });
         }

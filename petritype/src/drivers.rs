@@ -396,7 +396,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{RealTime, SharedClock, SystemTime};
+use crate::clock::{LandingBegan, RealTime, SharedClock, SystemTime};
 use crate::deep::{Along, Level, Turn, Way};
 use crate::error::{
     FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
@@ -3294,21 +3294,24 @@ impl Crew {
     /// Takes every ping waiting, without waiting, and notes each transition
     /// function come home, or firing ended, since: its result kept to be
     /// landed, of one held once its net is let go. Its share of the thread
-    /// limit stays counted until then.
-    fn collect(&mut self) {
+    /// limit stays counted until then. Come home by one moment, handed back,
+    /// as a landing that begins with this judges every function's return.
+    fn collect(&mut self) -> LandingBegan {
         self.ears.try_hear();
+        let began = self.clock.landing_begins();
         for each in self.airborne.values_mut() {
             // A try a call of the net landed meanwhile, its firing between
             // tries or on its next, is done with here too.
             // A task its executor let go of comes home with nothing, once
             // it has let go of the firing: its landing ends the firing, and
             // what tells the run comes after that.
-            each.home |= each.firing.end.has_returned()
+            each.home |= each.firing.end.returned_by(&began, &each.watch)
                 || each.firing.outcome().is_some()
                 || each.tried()
                 || each.let_go();
         }
         self.queue_home();
+        began
     }
 
     /// Waits for one ping, or for `left` of real time, for good with none,
@@ -3447,9 +3450,15 @@ impl Crew {
 
     /// Lands every firing come home, net by net, a net before the nets
     /// inside it, each net's by firing id, as [`Net::land_down`] lands them,
-    /// each in the net it is in, and accounts for how it ended. Returns how
-    /// many there were.
-    fn land_home(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
+    /// each in the net it is in, and accounts for how it ended: of the
+    /// landing that `began`. Returns how many there were.
+    fn land_home(
+        &mut self,
+        net: &mut Net,
+        began: &LandingBegan,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> u64 {
         in_walk_order(net, &mut self.home, |&key| key);
         self.home.reverse();
         let mut landed = 0;
@@ -3457,7 +3466,8 @@ impl Crew {
             // Taken back before it lands, so that a panic as it lands leaves
             // nothing airborne for good.
             if let Some(each) = self.airborne.remove(&key) {
-                land(net, &each.way, each.firing.id, each.watch.let_go());
+                let let_go = each.watch.let_go();
+                land(net, &each.way, each.firing.id, let_go, Some(began));
                 account(&each, None, tally, ending);
             }
             landed += 1;
@@ -3568,7 +3578,7 @@ impl Crew {
     ) {
         self.home.retain(|&home| home != (id, firing));
         if let Some(each) = self.airborne.remove(&(id, firing)) {
-            land(net, &each.way, firing, false);
+            land(net, &each.way, firing, false, None);
             account(&each, None, tally, ending);
         }
     }
@@ -3650,7 +3660,8 @@ impl Crew {
         for (_, key) in ended {
             self.home.retain(|&home| home != key);
             if let Some(each) = self.airborne.remove(&key) {
-                land(net, &each.way, each.firing.id, each.watch.let_go());
+                let let_go = each.watch.let_go();
+                land(net, &each.way, each.firing.id, let_go, None);
                 account(&each, None, tally, ending);
                 accounted += 1;
             }
@@ -3687,21 +3698,16 @@ impl Crew {
         ending: &mut Ending,
     ) -> u64 {
         self.look(net);
-        self.collect();
+        let began = self.collect();
         let out_of_time = self.out_of_time();
-        let airborne = &self.airborne;
-        net.land_down_but(&|inner, firing| {
-            airborne
-                .get(&(inner, firing))
-                .is_some_and(|each| !each.home)
-        });
+        net.land_down_as(&began);
         self.look(net);
         self.queue_home();
         if again {
             self.note_due_at_once(net);
         }
         self.account_ended(net, tally, ending)
-            + self.land_home(net, tally, ending)
+            + self.land_home(net, &began, tally, ending)
             + self.time_up(net, out_of_time, tally, ending)
     }
 
@@ -3786,8 +3792,8 @@ impl Crew {
                 break;
             }
             let landing = catch_unwind(AssertUnwindSafe(|| {
-                self.collect();
-                if self.land_home(net, tally, ending) > 0 {
+                let began = self.collect();
+                if self.land_home(net, &began, tally, ending) > 0 {
                     return;
                 }
                 let earliest = self.earliest_out();
@@ -3978,12 +3984,20 @@ fn tries_again_at_once(net: &mut Net, tried: &Tried) -> bool {
 /// is then looked for by its id wherever it is in the tree, and the firing
 /// lands there. A net that is in no place of the tree
 /// any more has gone with its token, and so does the firing.
-fn land(net: &mut Net, way: &[Level], firing: FiringId, let_go: bool) {
+///
+/// Of the landing that `began`, if within one.
+fn land(
+    net: &mut Net,
+    way: &[Level],
+    firing: FiringId,
+    let_go: bool,
+    began: Option<&LandingBegan>,
+) {
     // One whose task its executor let go of has no result waiting: a
     // sweep of its net ends it.
     let land_or_sweep = |inner: &mut Net| {
-        if inner.land_firing(firing).is_none() && let_go {
-            inner.sweep_firings();
+        if inner.land_firing(firing, began).is_none() && let_go {
+            inner.sweep_firings_but(None, began);
         }
     };
     let Some(target) = way.last().map(|level| level.id) else {

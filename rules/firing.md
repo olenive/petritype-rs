@@ -877,7 +877,8 @@ that holds in this order.
 2. It was stopped.
 3. Its limit on launches was reached.
 4. It waits for something that it cannot bring about itself.
-5. The horizon was reached (`time.md` 25): the clock reads it.
+5. The horizon was reached (`time.md` 25): the clock reads it, or the
+   horizon keeps the run from moving the clock at all.
 6. Nothing is left for it to do, and it waits for nothing.
 
 A run ends only for one of these reasons, or with an error. A run that
@@ -912,6 +913,11 @@ A run can reach its instant while something that was due by then has
 not launched. The primary reason is then 1, and the summary names
 everything that is outstanding in the same way.
 
+A thing is named once. A thing that has an instant is named with its
+instant, and what it waits for besides stands with what holds it
+back. A recheck that is due later is named only if it comes sooner
+than everything else that is due later.
+
 **The order of the names.**
 
 1. Things that have an instant come first, the earliest first. At one
@@ -921,7 +927,8 @@ everything that is outstanding in the same way.
 2. Things that have no instant follow, net by net. In one net: first
    that the net itself is held; then transition by transition as
    declared; for one transition in the order of the list of `time.md`
-   20; then by firing id.
+   20, then an abandoned function, then a firing in flight; then by
+   firing id.
 
 Net by net means: the outermost net first; then its places as
 declared, their tokens oldest first, and each token's nets in their
@@ -935,7 +942,8 @@ the run's last round (rule 4).
 A run that ends at its limit on launches, or because it was stopped,
 asks no function to say why it ended. It tells that reason and names
 what it knows without asking. It does not say that the nets are at
-rest.
+rest. What rests on whether a transition is enabled is not named
+then.
 
 A run of a net inside that waited for a thread goes on, if the thread
 has been given back by the time the run would end.

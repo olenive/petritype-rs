@@ -2747,33 +2747,41 @@ fn a_transition_that_a_launch_lets_launch_holds_on_until_it_is_offered() {
 }
 
 /// `Crush` takes 3 of the 5 of `Water` besides, and holds car 2, which is idle now.
-/// `Look`, launched, or `Book`, reserved, reads some of the water. The hold goes on
-/// where a launched firing reads so much that `Crush` waits for it.
+/// `Look`, in flight, `Pump`, between tries, or `Book`, reserved, reads some of the water.
+/// The hold goes on where one that is not reserved reads so much that `Crush` waits for it.
 #[test]
 fn a_hold_goes_on_for_an_amount_that_a_launched_firing_reads() {
-    for (launched, reserved, held) in [
-        (Some(4), None, true),
-        (Some(4), Some(5), true),
-        (None, Some(4), false),
-        (Some(1), Some(4), false),
-    ] {
+    let cases: [(&[(&str, i64)], bool); 6] = [
+        (&[("Look", 4)], true),
+        (&[("Look", 4), ("Book", 5)], true),
+        (&[("Book", 4)], false),
+        (&[("Look", 1), ("Book", 4)], false),
+        (&[("Pump", 4)], true),
+        (&[("Pump", 1), ("Book", 4)], false),
+    ];
+    for (readers, held) in cases {
         for act in STEP_AND_FIRE {
-            let what = format!("{launched:?}, {reserved:?}, {act}");
             let looked = Gate::new();
             let water = Cell::new(None);
             let reads = |b: &mut NetBuilder, _: Places| {
                 let place = b.quantitative_place::<i64>("Water");
                 b.seed_amount(place, 5);
                 water.set(Some(place));
-                if let Some(amount) = launched {
+                for &(name, amount) in readers {
                     let looked = looked.clone();
-                    b.transition("Look", (), (), move || looked.pass())
-                        .amount_arc(place.read(amount).named("water"));
-                }
-                if let Some(amount) = reserved {
-                    b.transition("Book", (), (), || {})
-                        .waits_for_launch()
-                        .amount_arc(place.read(amount).named("water"));
+                    let mut reader = match name {
+                        "Look" => b.transition(name, (), (), move || looked.pass()),
+                        "Pump" => b.transition(name, (), (), || refuses("no pressure")),
+                        _ => b.transition(name, (), (), || {}),
+                    };
+                    reader.amount_arc(place.read(amount).named("water"));
+                    match name {
+                        "Pump" => fails_first(reader),
+                        "Book" => {
+                            reader.waits_for_launch();
+                        }
+                        _ => {}
+                    }
                 }
             };
             let mut yard = scrapyard(&Shape {
@@ -2783,26 +2791,153 @@ fn a_hold_goes_on_for_an_amount_that_a_launched_firing_reads() {
                 },
                 ..Shape::default()
             });
-            let readers: Vec<_> = ["Look", "Book"]
-                .into_iter()
-                .filter_map(|name| yard.net.transition_named(name))
-                .collect();
-            for &reader in &readers {
-                yard.net.switch_off(reader).unwrap();
-            }
-            yard.step(&[]);
-            assert!(yard.is_held(), "{what}");
-            yard.remove_the_radio();
-            for &reader in &readers {
-                yard.net.switch_on(reader).unwrap();
-                yard.net.fire(reader).unwrap();
-                yard.net.switch_off(reader).unwrap();
-            }
-            yard.launched();
-            yard.net.step().unwrap();
-            assert_eq!(yard.launched(), [""; 0], "{what}");
-            assert_eq!(yard.is_held(), held, "{what}");
+            let names: Vec<_> = readers.iter().map(|&(name, _)| name).collect();
+            holds_on_while(&mut yard, &names, held, act);
             looked.open();
+        }
+    }
+}
+
+/// `Crush` takes the one operator besides, and holds car 2, which is idle now. `Look`, in
+/// flight, `Pump`, between tries, or `Book`, reserved, reads the operator. `Pump` is a
+/// firing of the yard, which is not held still, so its next try comes, and the hold goes on
+/// as it does for `Look`. Only one that reads as a reservation ends it.
+#[test]
+fn a_hold_goes_on_for_a_token_that_a_launched_firing_reads() {
+    for (reader, held) in [("Look", true), ("Pump", true), ("Book", false)] {
+        for act in STEP_AND_FIRE {
+            let looked = Gate::new();
+            let reads = |b: &mut NetBuilder, at: Places| {
+                let looked = looked.clone();
+                let operator = || (ReadArc::new(at.operators).named("operator"),);
+                match reader {
+                    "Look" => {
+                        b.transition("Look", operator(), (), move |_: &u32| looked.pass());
+                    }
+                    "Pump" => fails_first(
+                        b.transition("Pump", operator(), (), |_: &u32| refuses("no pressure")),
+                    ),
+                    _ => {
+                        b.transition("Book", operator(), (), |_: &u32| {})
+                            .waits_for_launch();
+                    }
+                }
+            };
+            let mut yard = scrapyard(&Shape {
+                operators: &[1],
+                before: &reads,
+                ..Shape::default()
+            });
+            holds_on_while(&mut yard, &[reader], held, act);
+            looked.open();
+        }
+    }
+}
+
+/// What a function that fails with `why` answers.
+fn refuses(why: &str) -> Result<(), std::io::Error> {
+    Err(std::io::Error::other(why))
+}
+
+/// Has a firing of `transition`, run inline, stay between tries once its first has failed.
+fn fails_first(mut transition: TransitionBuilder<'_>) {
+    let hour = Timing::after(Duration::from_secs(3600));
+    transition.inline().tries(2).wait_between_tries(hour);
+}
+
+/// `Crush` holds car 2, whose radio is then out. Each of `readers` fires, by name, and stays
+/// under way. `Crush` cannot launch, and whether it holds the car on after `act` is `held`:
+/// a fire goes into a car that is let go.
+fn holds_on_while(yard: &mut Yard, readers: &[&str], held: bool, act: &str) {
+    for name in readers {
+        yard.switch(name, false);
+    }
+    yard.step(&[]);
+    assert!(yard.is_held(), "{readers:?}, {act}");
+    yard.remove_the_radio();
+    for name in readers {
+        yard.switch(name, true);
+        let reader = yard.net.transition_named(name).unwrap();
+        let firing = yard.net.fire(reader).unwrap().expect("named");
+        assert!(firing.outcome().is_none());
+        assert_eq!(firing.is_between_tries(), *name == "Pump");
+        yard.switch(name, false);
+    }
+    yard.launched();
+    yard.acts(act, Limits::default()).unwrap();
+    assert_eq!(yard.is_held(), held, "{readers:?}, {act}");
+    let goes_in = act == "fire" && !held;
+    let launched: &[&str] = if goes_in { &["Drain oil"] } else { &[] };
+    assert_eq!(yard.launched(), launched, "{readers:?}, {act}");
+}
+
+/// `Patch`, in car 2, takes the car's spare or some of its fuel, and `Crush` holds the car
+/// while its function runs. Its first try fails. The car, held still, would launch no next
+/// try, so that both would wait for ever: the hold ends.
+#[test]
+fn a_hold_ends_where_a_firing_in_the_net_it_holds_is_between_tries() {
+    for amount in [false, true] {
+        for act in STEP_AND_FIRE {
+            let what = format!("{amount}, {act}");
+            let gate = Gate::new();
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let fuel = b.quantitative_place::<i64>("Fuel");
+            b.seed_amount(fuel, 5);
+            let spares = b.place::<u32>("Spares");
+            b.seed(spares, [1]);
+            let passed = gate.clone();
+            let fails = move || {
+                passed.pass();
+                refuses("the patch came off")
+            };
+            let mut patch = match amount {
+                true => b.transition("Patch", (), (), fails),
+                false => b.transition(
+                    "Patch",
+                    (TakeArc::new(spares).named("spare"),),
+                    (),
+                    move |_: Lent<u32>| fails(),
+                ),
+            };
+            if amount {
+                patch.amount_arc(fuel.take(3).named("fuel"));
+            }
+            let hour = Timing::after(Duration::from_secs(3600));
+            patch.tries(2).wait_between_tries(hour);
+            let patch = patch.id();
+            let car_2 = b.build().unwrap();
+
+            // On a clock that stands still a wait is over once the try has failed.
+            let still = |b: &mut NetBuilder, _: Places| {
+                b.clock(Clock::simulated(NINE).rate(0.0));
+            };
+            let mut yard = scrapyard(&Shape {
+                before: &still,
+                ..Shape::default()
+            });
+            yard.remove_the_radio();
+            let old = yard.net.tokens(yard.at.yard.id()).next().unwrap().0;
+            yard.net.remove(yard.at.yard.id(), old).unwrap();
+            yard.busy = car_2.id();
+            yard.net.put(yard.at.yard, car_2);
+            let in_car_2 = |yard: &mut Yard, act: &dyn Fn(&mut Net) -> Firing| {
+                in_car(&mut yard.net, yard.at, yard.busy, act).expect("car 2 is there")
+            };
+            let patching = in_car_2(&mut yard, &|car| car.fire(patch).unwrap().expect("named"));
+            yard.acts(act, Limits::default()).unwrap();
+            assert!(yard.is_held(), "{what}");
+            gate.open();
+            let patched = in_car_2(&mut yard, &|car| {
+                car.wait(std::slice::from_ref(&patching)).unwrap();
+                patching.clone()
+            });
+            assert!(patched.is_between_tries(), "{what}");
+            assert!(yard.is_held(), "{what}: until the next step or fire");
+            yard.launched();
+            yard.acts(act, Limits::default()).unwrap();
+            assert_eq!(yard.launched(), [""; 0], "{what}");
+            assert!(!yard.is_held(), "{what}");
         }
     }
 }

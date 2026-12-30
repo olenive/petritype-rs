@@ -1228,13 +1228,14 @@ impl Net {
     /// before and has not been offered to the selector since, holds on while
     /// it is firable: its tokens free, where it waits for a thread or for a
     /// timed transition due earlier; or while it waits, on an arc that takes,
-    /// for one of those tokens that a launched firing reads or an abandoned
-    /// function keeps
+    /// for one of those tokens that a launched firing reads, one between tries
+    /// among them, or an abandoned function keeps
     /// ([`kept_past_reservations`](Net::kept_past_reservations)), or for an
     /// amount that a launched firing reads. So a hold ends once the
     /// transition has been offered, is no longer firable, or waits only for
-    /// firings reserved or between tries. Each net comes with the transition
-    /// that holds it.
+    /// firings that are reserved, or that are between tries in a net it holds,
+    /// which launches no try while it is held still. Each net comes with the
+    /// transition that holds it.
     ///
     /// It asks only the transitions with an arc at a place of nets
     /// ([`waits_for_nets`](Net::waits_for_nets)), in declaration order, and
@@ -1512,14 +1513,15 @@ impl Net {
     }
 
     /// Whether `slot` would take an amount of which a launched firing, not one
-    /// reserved or between tries, reads so much that the take waits for it: of
-    /// a batch firing, what its least takes.
+    /// reserved, reads so much that the take waits for it: of a batch firing, what
+    /// its least takes. One between tries is of this net or of a subnet of it,
+    /// neither of which its hold keeps from the next try.
     fn waits_for_a_launched_read(&self, slot: &TransitionSlot) -> bool {
         slot.amounts.as_deref().is_some_and(|amounts| {
             let least = amounts.of_times(slot.batch.map_or(1, |batch| batch.at_least));
             let launched = |place, by| {
                 let found = self.flight_holding_at(place, by);
-                found.is_some_and(|flight| !flight.is_waiting())
+                found.is_some_and(|flight| !flight.is_reserved())
             };
             (amounts.of_a_firing(&least)).waits_for_reads_of(&self.places, &launched)
         })

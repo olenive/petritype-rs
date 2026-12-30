@@ -236,15 +236,15 @@ impl Net {
     }
 
     /// Whether a launched firing, not one reserved, reads `token` of
-    /// `place`, or a function this net abandoned keeps it: here, or, for a
-    /// window, in its subnet. What a transition that waits for the token
+    /// `place`, in flight or between tries, or a function this net abandoned
+    /// keeps it: here, or, for a window, in its subnet. What a transition that waits for the token
     /// waits for, beyond firings reserved, so that the hold it began goes on
     /// ([`holding_nets`](Net::holding_nets)).
     pub(crate) fn kept_past_reservations(&self, place: PlaceId, token: TokenId) -> bool {
         let read = self.transitions.iter().any(|slot| {
             slot.flights
                 .iter()
-                .any(|flight| !flight.is_waiting() && flight.reading.contains(&(place, token)))
+                .any(|flight| !flight.is_reserved() && flight.reading.contains(&(place, token)))
         });
         let kept = || {
             self.abandoned

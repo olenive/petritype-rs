@@ -2769,7 +2769,8 @@ impl Net {
     /// ([`holding_nets`](Net::holding_nets)), and those a transition held
     /// before and holds on. One of `offered`, what the selector is offered,
     /// holds nothing, and neither does one no longer firable or one that
-    /// waits only for firings reserved or between tries.
+    /// waits only for firings that are reserved, or that are between tries in a
+    /// net it holds.
     ///
     /// Called once the first offer of a step, or of a fire with no transition
     /// named, is known, and again as it ends

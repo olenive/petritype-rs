@@ -475,7 +475,8 @@
 //!   instant a net tells is on it, and every real time the engine counts
 //!   is read from its source, a [`RealTime`], which a test makes a
 //!   [`ManualTime`] it moves by hand. [`Net::set_clock`] gives a net built
-//!   already another clock, [`Net::next_due`] tells the next instant anything
+//!   already another clock, a [`HorizonForRunsInside`] says how far a run
+//!   asked of a net inside may move it, [`Net::next_due`] tells the next instant anything
 //!   is due, and [`Net::recheck_in`] how long until a run would look again.
 //! - [`drivers::run`] drives a net until it has nothing left to fire, and
 //!   [`drivers::run_indefinitely`] drives it until its

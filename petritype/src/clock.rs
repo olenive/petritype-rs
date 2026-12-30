@@ -3,7 +3,9 @@
 //! Every tree of nets has one clock, chosen when the outermost net is made
 //! ([`NetBuilder::clock`](crate::NetBuilder::clock)): real, following the
 //! time of day, or simulated, from a start, at a rate, moved forward by
-//! [`advance`](Net::advance). Every instant a net tells is on it, a whole
+//! [`advance`](Net::advance) and, where it stands still, by a run until an
+//! instant ([`Limits::until`](crate::drivers::Limits::until)), of the outermost
+//! net or of a net inside it. Every instant a net tells is on it, a whole
 //! millisecond. Real time is read from a [`RealTime`], the machine's unless
 //! the clock is given another, such as a [`ManualTime`] a test moves by
 //! hand: the clock's own reading, the real-time limits, the time a

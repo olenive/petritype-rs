@@ -639,6 +639,14 @@ say how.
   moving at a rate. The nets of a tree share it rather than have it handed
   down, because a net inside is also read and stamped by itself, lent to a
   scope or a transition function, with no way up. A save holds no clock.
+- **A run until an instant that is asked of a net inside moves the clock of
+  its tree too**, where that stands still, as far as the outermost net's
+  `HorizonForRunsInside` lets it. It does nothing in the nets around, which
+  the scope borrows, so it stops at the first thing due there and while a
+  firing is in flight there. The scope lends what it goes by, looked for as
+  it opens; a place keeps what is first due in its tokens' nets, so that a
+  scope looks again only at those that changed. A scope on a clock that
+  moves, or under a horizon of not at all, looks for nothing.
 - **Real time is read from the clock's source**: the real-time limit, a
   firing's time left, `wait`, and the drivers' waits and pace. A test gives
   it a `ManualTime`, whose every move wakes a wait on it, so that no test

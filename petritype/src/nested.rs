@@ -929,7 +929,9 @@ impl Net {
     /// and those of the nets inside it, as that call does, but nothing of
     /// the nets around it, which the scope holds: a result that has come
     /// back there holds its thread until the scope ends and a call around
-    /// lands it. A net this net holds still is lent all the same, and
+    /// lands it. A run given an instant moves the clock of the tree, where that
+    /// stands still, no further than what is due there allows
+    /// ([`Limits::until`](crate::drivers::Limits::until)). A net this net holds still is lent all the same, and
     /// refuses a `fire` or a `step` inside `f` ([`NetError::NetHeld`]). A
     /// launch `f` makes on a net it lends, a try due included, is judged by
     /// the tree's thread limit ([`threads`](Net::threads)) against every call

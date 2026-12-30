@@ -652,6 +652,34 @@ fn a_key_that_rests_on_external_state_is_asked_again_in_each_piece_of_work() {
     fire(&mut net, "Crush");
 }
 
+/// The round that finds nothing to launch, and the end that reads it, ask the
+/// guard of a car once, whichever of the car and the yard comes first: the
+/// yard's filter needs the answer, and so does the car's own choice.
+#[test]
+fn a_round_asks_a_function_that_reads_external_state_once() {
+    for rule in [
+        Stepping::InnerFirst,
+        Stepping::TakeTurns,
+        Stepping::OuterFirst,
+    ] {
+        for mode in [Mode::Sequential, Mode::Concurrent] {
+            let calls = Arc::new(AtomicU32::new(0));
+            let says = Arc::new(AtomicBool::new(false));
+            let never = Filter::function("never", |_: &Net| false);
+            let filter = Filter::all_of([quiescent(), never]);
+            let cars = vec![counted(&calls, &says, true)];
+            let mut net = yard_with(cars, Some(filter), |b, cars| {
+                b.stepping(cars, rule);
+            });
+            net.check_kept_answers(false);
+            calls.store(0, Ordering::SeqCst);
+            let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+            assert_eq!(summary.counts.launched, 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{rule:?}, {mode:?}");
+        }
+    }
+}
+
 /// A timed `Crush` is noted enabled, and no longer, as the answer of a guard
 /// inside that reads external state turns.
 #[test]

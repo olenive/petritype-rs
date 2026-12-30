@@ -5,9 +5,11 @@
 //! transition names the failure inside that keeps the key false. Every
 //! function is inline.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use petritype::{Filter, Guard, Lent, Net, NetBuilder, Stepping, TakeArc};
+use petritype::{ExternalState, Filter, Guard, Lent, Net, NetBuilder, Stepping, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -72,7 +74,7 @@ fn yard(cars: Vec<Net>) -> Result<Net, LoadError> {
 struct H(Owner);
 
 impl H {
-    fn of(net: fn() -> Result<Net, LoadError>) -> H {
+    fn of(net: impl Fn() -> Result<Net, LoadError> + Send + Sync + 'static) -> H {
         let nets = vec![NetEntry::new("yard", move |_: &Params| net())];
         let mut h = H(Owner::new(
             nets,
@@ -194,4 +196,62 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
     let mut h = H::of(|| yard(vec![car(1, false)?]));
     let state = h.ask("get_state", json!({}))["result"].clone();
     assert!(state["transitions"]["Crush"]["failure_inside"].is_null());
+}
+
+/// Each request that needs to know whether the car is quiescent asks its
+/// guard, which reads external state, once: a state, which tells the key and
+/// what is enabled in both nets, a fire that leaves the choice to the net, and
+/// a started net's one turn, whichever of the car and the yard comes first.
+#[test]
+fn a_request_asks_a_function_that_reads_external_state_once() {
+    for rule in [
+        Stepping::InnerFirst,
+        Stepping::TakeTurns,
+        Stepping::OuterFirst,
+    ] {
+        for method in ["get_state", "fire", "start"] {
+            let asked = Arc::new(AtomicU32::new(0));
+            let calls = Arc::clone(&asked);
+            let mut h = H::of(move || scrapyard(rule, &calls));
+            asked.store(0, Ordering::SeqCst);
+            let answer = h.ask(method, json!({}));
+            assert!(answer.get("result").is_some(), "{method}: {answer:#}");
+            while h.0.wants_tick() {
+                h.0.handle(Input::Tick);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "{rule:?}, {method}");
+        }
+    }
+}
+
+/// A yard whose `Crush` takes a quiescent car that a filter accepts besides,
+/// which accepts none, and one car whose guard reads external state, says no
+/// and counts its calls in `asked`: nothing can launch.
+fn scrapyard(rule: Stepping, asked: &Arc<AtomicU32>) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let tank = b.place::<u32>("Oil");
+    b.seed(tank, [1]);
+    let calls = Arc::clone(asked);
+    let take = (TakeArc::new(tank).named("oil"),);
+    b.transition("Drain oil", take, (), |_: Lent<u32>| ())
+        .inline()
+        .guard(Guard::function("warm", ("oil",), move |_: &u32| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        }))
+        .reads_external_state(ExternalState::new());
+    let car = b.build()?;
+    let mut b = NetBuilder::new();
+    let cars = b.place_nested::<Net>("Cars");
+    b.stepping(cars, rule);
+    b.seed(cars, [car]);
+    let wanted = Filter::all_of([
+        Filter::equal("quiescent", true),
+        Filter::function("never", |_: &Net| false),
+    ]);
+    let take = (TakeArc::new(cars).filter(wanted).named("car"),);
+    b.transition("Crush", take, (), |_: Lent<Net>| ()).inline();
+    let mut net = b.build()?;
+    net.check_kept_answers(false);
+    Ok(net)
 }

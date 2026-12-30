@@ -332,6 +332,36 @@ pub struct WorkInside {
     pub holder: WaitingHolder,
 }
 
+/// Why the filter of an arc of a transition with no binding refused a token
+/// for its key `quiescent`: a guard, a filter or a binding function failed as
+/// the nets the token carries were judged, so the key is false (PROTOCOL.md
+/// §5.2): `{place, port?, token, path, nested_id, transition, error_type,
+/// message}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureInside {
+    /// The place of the first token so refused, a port's by its subnet place.
+    pub place: String,
+    /// The port, for a token at a port of a subnet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The token's id there.
+    pub token: String,
+    /// The way down from the loaded net to the net in which the function
+    /// failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// The transition that could not be judged, by its name in its net.
+    pub transition: String,
+    /// The kind of error the function failed with; this library's is
+    /// `"panic"`.
+    pub error_type: String,
+    /// What the function failed with, in words.
+    pub message: String,
+}
+
 /// The firing that holds a token a [`Waiting`] names, has the thread one
 /// waits for, or holds the net something one of kind `clock` names is due
 /// in.
@@ -561,6 +591,11 @@ pub struct TransitionState {
     /// ([`WorkInside`]); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_work_inside: Option<WorkInside>,
+    /// The failure in a net a token carries that keeps an arc's filter from
+    /// accepting the token, where the transition has no binding
+    /// ([`FailureInside`]); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_inside: Option<FailureInside>,
 }
 
 /// Why a transition that has the tokens for a firing is not enabled, when
@@ -1385,6 +1420,7 @@ mod tests {
             priority_failed: false,
             held_back: None,
             waiting_for_work_inside: None,
+            failure_inside: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(

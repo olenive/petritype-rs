@@ -9,8 +9,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    Amount, Does, FiringAmount, HeldBack, Holder, LeftBehind, Level, PathStep, RoomReserved,
-    WorkInside, to_line,
+    Amount, Does, FailureInside, FiringAmount, HeldBack, Holder, LeftBehind, Level, PathStep,
+    RoomReserved, WorkInside, to_line,
 };
 
 /// A notification line: `{"method": ..., "params": {...}}`.
@@ -1082,6 +1082,12 @@ pub struct Enabling {
     /// the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_work_inside: Option<WorkInside>,
+    /// The failure in a net a token carries that keeps an arc's filter from
+    /// accepting the token, where the transition has no binding
+    /// ([`FailureInside`]); absent otherwise. A change of it alone is a change
+    /// of the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_inside: Option<FailureInside>,
 }
 
 /// The loaded net's thread limit and threads in use, as the state and an
@@ -2023,6 +2029,7 @@ mod tests {
                 priority_failed: false,
                 held_back: None,
                 waiting_for_work_inside: None,
+                failure_inside: None,
             };
         let n = Notification::Enabled {
             transitions: EnabledTransitions(vec![

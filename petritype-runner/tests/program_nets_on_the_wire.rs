@@ -31,6 +31,7 @@ mod kiln;
 mod place_limits_on_the_wire;
 mod priority;
 mod subnets;
+mod the_key_quiescent_on_the_wire;
 mod the_stepping_rules_on_the_wire;
 mod the_wire_names_the_firing_that_holds_a_net_something_is_due_in;
 mod the_wire_says_which_firing_holds_the_net_asked;

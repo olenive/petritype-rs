@@ -611,6 +611,7 @@ impl Owner {
                         timing_failed: enabling.timing_failed,
                         held_back: enabling.held_back,
                         waiting_for_work_inside: enabling.waiting_for_work_inside,
+                        failure_inside: enabling.failure_inside,
                     },
                 )
             })

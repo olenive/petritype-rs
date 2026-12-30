@@ -456,6 +456,10 @@ pub(super) fn said_nets<'a>(
                     .unwrap_or_default()
             }
             NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
+            NotEnabledReason::FailureInside { reason, .. } => match &**reason {
+                NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         },
         NetError::BeingRead { path, .. } => way_nets(asked, path),

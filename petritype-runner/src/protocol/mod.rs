@@ -55,12 +55,12 @@ pub use results::{
     TokenValue,
 };
 pub use state::{
-    AbandonedFiring, Clock, ClockKind, Counts, EndReason, HeldBack, HeldBackBy, HeldBackByKind,
-    Holder, InFlightFiring, InFlightToken, InnerNet, LeftBehind, Limit, Marking, NotFiredHere,
-    PlaceEntry, PlaceMarking, PortEntry, Progress, Rate, ReservedFiring, RoomReserved, State,
-    SubnetEntry, SubnetMarking, Token, TransitionState, WaitedFor, WaitedForKind, Waiting,
-    WaitingDue, WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
-    WorkInside,
+    AbandonedFiring, Clock, ClockKind, Counts, EndReason, FailureInside, HeldBack, HeldBackBy,
+    HeldBackByKind, Holder, InFlightFiring, InFlightToken, InnerNet, LeftBehind, Limit, Marking,
+    NotFiredHere, PlaceEntry, PlaceMarking, PortEntry, Progress, Rate, ReservedFiring,
+    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState, WaitedFor,
+    WaitedForKind, Waiting, WaitingDue, WaitingHolder, WaitingHolderState, WaitingKind,
+    WaitingToken, WaitingUse, WorkInside,
 };
 pub use timing::{Timing, TimingArgument};
 pub use topology::{

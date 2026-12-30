@@ -418,6 +418,28 @@ pub(super) fn work_inside(
     }
 }
 
+/// `failure`, why the filter of an arc of a transition of `asked` refused a
+/// token for its key `quiescent`, as the wire carries it, `prefix` the path
+/// from the loaded net to `asked` (PROTOCOL.md §5.2).
+pub(super) fn failure_inside(
+    asked: &Net,
+    prefix: &[PathStep],
+    failure: &petritype::FailureInside,
+) -> protocol::FailureInside {
+    let protocol::WaitingToken { place, port, id } = token(&failure.token);
+    let (path, nested_id) = way(asked, prefix, &failure.path);
+    protocol::FailureInside {
+        place,
+        port,
+        token: id,
+        path,
+        nested_id,
+        transition: failure.name.clone(),
+        error_type: "panic".to_owned(),
+        message: failure.error.message.clone(),
+    }
+}
+
 /// The net `path` leads down to from `asked`, that net for an empty one, as
 /// the library and the wire name it.
 fn named_at(

@@ -240,6 +240,10 @@ pub(super) fn enabling(
             .waiting_for_work_inside
             .as_ref()
             .map(|work| super::waiting::work_inside(net, path, work)),
+        failure_inside: status
+            .failure_inside
+            .as_ref()
+            .map(|failure| super::waiting::failure_inside(net, path, failure)),
     }
 }
 

@@ -70,6 +70,7 @@ use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, ObserverId, Observing, resume};
 use crate::outside::Found;
 use crate::place::{Arrival, ErasedToken, Look, PlaceSlot, exclusive, is_read};
+use crate::runs_inside::LentNets;
 use crate::summary::Summary;
 use crate::thread_limit::{Stands, ThreadLimit};
 use crate::transition::UnderWay;
@@ -1022,26 +1023,33 @@ impl Net {
             });
         }
         self.let_go_loaned();
-        if let Some(slot) = slot_of(&self.places, place) {
-            let Some(index) = slot.position(token) else {
-                return Err(NetError::NoSuchToken {
-                    place,
-                    name: self.place_name(place),
-                    token,
-                    also: Box::default(),
-                });
-            };
-            if is_read(&slot.tokens[index].1) {
-                return Err(self.being_read(place, token, REACH_INTO));
-            }
+        let no_such_token = |net: &Net| NetError::NoSuchToken {
+            place,
+            name: net.place_name(place),
+            token,
+            also: Box::default(),
+        };
+        let Some(slot) = slot_of(&self.places, place) else {
+            return Err(no_such_token(self));
+        };
+        let Some(index) = slot.position(token) else {
+            return Err(no_such_token(self));
+        };
+        if is_read(&slot.tokens[index].1) {
+            return Err(self.being_read(place, token, REACH_INTO));
         }
+        let lent_nets = LentNets::OfToken {
+            place: window.map_or(place, |window| window.port),
+            arrival: slot.tokens.arrival_at(index),
+            through: window.map(|window| window.subnet),
+        };
         // What the closure does to the nets is told to the observers of
         // this net, and through a window to those of the subnet that holds
         // the token, as it happens.
         let mut lent = self.lend_token(place, token, window);
         // An encapsulated net shields the nets it lends, for the closure's
         // time (DESIGN §6.9).
-        let lending = self.lending(window);
+        let lending = self.lending(window, lent_nets);
         let around = self.stands_through(window);
         let open = self.in_one_call();
         let (result, (lifted, summed, swapped), (holder_id, at, handed)) = {
@@ -1054,6 +1062,7 @@ impl Net {
             let rested = [Look::Summary, Look::Readiness]
                 .map(|look| (look, slot.tokens.at_rest(look, arrival)));
             let reached = slot.tokens.is_reached(token);
+            let first_due = slot.tokens.first_due_kept(arrival);
             let value = slot.tokens.value_mut(index);
             for (which, (_, inner)) in (nested.nets)(&**value).into_iter().enumerate() {
                 inner.clock.stands_in(&around, (at, arrival, which));
@@ -1118,6 +1127,9 @@ impl Net {
             }
             if !reached && summed {
                 slot.tokens.left_as_it_was(token);
+            }
+            if summed && let Some(first_due) = first_due {
+                slot.tokens.keep_first_due(arrival, first_due);
             }
             (result, (lifted, summed, swapped), (holder_id, at, handed))
         };
@@ -1419,7 +1431,7 @@ impl Net {
         let open = self.in_one_call();
         // An encapsulated net shields its subnet, for the closure's time
         // (DESIGN §6.9).
-        let lending = self.lending(None);
+        let lending = self.lending(None, LentNets::Subnet(place));
         let subnet = &mut self.places[place.0 as usize]
             .subnet
             .as_deref_mut()

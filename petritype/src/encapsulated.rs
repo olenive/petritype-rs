@@ -71,6 +71,7 @@ use crate::nested::NestedVtable;
 use crate::net::Net;
 use crate::place::{ErasedToken, PlaceMeta, Window, exclusive};
 use crate::reach::Reach;
+use crate::runs_inside::{Around, LentNets};
 use crate::transition::OutputRule;
 
 /// What a refused token write was, as [`NetError::EncapsulatedNet`] says it.
@@ -461,6 +462,9 @@ pub(crate) struct Lending {
     /// returns, where that net has no wake of its own: the wake in force on
     /// the net the scope is opened on ([`Net::wake_in_force`]).
     wake: Option<crate::firing::Wake>,
+    /// What is ahead in the nets around the nets lent, for a run until an
+    /// instant.
+    runs: Option<Arc<Around>>,
 }
 
 /// What holds still the nets a scope lends, and the nets inside them: the
@@ -499,6 +503,7 @@ pub(crate) struct Found {
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
     held_still: Option<Weak<HeldStill>>,
     wake_lent: Option<Weak<dyn Fn() + Send + Sync>>,
+    runs_around: Option<Weak<Around>>,
 }
 
 impl Lending {
@@ -514,6 +519,10 @@ impl Lending {
             wake_lent: std::mem::replace(
                 &mut net.wake_lent,
                 self.wake.as_ref().map(Arc::downgrade),
+            ),
+            runs_around: std::mem::replace(
+                &mut net.runs_around,
+                self.runs.as_ref().map(Arc::downgrade),
             ),
         }
     }
@@ -542,6 +551,7 @@ impl Lending {
         net.around = found.around;
         net.held_still = found.held_still;
         net.wake_lent = found.wake_lent;
+        net.runs_around = found.runs_around;
     }
 
     /// [`restore`](Lending::restore) for every net of the token, matched by
@@ -569,6 +579,7 @@ impl Lending {
                     around: None,
                     held_still: None,
                     wake_lent: None,
+                    runs_around: None,
                 }),
             );
         }
@@ -694,16 +705,17 @@ impl Net {
         self.shield.as_ref().and_then(Weak::upgrade)
     }
 
-    /// What a scope opened on this net lends with: through `window` for
+    /// What a scope opened on this net lends `lent` with: through `window` for
     /// [`nested_scope`](Net::nested_scope) on a window, whose tokens rest in
     /// a port of the subnet behind it, and `None` otherwise.
-    pub(crate) fn lending(&self, window: Option<Window>) -> Lending {
+    pub(crate) fn lending(&self, window: Option<Window>, lent: LentNets) -> Lending {
         let abandoned = self.abandoned_everywhere();
         Lending {
             shield: self.shield_for(window),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
             wake: self.wake_in_force(),
+            runs: self.around_lent(lent),
         }
     }
 

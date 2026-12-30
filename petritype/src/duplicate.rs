@@ -310,6 +310,7 @@ impl Net {
             ring_cursor: None,
             holds: Vec::new(),
             held_still: None,
+            runs_around: None,
             resettable: self.resettable,
             exposed: self.exposed,
             held: None,

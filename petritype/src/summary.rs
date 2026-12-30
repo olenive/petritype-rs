@@ -1104,7 +1104,10 @@ impl Net {
     /// tries, or in flight as `in_flight` says, with its transition's index
     /// and its id, but for one whose cancel was asked: the lowest id among
     /// those alike.
-    fn earliest_deadline(&self, in_flight: InFlight) -> Option<(SystemTime, usize, FiringId)> {
+    pub(crate) fn earliest_deadline(
+        &self,
+        in_flight: InFlight,
+    ) -> Option<(SystemTime, usize, FiringId)> {
         self.deadlines(in_flight)
             .min_by_key(|&(at, _, firing)| (at, firing.0))
     }

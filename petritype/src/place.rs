@@ -1,12 +1,13 @@
 //! Erased token storage and the per-place vtable of monomorphised functions.
 
 use std::any::{Any, TypeId, type_name};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::clock::SystemTime;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::keys::KeysVtable;
@@ -662,6 +663,43 @@ struct Awake {
     /// that a net nobody asks it of keeps nothing, and once so many are kept
     /// that a look at every token costs no more.
     reached: Option<HashSet<TokenId>>,
+    /// What is first due in the nets of each token; `None` until first asked
+    /// ([`Queue::first_due`]), so that a place nobody asks it of keeps
+    /// nothing.
+    due: Option<FirstDue>,
+}
+
+/// What a place keeps of the first instant at which something is due in the
+/// nets of each of its tokens, those that arrived so.
+#[derive(Debug, Default)]
+struct FirstDue {
+    /// Those to be looked at again: each that arrived, or was open to change,
+    /// since a look, and each of which the last look says that what is due may
+    /// be another with no change of it.
+    awake: BTreeSet<Arrival>,
+    /// The others with something due, by its first instant.
+    by_instant: BTreeSet<(SystemTime, Arrival)>,
+    /// The same instants, by token.
+    at: BTreeMap<Arrival, SystemTime>,
+}
+
+impl FirstDue {
+    /// Forgets what is due in the nets of the token that arrived so.
+    fn forget(&mut self, arrival: Arrival) {
+        if let Some(at) = self.at.remove(&arrival) {
+            self.by_instant.remove(&(at, arrival));
+        }
+    }
+
+    /// Keeps that `due` is first due in them, until they change.
+    fn keep(&mut self, arrival: Arrival, due: Option<SystemTime>) {
+        self.forget(arrival);
+        self.awake.remove(&arrival);
+        if let Some(due) = due {
+            self.at.insert(arrival, due);
+            self.by_instant.insert((due, arrival));
+        }
+    }
 }
 
 impl Awake {
@@ -720,6 +758,10 @@ impl Queue {
         if let Some(awake) = self.awake_mut() {
             for tokens in awake.each() {
                 tokens.insert(arrival);
+            }
+            if let Some(due) = &mut awake.due {
+                due.forget(arrival);
+                due.awake.insert(arrival);
             }
         }
     }
@@ -794,6 +836,85 @@ impl Queue {
         }
     }
 
+    /// The first instant at which something is due in the nets of a token
+    /// here, but of the one that arrived at `but`, and whether that stays so
+    /// until one of them changes. `look` says both of one token, and is asked
+    /// only of those that may have changed since it last was.
+    pub(crate) fn first_due(
+        &self,
+        but: Option<Arrival>,
+        look: &dyn Fn(&ErasedToken) -> (Option<SystemTime>, bool),
+    ) -> (Option<SystemTime>, bool) {
+        let least = |one: Option<SystemTime>, other: Option<SystemTime>| match (one, other) {
+            (Some(one), Some(other)) => Some(one.min(other)),
+            (one, other) => one.or(other),
+        };
+        // Not held while `look` goes down into the nets.
+        let to_look_at: Vec<Arrival> = match self.awake() {
+            Some(mut awake) => {
+                let due = awake.due.get_or_insert_with(|| FirstDue {
+                    awake: self.order.iter().copied().collect(),
+                    ..FirstDue::default()
+                });
+                due.awake.iter().copied().collect()
+            }
+            None => self.order.iter().copied().collect(),
+        };
+        let mut first = None;
+        let mut stay = true;
+        let mut kept = Vec::new();
+        for arrival in to_look_at {
+            if Some(arrival) == but {
+                continue;
+            }
+            let Some(at) = self.find(arrival) else {
+                continue;
+            };
+            let (due, stays) = look(&self.tokens[at].1);
+            if stays {
+                kept.push((arrival, due));
+            }
+            first = least(first, due);
+            stay &= stays;
+        }
+        if let Some(mut awake) = self.awake()
+            && let Some(known) = &mut awake.due
+        {
+            for (arrival, due) in kept {
+                known.keep(arrival, due);
+            }
+            let soonest = known.by_instant.iter().find(|(_, each)| Some(*each) != but);
+            first = least(first, soonest.map(|(at, _)| *at));
+        }
+        (first, stay)
+    }
+
+    /// What is kept as first due in the nets of the token that arrived so,
+    /// which nothing has changed since: `None` where nothing is kept of it.
+    pub(crate) fn first_due_kept(&self, arrival: Arrival) -> Option<Option<SystemTime>> {
+        let awake = self.awake()?;
+        let due = awake.due.as_ref()?;
+        (!due.awake.contains(&arrival)).then(|| due.at.get(&arrival).copied())
+    }
+
+    /// Keeps that `due` is what is first due in the nets of the token that
+    /// arrived so: it was open to change, and nothing in it changed.
+    pub(crate) fn keep_first_due(&self, arrival: Arrival, due: Option<SystemTime>) {
+        if let Some(mut awake) = self.awake()
+            && let Some(known) = &mut awake.due
+        {
+            known.keep(arrival, due);
+        }
+    }
+
+    /// Forgets what is due in the nets of every token, which start their waits
+    /// over.
+    pub(crate) fn forget_first_due(&self) {
+        if let Some(mut awake) = self.awake() {
+            awake.due = None;
+        }
+    }
+
     /// Adds a token at the back, as the newest, with its key values, and
     /// gives when it arrived.
     pub(crate) fn push_back(
@@ -846,6 +967,10 @@ impl Queue {
         if let Some(awake) = self.awake_mut() {
             for tokens in awake.each() {
                 tokens.remove(&arrival);
+            }
+            if let Some(due) = &mut awake.due {
+                due.forget(arrival);
+                due.awake.remove(&arrival);
             }
         }
         Some(Removed {

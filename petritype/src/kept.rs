@@ -1637,7 +1637,10 @@ impl Net {
             .readiness
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        // Every start over, at the reading now.
+        // Every start over, at the reading now, here and in the nets inside.
+        for slot in &self.places {
+            slot.tokens.forget_first_due();
+        }
         self.kept.restart_waits();
         self.note_waits();
     }
@@ -1710,6 +1713,7 @@ impl Net {
             }
         }
         self.check_summary();
+        self.check_first_due();
         self.check_keys();
         self.each_net_at_rest(&mut |inner| inner.check_deep());
     }

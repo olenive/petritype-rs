@@ -304,7 +304,8 @@ impl Drop for Listening {
 /// - [`Clock::real`], the default, follows the time of day of its source.
 /// - [`Clock::simulated`] starts at the instant given and runs at its
 ///   [rate](Clock::rate), 0 unless given: at 0 it stands still and moves
-///   only by [`advance`](Net::advance); at 1 it runs at the speed of real
+///   only by [`advance`](Net::advance) and by a run until an instant
+///   ([`Limits::until`](crate::drivers::Limits::until)); at 1 it runs at the speed of real
 ///   time, at 60 an hour a minute.
 ///
 /// Either may be given its [source](Clock::source) of real time, the
@@ -838,6 +839,12 @@ impl NetClock {
         self.link().outermost
     }
 
+    /// Whether this net is inside another.
+    pub(crate) fn is_inside(&self) -> bool {
+        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        !link.outermost
+    }
+
     /// Goes by `shared`, as a net inside a tree: true if that is another
     /// clock than the one it went by.
     fn enter(&self, shared: &Arc<SharedClock>) -> bool {
@@ -902,6 +909,12 @@ impl NetClock {
     /// The source of real time the clock reads.
     pub(crate) fn real_time(&self) -> RealTime {
         self.shared().lock().source.clone()
+    }
+
+    /// The rate of a simulated clock; `None` for the real clock.
+    pub(crate) fn rate(&self) -> Option<f64> {
+        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        link.shared.rate()
     }
 }
 
@@ -1111,6 +1124,16 @@ impl SharedClock {
                 Some(ahead.over(pace).up().map_or(Duration::MAX, nanoseconds))
             }
         }
+    }
+
+    /// Moves the clock, a simulated one, on to `to`, unless it reads later:
+    /// its reading then.
+    pub(crate) fn go_on_to(&self, to: SystemTime) -> SystemTime {
+        let mut reading = self.lock();
+        let exact = reading.exact();
+        reading.go_on_from(&exact.max(nanoseconds_to(to)));
+        self.moved();
+        reading.read()
     }
 
     /// The rate of a simulated clock; `None` for the real clock.
@@ -1488,11 +1511,7 @@ impl Net {
         let Some(due) = due else {
             return Err(NetError::NothingDue);
         };
-        let mut reading = shared.lock();
-        let exact = reading.exact();
-        reading.go_on_from(&exact.max(nanoseconds_to(due.at)));
-        shared.moved();
-        Ok(reading.read())
+        Ok(shared.go_on_to(due.at))
     }
 
     /// Moves a simulated clock forward to `to`, and hands back the new

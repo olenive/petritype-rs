@@ -205,12 +205,15 @@ impl Net {
         call: impl FnOnce(&mut Net) -> R,
     ) -> R {
         if self.keys_due.open {
-            return call(self);
+            let made = call(self);
+            self.tell_ahead();
+            return made;
         }
         self.keys_due.open = true;
         self.keys_due.beside.clear();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self)));
         self.keys_due.open = false;
+        self.tell_ahead();
         let refused = self.refused_keys();
         match made {
             Ok(made) if refused.is_empty() => made,

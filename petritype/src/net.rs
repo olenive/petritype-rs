@@ -131,6 +131,12 @@ pub struct Net {
     /// keeps, which lapses when it ends, as [`around`](Net::around) does.
     /// Never saved, duplicated or copied.
     pub(crate) held_still: Option<std::sync::Weak<crate::encapsulated::HeldStill>>,
+    /// What is ahead in the nets around this one, while a scope of a net
+    /// around lends it: what a run until an instant asked of it moves the
+    /// clock by ([`runs_inside`](crate::runs_inside)). A
+    /// [`Weak`](std::sync::Weak) to what the scope keeps, which lapses when it
+    /// ends, as [`around`](Net::around) does. Never saved, duplicated or copied.
+    pub(crate) runs_around: Option<std::sync::Weak<crate::runs_inside::Around>>,
     /// Whether the author declared the net safe to rebuild as a reset. See
     /// [`is_resettable`](Net::is_resettable).
     pub(crate) resettable: bool,

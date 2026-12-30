@@ -1,0 +1,720 @@
+//! A run until an instant that is asked of a net inside another moves the
+//! clock of the outermost net, where that stands still (`rules/time.md` 4,
+//! 26). Here the outermost net is a scrapyard, whose place `Yard` holds
+//! cars, each a net, and a scope lends the car the run is asked of. The run
+//! goes to each due instant on its way and never past one at which something
+//! is due that it cannot do. Around the car it can do nothing
+//! (`rules/in-rust.md` 19), so a timed transition, a try or a deadline there
+//! ends it, and it moves no clock while a firing is in flight there.
+//!
+//! Each test's name begins with the letter of its case. The clock reads 09:00
+//! as each begins, and nothing here waits by time.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, Limits, Mode, RunSummary};
+use petritype::{
+    Clock, ExternalState, Guard, Lent, Nested, Net, NetBuilder, NetError, PlaceRef, ReadArc,
+    Stepping, TakeArc, Timing, Waiting,
+};
+
+use crate::support::gate::{Gate, Returns};
+
+const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
+
+/// 2027-01-15T09:00:00Z and `minutes` more.
+fn at(minutes: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_799_971_200 + 9 * 3_600 + 60 * minutes)
+}
+
+fn minutes(n: u64) -> Duration {
+    Duration::from_secs(60 * n)
+}
+
+fn until(minutes: u64) -> Limits {
+    Limits {
+        until: Some(at(minutes)),
+        ..Limits::default()
+    }
+}
+
+/// Adds, for each of `due`, a transition `Ring 4`, due that many minutes past
+/// 09:00, once.
+fn rings(b: &mut NetBuilder, due: &[u64]) {
+    let rung = b.place::<u64>("Rung");
+    for &minute in due {
+        let bell = b.place::<u64>(&format!("Bell {minute}"));
+        b.seed(bell, [minute]);
+        b.transition(
+            format!("Ring {minute}"),
+            (TakeArc::new(bell).named("bell"),),
+            (rung.named("rung"),),
+            |bell: Lent<u64>| (*bell,),
+        )
+        .timing(Timing::after(minutes(minute)))
+        .inline();
+    }
+}
+
+/// The minutes past 09:00 at which `net` rang, in order.
+fn rung(net: &Net) -> Vec<u64> {
+    let rung = net.place_named("Rung").expect("a net that rings");
+    net.tokens(rung)
+        .map(|(_, token)| *token.downcast_ref::<u64>().expect("a minute"))
+        .collect()
+}
+
+/// A builder of a car that rings at each of `due`.
+fn car_builder(due: &[u64]) -> NetBuilder {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    rings(&mut b, due);
+    b
+}
+
+fn car(due: &[u64]) -> Net {
+    car_builder(due).build().expect("a car")
+}
+
+/// A builder of a scrapyard that rings at each of `due`, on a clock that
+/// stands still at 09:00, and its place `Yard` of `cars`.
+fn yard_builder(due: &[u64], cars: Vec<Net>) -> (NetBuilder, PlaceRef<Net>) {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(at(0)));
+    rings(&mut b, due);
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, cars);
+    (b, yard)
+}
+
+fn yard(due: &[u64], cars: Vec<Net>) -> Net {
+    yard_builder(due, cars).0.build().expect("a yard")
+}
+
+/// `act` on car `number`, counted from 1, lent by a scope.
+fn in_car<R>(net: &mut Net, number: usize, act: impl FnOnce(&mut Net) -> R) -> R {
+    let yard = net.place_named("Yard").expect("Yard");
+    let (token, _) = net.tokens(yard).nth(number - 1).expect("the car");
+    net.nested_scope(yard, token, |nets| act(nets[0].1))
+        .expect("a car nothing holds")
+}
+
+/// A run of car `number` within `limits`, and where the car rang.
+fn local_run(net: &mut Net, number: usize, mode: Mode, limits: Limits) -> (RunSummary, Vec<u64>) {
+    in_car(net, number, |car| {
+        let summary = drivers::run(car, mode, limits).expect("it runs");
+        (summary, rung(car))
+    })
+}
+
+/// The next due instant of what a clock wait names.
+fn waits_until(summary: &RunSummary) -> Option<(SystemTime, &str)> {
+    match summary.waiting.as_ref()? {
+        Waiting::Clock(clock) => Some((clock.at, &clock.name)),
+        other => panic!("{other:?}"),
+    }
+}
+
+// ----- A: the clock is moved ------------------------------------------------
+
+#[test]
+fn a1_a_run_of_a_net_inside_moves_the_clock_to_each_due_instant_and_to_its_own() {
+    for mode in MODES {
+        let mut net = yard(&[], vec![car(&[]), car(&[4, 8])]);
+        let (summary, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!(rung, [4, 8], "{mode:?}");
+        assert_eq!(net.now(), at(10), "{mode:?}");
+        assert!(summary.quiesced && summary.waiting.is_none(), "{mode:?}");
+        assert_eq!(summary.counts.landed, 2, "{mode:?}");
+    }
+}
+
+/// The same of a car's own engine, a subnet of the car, which scopes one in
+/// the other lend.
+#[test]
+fn a1_so_does_a_run_of_a_net_that_two_scopes_lend() {
+    for mode in MODES {
+        let mut b = car_builder(&[]);
+        b.subnet_place("Engine", car(&[4, 8]));
+        let mut net = yard(&[], vec![b.build().unwrap()]);
+        let summary = in_car(&mut net, 1, |car| {
+            let engine = car.place_named("Engine").unwrap();
+            car.subnet_scope(engine, |engine| {
+                let summary = drivers::run(engine, mode, until(10)).expect("it runs");
+                assert_eq!(rung(engine), [4, 8], "{mode:?}");
+                summary
+            })
+            .unwrap()
+        });
+        assert!(summary.quiesced, "{mode:?}");
+        assert_eq!(net.now(), at(10), "{mode:?}");
+    }
+}
+
+#[test]
+fn a2_it_ends_at_an_instant_at_which_something_is_due_in_the_net_around() {
+    for mode in MODES {
+        let mut net = yard(&[6], vec![car(&[]), car(&[4, 8])]);
+        let (summary, rang) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!(rang, [4], "{mode:?}");
+        assert_eq!(net.now(), at(6), "{mode:?}");
+        assert_eq!(rung(&net), [] as [u64; 0], "{mode:?}: not the run's");
+        assert!(!summary.quiesced, "{mode:?}");
+        // What the car itself waits for: the summary names nothing around it.
+        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        // The yard's is due still, and a run of the yard goes on with it.
+        assert_eq!(net.next_due(), Some(at(6)), "{mode:?}");
+        drivers::run(&mut net, mode, until(10)).expect("it runs");
+        assert_eq!(rung(&net), [6], "{mode:?}");
+        assert_eq!(in_car(&mut net, 2, |car| rung(car)), [4, 8], "{mode:?}");
+        assert_eq!(net.now(), at(10), "{mode:?}");
+    }
+}
+
+/// What is due in the car at that very instant is done first.
+#[test]
+fn a2_at_that_instant_it_does_what_is_due_where_it_fires() {
+    for mode in MODES {
+        let mut net = yard(&[6], vec![car(&[4, 6, 8])]);
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4, 6], at(6)), "{mode:?}");
+    }
+}
+
+#[test]
+fn a3_it_does_not_move_the_clock_from_an_instant_at_which_something_is_due_around() {
+    for mode in MODES {
+        let mut net = yard(&[0], vec![car(&[]), car(&[0, 4])]);
+        let (summary, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![0], at(0)), "{mode:?}");
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(4), "Ring 4")), "{mode:?}");
+    }
+}
+
+#[test]
+fn a4_it_ends_at_an_instant_at_which_something_is_due_in_a_net_beside() {
+    for mode in MODES {
+        let mut net = yard(&[], vec![car(&[5]), car(&[4, 8])]);
+        let (_, rang) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rang, net.now()), (vec![4], at(5)), "{mode:?}");
+        assert_eq!(in_car(&mut net, 1, |car| rung(car)), [] as [u64; 0]);
+    }
+}
+
+#[test]
+fn a5_it_fires_what_is_due_in_a_net_inside_its_own() {
+    for mode in MODES {
+        let mut b = car_builder(&[]);
+        let boot = b.place_nested::<Net>("Boot");
+        b.seed(boot, [car(&[3])]);
+        let mut net = yard(&[], vec![car(&[]), b.build().unwrap()]);
+        let radio = in_car(&mut net, 2, |car| {
+            let summary = drivers::run(car, mode, until(10)).expect("it runs");
+            assert!(summary.quiesced, "{mode:?}");
+            let (token, _) = car.tokens(boot.id()).next().unwrap();
+            rung(car.nested(boot.id(), token).unwrap()[0].1)
+        });
+        assert_eq!((radio, net.now()), (vec![3], at(10)), "{mode:?}");
+    }
+}
+
+/// A run of the outermost net ends there too, which
+/// `what_is_due_where_no_step_goes_holds_a_run_given_until` holds.
+#[test]
+fn a6_it_ends_at_what_is_due_in_a_passive_place_s_net_inside_its_own() {
+    for mode in MODES {
+        let mut b = car_builder(&[8]);
+        let boot = b.place_nested::<Net>("Boot");
+        b.stepping(boot, Stepping::Passive);
+        b.seed(boot, [car(&[3])]);
+        let mut net = yard(&[], vec![car(&[]), b.build().unwrap()]);
+        let (summary, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![], at(3)), "{mode:?}");
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(3), "Ring 3")), "{mode:?}");
+    }
+}
+
+/// A car with two timers due at 09:04, of which `Paint` waits for the badge
+/// that `Inspect`, reserved, reads.
+fn car_whose_paint_waits() -> NetBuilder {
+    let mut b = car_builder(&[4, 8]);
+    let badge = b.place::<u64>("Badge");
+    let painted = b.place::<u64>("Painted");
+    b.seed(badge, [1]);
+    b.transition(
+        "Inspect",
+        (ReadArc::new(badge).named("badge"),),
+        (),
+        |_: &u64| {},
+    )
+    .waits_for_launch()
+    .priority(1.0);
+    b.transition(
+        "Paint",
+        (TakeArc::new(badge).named("badge"),),
+        (painted.named("painted"),),
+        |badge: Lent<u64>| (*badge,),
+    )
+    .timing(Timing::after(minutes(4)))
+    .inline();
+    b
+}
+
+#[test]
+fn a7_it_ends_at_what_is_due_in_its_own_net_and_cannot_launch() {
+    for mode in MODES {
+        let mut net = yard(
+            &[],
+            vec![car(&[]), car_whose_paint_waits().build().unwrap()],
+        );
+        let (summary, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4], at(4)), "{mode:?}");
+        let Some(Waiting::Launch(launch)) = &summary.waiting else {
+            panic!("{mode:?}: {:?}", summary.waiting);
+        };
+        let clock = launch.clock.as_ref().expect("the clock beside it");
+        assert_eq!(
+            (clock.at, clock.name.as_str()),
+            (at(4), "Paint"),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a7_so_does_a_run_of_the_outermost_net() {
+    for mode in MODES {
+        let mut b = car_whose_paint_waits();
+        b.clock(Clock::simulated(at(0)));
+        let mut net = b.build().unwrap();
+        let summary = drivers::run(&mut net, mode, until(10)).expect("it runs");
+        assert_eq!((rung(&net), net.now()), (vec![4], at(4)), "{mode:?}");
+        assert!(matches!(&summary.waiting, Some(Waiting::Launch(launch))
+            if launch.clock.as_ref().is_some_and(|clock| clock.name == "Paint")));
+    }
+}
+
+#[test]
+fn a8_without_an_instant_it_moves_nothing_and_waits_for_the_clock() {
+    for mode in MODES {
+        let mut net = yard(&[], vec![car(&[]), car(&[0, 4])]);
+        let (summary, rung) = local_run(&mut net, 2, mode, Limits::default());
+        assert_eq!((rung, net.now()), (vec![0], at(0)), "{mode:?}");
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(4), "Ring 4")), "{mode:?}");
+    }
+}
+
+#[test]
+fn a9_the_program_s_own_moves_of_the_clock_stay_refused_at_a_net_inside() {
+    let mut net = yard(&[], vec![car(&[4])]);
+    in_car(&mut net, 1, |car| {
+        let id = car.id();
+        let refused = [
+            car.advance().err(),
+            car.advance_to(at(1)).err(),
+            car.advance_by(minutes(1)).err(),
+            car.set_clock_rate(1.0).err(),
+            car.set_clock(Clock::simulated(at(0))).err(),
+        ];
+        for refusal in refused {
+            let refusal = refusal.expect("refused");
+            assert!(matches!(refusal, NetError::NotOutermost { net } if net == id));
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "the net {id:?} is inside another and goes by the outermost net's clock, \
+                     which is moved through the outermost net"
+                )
+            );
+        }
+    });
+    assert_eq!(net.now(), at(0));
+}
+
+#[test]
+fn a10_a_run_of_the_outermost_net_launches_all_that_is_due_in_its_tree() {
+    for mode in MODES {
+        let mut net = yard(&[6], vec![car(&[5]), car(&[4, 8])]);
+        let summary = drivers::run(&mut net, mode, until(10)).expect("it runs");
+        assert!(summary.quiesced, "{mode:?}");
+        assert_eq!((rung(&net), net.now()), (vec![6], at(10)), "{mode:?}");
+        assert_eq!(in_car(&mut net, 1, |car| rung(car)), [5], "{mode:?}");
+        assert_eq!(in_car(&mut net, 2, |car| rung(car)), [4, 8], "{mode:?}");
+    }
+}
+
+/// A recheck around it is due as a timed transition is.
+#[test]
+fn a2_it_ends_at_a_recheck_that_is_due_in_the_net_around() {
+    for mode in MODES {
+        let (mut b, _) = yard_builder(&[], vec![car(&[4, 8])]);
+        let sky = b.place::<u64>("Sky");
+        b.seed(sky, [1]);
+        let look = b
+            .transition(
+                "Look",
+                (TakeArc::new(sky).named("sky"),),
+                (),
+                |_: Lent<u64>| {},
+            )
+            .guard(Guard::function("clear", ("sky",), |_: &u64| false))
+            .reads_external_state(ExternalState::new().recheck_every(minutes(3)))
+            .id();
+        let mut net = b.build().unwrap();
+        assert!(!net.transition_status(look).unwrap().enabled, "asked");
+        assert_eq!(net.next_due(), Some(at(3)));
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![], at(3)), "{mode:?}");
+    }
+}
+
+// ----- what a scope lends keeps up with the nets around ----------------------
+
+/// What is due in a car is looked at again once the car has changed: a scope
+/// opened after a change of one car lends another with what is due now.
+#[test]
+fn a4_a_run_goes_by_what_is_due_beside_it_as_its_scope_opens() {
+    for mode in MODES {
+        let (b, yard) = yard_builder(&[], vec![car(&[5]), car(&[]), car(&[7])]);
+        let mut net = b.build().unwrap();
+        local_run(&mut net, 2, mode, until(3));
+        assert_eq!(net.now(), at(3), "{mode:?}");
+        // Car 1 no longer has anything due; car 3 has.
+        in_car(&mut net, 1, |car| {
+            let bell = car.place_named("Bell 5").unwrap();
+            let (token, _) = car.tokens(bell).next().unwrap();
+            car.remove(bell, token).unwrap();
+        });
+        local_run(&mut net, 2, mode, until(10));
+        assert_eq!(net.now(), at(7), "{mode:?}");
+        // Car 3 rings, and then nothing around is due.
+        local_run(&mut net, 3, mode, until(8));
+        assert_eq!(net.now(), at(8), "{mode:?}");
+        // A car put into the yard starts its wait there.
+        net.put(yard, car(&[4]));
+        local_run(&mut net, 2, mode, until(20));
+        assert_eq!(net.now(), at(12), "{mode:?}");
+        // Taken out, it holds nothing back.
+        let (token, _) = net.tokens(yard.id()).nth(3).unwrap();
+        net.remove(yard.id(), token).unwrap();
+        local_run(&mut net, 2, mode, until(20));
+        assert_eq!(net.now(), at(20), "{mode:?}");
+    }
+}
+
+/// Another clock starts every wait over, those of the nets beside the run's
+/// too.
+#[test]
+fn a4_a_run_goes_by_the_waits_that_another_clock_started_over() {
+    let mut net = yard(&[], vec![car(&[5]), car(&[])]);
+    local_run(&mut net, 2, Mode::Sequential, until(3));
+    net.set_clock(Clock::simulated(at(30))).unwrap();
+    local_run(&mut net, 2, Mode::Sequential, until(60));
+    assert_eq!(net.now(), at(35));
+}
+
+/// What a scope lends asks nothing: a guard that reads external state, of a
+/// timed transition around the car or in a car beside it, is asked by no
+/// scope, and the run goes by what it last answered.
+#[test]
+fn a2_a_scope_asks_no_guard_of_the_nets_around() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let sirens = |b: &mut NetBuilder| {
+        let sky = b.place::<u64>("Sky");
+        b.seed(sky, [1]);
+        let asked = Arc::clone(&asked);
+        b.transition(
+            "Sound",
+            (TakeArc::new(sky).named("sky"),),
+            (),
+            |_: Lent<u64>| {},
+        )
+        .guard(Guard::function("raid", ("sky",), move |_: &u64| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            true
+        }))
+        .reads_external_state(ExternalState::new())
+        .timing(Timing::after(minutes(6)));
+    };
+    let mut beside = car_builder(&[]);
+    sirens(&mut beside);
+    let (mut b, _) = yard_builder(&[], vec![car(&[4, 8]), beside.build().unwrap()]);
+    sirens(&mut b);
+    let mut net = b.build().unwrap();
+    assert_eq!(net.next_due(), Some(at(4)));
+    let before = asked.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        in_car(&mut net, 1, |car| assert_eq!(car.now(), at(0)));
+    }
+    let (_, rung) = local_run(&mut net, 1, Mode::Sequential, until(10));
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+    assert_eq!((rung, net.now()), (vec![4], at(6)));
+}
+
+/// A token that carries two nets, which one scope lends together.
+#[derive(Debug)]
+struct Rig {
+    cab: Net,
+    trailer: Net,
+}
+
+impl Nested for Rig {
+    fn nets(&self) -> Vec<(&str, &Net)> {
+        vec![("cab", &self.cab), ("trailer", &self.trailer)]
+    }
+
+    fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+        vec![("cab", &mut self.cab), ("trailer", &mut self.trailer)]
+    }
+}
+
+/// `act` on the cab and the trailer of a rig, lent together, and what the
+/// clock reads after it.
+fn in_rig(cab: Net, trailer: Net, act: impl FnOnce(&mut Net, &mut Net)) -> SystemTime {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(at(0)));
+    let rigs = b.place_nested::<Rig>("Rigs");
+    b.seed(rigs, [Rig { cab, trailer }]);
+    let mut net = b.build().unwrap();
+    let (token, _) = net.tokens(rigs.id()).next().unwrap();
+    net.nested_scope(rigs.id(), token, |nets| {
+        let [(_, cab), (_, trailer)] = nets else {
+            panic!("two nets");
+        };
+        act(cab, trailer);
+    })
+    .unwrap();
+    net.now()
+}
+
+fn ran(net: &mut Net, limits: Limits) {
+    drivers::run(net, Mode::Sequential, limits).expect("it runs");
+}
+
+/// The nets of one token are around each other, and the program can change
+/// one before it runs the other.
+#[test]
+fn a4_a_run_goes_by_what_is_due_in_a_net_lent_beside_its_own() {
+    let now = in_rig(car(&[4, 8]), car(&[6]), |cab, _| ran(cab, until(10)));
+    assert_eq!(now, at(6), "the trailer's is due");
+
+    let now = in_rig(car(&[4, 8]), car(&[6]), |cab, trailer| {
+        ran(cab, until(10));
+        ran(trailer, Limits::default());
+        assert_eq!(rung(trailer), [6]);
+        ran(cab, until(10));
+        assert_eq!(rung(cab), [4, 8]);
+    });
+    assert_eq!(now, at(10), "the trailer rang, and nothing there is due");
+
+    let now = in_rig(car(&[4]), car(&[6]), |cab, trailer| {
+        let ring = trailer.transition_named("Ring 6").unwrap();
+        trailer.switch_off(ring).unwrap();
+        ran(cab, until(3));
+        trailer.switch_on(ring).unwrap();
+        ran(cab, until(10));
+    });
+    assert_eq!(now, at(9), "switched on at 09:03, it waits from there");
+}
+
+#[test]
+fn c1_a_firing_in_flight_in_a_net_lent_beside_its_own_holds_the_clock() {
+    let gate = Gate::new();
+    let mut b = car_builder(&[]);
+    let strip = strip(&mut b, &gate);
+    let now = in_rig(car(&[4]), b.build().unwrap(), |cab, trailer| {
+        let returned = Returns::of(trailer);
+        let firing = trailer.fire(strip).unwrap().expect("named");
+        ran(cab, until(10));
+        assert_eq!((cab.now(), trailer.is_in_flight(strip)), (at(0), true));
+        gate.open();
+        returned.next();
+        trailer
+            .wait(std::slice::from_ref(&firing))
+            .expect("it lands");
+        ran(cab, until(10));
+    });
+    assert_eq!(now, at(10));
+}
+
+/// A net inside one of them changes under a scope of its own, while the other
+/// runs.
+#[test]
+fn a4_a_run_goes_by_a_change_deep_in_a_net_lent_beside_its_own() {
+    let mut b = car_builder(&[]);
+    let winch = b.subnet_place("Winch", car(&[6]));
+    let now = in_rig(car(&[8]), b.build().unwrap(), |cab, trailer| {
+        trailer
+            .subnet_scope(winch.id(), |winch| {
+                ran(cab, until(10));
+                assert_eq!(cab.now(), at(6));
+                ran(winch, Limits::default());
+                ran(cab, until(7));
+                assert_eq!(cab.now(), at(7));
+            })
+            .unwrap();
+        ran(cab, until(10));
+        assert_eq!(rung(cab), [8]);
+    });
+    assert_eq!(now, at(10));
+}
+
+// ----- C: firings around the run's net ----------------------------------------
+
+/// `Strip`, whose function waits at `gate` on a thread, its deadline five
+/// minutes after its launch.
+fn strip(b: &mut NetBuilder, gate: &Gate) -> petritype::TransitionId {
+    let gate = gate.clone();
+    let wreck = b.place::<u64>("Wreck");
+    let parts = b.place::<u64>("Parts");
+    b.seed(wreck, [1]);
+    b.transition(
+        "Strip",
+        (TakeArc::new(wreck).named("wreck"),),
+        (parts.named("parts"),),
+        move |wreck: Lent<u64>| {
+            gate.pass();
+            (*wreck,)
+        },
+    )
+    .net_time_deadline(Timing::after(minutes(5)))
+    .id()
+}
+
+#[test]
+fn c1_a_firing_in_flight_in_the_net_around_holds_the_clock() {
+    for mode in MODES {
+        let gate = Gate::new();
+        let (mut b, _) = yard_builder(&[], vec![car(&[]), car(&[0, 8])]);
+        let strip = strip(&mut b, &gate);
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        let firing = net.fire(strip).unwrap().expect("named");
+        let (summary, rang) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rang, net.now()), (vec![0], at(0)), "{mode:?}");
+        assert!(
+            net.is_in_flight(strip),
+            "{mode:?}: not failed by its deadline"
+        );
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        gate.open();
+        returns.next();
+        // Returned and not landed, it is in flight still: the scope reaches
+        // nothing around the car.
+        local_run(&mut net, 2, mode, until(10));
+        assert_eq!(net.now(), at(0), "{mode:?}");
+        net.wait(std::slice::from_ref(&firing)).expect("it lands");
+        local_run(&mut net, 2, mode, until(10));
+        assert_eq!(net.now(), at(10), "{mode:?}");
+        let parts = net.place_named("Parts").unwrap();
+        assert_eq!(net.count(parts), 1, "{mode:?}");
+    }
+}
+
+/// `Tow`, inline, whose tries fail, the next due five minutes after, and its
+/// deadline `deadline` minutes after its launch. With `car`, it reads the car
+/// it tows.
+fn tow(net: NetBuilder, yard: PlaceRef<Net>, car: bool, deadline: u64) -> Net {
+    let mut b = net;
+    let order = b.place::<u64>("Order");
+    b.seed(order, [1]);
+    let slipped = || -> Result<(), std::io::Error> { Err(std::io::Error::other("slipped")) };
+    let order = TakeArc::new(order).named("order");
+    let mut tow = if car {
+        b.transition(
+            "Tow",
+            (order, ReadArc::new(yard).named("car")),
+            (),
+            move |_: Lent<u64>, _: &Net| slipped(),
+        )
+    } else {
+        b.transition("Tow", (order,), (), move |_: Lent<u64>| slipped())
+    };
+    tow.tries(2)
+        .wait_between_tries(Timing::after(minutes(5)))
+        .net_time_deadline(Timing::after(minutes(deadline)))
+        .inline();
+    b.build().expect("a yard that tows")
+}
+
+/// C2, C3 and C4 do not arise: a firing between tries that holds the car
+/// refuses the scope, so no run is asked of it (`rules/in-rust.md` 19).
+#[test]
+fn c2_c3_c4_a_firing_around_that_holds_the_car_refuses_the_scope_of_a_run() {
+    let (b, yard) = yard_builder(&[], vec![car(&[4])]);
+    let mut net = tow(b, yard, true, 60);
+    let tow = net.transition_named("Tow").unwrap();
+    let firing = net.fire(tow).unwrap().expect("named");
+    assert!(firing.is_between_tries());
+    let (token, _) = net.tokens(yard.id()).next().unwrap();
+    for limits in [until(10), until(3), Limits::default()] {
+        let refused = net.nested_scope(yard.id(), token, |nets| {
+            drivers::run(nets[0].1, Mode::Sequential, limits).map(|_| ())
+        });
+        assert!(matches!(refused, Err(NetError::BeingRead { .. })));
+    }
+    assert_eq!(net.now(), at(0));
+}
+
+#[test]
+fn c5_a_try_due_in_the_net_around_ends_it_and_waits_for_a_call_there() {
+    for mode in MODES {
+        let (b, yard) = yard_builder(&[], vec![car(&[]), car(&[4, 8])]);
+        let mut net = tow(b, yard, false, 60);
+        let tow = net.transition_named("Tow").unwrap();
+        let firing = net.fire(tow).unwrap().expect("named");
+        let (summary, rang) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rang, net.now()), (vec![4], at(5)), "{mode:?}");
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        assert!(firing.is_between_tries(), "{mode:?}: not launched");
+        net.catch_up().expect("nothing is refused");
+        assert!(firing.outcome().is_some(), "{mode:?}: tried, and failed");
+        local_run(&mut net, 2, mode, until(10));
+        assert_eq!(net.now(), at(10), "{mode:?}");
+    }
+}
+
+#[test]
+fn c5_so_does_the_deadline_of_a_firing_between_tries_around() {
+    for mode in MODES {
+        let (b, yard) = yard_builder(&[], vec![car(&[2, 8])]);
+        let mut net = tow(b, yard, false, 3);
+        let tow = net.transition_named("Tow").unwrap();
+        let firing = net.fire(tow).unwrap().expect("named");
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![2], at(3)), "{mode:?}");
+        assert!(firing.is_between_tries(), "{mode:?}: not failed");
+    }
+}
+
+/// A firing reserved around it is not in flight, and holds no clock still.
+#[test]
+fn c5_a_firing_reserved_around_it_does_not_end_it() {
+    for mode in MODES {
+        let (mut b, _) = yard_builder(&[], vec![car(&[4])]);
+        let order = b.place::<u64>("Order");
+        b.seed(order, [1]);
+        let crush = b
+            .transition(
+                "Crush",
+                (TakeArc::new(order).named("order"),),
+                (),
+                |_: Lent<u64>| {},
+            )
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        net.fire(crush).unwrap().expect("reserved");
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4], at(10)), "{mode:?}");
+    }
+}

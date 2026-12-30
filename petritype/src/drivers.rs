@@ -171,7 +171,9 @@
 //! the instant its last failed, runs straight away, before any other. So the order of events follows the net's logic, not
 //! the clock, but for which transition function comes home first, and a net
 //! runs as fast as the machine lets it unless a [`run_indefinitely`] is
-//! given a `pace`. A run on a net a scope lends reaches no net around it.
+//! given a `pace`. A run on a net a scope lends reaches no net around it; one
+//! given [`Limits::until`] moves the clock they share, where that stands still,
+//! and ends at the first instant at which something is due around it.
 //!
 //! Readers overlap. Any number of firings in flight may read one token, and an
 //! arc that takes passes over a token being read for the oldest free one. A
@@ -535,6 +537,16 @@ pub struct Limits {
     /// there is no such round. The run then lands
     /// what is in flight, waiting for the return of no function the engine
     /// abandoned.
+    ///
+    /// Asked of a net inside another, which a scope lends
+    /// ([`Net::nested_scope`], [`Net::subnet_scope`]), on a clock that stands
+    /// still, the run moves the clock of the whole tree in the same way. It
+    /// does nothing in the nets around its own, so it never moves the clock
+    /// past an instant at which something is due there, a timed transition, a
+    /// recheck, a try or a deadline, and it moves none while a firing is in
+    /// flight there: it ends at the first. What is due around it then waits
+    /// for a call on that net once the scope has ended, and the summary names
+    /// what the run's own net waits for.
     ///
     /// On either clock, a run that ends at `until`, or short of it on a
     /// clock that stands still, with something due by then that did not
@@ -1586,7 +1598,9 @@ fn end_at_until(
 /// true to go on. On a clock that stands still, given
 /// [`Limits::until`], it advances the clock to the next thing due at or
 /// before it and goes on, or to `until` itself and ends; an advance
-/// refused, for something due that has not happened, ends it there. On a
+/// refused, for something due that has not happened, ends it there. In a net
+/// inside another it moves the clock no further than the nets around allow
+/// ([`Net::go_on_inside`]). On a
 /// clock that moves, while a timed transition, or a try or the deadline of
 /// a firing between tries in any net of the tree no firing holds still, a
 /// passive place's included, is due later than `since`, the reading as the
@@ -1609,8 +1623,13 @@ fn go_on_at_rest(
     since: SystemTime,
 ) -> bool {
     if net.clock_rate() == Some(0.0) {
-        if let Some(until) = limits.until {
-            match net.next_due() {
+        match limits.until {
+            Some(until) if net.clock.is_inside() => {
+                if net.go_on_inside(until) {
+                    return true;
+                }
+            }
+            Some(until) => match net.next_due() {
                 Some(due) if due <= until => {
                     if net.advance().is_ok() {
                         return true;
@@ -1619,7 +1638,8 @@ fn go_on_at_rest(
                 _ => {
                     let _ = net.advance_to(until);
                 }
-            }
+            },
+            None => {}
         }
         return crew.goes_on_at_once(tally, net.can_launch_now());
     }

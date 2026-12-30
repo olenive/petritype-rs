@@ -359,6 +359,12 @@ ends:
 - a result that has come back keeps its thread;
 - a try that is due is not launched (`firing.md` 2).
 
+A run until an instant of a net that a scope lends, on a clock that
+stands still (`time.md` 26), does nothing in the nets around. A try, a
+deadline or a firing in flight there is a thing that it cannot do. It
+never moves the clock past one, and it ends at the first, naming it
+(`firing.md` 36).
+
 A run holds the nets around it in the same way until the run ends. So
 no firing in those nets takes hold of the run's net while the run
 sleeps (`time.md` 21).

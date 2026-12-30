@@ -28,10 +28,22 @@ never moves the clock back.
 
 The real clock cannot be advanced, and cannot be given a rate.
 
-### 4. Only the outside moves a clock
+### 4. Who moves a clock
 
 Nothing inside a net moves its clock: no transition, and none of a
-transition's functions. A clock is moved at its outermost net.
+transition's functions.
+
+Only the outermost net controls the clock of its tree. An advance, a
+change of rate or another clock that is asked of a net inside is
+refused.
+
+A clock that stands still is moved by the program alone, in one of
+these ways:
+
+- it advances the clock at the outermost net (rule 3);
+- it runs the outermost net until an instant (rule 20);
+- it runs a net inside until an instant. That run moves the clock of
+  the outermost net, within the horizon (rules 25 and 26).
 
 ### 5. Instants are whole milliseconds
 
@@ -287,7 +299,8 @@ is not meant to go on until stopped ends there.
 A run that was given an instant to run until moves the clock to each
 due instant on the way. It ends at the instant it was given. It ends
 earlier if something is due that it cannot launch: it then ends at the
-first such due instant.
+first such due instant. Rule 26 says what a run cannot launch, and how
+a run that is asked of a net inside moves the clock.
 
 **On either clock.**
 
@@ -324,7 +337,8 @@ it, except for the threads that firings outside the net are using.
 
 The report is one answer. It says where the thing is, starting from the
 net that was asked and going down. It is the first of the following
-that applies, in this order:
+that applies, in this order. A run's summary names everything that the
+run waits for, not only the first (`firing.md` 36).
 
 1. **The net asked is itself held by a firing**
    (`nets-inside-nets.md` 5, 20), and it has something enabled, or a
@@ -468,3 +482,76 @@ A next try is due at its instant as a timed transition is (rules 3, 12,
   transition is switched on.
 - Neither the next try nor the deadline of a firing whose cancel was
   asked is due at all (`firing.md` 23).
+
+## Runs and the clock of a tree
+
+### 25. The horizon for runs of nets inside
+
+The outermost net sets how far a run that is asked of a net inside it
+may move the clock. This is the horizon. It has three settings:
+
+- to any instant;
+- up to a given instant;
+- not at all.
+
+Unless the net says otherwise, the setting is: to any instant.
+
+- The horizon can be changed while the net lives. A run reads it each
+  time it is about to move the clock, so a change to a later or to an
+  earlier instant counts from then on.
+- A horizon at or before the clock's reading means "not at all". Such
+  a run still does what is due at the clock's reading.
+- No horizon moves the clock back, and none lets a run pass the
+  instant it was given.
+- The horizon limits only runs that are asked of nets inside. An
+  advance, or a run asked of the outermost net, may pass it.
+- The horizon is the outermost net's, not its clock's. The net keeps
+  it when it is given another clock. A save does not hold it
+  (rule 22). A net that leaves its tree (rule 7) is an outermost net
+  with the setting "to any instant".
+
+### 26. A run until an instant on a clock that stands still
+
+**Where the run fires.** The net that a run is asked of decides where
+the run fires. There is no setting for this.
+
+- A run asked of the outermost net fires throughout the tree.
+- A run asked of a net inside fires in that net and in the nets
+  inside it.
+
+In both, the four exceptions of `nets-inside-nets.md` 22 hold, and
+the run lands, fails what is out of time and launches the tries due
+as that rule and `firing.md` 2 say.
+
+**How far the run moves the clock.** The run moves the clock to each
+due instant on its way. It moves the clock only while nothing is in
+flight anywhere in the clock's tree (`firing.md` 4). It never moves
+the clock past the earliest of:
+
+- the instant it was given;
+- the horizon, if it was asked of a net inside (rule 25);
+- an instant at which something is due that it cannot do, the clock's
+  present reading included.
+
+**What a run cannot do.**
+
+- A timed transition or a recheck that is due in a net where the run
+  does not fire. For a run asked of a net inside, the nets around it
+  are such nets. For every run, so are the nets of the four
+  exceptions.
+- A timed transition that is due where the run fires and still does
+  not launch: it is outranked, or it waits for a token in use, an
+  amount that is being read, or a thread.
+
+**At that instant.** The run does everything that is due where it
+fires, in the usual order and within its limits. Then it ends and
+says why (`firing.md` 36).
+
+**A firing around that holds the run's net.** If that firing is
+between tries, the run moves the clock to its next try as to any due
+instant, and launches the try. If the run may not move the clock so
+far, or was given no instant, it ends and says that its net is held.
+
+**On a clock that moves** the run is as rule 21 says. Nothing that is
+due elsewhere ends it, and the horizon does not count. If the clock is
+brought to a stand while the run goes, this rule holds from then on.

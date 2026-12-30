@@ -47,6 +47,12 @@ A landing judges once, as it begins, which functions have returned, in
 every net of its tree. A function that returns while the landing goes
 on is landed by the next landing.
 
+- A firing that is out of time when the landing comes to it fails in
+  that landing, whether or not its function has returned meanwhile.
+- The return of an abandoned function is judged in the same way. A
+  later look tells it, which can be the launching part of the same
+  call.
+
 A round of a run lands and fails in the same way before it does
 anything else. It launches the tries due in every net of its tree once
 it has taken its input.
@@ -57,9 +63,9 @@ nothing and launch nothing.
 **A call that itself fails.** If a fire, step, launch, wait, catch-up
 or cancel itself fails, it launches nothing more, and it does not wait
 for any function that is still running. Before it gives its error, it
-lands each firing it launched whose function has returned, later tries
-included. It reports the firings that failed together with its own
-error.
+lands each firing it launched whose function had returned as that
+landing began, later tries included. It reports the firings that
+failed together with its own error.
 
 ### 3. Firing a transition by name
 
@@ -140,7 +146,7 @@ launch or land.
 - **A run on a net inside another net.** Such a run can end while
   everything it would launch waits for a thread that a firing outside
   that net is using. Such a run is not at rest, and says so
-  (`time.md` 20).
+  (rule 36).
 - **No function is asked again.** A run that is about to end, or to
   sleep (`time.md` 21), asks no function again. It relies on the
   answers of its last round (`nets-and-tokens.md` 14).
@@ -541,7 +547,8 @@ inside it. It proceeds in this order:
    returned. It fails every firing that is out of time, and every
    firing whose wait between tries has failed (`time.md` 23). In a net
    that a firing holds, it does this once the cancel has ended that
-   firing.
+   firing. A function that returns while this goes on has not returned
+   for the cancel: step 2 asks the cancel of its firing.
 2. **It asks.** It asks the cancel of every other firing that is
    reserved, between tries or in flight in those nets. It asks all of
    them before it ends any.
@@ -856,3 +863,79 @@ A firing of a transition that does not fire in batches has no `times`.
 **Drawn:** a row in the transition's box: `batch`, or with a bound
 `batch 5..any`, `batch 1..10` or `batch 5..10`. The arcs of a batch
 transition are drawn with their numbers for one time.
+
+## The end of a run
+
+### 36. Why a run ended
+
+A run's summary says why the run ended. It tells every reason that
+the run knows to hold. One of them is the primary reason: the first
+that holds in this order.
+
+1. Its instant was reached: the clock reads the instant, or has
+   passed it.
+2. It was stopped.
+3. Its limit on launches was reached.
+4. It waits for something that it cannot bring about itself.
+5. The horizon was reached (`time.md` 25): the clock reads it.
+6. Nothing is left for it to do, and it waits for nothing.
+
+A run ends only for one of these reasons, or with an error. A run that
+fails or is cancelled gives its error.
+
+The summary says that the nets are at rest only under reason 6. A net
+that waits for the clock (`time.md` 20), or that has only reservations
+left (rule 9), is told under reason 4, with what it waits for.
+
+**What reason 4 covers.** Everything of the kinds that `time.md` 20
+lists, and two more:
+
+- an abandoned function that has not returned (rule 19);
+- a firing in flight in a net that an abandoned function keeps
+  (rule 4).
+
+A thing that is due later than the clock's reading counts under
+reason 4 only for a run that was given no instant. A run that was
+given an instant moves the clock itself, so its reason is then 1 or 5.
+
+**Everything is named.** For reason 4 the summary names every thing
+that the run waits for, and for each what holds it back, where the
+run knows it:
+
+- the firing that holds its net, or that uses its token, its amount
+  or its thread;
+- that it is in a net where the run does not fire, and why;
+- that it is outranked;
+- the abandoned function.
+
+A run can reach its instant while something that was due by then has
+not launched. The primary reason is then 1, and the summary names
+everything that is outstanding in the same way.
+
+**The order of the names.**
+
+1. Things that have an instant come first, the earliest first. At one
+   instant they come net by net. In one net they come in the order
+   that a refused advance uses (`time.md` 15), transitions as declared
+   and firings by id.
+2. Things that have no instant follow, net by net. In one net: first
+   that the net itself is held; then transition by transition as
+   declared; for one transition in the order of the list of `time.md`
+   20; then by firing id.
+
+Net by net means: the outermost net first; then its places as
+declared, their tokens oldest first, and each token's nets in their
+order, every net together with all that is inside it before the next
+net. A net whose token a firing took comes after the tokens that are
+still in its place.
+
+**What the summary rests on.** The summary rests on the answers of
+the run's last round (rule 4).
+
+A run that ends at its limit on launches, or because it was stopped,
+asks no function to say why it ended. It tells that reason and names
+what it knows without asking. It does not say that the nets are at
+rest.
+
+A run of a net inside that waited for a thread goes on, if the thread
+has been given back by the time the run would end.

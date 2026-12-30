@@ -87,6 +87,12 @@ what each part must settle when it is specified.
     moves) and by id (`NestedNets.find`); a Rust program walks one level
     at a time. Rust gets both here, once the shape of a path step is
     settled (the owner, 2026-12-06).
+  - A run of the outermost net, with no instant, that moves a clock
+    that stands still as far as anything is due anywhere in its tree.
+    In a net with a recurring timed transition it never ends by itself;
+    the designer may bound it by a limit on launches or an instant, and
+    need not (the owner, 2026-12-30). Until then a clock that stands
+    still is moved as `rules/time.md` 4 says.
   - With transition functions on threads the turn order between a net and
     its take-turns nets is fixed only at the start, then follows which
     function returns first (the owner asked that the order of events follow

@@ -1,0 +1,814 @@
+{
+ "net": "bakery",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "bakery",
+     "threads": 4,
+     "clock": {
+      "kind": "simulated",
+      "start": "2026-12-12T06:00:00.000Z"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "2",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "waiting",
+      "next_due": "2026-12-12T06:10:00.000Z",
+      "waiting": {
+       "kind": "clock",
+       "words": "<label>",
+       "transition": "Stir",
+       "at": "2026-12-12T06:10:00.000Z",
+       "what": "fire",
+       "switched_off": false
+      },
+      "ended_because": "waiting",
+      "reasons": [
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Stir",
+        "at": "2026-12-12T06:10:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Open",
+        "at": "2026-12-12T06:30:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "what": "fire"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "until": "2026-12-12T06:05:00.000Z"
+    }
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    },
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T06:05:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-12T06:10:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "until_reached",
+      "ended_because": "instant_reached",
+      "reasons": [
+       "instant_reached"
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "until": "2026-12-12T06:40:00.000Z"
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T06:10:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-12T06:10:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Stir",
+         "priority": 1.0
+        },
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T07:00:00.000Z"
+       },
+       "Stir": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T06:10:00.000Z"
+       },
+       "Open": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Stir",
+         "priority": 1.0
+        },
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T06:30:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Stir",
+      "launched_at": "2026-12-12T06:10:00.000Z",
+      "due_at": "2026-12-12T06:10:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Starter",
+        "id": "<id:starter>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Stir",
+      "produced": [
+       {
+        "arc": "token",
+        "place": "Starter",
+        "id": "<id:starter>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T07:00:00.000Z"
+       },
+       "Stir": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:10:00.000Z",
+        "due": "2026-12-12T06:40:00.000Z"
+       },
+       "Open": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T06:30:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T06:30:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-12T06:30:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T06:30:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 2,
+      "transition": "Open",
+      "reserved_at": "2026-12-12T06:30:00.000Z",
+      "due_at": "2026-12-12T06:30:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Door",
+        "id": "<id:door>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T06:40:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-12T06:40:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Stir",
+         "priority": 1.0
+        },
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T07:00:00.000Z"
+       },
+       "Stir": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:10:00.000Z",
+        "due": "2026-12-12T06:40:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Stir",
+      "launched_at": "2026-12-12T06:40:00.000Z",
+      "due_at": "2026-12-12T06:40:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Starter",
+        "id": "<id:starter>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Stir",
+      "produced": [
+       {
+        "arc": "token",
+        "place": "Starter",
+        "id": "<id:starter>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:00:00.000Z",
+        "due": "2026-12-12T07:00:00.000Z"
+       },
+       "Stir": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-12T06:40:00.000Z",
+        "due": "2026-12-12T07:10:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "until_reached",
+      "ended_because": "instant_reached",
+      "reasons": [
+       "instant_reached",
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "launch",
+        "words": "<label>",
+        "transition": "Open",
+        "firing": 2
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Open"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Open",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 7
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "waiting",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Open",
+       "clock": {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "what": "fire",
+        "switched_off": false
+       }
+      },
+      "ended_because": "waiting",
+      "reasons": [
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Stir",
+        "at": "2026-12-12T07:10:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "launch",
+        "words": "<label>",
+        "transition": "Open",
+        "firing": 2,
+        "held_back_by": [
+         {
+          "kind": "switched_off"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Rise"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Rise",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Stir"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Stir",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stir": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "cancel",
+    "params": {
+     "transition": "Open"
+    }
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 2,
+      "transition": "Open",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "token",
+        "place": "Door",
+        "id": "<id:door>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Open",
+        "status": "failed",
+        "kind": "cancelled",
+        "error": "<label>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "10",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 9
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "no_enabled_transitions",
+      "ended_because": "at_rest",
+      "reasons": [
+       "at_rest"
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 10
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "until": "2026-12-12T06:45:00.000Z"
+    }
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 11
+     }
+    },
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T06:45:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-12T18:45:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 11
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "until_reached",
+      "ended_because": "instant_reached",
+      "reasons": [
+       "instant_reached",
+       "at_rest"
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 12
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop"
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 12
+     }
+    }
+   ]
+  }
+ ]
+}

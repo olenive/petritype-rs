@@ -1257,7 +1257,7 @@ fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let stopped = raw_of(&lines, "execution_stopped");
     assert_eq!(
         stopped,
-        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_stamp":1,"running":false,"running_stamp":2}}"#
+        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"ended_because":"waiting","reasons":["waiting"],"waits_for":[{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","transition":"Go","firing":1}],"marking_stamp":1,"running":false,"running_stamp":2}}"#
     );
     let values: Vec<Value> = lines
         .iter()

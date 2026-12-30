@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, DueKind, Firing, HolderState, Lent, Loan, ManualTime, Net, NetBuilder, PathStep,
-    TakeArc, Timing, TransitionBuilder, Waiting,
+    Clock, DueKind, Firing, HeldBackBy, HolderState, Lent, Loan, ManualTime, Net, NetBuilder,
+    PathStep, TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
 use crate::support;
@@ -333,12 +333,14 @@ fn what_is_left_due_says_whether_a_free_thread_would_launch_it() {
             house
                 .net
                 .set_thread_limit(NonZeroUsize::new(threads).unwrap());
-            let found = house.inside(|oven| {
-                oven.waiting_left_due(oven.now(), oven.last_piece_of_work())
+            let (_, waits_for) = house.inside(|oven| {
+                oven.why_a_run_ends_at(oven.now(), oven.last_piece_of_work())
                     .expect("a choice that can be made")
             });
-            let more = found.map(|(_, more)| more);
-            assert_eq!(more, Some(launches), "{what:?}, {threads}");
+            let held = &waits_for[0].held_back_by[..];
+            let for_a_thread = matches!(held, [HeldBackBy::Thread { .. }]);
+            assert_eq!(for_a_thread, !launches, "{what:?}, {threads}: {held:?}");
+            assert_eq!(held.is_empty(), launches, "{what:?}, {threads}");
         }
         house.gate.open();
     }

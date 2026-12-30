@@ -410,6 +410,19 @@
      "method": "execution_stopped",
      "params": {
       "reason": "until_reached",
+      "ended_because": "instant_reached",
+      "reasons": [
+       "instant_reached",
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "launch",
+        "words": "<label>",
+        "transition": "Open",
+        "firing": 2
+       }
+      ],
       "marking_stamp": "<stamp>",
       "running": false,
       "running_stamp": 2
@@ -1017,6 +1030,32 @@
         "switched_off": false
        }
       },
+      "ended_because": "waiting",
+      "reasons": [
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Stir",
+        "at": "2026-12-12T07:10:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "launch",
+        "words": "<label>",
+        "transition": "Open",
+        "firing": 2
+       }
+      ],
       "marking_stamp": "<stamp>",
       "running": false,
       "running_stamp": 4
@@ -1133,6 +1172,33 @@
        "what": "fire",
        "switched_off": false
       },
+      "ended_because": "waiting",
+      "reasons": [
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Stir",
+        "at": "2026-12-12T07:10:00.000Z",
+        "what": "fire"
+       },
+       {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Open",
+        "at": "2026-12-13T06:30:00.000Z",
+        "what": "fire"
+       }
+      ],
       "marking_stamp": "<stamp>",
       "running": false,
       "running_stamp": 6

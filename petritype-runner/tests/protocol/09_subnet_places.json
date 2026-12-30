@@ -5763,6 +5763,10 @@
      "method": "execution_stopped",
      "params": {
       "reason": "no_enabled_transitions",
+      "ended_because": "at_rest",
+      "reasons": [
+       "at_rest"
+      ],
       "marking_stamp": "<stamp>",
       "running": false,
       "running_stamp": 2

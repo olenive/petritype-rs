@@ -374,8 +374,8 @@ fn a_stop_says_what_the_net_waits_for() {
     h.load("desk");
     let lines = h.send("start", json!({}));
     assert_eq!(
-        first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "waiting": hold(), "marking_stamp": 1, "running": false, "running_stamp": 2})
+        crate::why::without_why(first(&lines, "execution_stopped")),
+        json!({"reason": "waiting", "waiting": hold(), "marking_stamp": 1, "running": false, "running_stamp": 2})
     );
 
     let mut h = H::new(&Gate::new());
@@ -384,8 +384,8 @@ fn a_stop_says_what_the_net_waits_for() {
     let mut with_clock = hold();
     with_clock["clock"] = ring("");
     assert_eq!(
-        first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "waiting": with_clock, "marking_stamp": 1,
+        crate::why::without_why(first(&lines, "execution_stopped")),
+        json!({"reason": "waiting", "waiting": with_clock, "marking_stamp": 1,
                 "running": false, "running_stamp": 2})
     );
 
@@ -393,8 +393,8 @@ fn a_stop_says_what_the_net_waits_for() {
     h.load("bell");
     let lines = h.send("start", json!({}));
     assert_eq!(
-        first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "next_due": at(10), "waiting": ring(""),
+        crate::why::without_why(first(&lines, "execution_stopped")),
+        json!({"reason": "waiting", "next_due": at(10), "waiting": ring(""),
                 "marking_stamp": 0, "running": false, "running_stamp": 2})
     );
 }

@@ -934,20 +934,6 @@ impl Net {
         })
     }
 
-    /// Whether a round more of a run on this net would launch something as
-    /// things stand, nothing of it in flight: none while a function the
-    /// engine abandoned runs, whatever the thread limit (`firing.md` 19);
-    /// one that has returned, its return not told yet, holds nothing, since
-    /// a round more tells it first; nor where all it would launch waits for
-    /// a thread that a firing outside this net, in a net around it, has
-    /// ([`would_launch_beside_others`](Net::would_launch_beside_others)).
-    /// `launches` is what [`would_launch`](Net::would_launch) said.
-    fn a_round_more(&self, launches: bool) -> Result<bool, SelectionFailed> {
-        Ok(launches
-            && self.abandoned_everywhere().is_empty()
-            && self.would_launch_beside_others(&mut Vec::new())?)
-    }
-
     /// The first thing due at or before `until`, a run's instant, that has
     /// not launched ([`first_due_of`](Net::first_due_of)), whether or not a
     /// round more would launch it: `None` where nothing is. Where one would
@@ -1027,9 +1013,8 @@ impl Net {
     /// What a net whose run ends now, at its instant `until` on a clock that
     /// moves, waits for where it leaves something due by then: the clock,
     /// for the first such thing, beside a reservation where one is, as the
-    /// library's run says it ([`left_at`](Net::left_at)); and whether a turn
-    /// more could launch it, or something else, as things stand or once a
-    /// firing in flight lands. `None` where it leaves nothing so. It is
+    /// library's run says it ([`left_at`](Net::left_at)). `None` where it leaves
+    /// nothing so. It is
     /// read in the piece of work
     /// under way, or else on the answers of the one numbered `since`
     /// ([`last_piece_of_work`](Net::last_piece_of_work)) and those after
@@ -1045,16 +1030,14 @@ impl Net {
         &self,
         until: SystemTime,
         since: u64,
-    ) -> Result<Option<(Waiting, bool)>, SelectionFailed> {
+    ) -> Result<Option<Waiting>, SelectionFailed> {
         let _work = crate::clock::Work::resume(&self.clock, since);
-        let launches = self.would_launch()?;
-        let in_flight = self.summary().flights > 0;
-        let left = self.left_due_by(until, launches || in_flight);
-        let more = in_flight || self.a_round_more(launches)?;
+        let more = self.would_launch()? || self.summary().flights > 0;
+        let left = self.left_due_by(until, more);
         Ok(left
             .and_then(|due| self.due_waiting(due, self.seen()))
             .and_then(|clock| self.first_waiting(Some(clock), self.seen()))
-            .map(|(waiting, _)| (waiting, more)))
+            .map(|(waiting, _)| waiting))
     }
 
     /// Whether the choice of this net, at `way` from the net a run runs, or

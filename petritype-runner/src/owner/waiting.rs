@@ -133,12 +133,7 @@ pub(super) fn wire_held(
             said.firing = clock.what.firing().map(|firing| firing.get());
             said.transition = Some(clock.name.clone());
             said.at = Some(iso8601(clock.at));
-            said.what = Some(match clock.what {
-                petritype::DueKind::Recheck => WaitingDue::Recheck,
-                petritype::DueKind::Deadline(_) => WaitingDue::Deadline,
-                petritype::DueKind::Try(_) => WaitingDue::Try,
-                _ => WaitingDue::Fire,
-            });
+            said.what = Some(due(clock.what));
             said.switched_off = Some(clock.switched_off);
             if let Some(held) = &clock.holder {
                 let (holder, words) = of_the_net(held, &said.words);
@@ -155,15 +150,10 @@ pub(super) fn wire_held(
             said.transition = Some(free.name.clone());
             said.token = free.token.as_ref().map(token);
             said.amount = free.amount.as_ref().map(amount);
-            said.token_use = Some(match free.token_use {
-                petritype::TokenUse::Read => WaitingUse::Read,
-                petritype::TokenUse::Handed => WaitingUse::Handed,
-                petritype::TokenUse::AtPlace => WaitingUse::AtPlace,
-                _ => WaitingUse::Take,
-            });
+            said.token_use = Some(token_use(free.token_use));
             said.holder = match &free.holder {
                 Some(holder) => {
-                    let nets: Vec<(&str, Named)> = holder_nets(asked, free, holder)
+                    let nets: Vec<(&str, Named)> = holder_nets(asked, free.path.len(), holder)
                         .into_iter()
                         .map(|(lead, net)| (lead, named(net)))
                         .collect();
@@ -192,6 +182,175 @@ pub(super) fn wire_held(
                 let (holder, words) = of_the_net(&held.holder, &said.words);
                 (said.holder, said.words) = (Some(holder), words);
             }
+        }
+        _ => {}
+    }
+    said
+}
+
+fn due(what: petritype::DueKind) -> WaitingDue {
+    match what {
+        petritype::DueKind::Recheck => WaitingDue::Recheck,
+        petritype::DueKind::Deadline(_) => WaitingDue::Deadline,
+        petritype::DueKind::Try(_) => WaitingDue::Try,
+        _ => WaitingDue::Fire,
+    }
+}
+
+fn token_use(token_use: petritype::TokenUse) -> WaitingUse {
+    match token_use {
+        petritype::TokenUse::Read => WaitingUse::Read,
+        petritype::TokenUse::Handed => WaitingUse::Handed,
+        petritype::TokenUse::AtPlace => WaitingUse::AtPlace,
+        _ => WaitingUse::Take,
+    }
+}
+
+/// `reason`, why a run ended, as the wire carries it.
+pub(super) fn end_reason(reason: petritype::EndReason) -> protocol::EndReason {
+    match reason {
+        petritype::EndReason::InstantReached => protocol::EndReason::InstantReached,
+        petritype::EndReason::Stopped => protocol::EndReason::Stopped,
+        petritype::EndReason::LaunchLimitReached => protocol::EndReason::LaunchLimitReached,
+        petritype::EndReason::Waiting => protocol::EndReason::Waiting,
+        petritype::EndReason::HorizonReached => protocol::EndReason::HorizonReached,
+        _ => protocol::EndReason::AtRest,
+    }
+}
+
+/// `found`, one thing that a run of `outer`, the loaded net, waited for as it
+/// stopped, as the wire carries it (PROTOCOL.md §6.3), `loaded` the net's id and
+/// the name `load` gave it.
+pub(super) fn waited_for(
+    outer: &Net,
+    loaded: (NetId, &'static str),
+    found: &petritype::WaitedFor,
+) -> protocol::WaitedFor {
+    use protocol::WaitedForKind as Kind;
+    let (path, nested_id) = way(outer, &[], &found.path);
+    let mut words = found.words.clone();
+    // The firings that the words name are of these nets.
+    let mut nets: Vec<(&str, Named)> = Vec::new();
+    for by in &found.held_back_by {
+        match by {
+            petritype::HeldBackBy::HeldNet { holder, .. }
+                if found.kind != petritype::WaitedForKind::FreeToken =>
+            {
+                let path = holder.path.as_deref().unwrap_or_default();
+                nets.extend(named_at(outer, path, loaded).map(|named| ("of ", named)));
+            }
+            petritype::HeldBackBy::Token {
+                holder: Some(holder),
+                ..
+            } if found.kind == petritype::WaitedForKind::FreeToken => {
+                let of = holder_nets(outer, found.path.len(), holder).into_iter();
+                nets.extend(of.map(|(lead, net)| (lead, Named::in_tree(net, loaded))));
+            }
+            _ => {}
+        }
+    }
+    if !nets.is_empty() {
+        words = renamed(&words, &nets);
+    }
+    let held: Vec<protocol::HeldBackBy> = found
+        .held_back_by
+        .iter()
+        .map(|by| held_back_by(outer, &found.path, by))
+        .collect();
+    protocol::WaitedFor {
+        kind: match found.kind {
+            petritype::WaitedForKind::Launch => Kind::Launch,
+            petritype::WaitedForKind::Thread => Kind::Thread,
+            petritype::WaitedForKind::Switch => Kind::Switch,
+            petritype::WaitedForKind::FreeToken => Kind::FreeToken,
+            petritype::WaitedForKind::Held => Kind::Held,
+            petritype::WaitedForKind::AbandonedFunction => Kind::AbandonedFunction,
+            petritype::WaitedForKind::InFlight => Kind::InFlight,
+            _ => Kind::Clock,
+        },
+        words,
+        path,
+        nested_id,
+        transition: found.name.clone(),
+        firing: found.firing.map(petritype::FiringId::get),
+        at: found.at.map(iso8601),
+        what: found.what.map(due),
+        held_back_by: (!held.is_empty()).then_some(held),
+    }
+}
+
+/// `by`, what holds back something in the net `path` leads to from `outer`, the
+/// loaded net, as the wire carries it.
+fn held_back_by(
+    outer: &Net,
+    path: &[petritype::PathStep],
+    by: &petritype::HeldBackBy,
+) -> protocol::HeldBackBy {
+    use petritype::HeldBackBy as By;
+    use protocol::HeldBackByKind as Kind;
+    let holder =
+        |held: &petritype::WaitingHolder| Some(holder(held, &|way| self::way(outer, &[], way)));
+    let mut said = protocol::HeldBackBy {
+        kind: Kind::SwitchedOff,
+        holder: None,
+        next_try_at: None,
+        why: None,
+        outranked_by: None,
+        token: None,
+        amount: None,
+        token_use: None,
+    };
+    match by {
+        By::HeldNet {
+            holder: held,
+            next_try_at,
+            ..
+        } => {
+            said.kind = Kind::HeldNet;
+            said.holder = holder(held);
+            said.next_try_at = next_try_at.map(iso8601);
+        }
+        By::Token {
+            holder: held,
+            next_try_at,
+            token,
+            amount,
+            token_use,
+            ..
+        } => {
+            said.kind = Kind::Token;
+            said.holder = held.as_ref().and_then(holder);
+            said.next_try_at = next_try_at.map(iso8601);
+            said.token = token.as_ref().map(self::token);
+            said.amount = amount.as_ref().map(self::amount);
+            said.token_use = Some(self::token_use(*token_use));
+        }
+        By::Thread { holder: held, .. } => {
+            said.kind = Kind::Thread;
+            said.holder = holder(held);
+        }
+        By::NotFiredHere { why, .. } => {
+            said.kind = Kind::NotFiredHere;
+            said.why = Some(match why {
+                petritype::NotFiredHere::Passive => protocol::NotFiredHere::Passive,
+                petritype::NotFiredHere::HeldStill => protocol::NotFiredHere::HeldStill,
+                _ => protocol::NotFiredHere::Around,
+            });
+        }
+        By::Outranked { outranker, .. } => {
+            said.kind = Kind::Outranked;
+            let net = along(outer, path).last().copied().unwrap_or(outer);
+            let mut transitions = net.transitions();
+            let named = transitions.find(|(id, _)| *id == outranker.transition);
+            said.outranked_by = named.map(|(_, transition)| protocol::OutrankedBy {
+                transition: transition.name.to_owned(),
+                priority: outranker.priority,
+                firing: outranker.firing.map(petritype::FiringId::get),
+            });
+        }
+        By::AbandonedFunction { holder: held, .. } => {
+            said.kind = Kind::AbandonedFunction;
+            said.holder = holder(held);
         }
         _ => {}
     }
@@ -463,8 +622,8 @@ const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or wa
                         its function, abandoned, has not returned. Make the change once the \
                         function has returned";
 
-/// The nets the library's words for `free`, a token in use that `holder`
-/// holds, name by the library's name for each, as they name them, each
+/// The nets the library's words for a token in use that `holder` holds, which
+/// a transition of a net `here` steps below `asked` waits for, name by the library's name for each, as they name them, each
 /// with the words just before it: where the holder is a firing in flight,
 /// reserved or between tries in a net the token carries, that net, ` in net "NetId(9)"`,
 /// and where it is deeper, the net the token carries,
@@ -473,10 +632,9 @@ const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or wa
 /// transition that waits, or where no path leads to its net.
 fn holder_nets<'a>(
     asked: &'a Net,
-    free: &petritype::FreeTokenWaiting,
+    here: usize,
     holder: &petritype::WaitingHolder,
 ) -> Vec<(&'static str, &'a Net)> {
-    let here = free.path.len();
     let Some(path) = holder.path.as_deref() else {
         return Vec::new();
     };

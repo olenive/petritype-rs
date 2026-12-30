@@ -1083,8 +1083,8 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
         "switched_off": false,
     });
     assert_eq!(
-        first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "next_due": at(300), "waiting": bake,
+        crate::why::without_why(first(&lines, "execution_stopped")),
+        json!({"reason": "waiting", "next_due": at(300), "waiting": bake,
                 "marking_stamp": 0, "running": false, "running_stamp": 2})
     );
     h.load("oven-24/7", still());

@@ -2628,6 +2628,38 @@
        "firing": 9,
        "transition": "Hold"
       },
+      "ended_because": "waiting",
+      "reasons": [
+       "waiting"
+      ],
+      "waits_for": [
+       {
+        "kind": "free_token",
+        "words": "<label>",
+        "transition": "Change",
+        "held_back_by": [
+         {
+          "kind": "token",
+          "holder": {
+           "firing": 9,
+           "transition": "Hold",
+           "state": "reads"
+          },
+          "token": {
+           "place": "Light",
+           "id": "<id:red_light_2>"
+          },
+          "use": "take"
+         }
+        ]
+       },
+       {
+        "kind": "launch",
+        "words": "<label>",
+        "transition": "Hold",
+        "firing": 9
+       }
+      ],
       "marking_stamp": "<stamp>",
       "running": false,
       "running_stamp": 2

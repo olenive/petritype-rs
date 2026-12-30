@@ -13,6 +13,9 @@ mod nets;
 #[path = "common/served.rs"]
 #[allow(dead_code)]
 mod served;
+#[path = "common/why.rs"]
+#[allow(dead_code)]
+mod why;
 
 mod a_catch_up_of_the_runners_own_tells_a_refused_thread;
 mod a_failure_that_returned_stops_the_run_before_a_request_is_served;

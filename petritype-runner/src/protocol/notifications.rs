@@ -26,6 +26,8 @@ use super::{
 /// (PROTOCOL.md §12.7): `subnet_marking_stamps` when the net around the
 /// subnet tells it, `outer_marking_stamp` when the subnet does.
 /// [`across`](Notification::across) sets them.
+// The largest, an `execution_stopped`, is told once a run.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Notification {
@@ -591,9 +593,9 @@ pub enum Notification {
     ExecutionStopped {
         /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
         /// `"no_enabled_transitions"`, nothing waiting, or
-        /// `"until_reached"`, a run at its `until` that left nothing due, or
-        /// left due what a turn more, or a firing in flight as it lands,
-        /// could let launch, which `waiting` then names (PROTOCOL.md §6.3).
+        /// `"until_reached"`, a run at its `until`, whatever it left due, which
+        /// `waiting` then names: by `ended_because`, for a run that did not
+        /// fail (PROTOCOL.md §6.3).
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed
@@ -619,6 +621,17 @@ pub enum Notification {
         /// where anything was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<super::Waiting>,
+        /// For a run that did not fail, the primary reason why it ended: the
+        /// first of `reasons`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_because: Option<super::EndReason>,
+        /// For a run that did not fail, every reason that holds, in order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasons: Option<Vec<super::EndReason>>,
+        /// Everything that the run waits for, in order, absent where that is
+        /// nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits_for: Option<Vec<super::WaitedFor>>,
         /// See the type's documentation.
         marking_stamp: u64,
         /// See the type's documentation.

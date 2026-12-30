@@ -207,14 +207,15 @@ fn told(lines: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The params of the one `execution_stopped` of `lines`.
-fn stopped(lines: &[Value]) -> &Value {
+/// The params of the one `execution_stopped` of `lines`, but for those that say
+/// why, checked against them.
+fn stopped(lines: &[Value]) -> Value {
     let mut stops = lines
         .iter()
         .filter(|line| line["method"] == "execution_stopped");
     let stop = stops.next().unwrap_or_else(|| panic!("{lines:#?}"));
     assert!(stops.next().is_none(), "{lines:#?}");
-    &stop["params"]
+    crate::why::without_why(&stop["params"])
 }
 
 fn bake() -> Value {
@@ -251,7 +252,7 @@ fn a_started_net_whose_own_firing_passes_until_launches_nothing_and_names_what_w
         let lines = h.mix_returns(&gate);
         assert_eq!(told(&lines), ["landed", "execution_stopped"], "{looks}");
         assert_eq!(
-            *stopped(&lines),
+            stopped(&lines),
             json!({
                 "reason": "until_reached",
                 "next_due": at(5),
@@ -481,7 +482,7 @@ fn the_last_turn_launches_only_what_was_due_by_until() {
     );
     assert_eq!(fired.load(Ordering::SeqCst), 1);
     assert_eq!(
-        *stopped(&lines),
+        stopped(&lines),
         json!({"reason": "until_reached", "marking_stamp": 4, "running": false, "running_stamp": 2})
     );
 }

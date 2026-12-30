@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 #[path = "common/gate.rs"]
 #[allow(dead_code)]
 mod gate;
+#[path = "common/why.rs"]
+mod why;
 
 use gate::{Gate, Wakes, settle};
 
@@ -1875,7 +1877,7 @@ fn start_runs_to_quiescence_and_stops() {
     assert_eq!(tags(&all).last().unwrap(), "execution_stopped");
     let last = stamps(&all).into_iter().max().unwrap();
     assert_eq!(
-        all.last().unwrap()["params"],
+        why::without_why(&all.last().unwrap()["params"]),
         json!({"reason": "no_enabled_transitions", "marking_stamp": last, "running": false, "running_stamp": 2})
     );
     let fired: Vec<_> = all
@@ -3999,11 +4001,12 @@ fn a_run_fires_inner_nets_and_stops_only_when_nothing_is_enabled_anywhere() {
         (2, 2),
         "both of the truck's numbers, none of the passive yard's"
     );
+    let last = lines.last().unwrap();
+    assert_eq!(last["method"], "execution_stopped");
     assert_eq!(
-        lines.last().unwrap(),
-        &json!({"method": "execution_stopped", "params": {
-            "reason": "no_enabled_transitions", "marking_stamp": lines.last().unwrap()["params"]["marking_stamp"],
-            "running": false, "running_stamp": 2}})
+        why::without_why(&last["params"]),
+        json!({"reason": "no_enabled_transitions", "marking_stamp": last["params"]["marking_stamp"],
+               "running": false, "running_stamp": 2})
     );
 }
 

@@ -1554,6 +1554,9 @@ impl Owner {
                 data,
                 next_due: None,
                 waiting: None,
+                ended_because: None,
+                reasons: None,
+                waits_for: None,
                 marking_stamp: self.marking_stamp,
                 running: running.is,
                 running_stamp: running.stamp,
@@ -1561,27 +1564,52 @@ impl Owner {
         );
     }
 
-    /// Stops a run that came to rest, or to its `until`, with
-    /// `execution_stopped` and `reason`, carrying `next_due` and what the
-    /// net waits for when given.
+    /// Stops a run that did not fail, `why` it ended, every reason and
+    /// everything it waits for (PROTOCOL.md §6.3): `execution_stopped`, its
+    /// `reason` by the first; and `waiting`, the one answer of what the loaded
+    /// net waits for, with `next_due` where that is the clock.
     fn stop_for(
         &mut self,
-        reason: &str,
-        next_due: Option<String>,
-        waiting: Option<protocol::Waiting>,
+        (reasons, waits_for): (Vec<petritype::EndReason>, Vec<petritype::WaitedFor>),
+        waiting: Option<&petritype::Waiting>,
         out: &mut Vec<Outgoing>,
     ) {
+        let net = &self.loaded_ref().net;
+        let loaded = (net.id(), self.loaded_ref().name);
+        let next_due = match waiting {
+            Some(petritype::Waiting::Clock(_)) => next_due_of(net),
+            _ => None,
+        };
+        let said = waiting.map(|waiting| super::waiting::wire(net, &[], None, loaded, waiting));
+        let named: Vec<protocol::WaitedFor> = waits_for
+            .iter()
+            .map(|each| super::waiting::waited_for(net, loaded, each))
+            .collect();
+        let primary = reasons.first().copied();
         self.halt();
         let running = self.running();
         push(
             out,
             Notification::ExecutionStopped {
-                reason: reason.into(),
+                reason: match primary {
+                    Some(petritype::EndReason::InstantReached) => "until_reached",
+                    Some(petritype::EndReason::Waiting) => "waiting",
+                    _ => "no_enabled_transitions",
+                }
+                .into(),
                 error_type: None,
                 message: None,
                 data: None,
                 next_due,
-                waiting,
+                waiting: said,
+                ended_because: primary.map(super::waiting::end_reason),
+                reasons: Some(
+                    reasons
+                        .into_iter()
+                        .map(super::waiting::end_reason)
+                        .collect(),
+                ),
+                waits_for: (!named.is_empty()).then_some(named),
                 marking_stamp: self.marking_stamp,
                 running: running.is,
                 running_stamp: running.stamp,
@@ -1589,28 +1617,24 @@ impl Owner {
         );
     }
 
-    /// Stops a run at rest as what the loaded net waits for, `waiting`,
-    /// says (PROTOCOL.md §6.3): `waiting`, with the object, and `next_due`
-    /// where that is the clock; `no_enabled_transitions` where nothing
-    /// waits.
-    fn stop_waiting(&mut self, waiting: Option<petritype::Waiting>, out: &mut Vec<Outgoing>) {
-        match waiting {
-            Some(waiting) => self.stop_naming("waiting", &waiting, out),
-            None => self.stop_for("no_enabled_transitions", None, None, out),
-        }
-    }
-
-    /// Stops a run with `reason`, naming `waiting`, what the loaded net
-    /// waits for, and `next_due` where that is the clock.
-    fn stop_naming(&mut self, reason: &str, waiting: &petritype::Waiting, out: &mut Vec<Outgoing>) {
+    /// Why a run of the loaded net, given `until`, that found nothing to do ends
+    /// ([`Net::why_a_run_ends`]), `waiting` the one answer of what the net waits
+    /// for. Where a guard, a filter or a priority panics as that is read, only
+    /// what that answer says is known.
+    fn why_at_rest(
+        &self,
+        until: Option<petritype::SystemTime>,
+        waiting: Option<&petritype::Waiting>,
+    ) -> (Vec<petritype::EndReason>, Vec<petritype::WaitedFor>) {
         let net = &self.loaded_ref().net;
-        let next_due = match waiting {
-            petritype::Waiting::Clock(_) => next_due_of(net),
-            _ => None,
-        };
-        let loaded = (net.id(), self.loaded_ref().name);
-        let said = super::waiting::wire(net, &[], None, loaded, waiting);
-        self.stop_for(reason, next_due, Some(said), out);
+        let why = catch_unwind(AssertUnwindSafe(|| net.why_a_run_ends(until)));
+        why.unwrap_or_else(|_| {
+            let reason = match waiting {
+                Some(_) => petritype::EndReason::Waiting,
+                None => petritype::EndReason::AtRest,
+            };
+            (vec![reason], Vec::new())
+        })
     }
 
     /// Whether a running net given `until`, on a clock that moves, has come
@@ -1655,12 +1679,9 @@ impl Owner {
     /// or once its own firing, in flight as `until` passed, has (PROTOCOL.md
     /// §6.3), naming, as the library's run does there, the first thing due
     /// by then that did not launch ([`Net::waiting_left_due`]), with what it
-    /// waits for and `next_due`, as on a clock that stands still
-    /// ([`stop_waiting`](Owner::stop_waiting)): `waiting` where a turn more
-    /// would launch nothing, a function the engine abandoned holding it up
-    /// among the reasons; and `until_reached` where one would, or a firing
-    /// in flight that the run did not launch, for which it does not wait,
-    /// may let it as it lands. With nothing left due, `until_reached` alone.
+    /// waits for and `next_due`, as on a clock that stands still, and why it
+    /// ended ([`Net::why_a_run_ends_at`]). It does not wait for a firing in
+    /// flight that the run did not launch, and is not at rest beside one.
     /// Read on the answers of the turn's piece of work,
     /// `turn`, and what was asked since, asking none of it again; a choice
     /// that cannot be made there, or a guard, a filter or a priority that
@@ -1670,14 +1691,13 @@ impl Owner {
         let net = &loaded.net;
         let until = loaded.until.unwrap_or_else(|| net.now());
         let act = "the run's next firing";
-        let refusal = match catch_unwind(AssertUnwindSafe(|| net.waiting_left_due(until, turn))) {
-            Ok(Ok(None)) => {
-                self.stop_for("until_reached", None, None, out);
-                return;
-            }
-            Ok(Ok(Some((left, more)))) => {
-                let reason = if more { "until_reached" } else { "waiting" };
-                self.stop_naming(reason, &left, out);
+        let read = || {
+            let left = net.waiting_left_due(until, turn)?;
+            Ok((left, net.why_a_run_ends_at(until, turn)?))
+        };
+        let refusal = match catch_unwind(AssertUnwindSafe(read)) {
+            Ok(Ok((left, why))) => {
+                self.stop_for(why, left.as_ref(), out);
                 return;
             }
             // A reading, which launches nothing.
@@ -1768,7 +1788,7 @@ impl Owner {
     /// reservation or not, on a clock that moves, goes on and does not
     /// idle, as the library's run sleeps and does what is due there.
     /// Otherwise a `"24/7"` net idles, `idle` carrying `next_due` and what it
-    /// waits for, and any other stops ([`stop_waiting`](Owner::stop_waiting)).
+    /// waits for, and any other stops ([`stop_for`](Owner::stop_for)).
     fn at_rest(&mut self, continuous: bool, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let net = &loaded.net;
@@ -1813,7 +1833,8 @@ impl Owner {
                     if goes_on {
                         self.poke = true;
                     } else {
-                        self.stop_for("until_reached", None, None, out);
+                        let why = self.why_at_rest(Some(until), None);
+                        self.stop_for(why, None, out);
                     }
                 }
                 Err(_) => {
@@ -1821,7 +1842,8 @@ impl Owner {
                     let stuck = catch_unwind(AssertUnwindSafe(|| net.waiting_at_rest(Some(until))))
                         .ok()
                         .flatten();
-                    self.stop_waiting(stuck, out);
+                    let why = self.why_at_rest(Some(until), stuck.as_ref());
+                    self.stop_for(why, stuck.as_ref(), out);
                 }
             }
             return;
@@ -1831,7 +1853,8 @@ impl Owner {
             self.idle(next_due, waiting, out);
             return;
         }
-        self.stop_waiting(waiting, out);
+        let why = self.why_at_rest(None, waiting.as_ref());
+        self.stop_for(why, waiting.as_ref(), out);
     }
 
     /// `idle`, once per idle spell, with the next time anything is due and

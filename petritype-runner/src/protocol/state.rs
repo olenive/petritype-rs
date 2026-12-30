@@ -121,6 +121,140 @@ pub struct Waiting {
     pub holder: Option<WaitingHolder>,
 }
 
+/// Why a run ended, as `ended_because` and `reasons` of an `execution_stopped`
+/// name it, in that order (PROTOCOL.md §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// The clock reads the run's `until`.
+    InstantReached,
+    /// It was stopped.
+    Stopped,
+    /// Its limit on launches is spent.
+    LaunchLimitReached,
+    /// It waits for something that it cannot bring about itself.
+    Waiting,
+    /// It may move the clock no further.
+    HorizonReached,
+    /// Nothing is left for it to do, and it waits for nothing.
+    AtRest,
+}
+
+/// One thing that a run that stopped waits for (PROTOCOL.md §6.3), its `path`
+/// from the loaded net down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitedFor {
+    /// What it is; `clock` for whatever has an instant.
+    pub kind: WaitedForKind,
+    /// The runtime's sentence for people, which ends where it is.
+    pub words: String,
+    /// The way down to the net it is in, or that is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// Its transition, by name in its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    /// Its firing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<u64>,
+    /// Its instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// What is due then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<WaitingDue>,
+    /// Everything known to hold it back, absent where nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back_by: Option<Vec<HeldBackBy>>,
+}
+
+/// The kinds of [`WaitedFor`]: those of a [`Waiting`], and two more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitedForKind {
+    /// Something due at an instant.
+    Clock,
+    /// A firing reserved waits for its launch.
+    Launch,
+    /// A launch waits for a thread.
+    Thread,
+    /// A firing between tries waits for its switch.
+    Switch,
+    /// A transition waits for a token in use.
+    FreeToken,
+    /// A net that a firing holds has something enabled.
+    Held,
+    /// An abandoned function has not returned.
+    AbandonedFunction,
+    /// A firing is in flight in a net that is held, so that it cannot land.
+    InFlight,
+}
+
+/// One thing that holds back what a run that stopped waits for (PROTOCOL.md
+/// §6.3): its `kind`, and the fields that kind carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldBackBy {
+    /// Which of the seven it is.
+    pub kind: HeldBackByKind,
+    /// The firing that holds the net, uses the token or the amount, has the
+    /// thread, or whose abandoned function has not returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<WaitingHolder>,
+    /// When that firing is tried again, where it is between tries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try_at: Option<String>,
+    /// For `not_fired_here`, why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<NotFiredHere>,
+    /// For `outranked`, by what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outranked_by: Option<super::OutrankedBy>,
+    /// For `token`, the token in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<WaitingToken>,
+    /// For `token`, the amount being read, in place of `token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<WaitingAmount>,
+    /// For `token`, what the transition would do with it.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub token_use: Option<WaitingUse>,
+}
+
+/// The kinds of [`HeldBackBy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBackByKind {
+    /// A firing holds its net.
+    HeldNet,
+    /// The token or the amount it would use is in use.
+    Token,
+    /// A firing has the thread.
+    Thread,
+    /// The run fires nothing new in its net.
+    NotFiredHere,
+    /// Something of higher priority goes first.
+    Outranked,
+    /// An abandoned function has not returned.
+    AbandonedFunction,
+    /// Its transition is switched off.
+    SwitchedOff,
+}
+
+/// Why a run fires nothing new in a net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotFiredHere {
+    /// The net is around the run's, or beside it.
+    Around,
+    /// It is inside a passive place.
+    Passive,
+    /// It is held still for a transition that waits.
+    HeldStill,
+}
+
 /// The kinds of [`Waiting`], in the order the first that holds is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

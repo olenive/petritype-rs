@@ -396,14 +396,17 @@ fn an_abandoned_function_that_has_returned_holds_nothing_up() {
     abandoned(&mut net, Where::Own, Due::Try, &hand, &gate);
     hand.move_on(secs(4));
     let left = |net: &Net| {
-        let (waiting, more) = net
+        let waiting = net
             .waiting_left_due(net.now(), net.last_piece_of_work())
             .unwrap()
             .expect("Charge's try is left due");
         assert_eq!(clock_of(Some(waiting)).name, "Charge");
-        more
+        let (_, waits_for) = net
+            .why_a_run_ends_at(net.now(), net.last_piece_of_work())
+            .unwrap();
+        waits_for[0].held_back_by.is_empty()
     };
-    assert!(!left(&net), "a round more launches nothing");
+    assert!(!left(&net), "the function holds it back");
 
     let returns = Returns::of(&mut net);
     gate.open();

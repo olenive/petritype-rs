@@ -143,7 +143,8 @@ impl H {
     }
 }
 
-/// The params of the one `execution_stopped` of `lines`.
+/// The params of the one `execution_stopped` of `lines`, but for those that say
+/// why, checked against them.
 fn stopped(lines: &[Value]) -> Value {
     let found: Vec<&Value> = lines
         .iter()
@@ -151,7 +152,7 @@ fn stopped(lines: &[Value]) -> Value {
         .map(|line| &line["params"])
         .collect();
     assert_eq!(found.len(), 1, "{lines:#?}");
-    found[0].clone()
+    crate::why::without_why(found[0])
 }
 
 /// `Ping`, every 4 seconds, in the net of the passive place `Lot`, which no
@@ -224,9 +225,12 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                     inner["path"][0]["token"].as_str().unwrap(),
                 ),
             });
+            // On a clock that moves the run comes to its `until`; one that stands
+            // still stays at what the run cannot do.
+            let reason = if moving { "until_reached" } else { "waiting" };
             let expected = if reserved {
                 json!({
-                    "reason": "waiting",
+                    "reason": reason,
                     "waiting": {
                         "kind": "launch",
                         "words": "firing 1 of transition \"Hold\" waits for a launch",
@@ -239,7 +243,7 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                 })
             } else {
                 json!({
-                    "reason": "waiting",
+                    "reason": reason,
                     "next_due": at(4),
                     "waiting": ping,
                     "marking_stamp": 0,
@@ -285,7 +289,7 @@ fn a_started_net_whose_last_turn_fires_names_what_it_left_due_once_that_has_land
                 &found["waiting"]["transition"],
                 &found["next_due"]
             ),
-            (&json!("waiting"), &json!("Ping"), &json!(at(4))),
+            (&json!("until_reached"), &json!("Ping"), &json!(at(4))),
             "{inline}: {found}"
         );
     }
@@ -788,7 +792,7 @@ fn a_started_net_held_up_by_an_abandoned_function_stops_at_until_naming_what_is_
         };
         assert_eq!(
             (&found["reason"], &found["next_due"], &found["waiting"]),
-            (&json!("waiting"), &json!(at(10)), &expected),
+            (&json!("until_reached"), &json!(at(10)), &expected),
             "{due:?}"
         );
     }
@@ -977,8 +981,9 @@ fn a_stop_at_until_asks_nothing_its_last_turn_asked_again() {
             }
             let counts = [0, 1].map(|at| asked[at].load(Ordering::SeqCst));
             assert_eq!(counts, expected, "{ticks:?}, {left}");
-            let reason = if left { "waiting" } else { "until_reached" };
-            assert_eq!(stopped(&lines)["reason"], reason, "{ticks:?}, {left}");
+            let stop = stopped(&lines);
+            assert_eq!(stop["reason"], "until_reached", "{ticks:?}, {left}");
+            assert_eq!(stop["waiting"].is_object(), left, "{ticks:?}, {left}");
         }
     }
 }

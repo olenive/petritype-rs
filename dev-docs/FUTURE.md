@@ -52,6 +52,14 @@ freely; an entry moves out when it is designed.
   simplest thing to host on another machine. One of the five hierarchy
   constructs of the first coloured Petri net proposal.
 - **A visualizer option that makes ports stand out.**
+- **Clocks that run at different rates inside one tree** (the owner,
+  2026-12-30). A net inside would declare a rate against the clock of
+  the net around it, as for the characters of a game whose time runs
+  slower. Time is still moved only at the outermost net, and each
+  reading inside is worked out from it. Today different rates need
+  separate trees. Open: what is due next across the tree, which clock
+  an observer is told instants in, what a save keeps, and how it meets
+  firing over time.
 - **A transition function run elsewhere is outside the thread limit.**
   Once a transition function, a transition or a whole net can run on
   another machine (above), it uses none of the thread limit of its net or

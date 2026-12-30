@@ -839,20 +839,36 @@ impl Net {
             })
             .collect();
         for each in &failed {
-            log::error!("a firing launched by a call that failed itself failed too: {each}");
+            self.log_failed_too(each, ", which the call launched, failed too");
         }
         self.failed_beside = failed;
     }
 
+    /// Writes to the log that `failed` failed beside what the call or the run
+    /// that goes on failed with: its transition, where its net is, `how` it
+    /// failed, and with what.
+    fn log_failed_too(&self, failed: &crate::FiringFailed, how: &str) {
+        log::error!(
+            "transition {:?}{}{how}: {}",
+            failed.name,
+            self.where_said(&failed.path),
+            crate::error::failure_text(&*failed.error, failed.later.as_deref())
+        );
+    }
+
     /// Keeps, and logs, each of `told`, the failures told in this net's tree
     /// while a run of it went that failed, but `own`, the run's error, and
-    /// those the call it failed in has kept already.
+    /// those the call it failed in has kept already. Each comes with whether its
+    /// firing landed as the run ended. `had_failed` says whether the run had
+    /// failed before it landed what was in flight, rather than stopped without
+    /// a failure.
     pub(crate) fn keep_failed_beside_a_run(
         &mut self,
-        told: Vec<crate::FiringFailed>,
+        told: Vec<(crate::FiringFailed, bool)>,
         own: Option<&crate::FiringFailed>,
+        had_failed: bool,
     ) {
-        for mut failed in told {
+        for (mut failed, as_it_ended) in told {
             let same = |other: &crate::FiringFailed| {
                 (other.firing, &other.nested_ids) == (failed.firing, &failed.nested_ids)
             };
@@ -860,7 +876,12 @@ impl Net {
                 continue;
             }
             failed.names = self.way_names(&failed.path);
-            log::error!("a firing failed too in a run that failed itself: {failed}");
+            let how = match (had_failed, as_it_ended) {
+                (false, _) => ", in flight as the run stopped, failed too",
+                (true, true) => ", in flight as the run ended, failed as it landed",
+                (true, false) => " failed too, before the run ended",
+            };
+            self.log_failed_too(&failed, how);
             self.failed_beside.push(failed);
         }
     }

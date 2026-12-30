@@ -25,7 +25,7 @@
 use std::any::Any;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::deep::Level;
@@ -169,8 +169,15 @@ impl Above {
 #[derive(Debug, Default)]
 pub(crate) struct FailureListener {
     first: Mutex<Option<Heard>>,
-    /// Every failure heard that ends a run, in the order told.
-    failures: Mutex<Vec<FiringFailed>>,
+    /// Every failure heard that ends a run, in the order told, each with whether
+    /// its firing landed as the run ended.
+    failures: Mutex<Vec<(FiringFailed, bool)>>,
+    /// Whether the run ends: it heard a firing fail that ends it, or it lands what
+    /// is in flight before it returns.
+    ends: AtomicBool,
+    /// Whether the program acts in its part of a round, in which the run neither
+    /// lands nor ends.
+    program_acts: AtomicBool,
     failed: AtomicU64,
     /// The net the run runs, where the way of what it hears begins.
     net: std::sync::OnceLock<NetId>,
@@ -195,10 +202,12 @@ impl FailureListener {
         if !failed.ends_a_run() {
             return;
         }
+        let ends = self.ends.swap(true, Ordering::Relaxed);
+        let as_it_ended = ends && !self.program_acts.load(Ordering::Relaxed);
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(failed.clone());
+            .push((failed.clone(), as_it_ended));
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -226,8 +235,23 @@ impl FailureListener {
             .take()
     }
 
-    /// Every failure heard that ends a run, in the order told, taken.
-    pub(crate) fn take_failures(&self) -> Vec<FiringFailed> {
+    /// The run lands what is in flight before it returns, the program's part of
+    /// a round over, also where a panic ended it.
+    pub(crate) fn run_ends(&self) {
+        self.ends.store(true, Ordering::Relaxed);
+        self.program_acts(false);
+    }
+
+    /// Whether the program acts in its part of a round from now on.
+    pub(crate) fn program_acts(&self, acts: bool) {
+        self.program_acts.store(acts, Ordering::Relaxed);
+    }
+
+    /// Every failure heard that ends a run, in the order told, taken, each with
+    /// whether its firing was in flight as the run ended and landed then. One the
+    /// run was not yet ending for, and one of the program's part of a round, was
+    /// not.
+    pub(crate) fn take_failures(&self) -> Vec<(FiringFailed, bool)> {
         std::mem::take(&mut *self.failures.lock().unwrap_or_else(PoisonError::into_inner))
     }
 

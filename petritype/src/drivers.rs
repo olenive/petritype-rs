@@ -2307,7 +2307,9 @@ fn each_round_counted<F>(
         .filter(|(_, each)| each.firing.outcome().is_none())
         .map(|(&(id, _), each)| (id, &each.firing))
         .collect();
+    tally.listener.program_acts(true);
     each_round(net);
+    tally.listener.program_acts(false);
     let mut after = HashMap::new();
     counts_by_net(net, &mut after);
     let mut made = Counts::default();
@@ -4071,6 +4073,8 @@ fn with_crew<T>(
     if let Some(refused) = crew.blocked.take() {
         ending.fail(StepError::WaitWouldBlock(refused));
     }
+    let failed = ended.is_err() || ending.is_stopped();
+    ending.listener.run_ends();
     // Nothing goes home in flight, whichever way the loop ended, but what a
     // wait would block on.
     let landed = crew.land_all(net, tally, &mut ending);
@@ -4085,7 +4089,7 @@ fn with_crew<T>(
     } else {
         ending.failed_firing()
     };
-    net.keep_failed_beside_a_run(ending.listener.take_failures(), own);
+    net.keep_failed_beside_a_run(ending.listener.take_failures(), own, failed);
     match (ended, landed) {
         (Ok(turned), None) => (turned, ending),
         // The crew goes with the unwind, and so the idle workers go home.

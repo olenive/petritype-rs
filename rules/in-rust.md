@@ -365,6 +365,13 @@ deadline or a firing in flight there is a thing that it cannot do. It
 never moves the clock past one, and it ends at the first, naming it
 (`firing.md` 36).
 
+- A firing around that holds the run's net does not arise: a scope is
+  refused while such a firing holds the net.
+- The nets that one token carries are lent together, and each is
+  around the others. A run goes by what is due in them, and by what
+  is in flight there, as each change and each call of them left it.
+- The horizon (`time.md` 25) cannot be changed while a scope lasts.
+
 A run holds the nets around it in the same way until the run ends. So
 no firing in those nets takes hold of the run's net while the run
 sleeps (`time.md` 21).

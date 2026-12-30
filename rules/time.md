@@ -505,10 +505,13 @@ Unless the net says otherwise, the setting is: to any instant.
   instant it was given.
 - The horizon limits only runs that are asked of nets inside. An
   advance, or a run asked of the outermost net, may pass it.
+- The instant of a horizon is taken down to a whole millisecond.
 - The horizon is the outermost net's, not its clock's. The net keeps
-  it when it is given another clock. A save does not hold it
-  (rule 22). A net that leaves its tree (rule 7) is an outermost net
-  with the setting "to any instant".
+  it when it is given another clock. A net that leaves its tree
+  (rule 7) is an outermost net with the setting "to any instant".
+- A save does not hold the horizon (rule 22): a restored net has the
+  horizon that its template declares. A duplicate of an outermost net
+  has the horizon of that net.
 
 ### 26. A run until an instant on a clock that stands still
 
@@ -542,6 +545,9 @@ the clock past the earliest of:
 - A timed transition that is due where the run fires and still does
   not launch: it is outranked, or it waits for a token in use, an
   amount that is being read, or a thread.
+- A try, or the deadline of a firing between tries, that is due in a
+  net around the run's net and still does not happen, where no
+  running function keeps it back.
 
 **At that instant.** The run does everything that is due where it
 fires, in the usual order and within its limits. Then it ends and
@@ -551,7 +557,13 @@ says why (`firing.md` 36).
 between tries, the run moves the clock to its next try as to any due
 instant, and launches the try. If the run may not move the clock so
 far, or was given no instant, it ends and says that its net is held.
+If several firings hold the net, this holds where every one of them
+is between tries. While one of them is reserved or in flight, the run
+waits for it.
 
 **On a clock that moves** the run is as rule 21 says. Nothing that is
-due elsewhere ends it, and the horizon does not count. If the clock is
-brought to a stand while the run goes, this rule holds from then on.
+due elsewhere ends it, and the horizon does not count.
+
+If the clock is brought to a stand while the run goes, a run that
+sleeps wakes, and this rule holds from then on. A run that was given
+no instant then ends as rule 20 says.

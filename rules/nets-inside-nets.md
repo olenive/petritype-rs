@@ -305,7 +305,9 @@ This affects work in a held net as follows:
   net is let go. This holds for a net held in this way and for a net
   held at a port (rule 5). The run waits for the net to be let go if it
   has something to launch or a firing in flight. In a net held at a
-  port, a firing in flight does land.
+  port, a firing in flight does land. On a clock that stands still, a
+  run whose net is held only by firings between tries does not wait
+  for them: `time.md` 26 says what it does.
 - **A firing there that is due to fail** fails at the first call that
   lands after the token is let go. This is a firing that is past its
   deadline, between tries or in flight; a firing that is past its

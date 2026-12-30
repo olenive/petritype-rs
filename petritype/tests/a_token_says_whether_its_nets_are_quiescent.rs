@@ -409,10 +409,11 @@ fn a_token_that_carries_several_nets_is_quiescent_when_all_are() {
             Convoy(vec![("first", car(0)), ("second", car(1))]),
             Convoy(vec![("first", car(0)), ("second", car(0))]),
             Convoy(Vec::new()),
+            Convoy(vec![("first", broken(false)), ("second", car(0))]),
         ],
     );
     let net = b.build().unwrap();
-    assert_eq!(keys(&net, "Cars"), [false, true, true]);
+    assert_eq!(keys(&net, "Cars"), [false, true, true, false]);
 }
 
 #[test]
@@ -726,12 +727,35 @@ fn a_function_that_fails_inside_makes_the_key_false() {
     assert!(panic.downcast_ref::<String>().unwrap().contains(BROKEN));
 }
 
+/// A function that failed is asked again in the next piece of work, though
+/// its transition does not declare that it reads external state.
+#[test]
+fn a_function_that_failed_inside_is_asked_again_in_the_next_piece_of_work() {
+    let fails = Arc::new(AtomicBool::new(true));
+    let broken = Arc::clone(&fails);
+    let car = car_with(1, &Gate::opened(), |drain| {
+        drain.inline().guard(Guard::function(
+            "warm",
+            ("oil",),
+            move |_: &u32| match broken.load(Ordering::SeqCst) {
+                true => panic!("{BROKEN}"),
+                false => false,
+            },
+        ));
+    });
+    let mut net = yard(vec![car]);
+    assert!(!crushes(&net));
+    fails.store(false, Ordering::SeqCst);
+    assert!(crushes(&net));
+    fire(&mut net, "Crush");
+}
+
 #[test]
 fn why_a_transition_is_not_enabled_names_a_failure_inside() {
     let told = |mut net: Net, depth: usize| {
         let crush = net.transition_named("Crush").unwrap();
         let cars = place(&net, "Cars");
-        let token = ids(&net, "Cars")[0];
+        let token = *ids(&net, "Cars").last().unwrap();
         let status = net.transition_status(crush).unwrap();
         assert_eq!(net.transition_statuses()[crush.index() as usize], status);
         let failure = status.failure_inside.unwrap();
@@ -763,8 +787,8 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
         };
         assert_eq!((*reason, *said), (NotEnabledReason::NoBinding, failure));
     };
-    // The first such token, though a car before it is busy for another cause.
-    told(yard(vec![broken(false), car(1)]), 1);
+    // The first such token, behind a car refused for another cause.
+    told(yard(vec![car(1), broken(false)]), 1);
     told(yard(vec![towing(broken(false), Stepping::InnerFirst)]), 2);
 
     // Another enabled transition keeps the car from being quiescent whatever
@@ -775,7 +799,7 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
     // A token refused by another part of the filter was not refused for it.
     let wanted = Filter::all_of([
         Filter::not_equal("quiescent", true),
-        Filter::equal("plate", 8),
+        Filter::not_equal("plate", 7),
     ]);
     let net = yard_with(vec![broken(false)], Some(wanted), |b, cars| {
         b.key(cars, "plate", |_: &Net| 7_i64);
@@ -1020,9 +1044,18 @@ fn a_function_taken_on_from_a_net_replaced_counts_until_it_returns() {
     });
     let returns = Returns::of(&mut net);
     assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![false], false));
+    // A net around looks into the yard again once the function has returned.
+    let mut b = still();
+    let yards = b.place_nested::<Net>("Yards");
+    b.seed(yards, [net]);
+    let mut town = b.build().unwrap();
+    assert!(town.fire(None).unwrap().is_none());
     gate.open();
     returns.next();
-    assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![true], true));
+    let inside = town.nested(yards.id(), ids(&town, "Yards")[0]).unwrap();
+    let net = inside[0].1;
+    assert_eq!((keys(net, "Cars"), crushes(net)), (vec![true], true));
+    assert!(town.fire(None).unwrap().is_some());
 }
 
 /// The key at a port of a subnet: the net around filters on it there, and
@@ -1057,14 +1090,16 @@ fn an_arc_on_a_port_reads_the_key() {
         );
         net.keys(door.id(), id).unwrap().get("quiescent").cloned()
     };
-    assert_eq!(shown(&net), Some(false.into()));
-    assert!(!crushes(&net));
-    net.subnet_scope(garages.id(), |garage| {
-        garage.set_stepping(bay.id(), Stepping::Passive).unwrap();
-    })
-    .unwrap();
-    assert_eq!(shown(&net), Some(true.into()));
-    assert!(crushes(&net));
+    for _ in 0..2 {
+        for (stepping, quiescent) in [(Stepping::TakeTurns, false), (Stepping::Passive, true)] {
+            net.subnet_scope(garages.id(), |garage| {
+                garage.set_stepping(bay.id(), stepping).unwrap();
+            })
+            .unwrap();
+            assert_eq!(shown(&net), Some(quiescent.into()));
+            assert_eq!(crushes(&net), quiescent);
+        }
+    }
 }
 
 /// A token that a firing took keeps the key in what tells of the firing.
@@ -1128,7 +1163,10 @@ fn a_snapshot_says_the_key_as_it_was() {
     let firing = at(&mut net, ("Cars", 0), |car| {
         let tank = car.place_ref::<u32>("Oil").unwrap();
         car.put(tank, 1);
-        fire(car, "Drain oil")
+        let firing = fire(car, "Drain oil");
+        // The copy, with the oil back in its place, has nothing enabled.
+        car.switch_off(firing.transition()).unwrap();
+        firing
     });
     let taken = net.snapshot().unwrap();
     let asked = Query::new().with_filter(quiescent());

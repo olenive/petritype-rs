@@ -144,13 +144,10 @@ impl Net {
     /// Whether this net is quiescent, in a place that takes no turn where
     /// `driven`: then an enabled transition does not count, here or inside.
     pub(crate) fn quiescence(&self, driven: bool) -> Quiescence {
-        let summary = self.summary();
-        if summary.is_under_way() || !summary.abandoned.is_empty() {
-            return Quiescence::default();
-        }
         if self.is_under_way() {
             return Quiescence {
-                of_this_work: true,
+                // The return of a function taken on is told by no change.
+                of_this_work: !self.summary().taken_on.is_empty(),
                 ..Quiescence::default()
             };
         }

@@ -10,11 +10,14 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Event, Guard, Inside, Lent, ManualTime, Net, NetBuilder, Observing, TakeArc, Timing,
+    Clock, Event, Guard, Inside, Lent, ManualTime, Net, NetBuilder, Observing, Stepping, TakeArc,
+    Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
+
+use crate::gate::Gate;
 
 /// `Ship`, inline, three at once, takes the parcels 1, 2 and 3; its guard
 /// panics for the parcel `at`, and its function for parcel 2.
@@ -150,12 +153,17 @@ impl H {
 
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.next += 1;
+        self.handle(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        }))
+    }
+
+    /// The lines `input` causes.
+    fn handle(&mut self, input: Input) -> Vec<Value> {
         self.owner
-            .handle(Input::Request(Request {
-                id: self.next.to_string(),
-                method: method.into(),
-                params,
-            }))
+            .handle(input)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
                 Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
@@ -305,4 +313,94 @@ fn a_run_s_turn_says_whether_it_had_launched() {
     let lines = h.send("start", json!({}));
     assert_stopped(&lines, "after 1 launch", "seen Landed");
     assert_eq!(told(&lines), ["launched", "landed"]);
+}
+
+/// `Cars` holds a car, a token that carries its own net of `Remove radio`, whose
+/// first try fails and whose second, a second later, waits at `gate`. `Crush` takes
+/// a car and an operator, and its guard panics for operator 2. `Lunch` takes an
+/// operator, and is reserved first where `reserves`.
+fn scrapyard(hand: &ManualTime, gate: &Gate, reserves: bool) -> Result<Net, LoadError> {
+    let mut car = NetBuilder::new();
+    let radio = car.place::<u32>("Radio");
+    car.seed(radio, [1]);
+    let (tried, held) = (AtomicBool::new(false), gate.clone());
+    car.transition(
+        "Remove radio",
+        (TakeArc::new(radio).named("radio"),),
+        (),
+        move |_: Lent<u32>| {
+            assert!(tried.swap(true, Ordering::SeqCst), "the screw is stuck");
+            held.pass();
+        },
+    )
+    .tries(2)
+    .wait_between_tries(Timing::after(Duration::from_secs(1)));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let cars = b.place_nested::<Net>("Cars");
+    b.stepping(cars, Stepping::InnerFirst);
+    b.seed(cars, [without_checks(car)?]);
+    let operators = b.place::<u32>("Operators");
+    b.seed(operators, [1, 2]);
+    b.transition(
+        "Crush",
+        (
+            TakeArc::new(cars).named("car"),
+            TakeArc::new(operators).named("operator"),
+        ),
+        (),
+        |_: Lent<Net>, _: Lent<u32>| {},
+    )
+    .guard(Guard::function("fits", ("operator",), |operator: &u32| {
+        assert!(*operator == 1, "the guard fails");
+        true
+    }))
+    .inline();
+    let mut lunch = b.transition(
+        "Lunch",
+        (TakeArc::new(operators).named("operator"),),
+        (),
+        |_: Lent<u32>| {},
+    );
+    lunch.inline();
+    if reserves {
+        lunch.waits_for_launch();
+    }
+    without_checks(b)
+}
+
+/// `Crush` waits for the car, in which `Remove radio` runs. `Lunch` takes operator
+/// 1, and the guard of `Crush`, asked about operator 2 to find whether the car is
+/// held still, fails (`rules/nets-inside-nets.md` 21). A net that runs stops there.
+///
+/// A request waits for the firing it launches in a net that a token carries. A
+/// later try there, which the runner launches once it is due, runs on between
+/// requests.
+#[test]
+fn a_step_whose_check_after_its_last_launch_fails_is_answered_as_any_failed_step() {
+    for (reserves, when, events) in [
+        (false, "after 1 launch", &["launched", "landed"][..]),
+        (true, "after 1 reservation", &["reserved"]),
+    ] {
+        for (method, act) in [("step", "a step"), ("fire", "a firing"), ("start", "")] {
+            let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
+            let gate = Gate::new();
+            let (source, held) = (hand.clone(), gate.clone());
+            let mut h = H::loaded(move |_: &Params| scrapyard(&source, &held, reserves));
+            let first = h.send("fire", json!({}));
+            assert_eq!(told(&first), ["launched", "try_failed"], "{first:#?}");
+            hand.move_on(Duration::from_secs(1));
+            let second = h.handle(Input::Tick);
+            assert_eq!(told(&second), ["try_launched"], "{second:#?}");
+            gate.arrivals(1);
+            let lines = h.send(method, json!({}));
+            if method == "start" {
+                assert_stopped(&lines, when, "the guard fails");
+            } else {
+                assert_met(&lines, act, when, "the guard fails");
+            }
+            assert_eq!(told(&lines), events, "{method}: {lines:#?}");
+            gate.open();
+        }
+    }
 }

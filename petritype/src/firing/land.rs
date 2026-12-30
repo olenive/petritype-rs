@@ -237,10 +237,16 @@ impl Net {
         // used as an index: a `TransitionId` from another net would otherwise
         // name whatever transition sits at that index here.
         if completed.net != self.id {
-            let foreign = NetError::ForeignFiring {
+            let name = format!("{:?}", completed.transition);
+            let foreign = NetError::ForeignFiring(Box::new(crate::error::FiringOutOfReach {
+                net: self.id,
+                firing: completed.id,
                 transition: completed.transition,
+                name,
                 from: completed.net,
-            };
+                why: crate::error::OutOfReach::AnotherTree,
+                net_name: self.display_name(),
+            }));
             return Err(LandError::handed_back(foreign, completed));
         }
         // By its id: a firing of the transition launched since this one
@@ -2569,9 +2575,9 @@ mod tests {
 
         let refused = here.land(foreign).expect_err("another net's firing");
         match refused.error() {
-            NetError::ForeignFiring { transition, from } => {
-                assert_eq!(*transition, elsewhere);
-                assert_eq!(*from, net_id, "the net that launched it, named");
+            NetError::ForeignFiring(refused) => {
+                assert_eq!(refused.transition, elsewhere);
+                assert_eq!(refused.from, net_id, "the net that launched it, named");
             }
             other => panic!("expected a foreign firing, got {other:?}"),
         }
@@ -2636,7 +2642,7 @@ mod tests {
         let foreign = there.launch_by_hand(elsewhere).expect("enabled").run();
         let error = as_net_error(&mut here, foreign).expect_err("another net's firing");
         assert!(
-            matches!(error, NetError::ForeignFiring { transition, .. } if transition == elsewhere)
+            matches!(error, NetError::ForeignFiring(refused) if refused.transition == elsewhere)
         );
         assert_eq!(there.in_flight(), [elsewhere], "dropped with the firing");
 

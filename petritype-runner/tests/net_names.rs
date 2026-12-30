@@ -1516,7 +1516,8 @@ fn a_function_s_failure_names_no_id_of_the_library() {
         ),
         (
             "foreign-firing",
-            "the firing was launched by a net that is not loaded, not this one".to_owned(),
+            "a wait on a net that is not loaded cannot reach firing 1 of transition \"Spin\": its net is in \
+                 another tree; wait for it on a net of that tree".to_owned(),
         ),
         (
             "run-stopped",
@@ -1739,7 +1740,7 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         "no such place: no place of this net has the id given",
         "no such transition: no transition of this net has the id given",
         "transition \"Ring\" is not due until",
-        "the firing was launched by a net that is not loaded",
+        "a wait on a net that is not loaded cannot reach firing 1 of transition \"Spin\"",
         "the run stopped on a failed firing: transition \"Break\" failed",
         "is given a net that cannot come under this net's clock: transition \"Work\" is reserved \
          in a net that is not loaded",

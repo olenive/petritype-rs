@@ -1974,6 +1974,7 @@ impl NetBuilder {
         self.shapes.push(shapes);
         let outputs = targets.len();
         self.transitions.push(TransitionSlot {
+            shared_name: std::sync::Arc::from(name.as_str()),
             name,
             shared: crate::sharing::shared_arcs(&arcs),
             inputs: arcs,

@@ -5,9 +5,10 @@
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use crate::clock::{LandingBegan, SystemTime};
+use crate::clock::{LandingBegan, SharedClock, SystemTime};
+use crate::deep::{Level, Way};
 use crate::error::{FiringFailed, PathStep};
 use crate::event::PlacedToken;
 use crate::ids::{Family, FiringId, NetId, TransitionId};
@@ -214,6 +215,13 @@ impl Firing {
         self.end.cancel_asked()
     }
 
+    /// The way down that [`path`](Firing::path) and
+    /// [`nested_ids`](Firing::nested_ids) tell.
+    pub(crate) fn way(&self) -> Way {
+        let steps = self.path.iter().cloned().zip(&self.nested_ids);
+        steps.map(|(step, &id)| Level { step, id }).collect()
+    }
+
     /// The handle of firing `id` of `transition` in the net `net`, one of
     /// `family`, whose end is `end`, of the net's own.
     pub(crate) fn own(
@@ -413,10 +421,15 @@ pub(crate) enum Ping {
 /// The one lock decides the race between a function that returns and a call
 /// that is about to wait: the call arms its channel and finds the result
 /// there, or the function finds the channel armed and tells it.
-#[derive(Default)]
 pub(crate) struct End {
     came: Mutex<Came>,
     outcome: OnceLock<Outcome>,
+    /// The name of the firing's transition: what a net that cannot reach the
+    /// firing's own names it by.
+    name: Arc<str>,
+    /// The clock of the tree the firing began in, by which a net of that tree
+    /// knows it.
+    tree: Weak<SharedClock>,
     /// Set once its cancel is asked.
     cancel_asked: OnceLock<()>,
     /// When the firing was reserved, for a transition that waits for its
@@ -464,6 +477,41 @@ impl Default for Came {
 }
 
 impl End {
+    /// What a firing of the transition `name` shares, begun in the tree that
+    /// goes by `tree`.
+    pub(crate) fn of(name: &Arc<str>, tree: &Arc<SharedClock>) -> End {
+        End::with(Arc::clone(name), Arc::downgrade(tree))
+    }
+
+    fn with(name: Arc<str>, tree: Weak<SharedClock>) -> End {
+        End {
+            came: Mutex::default(),
+            outcome: OnceLock::new(),
+            name,
+            tree,
+            cancel_asked: OnceLock::new(),
+            reserved_at: OnceLock::new(),
+            launched_at: OnceLock::new(),
+            due_at: OnceLock::new(),
+            deadline_at: OnceLock::new(),
+        }
+    }
+
+    /// What a firing of the same transition shares, begun in the same tree.
+    pub(crate) fn unended(&self) -> End {
+        End::with(Arc::clone(&self.name), Weak::clone(&self.tree))
+    }
+
+    /// The name of the firing's transition.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the firing began in the tree that goes by `tree`.
+    pub(crate) fn began_in(&self, tree: &Arc<SharedClock>) -> bool {
+        std::ptr::eq(self.tree.as_ptr(), Arc::as_ptr(tree))
+    }
+
     fn came(&self) -> std::sync::MutexGuard<'_, Came> {
         self.came.lock().unwrap_or_else(PoisonError::into_inner)
     }

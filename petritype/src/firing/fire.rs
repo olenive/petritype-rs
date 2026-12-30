@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use crate::clock::{LandingBegan, SystemTime};
 use crate::control::Value;
-use crate::deep::Level;
+use crate::deep::{Along, Level, Way};
 use crate::error::{
-    NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, Stays,
-    ThreadUnavailable, WaitWouldBlock, WaitingForThread,
+    FiringOutOfReach, NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, OutOfReach,
+    PathStep, Stays, ThreadUnavailable, WaitWouldBlock, WaitingForThread,
 };
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::{Net, slot_of};
@@ -176,6 +176,8 @@ enum TryWait {
     /// For a thread its try, due, waits for: the wait watches every call
     /// on a thread in its tree.
     ForThread,
+    /// For another firing to let go of its net.
+    ForHolder,
     /// For the returns of these functions, which the engine abandoned.
     ForReturns(Vec<Arc<super::FunctionWatch>>),
     /// A function the engine abandoned keeps its try from launching, and
@@ -1260,14 +1262,19 @@ impl Net {
     /// thread here or inside to give a thread back, as where only the nets
     /// around a net a scope lends hold it, the firing is handed back
     /// between tries at once, but for a net-time deadline ahead on a clock
-    /// that moves. One of a net inside is handed back between tries as it
-    /// stands, unless the wait launches its try, due, as any call that lands
-    /// launches the tries due in its tree: it then waits for that try.
+    /// that moves.
+    ///
+    /// A firing may be of this net or of any net inside it, at any depth,
+    /// wherever in the tree that net is now, whichever net's call launched it:
+    /// the wait is the same. While another firing has that net, with its
+    /// token or at its port, nothing lands or launches there, and the wait
+    /// goes on until that firing ends.
     ///
     /// # Errors
     ///
-    /// [`NetError::ForeignFiring`] for a firing in flight in another net,
-    /// which no call of this net could end, nothing waited for; and
+    /// [`NetError::ForeignFiring`] for a firing that has not ended and that
+    /// this net cannot reach, nothing waited for
+    /// ([`FiringOutOfReach`](crate::FiringOutOfReach) says why); and
     /// [`NetError::FunctionStillRunning`] for a firing between tries whose
     /// try is due and a function the engine abandoned keeps from
     /// launching, where that function's transition is not
@@ -1306,16 +1313,8 @@ impl Net {
         tries: bool,
         launched: &mut Vec<Firing>,
     ) -> Result<Vec<Waited>, NetError> {
-        if let Some(foreign) = firings.iter().find(|firing| {
-            firing.net != self.id
-                && firing.outcome().is_none()
-                && !firing.is_reserved()
-                && !firing.is_between_tries()
-        }) {
-            return Err(NetError::ForeignFiring {
-                transition: foreign.transition,
-                from: foreign.net,
-            });
+        for firing in firings.iter().filter(|firing| firing.outcome().is_none()) {
+            self.way_to(firing)?;
         }
         let (tell, heard) = mpsc::channel();
         // A wait for a limit on a source of real time moved by hand is
@@ -1372,6 +1371,8 @@ impl Net {
             let mut waits = false;
             let mut threads = false;
             let mut awaited = Vec::new();
+            let mut inside = false;
+            let mut held_by = false;
             for firing in firings {
                 if firing.outcome().is_some()
                     || firing.is_reserved()
@@ -1379,20 +1380,27 @@ impl Net {
                 {
                     continue;
                 }
-                match self.waits_for_try(firing, now) {
+                let way = self.way_to(firing)?;
+                let wait = self.waits_for_try(firing, &way, now)?;
+                inside |= !way.is_empty() && !matches!(wait, TryWait::No);
+                match wait {
                     TryWait::No => {}
                     TryWait::Yes => {
                         waits = true;
-                        awaited.push(firing);
+                        awaited.push((firing, way));
+                    }
+                    TryWait::ForHolder => {
+                        waits = true;
+                        held_by = true;
                     }
                     TryWait::ForThread => {
                         waits = true;
                         threads = true;
-                        awaited.push(firing);
+                        awaited.push((firing, way));
                     }
                     TryWait::ForReturns(watches) => {
                         waits = true;
-                        awaited.push(firing);
+                        awaited.push((firing, way));
                         functions.extend(watches);
                     }
                     TryWait::Refused(refused) => {
@@ -1418,8 +1426,9 @@ impl Net {
             returned |= self.arm_flights(&tell, now, &mut sooner);
             // A run lands every firing in flight in its tree, and launches
             // the tries due there, as they come, also while it waits for a
-            // firing of its own (`firing.md` 4, 27).
-            if !tries {
+            // firing of its own (`firing.md` 4, 27). A wait for a firing of a
+            // net inside is told of it as of one of this net's own.
+            if !tries || inside {
                 returned |= self.arm_flights_within(&tell, now, &mut sooner);
             }
             for watch in &functions {
@@ -1445,32 +1454,31 @@ impl Net {
                 }
                 if !held.is_empty() {
                     returned |= self.arm_flights_within(&tell, now, &mut sooner);
-                    let mut keepers = Vec::new();
-                    self.may_keep_tokens(&mut keepers);
-                    for watch in keepers {
-                        returned |= watch.arm_return(&tell);
-                    }
+                    held_by = true;
                 }
             }
-            // A firing of a net inside whose try the wait launched, as any
-            // call that lands launches a try due in its tree, tells the wait
-            // as one of this net's does.
-            let mut blocks = None;
-            for firing in awaited.iter().filter(|firing| firing.net != self.id) {
-                returned |= firing.end.arm(&tell);
-                if let Some((watch, name)) = self.flight_inside(firing) {
-                    if !watch.returned() && watch.is_launched() {
-                        sooner(watch.ends_in());
-                    }
-                    if watch.would_block() && !watch.let_go() {
-                        blocks.get_or_insert(WaitWouldBlock {
-                            firing: Some(firing.id),
-                            transition: firing.transition,
-                            name,
-                            path: firing.path.clone(),
-                            names: None,
-                        });
-                    }
+            // A try not due yet, in a net a firing has with its token, which
+            // the walk above passes over: the look once it is due says what
+            // the wait waits for then.
+            for (firing, way) in awaited.iter().filter(|(_, way)| !way.is_empty()) {
+                let next = self.at_the_end_of(way).and_then(|net| {
+                    let slot = net.transitions.get(firing.transition.0 as usize)?;
+                    slot.flight(firing.id)?.next_try_at()
+                });
+                if let Some(until) = next
+                    .filter(|&next| next > now)
+                    .and_then(|next| clock.real_time_until(next))
+                {
+                    sooner(until);
+                }
+            }
+            // A net a firing has with its token is let go as that firing
+            // ends, or as the last function that may keep the token returns.
+            if held_by {
+                let mut keepers = Vec::new();
+                self.may_keep_tokens(&mut keepers);
+                for watch in keepers {
+                    returned |= watch.arm_return(&tell);
                 }
             }
             if returned {
@@ -1478,7 +1486,7 @@ impl Net {
             }
             // Nothing runs an async function whose executor runs on this
             // thread while the wait blocks it.
-            if let Some(refused) = blocks.or_else(|| self.would_block(&awaited, &functions)) {
+            if let Some(refused) = self.would_block(&awaited, &functions) {
                 return Err(NetError::WaitWouldBlock(refused));
             }
             // A transition function that has returned and not yet handed
@@ -1584,29 +1592,111 @@ impl Net {
         });
     }
 
-    /// The watch of the try in flight of `firing`, of a net inside this
-    /// one at any depth, and its transition's name: `None` where it is not
-    /// in flight there.
-    fn flight_inside(&self, firing: &Firing) -> Option<(Arc<super::FunctionWatch>, String)> {
-        let mut found = None;
-        self.each_net_within(&mut |_, inner| {
-            if found.is_some() {
-                return;
+    /// The way down from this net to the net of `firing`, which has not
+    /// ended, wherever in this net's tree that is now; empty for this net.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::ForeignFiring`] where it is not inside this net: in
+    /// another tree, or around this net, which a scope lends.
+    fn way_to(&self, firing: &Firing) -> Result<Way, NetError> {
+        if firing.net == self.id {
+            return Ok(Way::new());
+        }
+        // Where its handle says, unless its token was moved since.
+        let told = firing.way();
+        if !told.is_empty() && self.lands_along(&told) != Along::Astray {
+            return Ok(told);
+        }
+        self.find_way(firing.net)
+            .or_else(|| self.find_way_in_hold(firing.net))
+            .ok_or_else(|| {
+                let around = self.clock.is_inside() && firing.end.began_in(&self.clock.shared());
+                self.out_of_reach(
+                    firing,
+                    if around {
+                        OutOfReach::AroundTheScope
+                    } else {
+                        OutOfReach::AnotherTree
+                    },
+                )
+            })
+    }
+
+    /// The refusal of a wait for `firing` asked of this net.
+    fn out_of_reach(&self, firing: &Firing, why: OutOfReach) -> NetError {
+        NetError::ForeignFiring(Box::new(FiringOutOfReach {
+            net: self.id,
+            firing: firing.id,
+            transition: firing.transition,
+            name: firing.end.name().to_owned(),
+            from: firing.net,
+            why,
+            net_name: self.display_name(),
+        }))
+    }
+
+    /// The net `way` leads down to from this one.
+    fn at_the_end_of(&self, way: &[Level]) -> Option<&Net> {
+        way.iter()
+            .try_fold(self, |net, level| net.step_into(&level.step))
+    }
+
+    /// Whether the net `way` leads down to is held still, or a net on the
+    /// way is, for a transition that waits for its token, or by a net around
+    /// this one: it then launches nothing until a step or a fire of the net
+    /// that holds it lets it go.
+    fn is_held_still_along(&self, way: &[Level]) -> bool {
+        if self.refuse_while_held().is_err() {
+            return true;
+        }
+        let mut held = self.held_from_around();
+        let mut at = Some(self);
+        way.iter().any(|level| {
+            if let Some(net) = at {
+                held.extend(net.holds.iter().map(|&(_, held)| held));
+                at = net.step_into(&level.step);
             }
-            found = if inner.id == firing.net {
-                inner
-                    .transitions
-                    .get(firing.transition.0 as usize)
-                    .and_then(|slot| {
-                        let flight = slot.flight(firing.id)?;
-                        (!flight.is_waiting())
-                            .then(|| (Arc::clone(&flight.watch), slot.name.clone()))
-                    })
-            } else {
-                inner.flight_inside(firing)
-            };
-        });
-        found
+            held.contains(&level.id)
+        })
+    }
+
+    /// Whether a firing has the net `way` leads down to, with its token or, with
+    /// `ports`, at a port of a subnet on the way: `None` where none has. `true`
+    /// where a wait comes to the end of that, since each such firing is in
+    /// flight or its abandoned function has still to return; `false` where one
+    /// waits for its launch or for its next try, or where a
+    /// [`Loan`](crate::Loan) that the program has not dropped keeps the token.
+    fn is_let_go(&self, way: &[Level], ports: bool) -> Option<bool> {
+        let mut waits = Vec::new();
+        if let Some(last) = way.last()
+            && self.lands_along(way) == Along::Held
+        {
+            let holders = self.net_held_by(last.id);
+            waits.extend(
+                holders
+                    .iter()
+                    .map(|each| !each.reserved && !each.between_tries),
+            );
+            if waits.is_empty() {
+                let mut keepers = Vec::new();
+                self.may_keep_tokens(&mut keepers);
+                waits.push(!keepers.is_empty());
+            }
+        }
+        let mut at = Some(self);
+        for level in way.iter().filter(|_| ports) {
+            let Some(net) = at else { break };
+            if let PathStep::Subnet { place } = level.step {
+                let held = Net::holding_at_ports(&[(net, place)]);
+                waits.extend(
+                    held.iter()
+                        .map(|(_, each)| each.state == crate::transition::UnderWay::InFlight),
+                );
+            }
+            at = net.step_into(&level.step);
+        }
+        (!waits.is_empty()).then(|| waits.iter().all(|&waits| waits))
     }
 
     /// The refusal of a step that waits, asked before its first choice,
@@ -1650,11 +1740,14 @@ impl Net {
     /// the wait waits for the task to let go of the firing, which tells it.
     fn would_block(
         &self,
-        awaited: &[&Firing],
+        awaited: &[(&Firing, Way)],
         functions: &[Arc<super::FunctionWatch>],
     ) -> Option<WaitWouldBlock> {
-        for firing in awaited.iter().filter(|firing| firing.net == self.id) {
-            let Some((slot, flight)) = self
+        for (firing, way) in awaited {
+            let Some(net) = self.at_the_end_of(way) else {
+                continue;
+            };
+            let Some((slot, flight)) = net
                 .transitions
                 .get(firing.transition.0 as usize)
                 .and_then(|slot| Some((slot, slot.flight(firing.id)?)))
@@ -1662,12 +1755,17 @@ impl Net {
                 continue;
             };
             let blocks = if flight.is_between_tries() {
-                self.waits_on_calling_thread(firing.transition)
+                net.waits_on_calling_thread(firing.transition)
             } else {
                 slot.function.is_async() && !flight.watch.let_go() && flight.watch.would_block()
             };
             if blocks {
-                return Some(self.wait_would_block(firing.transition, Some(firing.id)));
+                let path: Vec<PathStep> = way.iter().map(|level| level.step.clone()).collect();
+                return Some(WaitWouldBlock {
+                    names: self.way_names(&path),
+                    path,
+                    ..net.wait_would_block(firing.transition, Some(firing.id))
+                });
             }
         }
         self.abandoned_everywhere()
@@ -1687,7 +1785,8 @@ impl Net {
             })
     }
 
-    /// Whether a wait waits for `firing`, not reserved and not ended, by
+    /// Whether a wait waits for `firing`, not reserved and not ended, of the
+    /// net `way` leads down to, by
     /// the clock's reading `now`, taken before the look's tries due
     /// launched: one in flight, yes; one between tries, while its
     /// transition is switched on, on a clock that moves, or once its try is
@@ -1698,42 +1797,62 @@ impl Net {
     /// one back. Where none could, or the net is held still, nothing the
     /// wait does launches the try: it waits only for a net-time deadline
     /// ahead on a clock that moves, which ends the firing.
-    fn waits_for_try(&self, firing: &Firing, now: SystemTime) -> TryWait {
+    ///
+    /// A firing whose net another firing has with its token lands, fails and
+    /// tries only once that one lets go, and a try waits for a firing at a port
+    /// of its subnet too: the wait waits for those that end by themselves.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::ForeignFiring`] for one in flight in a net that a loan
+    /// keeps, which nothing in the wait would end.
+    fn waits_for_try(
+        &self,
+        firing: &Firing,
+        way: &[Level],
+        now: SystemTime,
+    ) -> Result<TryWait, NetError> {
         if !firing.is_between_tries() {
-            return TryWait::Yes;
-        }
-        // A firing of a net inside, which a deep fire launched, has its next
-        // try launched by that net's calls, none of which this wait makes.
-        if firing.net != self.id {
-            return TryWait::No;
-        }
-        let Some((slot, flight)) = self
-            .transitions
-            .get(firing.transition.0 as usize)
-            .and_then(|slot| Some((slot, slot.flight(firing.id)?)))
-        else {
-            return TryWait::No;
-        };
-        if !slot.switched_on {
-            return TryWait::No;
-        }
-        let still = self.clock_rate() == Some(0.0);
-        if flight.next_try_at().is_some_and(|at| at <= now) {
-            return match self.run_blocked() {
-                Some(Ok(watches)) => TryWait::ForReturns(watches),
-                Some(Err(refused)) => TryWait::Refused(refused),
-                None if self.refuse_while_held().is_ok()
-                    && !self.summary().on_threads.is_empty() =>
-                {
-                    TryWait::ForThread
-                }
-                None if !still && flight.watch.deadline_at().is_some_and(|at| at > now) => {
-                    TryWait::Yes
-                }
-                None => TryWait::No,
+            // A token whose net has a function running is taken only by a
+            // firing of one try that does not wait for its launch
+            // (`enabling.md` 8), so what keeps it for good is a loan.
+            return match self.is_let_go(way, false) {
+                None => Ok(TryWait::Yes),
+                Some(true) => Ok(TryWait::ForHolder),
+                Some(false) => Err(self.out_of_reach(firing, OutOfReach::KeptByALoan)),
             };
         }
-        if still { TryWait::No } else { TryWait::Yes }
+        let Some((slot, flight)) = self.at_the_end_of(way).and_then(|net| {
+            let slot = net.transitions.get(firing.transition.0 as usize)?;
+            Some((slot, slot.flight(firing.id)?))
+        }) else {
+            return Ok(TryWait::No);
+        };
+        if !slot.switched_on {
+            return Ok(TryWait::No);
+        }
+        let still = self.clock_rate() == Some(0.0);
+        if flight.next_try_at().is_none_or(|at| at > now) {
+            return Ok(if still { TryWait::No } else { TryWait::Yes });
+        }
+        Ok(match self.run_blocked() {
+            Some(Ok(watches)) => TryWait::ForReturns(watches),
+            Some(Err(refused)) => TryWait::Refused(refused),
+            None => match self.is_let_go(way, true) {
+                Some(true) if !still => TryWait::ForHolder,
+                None if !self.is_held_still_along(way) && !self.summary().on_threads.is_empty() => {
+                    TryWait::ForThread
+                }
+                // Its deadline ends it there, unless a firing has its net.
+                _ if !still
+                    && self.lands_along(way) == Along::Lands
+                    && flight.watch.deadline_at().is_some_and(|at| at > now) =>
+                {
+                    TryWait::Yes
+                }
+                _ => TryWait::No,
+            },
+        })
     }
 
     /// Launches every try due in this net and in every net inside it, in

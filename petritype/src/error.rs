@@ -3405,25 +3405,11 @@ pub enum NetError {
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
     },
-    /// A firing another net launched was handed to this one to end:
-    /// [`Net::wait`](crate::Net::wait) was given one still in flight there,
-    /// which no call of this net could end.
-    ///
-    /// Checked before anything else, because a
-    /// [`TransitionId`] means nothing outside its own net: every net numbers
-    /// its transitions from zero, so the id would otherwise name whichever
-    /// transition happens to sit at that index here. The net is untouched,
-    /// and so is the net that launched the firing.
-    ///
-    /// The ids alone, unlike the other runtime errors: the transition belongs
-    /// to the *other* net, whose names this one cannot reach.
-    #[error("transition {transition:?} was launched by net {from:?}, not this one")]
-    ForeignFiring {
-        /// The transition the firing belongs to, in the net that launched it.
-        transition: TransitionId,
-        /// That net.
-        from: NetId,
-    },
+    /// [`Net::wait`](crate::Net::wait) was given a firing that has not ended
+    /// and that no call of the net asked could end: see
+    /// [`FiringOutOfReach`].
+    #[error(transparent)]
+    ForeignFiring(Box<FiringOutOfReach>),
     /// A firing's result handed to its net to land is not the one its
     /// transition has in flight: it has none, or another (matched by id).
     /// Nothing is written.
@@ -5870,6 +5856,77 @@ impl NotReserved {
         } else {
             "a launch launches a firing that waits for it"
         }
+    }
+}
+
+/// A wait for a firing that has not ended and that the net asked cannot
+/// bring to its end ([`Net::wait`](crate::Net::wait)). It waited for nothing,
+/// and both nets are as they were.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", own_words(&self.pieces()))]
+pub struct FiringOutOfReach {
+    /// The net asked to wait.
+    pub net: NetId,
+    /// The firing, by its id in its own net.
+    pub firing: FiringId,
+    /// Its transition, by its id in its own net.
+    pub transition: TransitionId,
+    /// The transition's name, for the message.
+    pub name: String,
+    /// The net the firing is in.
+    pub from: NetId,
+    /// Why the net asked cannot bring it to its end.
+    pub why: OutOfReach,
+    /// The net asked, by the template that built it or its id's `Debug`
+    /// form, for a caller that names nets its own way.
+    pub(crate) net_name: String,
+}
+
+/// Why a net cannot bring a firing to its end ([`FiringOutOfReach`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutOfReach {
+    /// The firing's net is in no place of the tree of the net asked.
+    AnotherTree,
+    /// The net asked is one a scope lends
+    /// ([`Net::nested_scope`](crate::Net::nested_scope),
+    /// [`Net::subnet_scope`](crate::Net::subnet_scope)), and the firing's net
+    /// is among the nets around it, which the scope holds.
+    AroundTheScope,
+    /// The firing's net is inside the net asked, on a token that a
+    /// [`Loan`](crate::Loan) keeps, which the program has not dropped. Nothing
+    /// lands or fails in the net until then.
+    KeptByALoan,
+}
+
+impl FiringOutOfReach {
+    /// The words of a [`FiringOutOfReach`], the net asked by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let firing = firing_of(self.firing, &self.name);
+        let after = match &self.why {
+            OutOfReach::AnotherTree => format!(
+                " cannot reach {firing}: its net is in another tree; wait for it on a net of that \
+                 tree"
+            ),
+            OutOfReach::AroundTheScope => format!(
+                " cannot reach {firing}: its net is around the net that this scope lends; wait \
+                 for it once the scope has ended"
+            ),
+            OutOfReach::KeptByALoan => format!(
+                " cannot end {firing}: a loan that the program has not dropped keeps the token \
+                 that carries its net, and nothing lands there until the loan is dropped"
+            ),
+        };
+        vec![
+            Piece::text("a wait on "),
+            Piece::Named {
+                id: Some(self.net),
+                name: self.net_name.clone(),
+                own: format!("the net {:?}", self.net),
+            },
+            Piece::text(after),
+        ]
     }
 }
 

@@ -84,6 +84,9 @@ pub(crate) enum ArgSource {
 pub(crate) struct TransitionSlot {
     /// The name given in the builder; unique within a net.
     pub(crate) name: String,
+    /// The same, shared with what each of its firings leaves the program
+    /// ([`End`](crate::firing::End)).
+    pub(crate) shared_name: Arc<str>,
     /// Input places and how each is read, in declaration order, with the
     /// [parameters](crate::Param) left out. A place may stand here more
     /// than once, each arc with tokens of its own

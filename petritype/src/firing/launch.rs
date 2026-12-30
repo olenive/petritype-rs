@@ -403,7 +403,7 @@ impl Net {
         // back should it fail or be dropped, and what it reads, for a
         // refusal to name it by.
         let mark = Arc::new(FlightMark);
-        let end = Arc::new(End::default());
+        let end = Arc::new(End::of(&self.transitions[index].shared_name, watch.clock()));
         // What the firing reaches: the places it took from and read, and
         // the transition's own room.
         for &(place, _) in consumed.iter().chain(&reading) {

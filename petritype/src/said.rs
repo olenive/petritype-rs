@@ -660,16 +660,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::NoSpawner(refused) => Said::named(refused.pieces()),
         NetError::WaitWouldBlock(refused) => Said::named(refused.pieces()),
         NetError::NotReserved(refused) => Said::named(not_reserved_pieces(refused)),
-        // A firing of another net, whose transition this net cannot name.
-        NetError::ForeignFiring { from, .. } => Said::parts(vec![
-            Part::Text("the firing was launched by ".to_owned()),
-            Part::Net {
-                id: Some(*from),
-                name: Some(format!("{from:?}")),
-                again: false,
-            },
-            Part::Text(", not this one".to_owned()),
-        ]),
+        NetError::ForeignFiring(refused) => Said::named(refused.pieces()),
         NetError::NoSuchPlace { .. } => unknown(error, "place"),
         NetError::UnknownTransition { .. } => unknown(error, "transition"),
         NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
@@ -812,7 +803,7 @@ fn alone(text: &str, pairs: &[(String, String)]) -> String {
 mod tests {
     use super::{NetMention, Said};
     use crate::encapsulated::RefusedNets;
-    use crate::error::{CarrierNames, LaterFailure, failure_text};
+    use crate::error::{CarrierNames, FiringOutOfReach, LaterFailure, OutOfReach, failure_text};
     use crate::{
         FailureKind, FiringId, NetError, NetId, PathStep, PlaceId, TokenId, TransitionId,
         WaitFailed,
@@ -1419,11 +1410,17 @@ mod tests {
                  1970-01-01T00:00:00.000Z",
             ),
             (
-                Box::new(NetError::ForeignFiring {
+                Box::new(NetError::ForeignFiring(Box::new(FiringOutOfReach {
+                    net: NetId(6),
+                    firing: FiringId::new(3),
                     transition,
+                    name: "Ring".to_owned(),
                     from: NetId(4),
-                }),
-                "the firing was launched by <4 NetId(4)>, not this one",
+                    why: OutOfReach::AnotherTree,
+                    net_name: "NetId(6)".to_owned(),
+                }))),
+                "a wait on <6 NetId(6)> cannot reach firing 3 of transition \"Ring\": its net is \
+                 in another tree; wait for it on a net of that tree",
             ),
             (
                 Box::new(NetError::FiringAbandoned {

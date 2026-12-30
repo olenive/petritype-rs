@@ -2830,7 +2830,7 @@ mod tests {
             .run();
         let refused: LandError = net.land(foreign).expect_err("another net's");
         assert!(
-            matches!(refused.error(), NetError::ForeignFiring { .. }),
+            matches!(refused.error(), NetError::ForeignFiring(_)),
             "{refused:?}"
         );
         assert_eq!(net.in_flight(), [copy], "the refusal changed nothing");

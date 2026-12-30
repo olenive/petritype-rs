@@ -634,7 +634,7 @@ struct LaunchedInside {
 /// asked tells it, with the firing's instants as its own net kept them,
 /// `kept`.
 fn ended_as(kept: &End, outcome: Outcome) -> Arc<End> {
-    let end = End::default();
+    let end = kept.unended();
     for (to, from) in [
         (&end.reserved_at, &kept.reserved_at),
         (&end.launched_at, &kept.launched_at),
@@ -1686,7 +1686,7 @@ impl Net {
     ) -> Result<Firing, NetError> {
         let flight_end = launched.firing.end();
         let mut handle = Firing {
-            end: Arc::default(),
+            end: Arc::new(flight_end.unended()),
             ..launched.handle(self.id)
         };
         // The hook reads the net as the launch left it; should it panic,

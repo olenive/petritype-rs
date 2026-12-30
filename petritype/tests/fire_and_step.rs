@@ -197,10 +197,7 @@ fn wait_lands_until_each_has_ended_and_refuses_another_nets_firing() {
         b.build().unwrap()
     };
     let refused = other.wait(std::slice::from_ref(&slow)).unwrap_err();
-    assert!(
-        matches!(refused, NetError::ForeignFiring { .. }),
-        "{refused}"
-    );
+    assert!(matches!(refused, NetError::ForeignFiring(_)), "{refused}");
     assert!(
         other.wait(std::slice::from_ref(&quick)).unwrap()[0].landed(),
         "an ended firing answers anywhere"

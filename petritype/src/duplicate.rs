@@ -535,6 +535,7 @@ impl TransitionSlot {
     fn of_a_copy(&self) -> TransitionSlot {
         TransitionSlot {
             name: self.name.clone(),
+            shared_name: std::sync::Arc::clone(&self.shared_name),
             inputs: self.inputs.clone(),
             input_names: self.input_names.clone(),
             shared: self.shared.clone(),

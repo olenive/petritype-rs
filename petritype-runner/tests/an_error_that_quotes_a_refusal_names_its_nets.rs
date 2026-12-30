@@ -385,7 +385,8 @@ fn of_a_net_it_built() -> NetError {
 /// error that quotes it: as the firing fails, and once it is abandoned.
 #[test]
 fn an_error_about_a_net_a_function_built_names_it_as_one_that_is_not_loaded() {
-    let words = "the firing was launched by a net that is not loaded, not this one";
+    let words = "a wait on a net that is not loaded cannot reach firing 1 of transition \"Spin\": its net is in \
+                 another tree; wait for it on a net of that tree";
     for passes in [Passes::AsItsSource, Passes::Deeper, Passes::InAnIoError] {
         let mut h = H::of(move || {
             yard(None, ONCE, shed(false), move |_: &Lent<Net>| {
@@ -431,7 +432,8 @@ fn a_late_error_of_an_abandoned_function_names_the_nets_it_quotes() {
             h.wakes.take(1);
             let lines = h.feed(Input::Returned, false);
             let words = match built {
-                true => "the firing was launched by a net that is not loaded, not this one".into(),
+                true => "a wait on a net that is not loaded cannot reach firing 1 of transition \"Spin\": its net is in \
+                 another tree; wait for it on a net of that tree".into(),
                 false => undeclared("Yard", &net),
             };
             assert_eq!(
@@ -465,7 +467,10 @@ fn a_template_whose_factory_quotes_an_error_names_the_net() {
     let refused = h.send("inject", params).pop().unwrap();
     let message = refused["error"]["message"].as_str().expect("a refusal");
     assert!(
-        message.contains("no bay: the firing was launched by a net, not this one (it left)"),
+        message.contains(
+            "no bay: a wait on a net cannot reach firing 1 of transition \"Spin\": its net is in \
+             another tree; wait for it on a net of that tree (it left)"
+        ),
         "{message}"
     );
 }

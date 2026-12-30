@@ -553,7 +553,11 @@ blocking, and `fire_with(t, Launch::WAIT)` launches and waits in one call.
   taken (§7); nothing borrows `Net`.
 - **The net changes only inside a call.** A transition function's result
   waits with the net once it has returned, until the next call that lands,
-  which lands what has returned before anything else.
+  which lands what has returned before anything else. A landing judges once,
+  as it begins, which functions have returned, in every net of its tree: one
+  that returns while it goes on is the next landing's. The moment is a
+  number, the count of returns the tree's clock keeps, and no walk: it costs
+  a landing one read, however many nets it goes through.
 - **A firing reserved.** A transition declared `waits_for_launch` reserves
   the firing a `fire`, `step`, run or press chooses: its tokens are held as
   at a launch, it has its id, and its function waits for `Net::launch`, a

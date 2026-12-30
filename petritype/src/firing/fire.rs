@@ -1853,7 +1853,10 @@ impl Net {
     /// Lands every firing whose transition function has returned, in the
     /// order the firings were launched, and fails every one whose time is
     /// up, without blocking, in this net and in every net inside it, a net
-    /// before the nets inside it; then launches the tries due there, across
+    /// before the nets inside it. Which functions have returned is judged
+    /// once, as the landing begins, as by every call that lands: one that
+    /// returns while it goes on, in whichever net, is landed by the next.
+    /// Then it launches the tries due there, across
     /// the tree the earliest due first, then the net reached first, then
     /// the lower firing id, looking for them once, as a
     /// [`fire`](Net::fire) does. Hands

@@ -518,6 +518,40 @@ fn a_landing_tells_no_return_of_an_abandoned_function_that_returns_as_it_lands()
     }
 }
 
+/// So too in the net that lands two others: `Late`, abandoned at its limit,
+/// returns as the first of them lands.
+#[test]
+fn a_net_that_lands_several_tells_no_return_that_comes_as_it_lands_the_first() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH + HOUR);
+    let gates = [Gate::new(), Gate::new(), Gate::new()];
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    for ((name, limit), gate) in [("Late", 1), ("One", 2), ("Two", 2)].iter().zip(&gates) {
+        let gate = gate.clone();
+        does(&mut b, name, 1, move || gate.pass()).real_time_limit(HOUR * *limit);
+    }
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    assert_eq!(net.step().unwrap().len(), 3);
+    gates.iter().for_each(|gate| gate.arrivals(1));
+    hand.move_on(HOUR);
+    net.catch_up().unwrap();
+    assert_eq!(net.abandoned().len(), 1, "Late runs on");
+    let told = Told::by(&mut net);
+    let [late, one, two] = gates;
+    one.open();
+    two.open();
+    returns.next(2);
+    once_told(&mut net, "landed One", move || {
+        late.open();
+        returns.next(1);
+    });
+    net.catch_up().unwrap();
+    assert_eq!(told.take(), ["landed One", "landed Two"]);
+    net.catch_up().unwrap();
+    assert_eq!(told.take(), ["returned Late"]);
+}
+
 /// A net that leaves its tree, a function abandoned in it still running,
 /// lands by itself from then on, and tells the return as it lands.
 #[test]

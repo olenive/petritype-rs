@@ -653,7 +653,8 @@ impl Net {
     /// the return of each abandoned function that has returned, and failed
     /// what is out of time and each firing whose wait between tries
     /// has failed at a changed parameter ([`catch_up`](Net::catch_up)), but
-    /// for the tries due, which it does not launch: each firing
+    /// for the tries due, which it does not launch: each firing, one whose
+    /// function returned while that landing went on among them,
     /// still in flight fails as [cancelled](FailureKind::Cancelled), its
     /// tokens put back where they were with their ids, its [`Event::Failed`]
     /// told to the observers and the record, and its [`Firing`] carrying

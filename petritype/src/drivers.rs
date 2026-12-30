@@ -148,6 +148,10 @@
 //!    A failure it meets, of its own firing or the run's, ends the run before
 //!    the next launch phase ([below](self#failure)).
 //!
+//! A landing judges once, as it begins, which transition functions have come
+//! home, in the net and every net inside it: one that comes home while it goes
+//! on, in whichever net, lands in the next.
+//!
 //! A round that launched or landed anything, or took input (its
 //! `each_round` changed the net, or the signal woke the run), is followed by
 //! the next at once; but a round of [`run`] whose only change was its first
@@ -163,7 +167,7 @@
 //! landing, then launches the tries due in the tree, and then, with no
 //! firing of the net in flight, is one firing,
 //! launched and waited for until it has landed or failed, or its try has and
-//! another follows. In either mode the next try of an inline firing, due at
+//! another follows; the fire that makes it lands first, as every fire does. In either mode the next try of an inline firing, due at
 //! the instant its last failed, runs straight away, before any other. So the order of events follows the net's logic, not
 //! the clock, but for which transition function comes home first, and a net
 //! runs as fast as the machine lets it unless a [`run_indefinitely`] is

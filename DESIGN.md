@@ -646,6 +646,7 @@ say how.
   firing is in flight there. The scope leaves the net it was opened on with
   the clock while its closure runs, and the first run that asks looks there
   for what is ahead, so that a scope in which none asks looks for nothing.
+  As such a run ends, it looks there again for the names its summary gives.
   Only the nets of one token, lent together, tell each other as they change.
   A place keeps what is first due in its tokens' nets once a run has asked,
   so that the next looks again only at those that changed.
@@ -1312,7 +1313,10 @@ lands them, and a failure anywhere in the tree while it goes ends it,
 whoever launched the firing, a cancel excepted.
 
 - `run` goes until quiescent or a limit; `quiesced == false` means work
-  may remain or the run went as far as it could, which `waiting` says.
+  may remain or the run went as far as it could. The summary says why it
+  ended, `ended_because` and every one of its `reasons`, and names
+  everything it waits for, `waits_for`; `waiting` is the first of that, as
+  one answer. A run at its limit, or stopped, asks no function to say so.
   It subsumes Python's `execute_graph`, `Runner.run` and
   `run_to_completion`, which differed only in limits and return type.
 - **Limits are per call and count launches**, failures included. `Limits`

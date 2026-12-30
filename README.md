@@ -195,7 +195,8 @@ net's own transitions; each returns at launch, and `net.wait(&[firing])`, `net.c
   in `Mode::Sequential`, one firing at a time and deterministic, or concurrently. `Limits` end a run after so many
   launches or at an instant on the net's clock, `until`, launching nothing after it; `error_after_n_firings` is a fuse,
   which blows only as the run is about to launch one firing more. Every launch in the net and the nets inside it
-  counts. The `RunSummary` tells what the run left waiting, such as the first thing due by `until` that did not launch.
+  counts. `RunSummary::ended_because` says why a run ended, and `RunSummary::waits_for` names everything it waits for,
+  each with what holds it back.
 - **Threads.** A transition function runs on a thread of its own unless its transition is `inline` or it is async.
   A tree of nets has one thread limit, 16 until a call states another; a call on a thread counts against it,
   `1 / per_thread` of a thread, until the net records how its firing ended. A transition has one firing under way at a

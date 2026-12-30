@@ -106,12 +106,8 @@ to, it instead fires concurrently, by rounds.
 - It launches in the run's net, and in every net inside it where the
   run fires (`nets-inside-nets.md` 22).
 - Each net launches a maximal step, by its own choices (rule 1).
-- The nets take turns as the stepping rules order
-  (`nets-inside-nets.md` 23). That rule puts the nets in three groups:
-  the inner-first nets; the net itself and its take-turns nets; the
-  outer-first nets. Within one group, the round goes from net to net
-  until nothing more launches. A later group launches only in a round
-  in which no earlier group launched anything.
+- The nets launch in turn (`nets-inside-nets.md` 23). The round goes
+  from net to net until nothing more launches.
 - A timed transition is launched once in a round.
 
 **When firings land in a round.** Between the round's first launch of

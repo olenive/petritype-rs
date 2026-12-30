@@ -212,8 +212,8 @@ A save of a net holds:
 - its marking;
 - its parameters;
 - which of its transitions are switched on;
-- the stepping rule of each subnet place and of each place that holds
-  nets;
+- for each subnet place and each place that holds nets, whether its
+  nets are autonomous or driven;
 - the landed count and the failed count of each transition;
 - the highest firing number that the net has given (rule 12).
 
@@ -377,7 +377,8 @@ a saved form gives:
 - its marking;
 - every parameter that the net declares;
 - the switch of every transition;
-- the stepping rule of every place that has one;
+- for every subnet place and every place that holds nets, whether its
+  nets are autonomous or driven;
 - the number of every quantitative place;
 - an entry for every subnet place, which gives the subnet's template
   too.
@@ -387,8 +388,8 @@ A `built_with` that the form gives is checked as its parameters are.
 Any other place that the form leaves out loads empty. A transition that
 the form's counts leave out has counted no firings.
 
-**A marking alone.** A marking alone gives no parameter, no switch and
-no stepping rule.
+**A marking alone.** A marking alone gives no parameter and no switch,
+and does not say which nets are driven.
 
 - It must give the number of every quantitative place, those in each
   subnet included, because a number has no empty value. A marking that
@@ -419,7 +420,7 @@ has:
 
 - the same marking, each token with the id that a restore gives it;
 - the same parameters, and the same values that it was built with;
-- the same switches and stepping rules;
+- the same switches, and the same nets autonomous and driven;
 - the same landed and failed counts, with their sum counted as reserved
   and launched.
 

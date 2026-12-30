@@ -8,11 +8,24 @@ A place can be declared to hold nets. Each of its tokens then carries
 any number of nets, each under a name. A token that is itself a net
 carries itself, under the empty name.
 
+**Autonomous and driven.** A place that holds nets declares whether its
+nets are autonomous or driven. They are autonomous unless the place
+declares otherwise.
+
+- An autonomous net fires on its own, in the turns of rule 23 and in
+  every run of a net around it.
+- A driven net fires only when the program fires it (rule 22).
+
+The program can change this while the net lives, as it can set a
+parameter there (`from-outside.md` 6). A save keeps it
+(`from-outside.md` 10).
+
 ### 2. A subnet place
 
 A subnet place holds one net, its subnet, for the whole life of the net
 around it. A subnet place holds no tokens, and declares no capacity and
-no minimum.
+no minimum. It declares whether its subnet is autonomous or driven, as a
+place that holds nets does (rule 1).
 
 ### 3. A net inside is a net of its own
 
@@ -324,8 +337,8 @@ This affects work in a held net as follows:
   firing in the net lands, or goes on to its next try, in that net at
   the place where the token now is. The launch of such a firing was
   reported at the old place, and its landing is reported at the new
-  place. From then on, the stepping rule of the new place orders the
-  net.
+  place. From then on, the net is autonomous or driven as the new place
+  declares, and has its turns there.
 
 **An arc that cancels what is reserved.** When a firing whose arc
 cancels what is reserved lands, every firing that is reserved or
@@ -390,8 +403,8 @@ in the net around neither applies nor releases one.
 ### 22. Where a fire, a step and a run fire
 
 **A fire with no transition named** chooses one transition anywhere in
-the tree, except in the nets of passive places, and fires it. The
-rules for reserving, launching and waiting are the same in whichever
+the tree, except in driven nets and the nets inside them, and fires it.
+The rules for reserving, launching and waiting are the same in whichever
 net the transition is (`firing.md` 1, 2 and 27).
 
 **A step** launches only the net's own transitions.
@@ -402,7 +415,7 @@ on the reason:
 
 | The run does not fire in | What it still does there |
 | --- | --- |
-| the nets of passive places | it lands, and launches the tries due, as it does where it fires (`firing.md` 4, 27) |
+| driven nets, and the nets inside them | it lands, and launches the tries due, as it does where it fires (`firing.md` 4, 27) |
 | a subnet while a firing has an arc on one of its ports (rule 5) | it lands, and launches no try until the hold ends (`firing.md` 27) |
 | a net that is held still (rule 21) | it lands, and launches no try until the hold ends (`firing.md` 27) |
 | the nets of tokens that a firing took or reads | it neither lands nor launches until the token is let go (rule 20) |
@@ -412,59 +425,73 @@ A run on a net inside also launches the tries due in the nets around it
 when that firing's next try is due. A firing around it that fails does
 not end the run.
 
-### 23. Stepping rules
+### 23. Turns
 
-Each place that holds nets, and each subnet place, has a stepping rule.
-The program can change the stepping rule while the net lives, as it can
-set a parameter there (`from-outside.md` 6). A save keeps it
-(`from-outside.md` 10).
+**One round per level.** Each net has its own round, in which it
+shares turns with the autonomous nets directly inside it. The net
+itself and those nets are the members of the round.
 
-| Stepping rule | Who fires when |
-| --- | --- |
-| inner first, the default | The net around fires only once its nets have nothing to launch. |
-| take turns | The net around and each of its nets fire in turn. |
-| outer first | Its nets fire only when the net around and its take-turns nets have nothing to launch. |
-| passive | Only the program fires its nets. |
+The order of turns is determined as follows:
 
-**What a stepping rule does.** A stepping rule orders launches. It does
-not make any net wait for a function that is running.
+1. The net itself comes first.
+2. Places are visited in the order in which they are declared.
+3. Within each place, tokens are visited oldest first.
+4. If a token carries several nets, they are visited in the order
+   the token gives them.
 
-**In a round of a concurrent run** (`firing.md` 4), a net gives the
-turn to three groups, in this order:
+A fire that leaves the choice to the net, and a run that fires one
+firing at a time, follow this order.
 
-1. its inner-first nets;
-2. itself and its take-turns nets, one after another, starting with the
-   one after the last that launched;
-3. its outer-first nets.
+When the net itself receives a turn, it fires one of its own
+transitions. When a net inside receives a turn, it uses its own round
+to decide whether to fire one of its own transitions or pass the turn
+to a net inside it. The same rule applies at every depth.
 
-A later group launches only if the earlier groups launched nothing in
-that round.
+**Who is passed over.** The net itself is passed over if it cannot
+currently launch or reserve a firing of any of its own transitions. A
+net inside is passed over if neither it nor any autonomous net inside
+it, at any depth, can currently launch or reserve a firing.
 
-- A turn is a maximal step.
-- A net has nothing to launch if its work waits for a thread, or if the
-  net is held (rules 5, 20, 21).
-- Inner-first nets take no turns among themselves. Neither do
-  outer-first nets.
+A firing cannot currently be launched if it waits for a thread or for
+its time, or if its net is held (rules 5, 20 and 21).
 
-**A fire with no transition named** tries the inner-first nets, then
-the net itself and its take-turns nets in turn, and then the
-outer-first nets.
+A member that is passed over keeps its place in the round.
 
-- The turns continue after the one that last fired in its turn: the net
-  itself or a take-turns net. They begin with the net itself if none
-  has fired yet, or if the one that last fired has left. A net that
-  is held keeps its place in the turns and is passed over.
-- Nets are tried in the order in which their places are declared; then
-  in the order of their tokens, oldest first; then in the order in
-  which a token gives its nets. A net inside whose turn comes does the
-  same within itself.
-- A net of a take-turns place has had its turn once a firing is fired
-  in its turn, whatever becomes of that firing. This includes a firing
-  that ends with an exception that no firing catches
-  (`in-python.md` 22).
+**Where a round resumes.** Each round resumes with the member
+following the one that last took a turn.
 
-A step that the program asks for, and a fire that names its transition,
-take no turn.
+The round begins with the net itself if:
+
+- no member has yet taken a turn; or
+- the member that last took a turn has left the round.
+
+**What counts as a turn.** A member has taken its turn once a
+firing is launched or reserved, either in the member itself or in
+a net to which the turn was passed. The turn is used even if the
+firing fails, or ends with an exception that no firing catches
+(`in-python.md` 22).
+
+A step and a fire that names its transition take no turn.
+
+**In a concurrent run.** A round of a concurrent run (`firing.md` 4)
+launches as many firings as it can. It therefore gives every member of
+a net's round a turn, in the same order, beginning with the member at
+which the net's round resumes.
+
+- The net itself uses its turn to launch a maximal step of its own
+  transitions.
+- A net inside uses its turn to give each member of its own round a
+  turn in the same way.
+- A member that can launch and reserve nothing is passed over.
+- Once every member has been visited, the run visits them all again,
+  until a visit to all of them launches and reserves nothing.
+
+The net's round then resumes with the member following the one that
+last launched or reserved a firing.
+
+A net keeps one record of the member that last took a turn. A fire that
+leaves the choice to the net and both kinds of run all continue from
+that record.
 
 ## Outstanding work
 
@@ -496,11 +523,14 @@ An enabled timed transition prevents its net from being quiescent,
 even if it is not yet due. A transition that is switched off is not
 enabled.
 
-**Nets in driven places.** A driven place is one whose stepping rule is
-passive (rule 23). Only the program fires transitions in a net in a
-driven place, or in any net inside it. When determining quiescence, the
-library therefore ignores enabled transitions in those nets. It still
-counts any firings under way there.
+**Nets in driven places.** A driven place is one whose nets are driven
+(rule 1). Only the program fires transitions in a net in a driven place,
+or in any net inside it. When determining quiescence, the library
+therefore ignores enabled transitions in those nets. It still counts any
+firings under way there.
+
+The key of a token is judged from the place in which the token stands
+and the places deeper down. A driven place further out changes nothing.
 
 **Quiescence and completion.** A quiescent net has not necessarily
 reached its goal. A net that is stuck because it lacks a required token
@@ -525,3 +555,7 @@ Reading the key does not raise the error. A fire, step or run that
 encounters the failure reports it in the usual way. When the library
 says why a transition is not enabled, and the reason is a key that is
 false because of such a failure, it names the failure.
+
+The library names the failure only if the key would otherwise be true.
+If another transition that counts is enabled, or a firing is under way,
+the key is false whatever the function would have answered.

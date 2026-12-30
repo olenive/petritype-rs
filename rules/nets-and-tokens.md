@@ -15,8 +15,8 @@ ports. Two things are not fixed with them:
 - **The value of a net parameter.** A limit declared as a net parameter
   is read at the parameter's current value (`arcs.md` 6,
   `quantitative-places.md` 38). The declaration itself stays fixed.
-- **The stepping rule of a place,** which the program can change
-  (`nets-inside-nets.md` 23).
+- **Whether the nets of a place are autonomous or driven,** which the
+  program can change (`nets-inside-nets.md` 1).
 
 ### 2. Names, and how the faults of a net are reported
 
@@ -46,7 +46,8 @@ parts:
 
 1. The net's own settings, its parameters first.
 2. Its places. For each place: its name, type, capacity, minimum, keys,
-   stepping rule and group, and then the tokens it is built with.
+   whether its nets are autonomous, its group, and then the tokens it is
+   built with.
 3. Its transitions. For each transition: its settings, in the order in
    which these rules first name them; then its input arcs; then its
    output arcs. The faults of one arc come in this order:

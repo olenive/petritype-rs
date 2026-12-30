@@ -294,7 +294,7 @@ It waits for the first thing that is due, or for a recheck that comes
 sooner. Of things that are due at one instant, it waits for the one
 that a run would do first.
 
-A timed transition in a net of a passive place is not waited for,
+A timed transition in a driven net is not waited for,
 because no run fires it. A try or a deadline there is waited for.
 
 **On a clock that stands still.** A waiting net is at rest. A run that
@@ -365,9 +365,8 @@ run waits for, not only the first (`firing.md` 36).
 8. **A net that has something enabled,** and that is carried by a token
    that a firing reads or that an abandoned function keeps.
 
-Items 7 and 8 do not look in the nets of passive places. Work that is
-due in a net of a passive place is still reported under the earlier
-items.
+Items 7 and 8 do not look in driven nets. Work that is due in a driven
+net is still reported under the earlier items.
 
 ### 21. A run on a clock that moves
 
@@ -382,8 +381,8 @@ comes first in a net that it fires in:
 
 The following count as well:
 
-- the tries, and the deadlines of firings between tries, in the nets of
-  passive places. The run launches and fails them there
+- the tries, and the deadlines of firings between tries, in driven
+  nets. The run launches and fails them there
   (`nets-inside-nets.md` 22);
 - the next try and the deadline of a firing around that holds the run's
   net.

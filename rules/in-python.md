@@ -626,9 +626,10 @@ A `logging` handler that is called for an observer's failure is held to
 the same rule. A handler that is called for any other line is the
 program's own.
 
-### 29. Stepping rule, notes and the inbox
+### 29. Autonomous places, notes and the inbox
 
-- A place's stepping rule is changed by assigning `stepping`.
+- Whether a place's nets are autonomous is changed by assigning
+  `autonomous`. It is `True` or `False`.
 - A firing's note is text that holds no half of a character. Otherwise
   a `ValueError` is raised. An error's text may hold half of a
   character, which the wire writes as `\ud83d`.

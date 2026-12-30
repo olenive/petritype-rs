@@ -14,8 +14,8 @@ Petritype's own.
   integer. A real number is a finite 64-bit float, and is compared by
   order only.
 - Minus zero is kept as zero.
-- The place has no token type, no ids, no keys and no stepping rule. It
-  holds no net and is not a subnet place.
+- The place has no token type, no ids and no keys. It holds no net and
+  is not a subnet place.
 - It can be a port, and it can be in a group.
 
 ### 2. Capacity and minimum

@@ -256,9 +256,10 @@ impl Drop for GateGuard {
     }
 }
 
-/// Shared `wake_on_return` channel attached to the outer net and every inner
-/// net so we can deterministically wait for released functions to deliver
-/// their results before calling `catch_up_deep` or `cancel_in_flight`.
+/// The `wake_on_return` channel of the outermost net, which hears every
+/// function of its tree return once, so that a test waits for the functions
+/// it lets go to deliver their results before it calls `catch_up_deep` or
+/// `cancel_in_flight`.
 struct ReturnChannel {
     tx: Sender<()>,
     rx: Receiver<()>,
@@ -1010,7 +1011,6 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
     let mut inner = ib.build().expect("inner subnet builds");
     inner.check_kept_answers(true);
     inner.record_events(true);
-    returns.attach(&mut inner);
     let inner_id = inner.id();
 
     // Build outer net (exposed so writes at port windows succeed when not held).
@@ -1731,7 +1731,6 @@ fn build_carrier(
     tag: u32,
     initial_bay: u8,
     hub: &Arc<GateHub>,
-    returns: &ReturnChannel,
     threaded: &mut HashSet<(NetId, TransitionId)>,
 ) -> (Carrier, CarriedInnerIds) {
     let mut b = NetBuilder::new();
@@ -1831,7 +1830,6 @@ fn build_carrier(
     let mut cabin = b.build().expect("carrier cabin builds");
     cabin.check_kept_answers(true);
     cabin.record_events(true);
-    returns.attach(&mut cabin);
     let net_id = cabin.id();
     threaded.insert((net_id, inner_work));
     threaded.insert((net_id, inner_read_bay));
@@ -1875,8 +1873,8 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
 
     let mut threaded = HashSet::new();
     let mut inner_meta = HashMap::new();
-    let (c1, ids1) = build_carrier(1, 1, hub, returns, &mut threaded);
-    let (c2, ids2) = build_carrier(2, 2, hub, returns, &mut threaded);
+    let (c1, ids1) = build_carrier(1, 1, hub, &mut threaded);
+    let (c2, ids2) = build_carrier(2, 2, hub, &mut threaded);
     inner_meta.insert(ids1.net_id, ids1);
     inner_meta.insert(ids2.net_id, ids2);
 
@@ -2565,13 +2563,8 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
                 if f.outer.count(f.yard.id()) < 4 {
                     let tag = f.next_tag;
                     f.next_tag += 1;
-                    let (carrier, ids) = build_carrier(
-                        tag,
-                        initial_bay,
-                        &hub,
-                        &returns,
-                        &mut f.audit.threaded_transitions,
-                    );
+                    let (carrier, ids) =
+                        build_carrier(tag, initial_bay, &hub, &mut f.audit.threaded_transitions);
                     let cid = ids.net_id;
                     f.inner_meta.insert(cid, ids);
                     let _ = f.outer.try_put(f.yard, carrier);

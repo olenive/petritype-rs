@@ -823,9 +823,11 @@ impl Owner {
     }
 
     /// Has every net this owner installs call `wake`, on the transition
-    /// function's thread, each time a function of a firing it launched
-    /// returns, an abandoned function among them (`Net::wake_on_return`):
-    /// the caller then feeds [`Input::Returned`], which lands it. It must
+    /// function's thread, each time a transition function returns in it or
+    /// in a net inside it, an abandoned function among them
+    /// (`Net::wake_on_return`), whether or not the designer gave a net
+    /// inside a function of its own: the caller then feeds
+    /// [`Input::Returned`], which lands it. It must
     /// be quick, and must not call the owner: sending on the caller's own
     /// channel is the use. Whatever input comes next lands what has
     /// returned first, so a wake the caller drops, its channel full, loses

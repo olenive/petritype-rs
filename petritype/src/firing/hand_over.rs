@@ -107,9 +107,10 @@ pub(crate) struct FunctionWatch {
     /// function runs.
     note: Mutex<Option<String>>,
     /// What to call on the transition function's thread once the function
-    /// has returned and its result is with the net
+    /// has returned and its result is with the net, besides what the
+    /// outermost net of its tree was given
     /// ([`Net::wake_on_return`](crate::Net::wake_on_return)).
-    wake: Mutex<Option<Wake>>,
+    wakes: Mutex<Wakes>,
     /// Who to tell once the transition function's thread is done with the
     /// firing: a run or a wait that waits for a function the engine
     /// abandoned ([`arm_return`](FunctionWatch::arm_return)).
@@ -213,6 +214,28 @@ impl InTime {
 /// ([`Net::wake_on_return`](crate::Net::wake_on_return)).
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// What a net was given, known elsewhere while the net has it: gone as the net
+/// replaces it, takes it off or is dropped, whatever function in flight calls
+/// it still.
+pub(crate) type WakeLent = Weak<Wake>;
+
+/// What a transition function's return calls
+/// ([`FunctionWatch::wake`]): with the outermost net of the tree it was
+/// launched in, which that tree's clock keeps what it was given for.
+#[derive(Default)]
+struct Wakes {
+    /// What the nearest net that has a function was given, its own net first
+    /// and then each net around it.
+    nearest: Option<Wake>,
+    /// The tree its net has entered, or has come to be the outermost net of,
+    /// since the launch, whose outermost net is told too.
+    entered: Option<Arc<SharedClock>>,
+    /// Another net has taken the function on
+    /// ([`Net::continue_abandoned`](crate::Net::continue_abandoned)) and was
+    /// given something to call: the tree it was launched in is told no more.
+    taken_on: bool,
+}
+
 /// A firing's net-time deadline, worked out at its launch.
 #[derive(Debug, Clone)]
 pub(crate) enum Deadline {
@@ -245,7 +268,7 @@ impl std::fmt::Debug for FunctionWatch {
             .field("launch_value", &self.launch_value.get())
             .field("phase", &self.phase)
             .field("note", &self.note)
-            .field("wakes", &self.has_wake())
+            .field("wakes", &self.wakes().nearest.is_some())
             .field("late_error", &self.late_error.get())
             .field("came_to", &self.came_to)
             .field("in_time", &self.in_time)
@@ -348,7 +371,7 @@ impl FunctionWatch {
             launch_value: OnceLock::new(),
             phase: Mutex::default(),
             note: Mutex::default(),
-            wake: Mutex::default(),
+            wakes: Mutex::default(),
             waiter: Mutex::default(),
             task: OnceLock::new(),
             loans: Arc::new(()),
@@ -523,31 +546,59 @@ impl FunctionWatch {
             .take()
     }
 
-    /// What the transition function's return calls from now on: `wake`, or
-    /// nothing.
+    fn wakes(&self) -> std::sync::MutexGuard<'_, Wakes> {
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the transition function's return call `wake` from now on, what
+    /// the nearest net that has a function was given, or nothing of that
+    /// kind. What it called before is let go of outside the lock, being the
+    /// program's.
     pub(crate) fn set_wake(&self, wake: Option<Wake>) {
-        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = wake;
+        let before = std::mem::replace(&mut self.wakes().nearest, wake);
+        drop(before);
     }
 
-    /// Whether the transition function's return calls anything yet.
-    pub(crate) fn has_wake(&self) -> bool {
-        self.wake
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+    /// Notes that the function's net is in the tree of `tree` from now: its
+    /// outermost net is told of the return, with that of the tree it was
+    /// launched in.
+    pub(crate) fn enter(&self, tree: &Arc<SharedClock>) {
+        self.wakes().entered = Some(Arc::clone(tree));
     }
 
-    /// Calls what the transition function's return calls, if anything: on
-    /// the function's thread, once its result is with the net. Taken out of
-    /// the lock first, so that the call holds nothing.
+    /// Notes that a net that has taken the function on was given something to
+    /// call: the tree it was launched in is told no more.
+    pub(crate) fn take_on(&self) {
+        self.wakes().taken_on = true;
+    }
+
+    /// Calls what the transition function's return calls: what the nearest
+    /// net was given, what the outermost net of the tree it was launched in
+    /// was, and, where its net is in another tree since, what the outermost
+    /// net there was, each once. On the function's thread, once its result
+    /// is with the net, and with no lock held. One that panics keeps no
+    /// other from being called; the first panic then goes on.
     pub(crate) fn wake(&self) {
-        let wake = self
-            .wake
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(wake) = wake {
-            wake();
+        let (nearest, entered, taken_on) = {
+            let wakes = self.wakes();
+            (wakes.nearest.clone(), wakes.entered.clone(), wakes.taken_on)
+        };
+        let launched_in = if taken_on { None } else { self.clock.wake() };
+        let entered = entered.and_then(|tree| tree.wake());
+        let calls = [nearest, launched_in, entered];
+        let mut panicked = None;
+        for (at, wake) in calls.iter().enumerate() {
+            let Some(wake) = wake else { continue };
+            let called = |earlier: &Wake| Arc::ptr_eq(earlier, wake);
+            if calls[..at].iter().flatten().any(called) {
+                continue;
+            }
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| wake())) {
+                panicked.get_or_insert(panic);
+            }
+        }
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
         }
     }
 

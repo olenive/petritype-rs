@@ -109,11 +109,6 @@ pub(crate) trait Seats {
     /// launch, a parameter's copy having panicked: ended, nothing launched.
     /// Its failure is told as any is, a run's listener hearing it.
     fn ended(&mut self, _net: &Net, _firing: Firing) {}
-    /// What a transition function launched in a net inside calls when it
-    /// returns: that of the net the run or step was asked of.
-    fn wake(&self) -> Option<&Wake> {
-        None
-    }
 }
 
 /// Whether a step goes on to another choice ([`Seats::more`]).
@@ -194,10 +189,6 @@ struct OwnSeats {
     tried: Vec<Firing>,
     /// The firings between tries it failed as their next try was to launch.
     ended: Vec<Firing>,
-    /// What a try it launches calls when its transition function returns,
-    /// where its own net gives it nothing: that of the net a deep catch-up
-    /// was asked of.
-    wake: Option<Wake>,
     /// Whether the step waits for what it launches.
     wait: bool,
 }
@@ -247,10 +238,6 @@ impl Seats for OwnSeats {
 
     fn ended(&mut self, _net: &Net, firing: Firing) {
         self.ended.push(firing);
-    }
-
-    fn wake(&self) -> Option<&Wake> {
-        self.wake.as_ref()
     }
 }
 
@@ -692,7 +679,6 @@ impl Net {
             launched: Vec::new(),
             tried: Vec::new(),
             ended: Vec::new(),
-            wake: None,
             wait,
         };
         let stepped = catch_unwind(AssertUnwindSafe(|| self.maximal_step(&mut seats)));
@@ -1833,8 +1819,7 @@ impl Net {
         looks: Looks,
     ) -> Result<Vec<Firing>, NetError> {
         let thread_limit = self.thread_limit(self.limit_in_force());
-        let wake = self.wake_in_force();
-        self.launch_tries_down((thread_limit, looks), wake.as_ref(), launched)
+        self.launch_tries_down((thread_limit, looks), launched)
             .map(|(_, tried)| tried)
     }
 
@@ -1863,7 +1848,6 @@ impl Net {
     pub(super) fn launch_tries_down(
         &mut self,
         (thread_limit, looks): (ThreadLimit, Looks),
-        wake: Option<&Wake>,
         into: &mut Vec<Firing>,
     ) -> Result<(ThreadLimit, Vec<Firing>), NetError> {
         if self.summary().between_tries == 0 || !self.abandoned_everywhere().is_empty() {
@@ -1874,7 +1858,6 @@ impl Net {
             launched: Vec::new(),
             tried: Vec::new(),
             ended: Vec::new(),
-            wake: wake.cloned(),
             wait: false,
         };
         let mut above = self.held_from_around();
@@ -2267,17 +2250,31 @@ impl Net {
         self.waits_for_thread(transition, &thread_limit)
     }
 
-    /// Has the net call `wake`, on the transition function's thread, each
-    /// time the function of a firing it launched returns on a thread of its
-    /// own: a firing of this net, or one it launched in a net inside it, a
-    /// function the engine abandoned among them. So does a firing that a
-    /// call launches on a net inside, lent by
-    /// [`nested_scope`](Net::nested_scope) or
-    /// [`subnet_scope`](Net::subnet_scope) at any depth, that has no wake of
-    /// its own: the wake is the tree's. It is called once the function's
-    /// result is with the net, so a [`catch_up`](Net::catch_up) that
-    /// follows finds it. An inline function, which lands within the call
-    /// that launched it, calls nothing.
+    /// Has the net call `wake` each time a transition function returns that
+    /// ran on a thread, there, or as an async function's task, in the step
+    /// of the task that ends it; a function the engine abandoned among them.
+    /// It is called once the function's result is with the net, so a
+    /// [`catch_up`](Net::catch_up) that follows finds it. An inline
+    /// function, which lands within the call that launched it, calls
+    /// nothing.
+    ///
+    /// What the outermost net of a tree was given is called for every
+    /// transition function that returns anywhere in the tree, however it was
+    /// launched: by a call on a net inside that a scope lends too
+    /// ([`nested_scope`](Net::nested_scope),
+    /// [`subnet_scope`](Net::subnet_scope)). What a net inside was given is
+    /// called for its own transition functions, and for those of a net
+    /// inside it where neither that net nor one between the two was given
+    /// anything. So a return calls two functions at most: that of the
+    /// nearest net that was given one, and then that of the outermost net,
+    /// or one, once, where the two are one net. If the first panics, the
+    /// other is called all the same, and the panic then goes on in the
+    /// thread, or in the step of the task.
+    ///
+    /// A net may leave its tree with its token while a transition function
+    /// of it runs, once the engine has abandoned that function. Its return
+    /// still calls both, and that of the outermost net of the tree its net
+    /// has entered since as well.
     ///
     /// For a program that waits on other things as well, requests from
     /// outside say, and must wake when a function returns, with no poll:
@@ -2288,10 +2285,10 @@ impl Net {
     /// the program listens to is the usual use.
     ///
     /// One function per net: a later call replaces it, for the transition
-    /// functions in flight too, and
-    /// [`clear_wake_on_return`](Net::clear_wake_on_return) takes it off. In
-    /// memory only: a net rebuilt, restored or duplicated has none, and a
-    /// net with none pays one check per function.
+    /// functions in flight in the tree too, and
+    /// [`clear_wake_on_return`](Net::clear_wake_on_return) takes it off;
+    /// neither changes what another net was given. In memory only: a net
+    /// rebuilt, restored or duplicated has none.
     ///
     /// ```
     /// use std::sync::mpsc;
@@ -2316,51 +2313,85 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn wake_on_return(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        self.wake = Some(std::sync::Arc::new(wake));
-        self.spread_wake();
+        self.give_wake(Some(std::sync::Arc::new(std::sync::Arc::new(wake))));
     }
 
-    /// Takes off what [`wake_on_return`](Net::wake_on_return) gave: no
-    /// transition function's return calls anything from now on, those in
-    /// flight included.
+    /// Takes off what [`wake_on_return`](Net::wake_on_return) gave this net:
+    /// no transition function's return calls it from now on, those in
+    /// flight included. What another net of the tree was given stays.
     pub fn clear_wake_on_return(&mut self) {
-        self.wake = None;
+        self.give_wake(None);
+    }
+
+    /// Has this net call `wake`, or nothing of its own: the net keeps it,
+    /// and its tree's clock knows it where the net is the outermost.
+    fn give_wake(&mut self, wake: Option<std::sync::Arc<Wake>>) {
+        self.wake = wake;
+        if self.clock.is_outermost() {
+            self.clock.shared().set_wake(self.wake.as_ref());
+        }
         self.spread_wake();
     }
 
-    /// What a transition function launched here calls when it returns:
-    /// this net's own wake ([`wake_on_return`](Net::wake_on_return)), else,
-    /// while a scope lends this net, the wake of its tree.
+    /// What a transition function launched here calls when it returns,
+    /// beside what the outermost net was given: this net's own wake
+    /// ([`wake_on_return`](Net::wake_on_return)), else that of the nearest
+    /// net around it that has one.
     pub(crate) fn wake_in_force(&self) -> Option<Wake> {
+        let around = || self.wake_lent.as_ref().and_then(super::WakeLent::upgrade);
         self.wake
             .clone()
-            .or_else(|| self.wake_lent.as_ref().and_then(std::sync::Weak::upgrade))
+            .or_else(around)
+            .map(|wake| Wake::clone(&wake))
     }
 
-    /// Gives this net's wake to every transition function it has in flight
-    /// or abandoned, and those of the nets inside it, at any depth.
+    /// The same, lent to a net inside while a call is down in it.
+    pub(crate) fn wake_to_lend(&self) -> Option<super::WakeLent> {
+        match &self.wake {
+            Some(own) => Some(std::sync::Arc::downgrade(own)),
+            None => self.wake_lent.clone(),
+        }
+    }
+
+    /// Gives what is in force here ([`wake_in_force`](Net::wake_in_force))
+    /// to every transition function in flight or abandoned in this net and
+    /// in the nets inside it, at any depth, but for a net with a wake of its
+    /// own and those inside that one, which keep theirs.
     pub(crate) fn spread_wake(&self) {
-        let wake = self.wake.clone();
-        self.each_watch(&mut |watch| watch.set_wake(wake.clone()));
+        self.spread_down(self.wake_in_force().as_ref());
     }
 
-    /// Calls `visit` with the watch of every transition function in flight
-    /// or abandoned in this net and in the nets inside it, at any depth,
-    /// and of every function abandoned elsewhere that keeps it from
-    /// launching.
-    fn each_watch(&self, visit: &mut dyn FnMut(&super::FunctionWatch)) {
+    fn spread_down(&self, wake: Option<&Wake>) {
+        self.each_own_watch(&mut |watch, taken_on| {
+            if taken_on {
+                watch.take_on();
+            }
+            watch.set_wake(wake.cloned());
+        });
+        self.each_net_within(&mut |_, inner| {
+            if inner.wake.is_none() {
+                inner.spread_down(wake);
+            }
+        });
+    }
+
+    /// Calls `visit` with the watch of every transition function of this
+    /// net's own, in flight or abandoned, and of every function abandoned
+    /// elsewhere that keeps it from launching, and with whether this net has
+    /// taken the function on from a net it replaced
+    /// ([`continue_abandoned`](Net::continue_abandoned)).
+    pub(crate) fn each_own_watch(&self, visit: &mut dyn FnMut(&super::FunctionWatch, bool)) {
         for slot in &self.transitions {
             for flight in &slot.flights {
-                visit(&flight.watch);
+                visit(&flight.watch, false);
             }
         }
         for each in &self.abandoned {
-            visit(&each.watch);
+            visit(&each.watch, each.net != self.id);
         }
         for other in &self.elsewhere {
-            visit(&other.watch);
+            visit(&other.watch, true);
         }
-        self.each_net_within(&mut |_, inner| inner.each_watch(visit));
     }
 
     // ----- what every launching call does first ---------------------------
@@ -2401,8 +2432,7 @@ impl Net {
             self.state_threads(threads);
         }
         let thread_limit = self.thread_limit(self.threads());
-        let wake = self.wake_in_force();
-        self.launch_tries_down((thread_limit, looks), wake.as_ref(), launched)
+        self.launch_tries_down((thread_limit, looks), launched)
     }
 
     /// A named fire, the net caught up: launched with its transition
@@ -2717,7 +2747,6 @@ impl Net {
             if self.kept.is_timed(chosen.0 as usize) {
                 step.had_turn(chosen);
             }
-            launch.wake_if_none(seats.wake());
             let firing = self.start(launch);
             seats.launched(self, firing);
             resume(told);

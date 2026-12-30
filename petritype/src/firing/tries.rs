@@ -599,12 +599,10 @@ impl Net {
             Err(refused) => return Err(refused.staying(Stays::BetweenTries(id))),
             Ok(None) => return Ok(false),
         };
-        let wake = seats.wake().cloned();
         // An observer that panics at the launch does so once the try is
         // handed on.
         let (firing, told) = self.keeping_panics(|net| {
             let launched = net.launch_try(transition, id, (seat, params));
-            launched.wake_if_none(wake.as_ref());
             net.start(launched)
         });
         seats.tried(self, firing);

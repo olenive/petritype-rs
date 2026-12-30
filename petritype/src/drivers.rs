@@ -2757,10 +2757,6 @@ impl Seats for CrewSeats<'_> {
         self.launched += 1;
         self.crew.launched(net, self.way.clone(), firing);
     }
-
-    fn wake(&self) -> Option<&crate::firing::Wake> {
-        self.crew.wake.as_ref()
-    }
 }
 
 /// A spent fuse that blew: the limit, and the transition about to launch,
@@ -2987,10 +2983,6 @@ struct Crew {
     airborne: HashMap<(NetId, FiringId), Airborne>,
     /// What starts a worker's thread: [`hire`], but for a test.
     hire: Hire,
-    /// What the net run calls when a transition function returns
-    /// ([`Net::wake_on_return`]), for the functions it launches in the nets
-    /// inside it.
-    wake: Option<crate::firing::Wake>,
     /// What the run had launched, landed and failed when it last went on
     /// at once rather than end or sleep
     /// ([`goes_on_at_once`](Crew::goes_on_at_once)).
@@ -3054,7 +3046,6 @@ impl Crew {
             launches: 0,
             airborne: HashMap::new(),
             hire,
-            wake: net.wake_in_force(),
             went_on_at: None,
             blocked: None,
             keepers: Vec::new(),

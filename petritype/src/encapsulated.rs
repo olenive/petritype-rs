@@ -441,9 +441,9 @@ pub(crate) fn mark(nested: NestedVtable, value: &mut ErasedToken, mark: &Mark) {
 /// [`subnet_scope`](Net::subnet_scope) lends its nets with, for the
 /// closure's time: the shield, when the net the scope is opened on is
 /// encapsulated or shielded itself; the functions abandoned and the holds
-/// that keep them from launching; and the tree's wake. The thread limit
-/// and the calls on threads are the tree's, on the clock every net of it
-/// goes by, and need no lending.
+/// that keep them from launching; and the wake of the nearest net that has
+/// one. The thread limit and the calls on threads are the tree's, on the
+/// clock every net of it goes by, and need no lending.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
 /// shield lives in it, so every net it shielded is shielded no longer once
@@ -459,9 +459,10 @@ pub(crate) struct Lending {
     /// nothing does.
     held: Option<Arc<HeldStill>>,
     /// What a transition function launched in a net lent calls when it
-    /// returns, where that net has no wake of its own: the wake in force on
-    /// the net the scope is opened on ([`Net::wake_in_force`]).
-    wake: Option<crate::firing::Wake>,
+    /// returns, beside what the outermost net was given, where that net has
+    /// no wake of its own: the wake in force on the net the scope is opened
+    /// on ([`Net::wake_in_force`]).
+    wake: Option<crate::firing::WakeLent>,
     /// The scope, for a run until an instant of a net lent: until it is
     /// opened.
     opening: Option<Opening>,
@@ -502,7 +503,7 @@ pub(crate) struct Found {
     shield: Option<Weak<Shield>>,
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
     held_still: Option<Weak<HeldStill>>,
-    wake_lent: Option<Weak<dyn Fn() + Send + Sync>>,
+    wake_lent: Option<crate::firing::WakeLent>,
     lent_by: Option<LentBy>,
 }
 
@@ -522,10 +523,7 @@ impl Lending {
                 &mut net.held_still,
                 self.held.as_ref().map(Arc::downgrade),
             ),
-            wake_lent: std::mem::replace(
-                &mut net.wake_lent,
-                self.wake.as_ref().map(Arc::downgrade),
-            ),
+            wake_lent: std::mem::replace(&mut net.wake_lent, self.wake.clone()),
             lent_by: std::mem::replace(&mut net.lent_by, by),
         }
     }
@@ -725,7 +723,7 @@ impl Net {
             shield: self.shield_for(window),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
-            wake: self.wake_in_force(),
+            wake: self.wake_to_lend(),
             opening: self.opening(),
         }
     }

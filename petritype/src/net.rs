@@ -101,18 +101,18 @@ pub struct Net {
     /// library's own tests, which set another with
     /// `Net::set_thread_starter`.
     pub(crate) thread_starter: ThreadStarter,
-    /// What the net calls on a transition function's thread when the
-    /// function of a firing it launched returns
-    /// ([`wake_on_return`](Net::wake_on_return)). In memory only: never
-    /// saved, duplicated or copied.
-    pub(crate) wake: Option<crate::firing::Wake>,
-    /// The wake of the tree, while a scope has lent this net: what a
-    /// transition function launched here calls when it returns where this
-    /// net has no [`wake`](Net::wake) of its own. A
-    /// [`Weak`](std::sync::Weak) to what the scope keeps, which lapses when
-    /// it ends, as [`around`](Net::around) does; a function launched
-    /// meanwhile keeps the wake itself. Never saved, duplicated or copied.
-    pub(crate) wake_lent: Option<std::sync::Weak<dyn Fn() + Send + Sync>>,
+    /// What this net was given to call on a transition function's thread as
+    /// the function returns ([`wake_on_return`](Net::wake_on_return)): the
+    /// tree's clock has it as well where this net is the outermost. In
+    /// memory only: never saved, duplicated or copied.
+    pub(crate) wake: Option<std::sync::Arc<crate::firing::Wake>>,
+    /// The [`wake`](Net::wake) of the nearest net around that has one, while
+    /// a scope has lent this net or a call of the net around is down in it:
+    /// what a transition function launched here calls when it returns where
+    /// this net has none of its own. Gone with that net's own
+    /// ([`WakeLent`](crate::firing::WakeLent)); a function launched meanwhile
+    /// keeps the wake itself. Never saved, duplicated or copied.
+    pub(crate) wake_lent: Option<crate::firing::WakeLent>,
     /// The tie-break's last choice taken to be fired: the cursor of
     /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
     /// memory only: never saved or duplicated.

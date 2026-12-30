@@ -598,9 +598,6 @@ struct Watch {
     /// ([`lands_at_launch`](Net::lands_at_launch)), which the step sees to
     /// back at the top.
     lands: bool,
-    /// What the net stepped calls when a transition function returns, for a
-    /// firing it launches inside.
-    wake: Option<crate::firing::Wake>,
     /// Whether the run's fuse is spent: a choice of a firing that would
     /// launch, rather than be reserved, blows it, and the step ends there.
     fuse: bool,
@@ -635,7 +632,6 @@ impl Watch {
             wait,
             fired: None,
             lands: false,
-            wake: net.wake_in_force(),
             fuse: false,
             blown: None,
             looks_at_holds: false,
@@ -657,7 +653,6 @@ impl Watch {
         // kept here, for the step to land it first.
         let (firing, told) = net.keeping_panics(|net| {
             let launched = net.launch_seated(transition, seat, chosen.priority);
-            launched.wake_if_none(self.wake.as_ref());
             net.start(launched)
         });
         self.lands = net.lands_at_launch(transition, firing.id);
@@ -892,8 +887,9 @@ impl Net {
     /// on a thread in the tree ([`threads_in_use`](Net::threads_in_use)),
     /// those of the nets around it and of the token's other nets included,
     /// a launch `f` made on one of those a moment before among them, and
-    /// its function's return calls the tree's
-    /// [`wake_on_return`](Net::wake_on_return) where the net has none.
+    /// its function's return calls what the outermost net of the tree was
+    /// given, beside what this net or a net inside it was
+    /// ([`wake_on_return`](Net::wake_on_return)).
     ///
     /// # Errors
     ///
@@ -1344,8 +1340,8 @@ impl Net {
     /// launches, lands, waits or cancels; what `f` calls on the subnet
     /// notices the subnet's own, and those of the nets inside it, as that
     /// call does, and nothing of the nets around it. A launch there is judged
-    /// by the tree's thread limit and count, and wakes the tree's
-    /// [`wake_on_return`](Net::wake_on_return), as in a
+    /// by the tree's thread limit and count, and its function's return calls
+    /// what [`wake_on_return`](Net::wake_on_return) says, as in a
     /// [`nested_scope`](Net::nested_scope).
     ///
     /// The subnet is under its own rule: it is [encapsulated](Net::is_encapsulated)
@@ -2322,6 +2318,7 @@ impl Net {
             return self.subnet_turn(place, watch);
         };
         let holds = self.holds.clone();
+        let wake = self.wake_to_lend();
         let slot = &mut self.places[member.place];
         let nested = slot.meta.nested?;
         let (token, value) = slot.tokens.get_mut(position)?;
@@ -2342,6 +2339,7 @@ impl Net {
                 token,
                 net: name.to_owned(),
             }));
+            inner.wake_lent = wake;
             // A panic of the inner net's own code (a guard, a selector, a
             // key function) is caught here and goes on once what the net
             // logged before it is lifted.
@@ -2356,6 +2354,7 @@ impl Net {
                 })
             }));
             inner.set_lent(None);
+            inner.wake_lent = None;
             let result = match stepped {
                 Ok(Ok(None)) => return None,
                 Ok(Ok(Some(step))) => Ok(Ok(step)),
@@ -2407,8 +2406,10 @@ impl Net {
     ) -> Option<Result<DeepStep, StepError>> {
         let holds = self.holds.clone();
         let lent = self.observation.lend(|| PathStep::Subnet { place });
+        let wake = self.wake_to_lend();
         let subnet = &mut self.places[place.0 as usize].subnet.as_deref_mut()?.net;
         subnet.set_lent(lent);
+        subnet.wake_lent = wake;
         // A panic in there goes on once what the subnet logged is lifted, as
         // for a token's net.
         let stepped = catch_unwind(AssertUnwindSafe(|| {
@@ -2418,6 +2419,7 @@ impl Net {
             })
         }));
         subnet.set_lent(None);
+        subnet.wake_lent = None;
         let result = match stepped {
             Ok(Ok(None)) => return None,
             Ok(Ok(Some(step))) => Ok(Ok(step)),

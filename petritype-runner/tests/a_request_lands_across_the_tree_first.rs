@@ -5,9 +5,10 @@
 //! `launch` and a `cancel`, of the loaded net or of a net inside, and a
 //! `start`.
 //!
-//! The result that holds the thread comes back where the owner is not told
-//! of it: its net inside has a `wake_on_return` of its own, which tells the
-//! test, so that only the request lands it. Nothing sleeps or polls.
+//! The result that holds the thread is back and the owner not yet told of
+//! it, so that only the request lands it: its net inside has a
+//! `wake_on_return` of its own, which is called before the owner's, and
+//! which tells the test and then waits at a gate. Nothing sleeps or polls.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::gate;
 
-use gate::{Gate, PATIENCE};
+use gate::{Gate, PATIENCE, Wakes};
 
 /// What a declined charge fails with.
 #[derive(Debug)]
@@ -35,10 +36,11 @@ impl std::error::Error for Declined {}
 
 /// The loaded net: in the place `Tills`, a till whose `Charge`, of two
 /// tries, declines its first call and holds its second at `gate`, its net
-/// telling `returned` of each return; and a till whose `Rest` waits for its
+/// telling `returned` of each return and then waiting at `telling`, with the
+/// owner's wake not yet called; and a till whose `Rest` waits for its
 /// launch. Around them, `Other`, which runs at once, and `Approve`, which
 /// waits for its launch. Every function runs on a thread, with one token.
-fn tills(gate: &Gate, returned: &Sender<()>) -> Result<Net, LoadError> {
+fn tills(gate: &Gate, returned: &Sender<()>, telling: &Gate) -> Result<Net, LoadError> {
     let mut charging = NetBuilder::new();
     let orders = charging.place::<u32>("Orders");
     let paid = charging.place::<u32>("Paid");
@@ -61,9 +63,10 @@ fn tills(gate: &Gate, returned: &Sender<()>) -> Result<Net, LoadError> {
         )
         .tries(2);
     let mut charging = charging.build()?;
-    let tell = returned.clone();
+    let (tell, telling) = (returned.clone(), telling.clone());
     charging.wake_on_return(move || {
         let _ = tell.send(());
+        telling.pass();
     });
     let mut resting = NetBuilder::new();
     let sofa = resting.place::<u32>("Sofa");
@@ -107,7 +110,8 @@ fn tills(gate: &Gate, returned: &Sender<()>) -> Result<Net, LoadError> {
 
 /// An owner loaded with [`tills`], with one thread, brought to where
 /// `Charge`'s second try, in the first till, has returned and nobody has
-/// landed it: the tree's one thread is its.
+/// landed it: the tree's one thread is its. The owner is told of that
+/// return once `telling` opens.
 struct Loaded {
     owner: Owner,
     /// The nested id of the till with `Rest`.
@@ -116,14 +120,17 @@ struct Loaded {
 }
 
 impl Loaded {
-    fn at_a_result_back(gate: &Gate) -> Loaded {
+    fn at_a_result_back(gate: &Gate, telling: &Gate) -> Loaded {
         let (returned, heard): (Sender<()>, Receiver<()>) = mpsc::channel();
-        let held = gate.clone();
-        let owner = Owner::new(
-            vec![NetEntry::new("tills", move |_| tills(&held, &returned))],
+        let (held, tells) = (gate.clone(), telling.clone());
+        let mut owner = Owner::new(
+            vec![NetEntry::new("tills", move |_| {
+                tills(&held, &returned, &tells)
+            })],
             Default::default(),
             Duration::from_secs(30),
         );
+        let wakes = Wakes::of(&mut owner);
         let mut loaded = Loaded {
             owner,
             resting: Value::Null,
@@ -143,6 +150,8 @@ impl Loaded {
         heard
             .recv_timeout(PATIENCE)
             .expect("the first call's return");
+        telling.let_one();
+        wakes.take(1);
         let told = lines(loaded.owner.handle(Input::Tick));
         assert!(
             nested_methods(&told).contains(&"try_failed".to_owned()),
@@ -271,8 +280,8 @@ fn a_request_lands_a_result_anywhere_in_the_tree_before_it_judges_the_thread_lim
         ("start", json!({}), &["nested landed", "launched"]),
     ];
     for (method, mut params, expected) in cases {
-        let gate = Gate::new();
-        let mut loaded = Loaded::at_a_result_back(&gate);
+        let (gate, telling) = (Gate::new(), Gate::new());
+        let mut loaded = Loaded::at_a_result_back(&gate, &telling);
         if params.get("transition") == Some(&json!("Rest")) {
             params["nested_id"] = loaded.resting.clone();
         }
@@ -292,5 +301,6 @@ fn a_request_lands_a_result_anywhere_in_the_tree_before_it_judges_the_thread_lim
             expected,
             "{method} {params}: {told:#?}"
         );
+        telling.open();
     }
 }

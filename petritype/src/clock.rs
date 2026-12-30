@@ -527,7 +527,8 @@ struct Link {
 
 /// The clock of a tree of nets, shared by every net in it; the spawner
 /// its outermost net was given, which serves every net in the tree as its
-/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); the thread
+/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); what that
+/// net calls as a transition function of the tree returns; the thread
 /// limit in force in the tree ([`Net::threads`](crate::Net::threads)), the
 /// calls on threads counted against it
 /// ([`Net::threads_in_use`](crate::Net::threads_in_use)), and whether the
@@ -539,6 +540,13 @@ struct Link {
 pub(crate) struct SharedClock {
     reading: Mutex<Reading>,
     spawner: Mutex<Option<crate::firing::Spawner>>,
+    /// What its outermost net was given to call as a transition function
+    /// returns ([`Net::wake_on_return`](crate::Net::wake_on_return)): each
+    /// function asks for it here as it returns, whichever net of the tree
+    /// launched it, so one given or taken off meanwhile counts for it. That
+    /// net keeps it, and so it lapses here as the net replaces it, takes it
+    /// off or is dropped.
+    wake: Mutex<Option<crate::firing::WakeLent>>,
     /// The number of threads the last call in the tree that stated one
     /// stated, 16 before any.
     threads: AtomicUsize,
@@ -1119,6 +1127,7 @@ impl SharedClock {
         SharedClock {
             reading: Mutex::new(reading),
             spawner: Mutex::new(None),
+            wake: Mutex::new(None),
             threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
             in_use: Mutex::new(InUse::new()),
             calls: Mutex::default(),
@@ -1150,6 +1159,23 @@ impl SharedClock {
     /// Gives the tree `spawner`, or takes its spawner off.
     pub(crate) fn set_spawner(&self, spawner: Option<crate::firing::Spawner>) {
         *self.spawner.lock().unwrap_or_else(PoisonError::into_inner) = spawner;
+    }
+
+    /// What the return of a transition function of the tree calls, if its
+    /// outermost net was given anything.
+    pub(crate) fn wake(&self) -> Option<crate::firing::Wake> {
+        self.wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(crate::firing::WakeLent::upgrade)
+            .map(|wake| crate::firing::Wake::clone(&wake))
+    }
+
+    /// Has the return of each transition function of the tree call `wake`,
+    /// what its outermost net was given, or nothing.
+    pub(crate) fn set_wake(&self, wake: Option<&Arc<crate::firing::Wake>>) {
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = wake.map(Arc::downgrade);
     }
 
     /// The thread limit in force in the tree.
@@ -1905,15 +1931,18 @@ impl Net {
     pub(crate) fn enter_clock(&self, shared: &Arc<SharedClock>) {
         if self.clock.enter(shared) {
             self.forget_timed();
-            self.count_calls_in(shared);
+            self.functions_enter(shared);
             self.each_net_within(&mut |_, inner| inner.enter_clock(shared));
         }
     }
 
-    /// Counts the calls on threads this net counts itself, of its firings
-    /// in flight and its abandoned functions, in the tree whose clock is
-    /// `shared` from now, and out of the tree they were counted in.
-    fn count_calls_in(&self, shared: &Arc<SharedClock>) {
+    /// Notes that the transition functions of this net's own, of its firings
+    /// in flight and its abandoned ones, are in the tree whose clock is
+    /// `shared` from now: their returns call what its outermost net was
+    /// given, and their calls on threads count there, and out of the tree
+    /// they were counted in.
+    fn functions_enter(&self, shared: &Arc<SharedClock>) {
+        self.each_own_watch(&mut |watch, _| watch.enter(shared));
         let flights = self.transitions.iter().flat_map(|slot| slot.flights.iter());
         let counted = flights.filter_map(|flight| flight.counted.as_ref()).chain(
             self.abandoned
@@ -1953,11 +1982,13 @@ impl Net {
     /// failed with in one of the old tree's is forgotten
     /// ([`forget_raised`](Net::forget_raised)). The calls on threads it and
     /// the nets inside it count go with them, out of the old tree's count
-    /// and into the new one's.
+    /// and into the new one's. What this net was given to call as a
+    /// transition function returns is the new tree's.
     pub(crate) fn leave_tree(&self) {
         let copy = self.clock.leave();
+        copy.set_wake(self.wake.as_ref());
         self.forget_raised();
-        self.count_calls_in(&copy);
+        self.functions_enter(&copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(&copy));
     }
 
@@ -1966,7 +1997,7 @@ impl Net {
     fn follow_clock(&self, copy: &Arc<SharedClock>) {
         self.clock.follow(copy);
         self.forget_raised();
-        self.count_calls_in(copy);
+        self.functions_enter(copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(copy));
     }
 }

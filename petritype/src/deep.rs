@@ -492,6 +492,7 @@ impl Net {
     /// [`within_member`](Net::within_member), within its call.
     fn in_member<R>(&mut self, member: &Member, f: impl FnOnce(&mut Net, Level) -> R) -> Option<R> {
         let place = PlaceId(member.place as u32);
+        let wake = self.wake_to_lend();
         let At::Token { token, .. } = member.at else {
             let slot = &mut self.places[member.place];
             let place_name = std::sync::Arc::clone(&slot.meta.shared_name);
@@ -507,8 +508,10 @@ impl Net {
                 .clock
                 .stands_under(&self.clock, Stand::subnet(place, &place_name));
             subnet.set_lent(self.observation.lend(|| level.step.clone()));
+            subnet.wake_lent = wake;
             let result = catch_unwind(AssertUnwindSafe(|| subnet.joined(|net| f(net, level))));
             subnet.set_lent(None);
+            subnet.wake_lent = None;
             let lifted = subnet.take_lifted();
             self.lift_subnet(place, member.id, lifted);
             return Some(result.unwrap_or_else(|panic| resume_unwind(panic)));
@@ -538,8 +541,10 @@ impl Net {
                 id: member.id,
             };
             inner.set_lent(self.observation.lend(|| level.step.clone()));
+            inner.wake_lent = wake;
             let result = catch_unwind(AssertUnwindSafe(|| inner.joined(|net| f(net, level))));
             inner.set_lent(None);
+            inner.wake_lent = None;
             (name, result, inner.take_lifted())
         };
         let told = self.lift_token(place, token, name, member.id, lifted);
@@ -574,6 +579,7 @@ impl Net {
         let Some((level, rest)) = rest.split_first() else {
             return Ok(f(self, way));
         };
+        let wake = self.wake_to_lend();
         match level.step {
             PathStep::Subnet { place } => {
                 let Some(slot) = self.places.get_mut(place.0 as usize) else {
@@ -586,10 +592,12 @@ impl Net {
                 };
                 subnet.clock.stands_under(&self.clock, stand);
                 subnet.set_lent(self.observation.lend(|| level.step.clone()));
+                subnet.wake_lent = wake;
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     subnet.joined(|net| net.down(way, rest, f))
                 }));
                 subnet.set_lent(None);
+                subnet.wake_lent = None;
                 if matches!(result, Ok(Err(_))) {
                     return result.unwrap_or_else(|panic| resume_unwind(panic));
                 }
@@ -624,10 +632,12 @@ impl Net {
                         Stand::token((place, &place_name), (token, arrival), (which, &name));
                     inner.clock.stands_under(&self.clock, stand);
                     inner.set_lent(self.observation.lend(|| level.step.clone()));
+                    inner.wake_lent = wake;
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         inner.joined(|net| net.down(way, rest, f))
                     }));
                     inner.set_lent(None);
+                    inner.wake_lent = None;
                     if matches!(result, Ok(Err(_))) {
                         return result.unwrap_or_else(|panic| resume_unwind(panic));
                     }

@@ -1771,6 +1771,11 @@ impl Net {
         self.elsewhere.retain(|other| !other.watch.released());
         self.kept.forget_summary();
         self.observation.quiescence_untold();
+        self.each_own_watch(&mut |watch, taken_on| {
+            if taken_on {
+                watch.enter(&tree);
+            }
+        });
         if self.wake.is_some() {
             self.spread_wake();
         }

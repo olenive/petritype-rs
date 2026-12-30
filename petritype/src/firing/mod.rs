@@ -133,7 +133,7 @@ use crate::transition::FlightMark;
 pub(crate) use abandon::{Elsewhere, LetGo};
 pub(crate) use fire::{More, NoSeat, OwnChange, Seats};
 pub(crate) use hand_over::{
-    Done, FunctionWatch, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
+    Done, FunctionWatch, Job, Seat, ThreadStarter, Wake, WakeLent, Work, countable, start_thread,
 };
 pub use in_flight::{FiringInFlight, FiringReserved, Holder, Outranker, TakenToken};
 pub(crate) use outcome::{End, Ping};
@@ -613,18 +613,6 @@ impl Launched {
         let seat =
             seat.expect("a firing whose function starts was launched, which gave it its seat");
         (work, seat, head)
-    }
-
-    /// Has its transition function's return call `wake`, unless the net
-    /// that launched it gave it something to call already: a firing a net
-    /// launched inside another wakes the program of the net it was asked
-    /// of.
-    pub(crate) fn wake_if_none(&self, wake: Option<&Wake>) {
-        if let Some(wake) = wake
-            && !self.watch.has_wake()
-        {
-            self.watch.set_wake(Some(Arc::clone(wake)));
-        }
     }
 }
 

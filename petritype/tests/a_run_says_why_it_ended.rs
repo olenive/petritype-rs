@@ -1484,6 +1484,68 @@ fn what_is_due_in_a_net_lent_beside_the_run_s_is_named() {
     }
 }
 
+/// A token that a firing moved to another place: what is due beside the run is
+/// named where the net stands now.
+#[test]
+fn what_is_due_in_a_net_lent_beside_the_run_s_is_named_where_the_net_stands_now() {
+    for mode in MODES {
+        let mut net = still(|b| {
+            let yard = b.place_nested::<Rig>("Yard");
+            let road = b.place_nested::<Rig>("Road");
+            b.seed(yard, [Rig(inner(|_| {}), inner(|b| timed(b, "Ring", 6)))]);
+            let rig = (TakeArc::new(yard).named("rig"),);
+            let out = (road.named("out").passing_on("rig"),);
+            b.transition("Leave", rig, out, |rig: Lent<Rig>| (rig.pass_on(),))
+                .inline();
+        });
+        for place in ["Yard", "Road"] {
+            if place == "Road" {
+                begin(&mut net, "Leave");
+            }
+            let (at, rig) = token(&net, place, 1);
+            let summary = net.nested_scope(at, rig, |nets| run(nets[0].1, mode, until(5)));
+            let summary = summary.expect("a scope");
+            let summary = match place {
+                // Nothing is due by then, and the clock goes on.
+                "Yard" => {
+                    assert_told(&net, &summary, &[InstantReached, AtRest], &[]);
+                    continue;
+                }
+                _ => net.nested_scope(at, rig, |nets| run(nets[0].1, mode, until(10))),
+            };
+            let named = [said("fire", "Ring", None, 6, &["Road"], &["around"])];
+            assert_told(&net, &summary.expect("a scope"), &[Waits], &named);
+        }
+    }
+}
+
+/// Everything that came due there by the clock's reading is named, not the first
+/// alone: the clock moved past both, and was then brought to a stand.
+#[test]
+fn everything_due_by_the_reading_in_a_net_lent_beside_the_run_s_is_named() {
+    for mode in MODES {
+        let hand = ManualTime::new(at(0));
+        let mut net = net_of(1.0, &hand, |b| {
+            let rigs = b.place_nested::<Rig>("Rigs");
+            let trailer = inner(|b| {
+                timed(b, "Ring", 6);
+                timed(b, "Chime", 3);
+                timed(b, "Later", 9);
+            });
+            b.seed(rigs, [Rig(inner(|_| {}), trailer)]);
+        });
+        hand.move_on(MINUTE * 7);
+        net.set_clock_rate(0.0).expect("it stands still");
+        let (rigs, rig) = token(&net, "Rigs", 1);
+        let summary = net.nested_scope(rigs, rig, |nets| run(nets[0].1, mode, until(10)));
+        let named = [
+            said("fire", "Chime", None, 3, &["Rigs"], &["around"]),
+            said("fire", "Ring", None, 6, &["Rigs"], &["around"]),
+        ];
+        assert_told(&net, &summary.expect("a scope"), &[Waits], &named);
+    }
+}
+
 /// A run of the car's engine, a subnet that two scopes lend, names its own way
 /// and that of each net around from the outermost net.
 #[test]

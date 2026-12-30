@@ -504,7 +504,15 @@ fn valid_rate(rate: f64) -> bool {
 /// tree's clock through a shared borrow.
 /// With it, where the net stands in the walk down that tree
 /// ([`Stands`]), set each time a call goes down into it.
-pub(crate) struct NetClock(Mutex<Link>, Mutex<Stands>);
+pub(crate) struct NetClock(Mutex<Link>, Mutex<Stood>);
+
+/// Where a net stands, with one copy to share, made once something asks for it
+/// and dropped as the net stands elsewhere.
+#[derive(Default)]
+struct Stood {
+    at: Stands,
+    shared: Option<Arc<Stands>>,
+}
 
 #[derive(Clone)]
 struct Link {
@@ -983,13 +991,20 @@ impl NetClock {
         let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
-        self.stand().clear();
+        *self.stand() = Stood::default();
         copy
     }
 
     /// Where this net stands in the walk down its tree.
     pub(crate) fn stands(&self) -> Stands {
-        self.stand().clone()
+        self.stand().at.clone()
+    }
+
+    /// The same, in a copy that is shared while the net stands there.
+    pub(crate) fn stands_shared(&self) -> Arc<Stands> {
+        let mut stood = self.stand();
+        let Stood { at, shared } = &mut *stood;
+        Arc::clone(shared.get_or_insert_with(|| Arc::new(at.clone())))
     }
 
     /// The same, of an outermost net, wherever it stood before, nowhere.
@@ -1000,7 +1015,7 @@ impl NetClock {
         }
     }
 
-    fn stand(&self) -> MutexGuard<'_, Stands> {
+    fn stand(&self) -> MutexGuard<'_, Stood> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1012,13 +1027,13 @@ impl NetClock {
 
     /// The same, `around` being the clock of the net around.
     pub(crate) fn stands_under(&self, around: &NetClock, step: Stand) {
-        self.stand_at(&around.stand(), step);
+        self.stand_at(&around.stand().at, step);
     }
 
     fn stand_at(&self, around: &[Stand], step: Stand) {
-        let mut stands = self.stand();
+        let mut stood = self.stand();
         // Most calls go down where the last one did.
-        if let Some((last, above)) = stands.split_last()
+        if let Some((last, above)) = stood.at.split_last()
             && last.is_same(&step)
             && above.len() == around.len()
             && above
@@ -1028,9 +1043,10 @@ impl NetClock {
         {
             return;
         }
-        stands.clear();
-        stands.extend_from_slice(around);
-        stands.push(step);
+        stood.shared = None;
+        stood.at.clear();
+        stood.at.extend_from_slice(around);
+        stood.at.push(step);
     }
 
     /// Goes by `copy`, the clock the net around it took as it left its

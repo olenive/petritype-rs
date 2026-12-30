@@ -1770,6 +1770,7 @@ impl NetBuilder {
             holds: Vec::new(),
             held_still: None,
             lent_by: None,
+            names: crate::runs_inside::KeptNames::default(),
             resettable: self.resettable,
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),

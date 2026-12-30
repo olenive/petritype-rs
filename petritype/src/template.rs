@@ -298,6 +298,8 @@ pub(crate) fn build_stamped(
         params: params.clone(),
         factory: Arc::clone(factory),
     });
+    // The factory may have used the net already, which was then called by its id.
+    net.names = crate::runs_inside::KeptNames::default();
     Ok(net)
 }
 

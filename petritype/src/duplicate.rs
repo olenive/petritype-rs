@@ -311,6 +311,7 @@ impl Net {
             holds: Vec::new(),
             held_still: None,
             lent_by: None,
+            names: crate::runs_inside::KeptNames::default(),
             resettable: self.resettable,
             exposed: self.exposed,
             held: None,

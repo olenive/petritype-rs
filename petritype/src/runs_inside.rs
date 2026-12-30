@@ -25,8 +25,9 @@
 //! only at the nets that changed since.
 
 use std::any::Any;
+use std::cell::OnceCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::clock::DueKind;
 use crate::clock::{HorizonForRunsInside, SystemTime};
@@ -90,30 +91,58 @@ pub(crate) struct Opening {
     /// What is ahead in each net lent that tells it, as it last told; empty
     /// where none does.
     told: Vec<Told>,
+    /// What that is, by name, net by net in the same order: one list for all of
+    /// them, so that a net that tells again takes no memory anew.
+    things: Vec<Thing>,
 }
 
 /// What a net lent beside others tells of itself and the nets inside it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Told {
     net: NetId,
     ahead: Ahead,
-    /// What that is, by name: each firing in flight, and what is due by the
-    /// first instant, past which no run moves the clock. `None` while a call of
-    /// the net goes on, which tells it as it ends: a run beside it begins
-    /// between two calls.
-    things: Option<Vec<Thing>>,
+    /// How many things it tells by name: each firing in flight, and what is due
+    /// by the first instant, past which no run moves the clock. None while a
+    /// call of the net goes on, which tells them as it ends: a run beside it
+    /// begins between two calls.
+    named: usize,
+}
+
+/// By when what is due is named: by the first instant at which something is, or
+/// by the clock's reading.
+struct By<'a> {
+    first: Option<SystemTime>,
+    now: &'a Now<'a>,
+}
+
+/// The reading of a clock that stands still, read once something asks for it:
+/// where one thing alone is due in a net, nothing does.
+struct Now<'a>(OnceCell<SystemTime>, &'a dyn Fn() -> SystemTime);
+
+impl Now<'_> {
+    fn read(&self) -> SystemTime {
+        *self.0.get_or_init(self.1)
+    }
+}
+
+impl By<'_> {
+    /// Whether what is due at `at` is named.
+    fn names(&self, at: SystemTime) -> bool {
+        Some(at) <= self.first || at <= self.now.read()
+    }
 }
 
 /// Something in a net around a run's that the run cannot do: something due, or
-/// a firing in flight.
+/// a firing in flight. A net lent beside others tells these each time a call of
+/// it ends, so the names, and where its net stands, are shared and not copied.
 #[derive(Debug, Clone)]
 pub(crate) struct Thing {
-    /// Its net: where it stands in the walk down the tree, and what names it.
-    pub(crate) stands: Stands,
-    pub(crate) net: Called,
-    /// Its transition there, with its name.
+    /// Where its net stands in the walk down the tree.
+    pub(crate) stands: Arc<Stands>,
+    /// The names of its net.
+    names: Arc<Names>,
+    /// Its transition there.
     pub(crate) transition: TransitionId,
-    pub(crate) name: String,
     pub(crate) firing: Option<FiringId>,
     /// What is due, and when; `None` for a firing in flight.
     pub(crate) due: Option<(SystemTime, DueKind)>,
@@ -121,17 +150,27 @@ pub(crate) struct Thing {
     /// switched off.
     pub(crate) switched_off: bool,
     /// The firing around that holds its net, for what waits until that lets go.
-    pub(crate) held: Option<Holding>,
+    pub(crate) held: Option<Box<Holding>>,
 }
 
 impl Thing {
+    /// How the library's words call its net.
+    pub(crate) fn net(&self) -> String {
+        self.names.net.name()
+    }
+
+    /// The name of its transition.
+    pub(crate) fn name(&self) -> &str {
+        &self.names.transitions[self.transition.0 as usize]
+    }
+
     /// Where it comes among the things due: by its instant, then by its net in
     /// the walk, then as a refused advance has it.
     pub(crate) fn when(&self) -> Option<(SystemTime, &Stands, (u8, u64))> {
         let (at, kind) = self.due?;
         Some((
             at,
-            &self.stands,
+            &*self.stands,
             among_alike(self.transition.0 as usize, kind),
         ))
     }
@@ -145,20 +184,39 @@ pub(crate) struct Called {
 }
 
 impl Called {
-    fn of(net: &Net) -> Called {
-        #[cfg(feature = "serde")]
-        let template = net.template().map(str::to_owned);
-        #[cfg(not(feature = "serde"))]
-        let template = None;
-        Called {
-            id: net.id,
-            template,
-        }
-    }
-
-    pub(crate) fn name(&self) -> String {
+    fn name(&self) -> String {
         let id = || format!("{:?}", self.id);
         self.template.clone().unwrap_or_else(id)
+    }
+}
+
+/// The names of a net: how the library's words call it, and its transitions by
+/// their index.
+#[derive(Debug)]
+struct Names {
+    net: Called,
+    transitions: Vec<String>,
+}
+
+/// The names of a net, in one list that everything told of the net shares: made
+/// when something is first told of it by name, and kept, since neither changes
+/// once a net is built.
+#[derive(Debug, Default)]
+pub(crate) struct KeptNames(OnceLock<Arc<Names>>);
+
+impl KeptNames {
+    /// The names of the net `id`, built from the template `template`, whose
+    /// transitions these are.
+    fn of(&self, id: NetId, template: Option<&str>, transitions: &[TransitionSlot]) -> &Arc<Names> {
+        self.0.get_or_init(|| {
+            Arc::new(Names {
+                net: Called {
+                    id,
+                    template: template.map(str::to_owned),
+                },
+                transitions: transitions.iter().map(|slot| slot.name.clone()).collect(),
+            })
+        })
     }
 }
 
@@ -181,8 +239,8 @@ impl Holding {
         let slot = &of.transitions[index];
         let under_way = flight.under_way();
         Holding {
-            since: (flight.reserved_at, of.stands.clone()),
-            net: of.net.clone(),
+            since: (flight.reserved_at, Stands::clone(of.stands)),
+            net: of.names.net.clone(),
             holder: WaitingHolder {
                 firing: flight.id,
                 transition: TransitionId::of(of.family, index),
@@ -228,9 +286,9 @@ struct HeldBy {
 
 /// The parts of a net that say what is ahead in it.
 struct Parts<'a> {
-    net: &'a Called,
+    names: &'a Arc<Names>,
     family: Family,
-    stands: &'a Stands,
+    stands: &'a Arc<Stands>,
     places: &'a [PlaceSlot],
     transitions: &'a [TransitionSlot],
     waits: &'a [Option<Wait>],
@@ -263,6 +321,8 @@ struct OpenScope {
     family: Family,
     #[cfg(feature = "serde")]
     stamp: Stamped,
+    /// Its names, once something in it is told by name.
+    names: KeptNames,
     places: Vec<PlaceSlot>,
     transitions: Vec<TransitionSlot>,
     waits: Vec<Option<Wait>>,
@@ -322,59 +382,62 @@ impl OpenScope {
     /// instant or by `now`.
     fn things(&mut self, stands: &Stands, but: Option<NetId>, now: SystemTime) -> Vec<Thing> {
         let rest = self.rest();
-        let told = self.opening.told.iter();
-        let told = told.filter(|told| Some(told.net) != but);
-        let mut found: Vec<Thing> = told
-            .filter_map(|told| told.things.clone())
-            .flatten()
-            .collect();
-        let Some(by) = rest.named_by(now) else {
+        let mut found = Vec::new();
+        let mut things = self.opening.things.as_slice();
+        for told in &self.opening.told {
+            let (of_this, others) = things.split_at(told.named);
+            if Some(told.net) != but {
+                found.extend_from_slice(of_this);
+            }
+            things = others;
+        }
+        if rest == Ahead::default() {
             return found;
-        };
+        }
+        let read = || now;
+        let now = Now(OnceCell::new(), &read);
+        let by = rest.named_by(&now);
         #[cfg(feature = "serde")]
-        let template = self.stamp.0.as_ref().map(|stamp| stamp.name.clone());
+        let template = self.stamp.0.as_ref().map(|stamp| stamp.name.as_str());
         #[cfg(not(feature = "serde"))]
         let template = None;
-        let net = Called {
-            id: self.net,
-            template,
-        };
         let parts = Parts {
-            net: &net,
+            names: self.names.of(self.net, template, &self.transitions),
             family: self.family,
-            stands,
+            stands: &Arc::new(stands.clone()),
             places: &self.places,
             transitions: &self.transitions,
             waits: &self.waits,
             rechecks: &self.rechecks,
         };
-        parts.things(Some(self.lent), &HeldBy::default(), by, &mut found);
+        parts.things(Some(self.lent), &HeldBy::default(), &by, &mut found);
         found
     }
 }
 
 impl Ahead {
-    /// The instant by which what is due is named, the clock reading `now`:
-    /// `None` where there is nothing to name.
-    fn named_by(self, now: SystemTime) -> Option<SystemTime> {
-        (self.in_flight || self.due.is_some()).then(|| self.due.map_or(now, |due| due.max(now)))
+    /// By when what is due is named, the clock reading `now`.
+    fn named_by<'a>(self, now: &'a Now<'a>) -> By<'a> {
+        By {
+            first: self.due,
+            now,
+        }
     }
 }
 
 impl Parts<'_> {
     /// Each firing in flight in the net and in the nets inside it, but in those
-    /// `but` says, and what is due there by `by`, net by net in walk order, with
-    /// the firing that holds the net, `held` so, into `found`.
-    fn things(&self, but: Option<LentNets>, held: &HeldBy, by: SystemTime, found: &mut Vec<Thing>) {
+    /// `but` says, and what is due there by `by`, with the firing that holds the
+    /// net, `held` so, into `found`, in no order: a run's end sorts them.
+    fn things(&self, but: Option<LentNets>, held: &HeldBy, by: &By<'_>, found: &mut Vec<Thing>) {
         let thing = |index: usize, firing, due: Option<(SystemTime, DueKind)>| {
             let slot = &self.transitions[index];
             let by_token = held.token.as_ref();
             let kind = due.map(|(_, kind)| kind);
             Thing {
-                stands: self.stands.clone(),
-                net: self.net.clone(),
+                stands: Arc::clone(self.stands),
+                names: Arc::clone(self.names),
                 transition: TransitionId::of(self.family, index),
-                name: slot.name.clone(),
                 firing,
                 due,
                 switched_off: matches!(kind, Some(DueKind::Deadline(id)) if !slot.switched_on
@@ -384,34 +447,22 @@ impl Parts<'_> {
                     Some(DueKind::Deadline(_)) => by_token,
                     Some(DueKind::Recheck) | None => None,
                 }
-                .cloned(),
+                .map(|held| Box::new(held.clone())),
             }
         };
-        let mut dues: Vec<(SystemTime, usize, DueKind)> =
-            own_dues(self.transitions, self.waits, self.rechecks).collect();
-        dues.retain(|&(at, _, _)| at <= by);
-        dues.sort_by_key(|&(at, index, kind)| (at, among_alike(index, kind)));
         let firing = |kind| match kind {
             DueKind::Deadline(firing) | DueKind::Try(firing) => Some(firing),
             DueKind::Fire | DueKind::Recheck => None,
         };
+        let dues = own_dues(self.transitions, self.waits, self.rechecks);
         found.extend(
-            dues.into_iter()
+            dues.filter(|&(at, _, _)| by.names(at))
                 .map(|(at, index, kind)| thing(index, firing(kind), Some((at, kind)))),
         );
-        let slots = self.transitions.iter().enumerate();
-        let mut flying: Vec<(usize, FiringId)> = slots
-            .flat_map(|(index, slot)| {
-                let flights = slot.flights.iter().filter(|flight| !flight.is_waiting());
-                flights.map(move |flight| (index, flight.id))
-            })
-            .collect();
-        flying.sort_by_key(|&(index, id)| (index, id.0));
-        found.extend(
-            flying
-                .into_iter()
-                .map(|(index, id)| thing(index, Some(id), None)),
-        );
+        for (index, slot) in self.transitions.iter().enumerate() {
+            let flights = slot.flights.iter().filter(|flight| !flight.is_waiting());
+            found.extend(flights.map(|flight| thing(index, Some(flight.id), None)));
+        }
         for (index, slot) in self.places.iter().enumerate() {
             // A window's tokens are its subnet's, and found there.
             if slot.meta.window.is_some() {
@@ -420,7 +471,7 @@ impl Parts<'_> {
             let here = PlaceId(index as u32);
             let name = &slot.meta.shared_name;
             if let Some(subnet) = &slot.subnet {
-                let mut stands = self.stands.clone();
+                let mut stands = Stands::clone(self.stands);
                 stands.push(Stand::subnet(here, name));
                 // Any firing of a transition that reaches the subnet holds it.
                 let port = self.first_holding(&|index, _| {
@@ -431,9 +482,13 @@ impl Parts<'_> {
                     token: held.token.clone(),
                     port: Holding::first(held.port.clone(), port),
                 };
-                subnet
-                    .net
-                    .things_within(&stands, inside_subnet(but, here), &held, by, found);
+                subnet.net.things_within(
+                    &Arc::new(stands),
+                    inside_subnet(but, here),
+                    &held,
+                    by,
+                    found,
+                );
                 continue;
             }
             let Some(nested) = slot.meta.nested else {
@@ -457,9 +512,9 @@ impl Parts<'_> {
                     let value: &dyn Any = &**value;
                     for (which, (net, inner)) in (nested.nets)(value).into_iter().enumerate() {
                         let stand = Stand::token((here, name), (token, arrival), (which, net));
-                        let mut stands = self.stands.clone();
+                        let mut stands = Stands::clone(self.stands);
                         stands.push(if taken { stand.taken() } else { stand });
-                        inner.things_within(&stands, None, &held, by, found);
+                        inner.things_within(&Arc::new(stands), None, &held, by, found);
                     }
                 };
             for (at, (token, value)) in slot.tokens.iter().enumerate() {
@@ -535,17 +590,19 @@ impl OpenScopes {
     /// Notes what is ahead in `net` now, which `by` lent and which tells it, by
     /// name too where `named`, and so in each net around it that tells it too.
     fn tell(&self, net: &Net, by: LentBy, named: bool) {
-        let (mut told, mut by) = (net.told(named), by);
+        let mut by = by;
+        let (mut ahead, mut things) = (net.ahead(), Vec::new());
+        let mut told = net.id;
         let mut each = self.each();
+        if named {
+            let read = || net.now();
+            net.things_told(ahead, &Now(OnceCell::new(), &read), &mut things);
+        }
         let mut above: Option<(Stands, SystemTime)> = None;
         while by.tells
             && let Some(scope) = each.iter_mut().find(|scope| scope.is(by))
         {
-            let noted = &mut scope.opening.told;
-            match noted.iter_mut().find(|was| was.net == told.net) {
-                Some(was) => *was = told,
-                None => noted.push(told),
-            }
+            scope.opening.take_in((told, ahead), &mut things);
             let AroundIt::Lent(around, lent_by) = scope.opening.around else {
                 return;
             };
@@ -553,22 +610,38 @@ impl OpenScopes {
                 return;
             }
             let steps = scope.steps();
-            let things = named.then(|| {
+            if named {
                 let (stands, now) = above.get_or_insert_with(|| (net.clock.stands(), net.now()));
                 stands.truncate(stands.len().saturating_sub(steps));
-                scope.things(stands, None, *now)
-            });
-            told = Told {
-                net: around,
-                ahead: scope.told(None).and(scope.rest()),
-                things,
-            };
+                things = scope.things(stands, None, *now);
+            }
+            told = around;
+            ahead = scope.told(None).and(scope.rest());
             by = lent_by;
         }
     }
 }
 
 impl Opening {
+    /// Takes in what `net` tells, `ahead`, and by name `things`, which it empties,
+    /// in place of what that net told before.
+    fn take_in(&mut self, (net, ahead): (NetId, Ahead), things: &mut Vec<Thing>) {
+        let at = self.told.iter().position(|told| told.net == net);
+        let at = at.unwrap_or(self.told.len());
+        let first: usize = self.told[..at].iter().map(|told| told.named).sum();
+        let before = self.told.get(at).map_or(0, |told| told.named);
+        let told = Told {
+            net,
+            ahead,
+            named: things.len(),
+        };
+        self.things.splice(first..first + before, things.drain(..));
+        match self.told.get_mut(at) {
+            Some(was) => *was = told,
+            None => self.told.push(told),
+        }
+    }
+
     /// Lends `nets`, all those the scope lends: what each keeps of it. Where
     /// the program can reach one while another runs, notes what is ahead in
     /// each.
@@ -576,7 +649,20 @@ impl Opening {
         let around_tells = matches!(self.around, AroundIt::Lent(_, by) if by.tells);
         let tells = nets.len() > 1 || around_tells;
         if tells {
-            self.told.extend(nets.map(|net| net.told(true)));
+            // They have one clock.
+            let mut nets = nets.peekable();
+            let first = nets.peek().copied();
+            let read = || first.expect("a net").now();
+            let now = Now(OnceCell::new(), &read);
+            for net in nets {
+                let (ahead, before) = (net.ahead(), self.things.len());
+                net.things_told(ahead, &now, &mut self.things);
+                self.told.push(Told {
+                    net: net.id,
+                    ahead,
+                    named: self.things.len() - before,
+                });
+            }
         }
         LentBy {
             scope: self.number,
@@ -615,6 +701,7 @@ impl Opening {
             family,
             #[cfg(feature = "serde")]
             stamp: Stamped(net.stamp.take()),
+            names: KeptNames::default(),
             opening: self,
             lent,
             rest: None,
@@ -781,6 +868,7 @@ impl Net {
             number: NEXT_SCOPE.fetch_add(1, Ordering::Relaxed),
             around,
             told: Vec::new(),
+            things: Vec::new(),
         })
     }
 
@@ -825,40 +913,46 @@ impl Net {
         }
     }
 
-    /// What this net tells of itself and the nets inside it, by name too where
-    /// `named`.
-    fn told(&self, named: bool) -> Told {
-        let ahead = self.ahead();
-        let things = named.then(|| {
-            let mut things = Vec::new();
-            if ahead != Ahead::default()
-                && let Some(by) = ahead.named_by(self.now())
-            {
-                let stands = self.clock.stands();
-                self.things_within(&stands, None, &HeldBy::default(), by, &mut things);
-            }
-            things
-        });
-        Told {
-            net: self.id,
-            ahead,
-            things,
+    /// What this net tells by name of itself and the nets inside it, in which
+    /// `ahead` is ahead as just read, into `things`, its clock reading `now`.
+    fn things_told(&self, ahead: Ahead, now: &Now<'_>, things: &mut Vec<Thing>) {
+        if ahead == Ahead::default() {
+            return;
         }
+        let by = ahead.named_by(now);
+        let stands = self.clock.stands_shared();
+        self.things_noted(&stands, None, &HeldBy::default(), &by, things);
     }
 
     /// [`Parts::things`] of this net, which stands at `stands`. It asks no
     /// designer's function: what is due is as last noted.
     fn things_within(
         &self,
-        stands: &Stands,
+        stands: &Arc<Stands>,
         but: Option<LentNets>,
         held: &HeldBy,
-        by: SystemTime,
+        by: &By<'_>,
         found: &mut Vec<Thing>,
     ) {
         self.note_own_changes();
+        self.things_noted(stands, but, held, by, found);
+    }
+
+    /// The same of a net whose own changes are noted.
+    fn things_noted(
+        &self,
+        stands: &Arc<Stands>,
+        but: Option<LentNets>,
+        held: &HeldBy,
+        by: &By<'_>,
+        found: &mut Vec<Thing>,
+    ) {
+        #[cfg(feature = "serde")]
+        let template = self.template();
+        #[cfg(not(feature = "serde"))]
+        let template = None;
         let parts = Parts {
-            net: &Called::of(self),
+            names: self.names.of(self.id, template, &self.transitions),
             family: self.family(),
             stands,
             places: &self.places,
@@ -1022,5 +1116,149 @@ mod tests {
         assert!(ran.expect("a scope"));
         assert_eq!(kept(&net)[0], Some(Some(at(6))));
         assert_eq!(net.now(), at(6));
+    }
+
+    /// One token carries two nets, which a scope lends together.
+    struct Pair(Net, Net);
+
+    impl std::fmt::Debug for Pair {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Pair")
+        }
+    }
+
+    impl crate::Nested for Pair {
+        fn nets(&self) -> Vec<(&str, &Net)> {
+            vec![("one", &self.0), ("other", &self.1)]
+        }
+
+        fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+            vec![("one", &mut self.0), ("other", &mut self.1)]
+        }
+    }
+
+    /// A net whose place `Pairs` holds the two nets as one token.
+    fn holding(one: Net, other: Net) -> (Net, crate::PlaceRef<Pair>, TokenId) {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::simulated(at(0)));
+        let pairs = b.place_nested::<Pair>("Pairs");
+        b.seed(pairs, [Pair(one, other)]);
+        let net = b.build().expect("a yard");
+        let (token, _) = net.tokens(pairs.id()).next().expect("a pair");
+        (net, pairs, token)
+    }
+
+    /// A net lent beside another tells what is due in it as each of its calls
+    /// ends, and every time by the one list of names it keeps. A net that is lent
+    /// alone, or on a clock that moves, makes none.
+    #[test]
+    fn a_net_lent_beside_another_tells_by_one_list_of_names() {
+        let (mut net, pairs, token) = holding(car(4), car(6));
+        let told = |net: &Net| -> Vec<(NetId, Arc<Names>)> {
+            let shared = net.clock.shared();
+            let each = shared.scopes.each();
+            let things = each[0].opening.things.iter();
+            things
+                .map(|thing| (thing.names.net.id, Arc::clone(&thing.names)))
+                .collect()
+        };
+        let mut lists = Vec::new();
+        for _ in 0..2 {
+            let scope = net.nested_scope(pairs.id(), token, |nets| {
+                lists.push(told(nets[0].1));
+                // Nothing is due yet: the call changes nothing, and tells again.
+                nets[1].1.fire(None).expect("it answers");
+                lists.push(told(nets[0].1));
+            });
+            scope.expect("a scope");
+        }
+        for list in &lists {
+            assert_eq!(list.len(), 2);
+            for ((id, names), (first_id, first)) in list.iter().zip(&lists[0]) {
+                assert!(id == first_id && Arc::ptr_eq(names, first));
+            }
+        }
+
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(at(0)));
+        let yard = b.place_nested::<Net>("Yard");
+        b.seed(yard, [car(4)]);
+        let mut net = b.build().expect("a yard");
+        let (token, _) = net.tokens(yard.id()).next().expect("a car");
+        let none = net.nested_scope(yard.id(), token, |nets| nets[0].1.names.0.get().is_none());
+        assert!(none.expect("a scope"));
+    }
+
+    /// A program's calls on the nets that a scope lends within one call of the net
+    /// around are parts of that call, and each of them tells all the same: the
+    /// scope's closure runs a net beside once they end.
+    #[test]
+    fn a_call_that_joins_the_one_around_tells_what_is_due_by_name() {
+        for fires in [false, true] {
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let bells = b.place::<u64>("Bells");
+            let struck = b.place::<u64>("Struck");
+            b.seed(bells, [1]);
+            let strike = (TakeArc::new(bells).named("bell"),);
+            let puts = (struck.named("struck"),);
+            b.transition("Strike", strike, puts, |bell: Lent<u64>| (*bell,))
+                .inline();
+            b.transition(
+                "Ring",
+                (TakeArc::new(struck).named("bell"),),
+                (),
+                |_: Lent<u64>| (),
+            )
+            .timing(Timing::after(Duration::from_secs(60)))
+            .inline();
+            let other = b.build().expect("a net");
+            let (mut net, pairs, token) = holding(car(9), other);
+            net.begin_one_call();
+            let ran = net.nested_scope(pairs.id(), token, |nets| {
+                if fires {
+                    let strike = nets[1].1.transition_named("Strike");
+                    nets[1].1.fire(strike).expect("it fires").expect("named");
+                }
+                let limits = Limits {
+                    until: Some(at(5)),
+                    ..Limits::default()
+                };
+                drivers::run(nets[0].1, Mode::Sequential, limits).expect("it runs")
+            });
+            assert!(net.end_one_call().is_empty());
+            let named: Vec<_> = ran.expect("a scope").waits_for;
+            let named: Vec<_> = named.iter().map(|each| each.name.as_deref()).collect();
+            match fires {
+                true => assert_eq!(named, [Some("Ring")]),
+                false => assert!(named.is_empty(), "{named:?}"),
+            }
+        }
+    }
+
+    /// A factory that told of its net by name before it gave the net back: the net
+    /// is called by its template from then on.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_net_told_of_before_it_was_stamped_is_called_by_its_template() {
+        let mut templates = crate::Templates::new();
+        templates.register("Cart", |_: &crate::Params| {
+            let (mut net, pairs, token) = holding(car(4), car(6));
+            net.nested_scope(pairs.id(), token, |_| ())?;
+            let Pair(one, _) = net.take(pairs, 1).pop().expect("the pair");
+            assert!(one.names.0.get().is_some(), "it was told of by name");
+            Ok::<_, crate::NetError>(one)
+        });
+        let cart = templates
+            .build("Cart", &crate::Params::new())
+            .expect("a cart");
+        let (mut net, pairs, token) = holding(cart, car(6));
+        let called = net.nested_scope(pairs.id(), token, |nets| {
+            let shared = nets[0].1.clock.shared();
+            let each = shared.scopes.each();
+            each[0].opening.things[0].net()
+        });
+        assert_eq!(called.expect("a scope"), "Cart");
     }
 }

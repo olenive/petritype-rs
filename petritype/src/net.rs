@@ -136,6 +136,9 @@ pub struct Net {
     /// finds what is ahead in the nets around
     /// ([`runs_inside`](crate::runs_inside)). Never saved, duplicated or copied.
     pub(crate) lent_by: Option<crate::runs_inside::LentBy>,
+    /// Its names, once something in it is told by name
+    /// ([`runs_inside`](crate::runs_inside)). Never saved, duplicated or copied.
+    pub(crate) names: crate::runs_inside::KeptNames,
     /// Whether the author declared the net safe to rebuild as a reset. See
     /// [`is_resettable`](Net::is_resettable).
     pub(crate) resettable: bool,

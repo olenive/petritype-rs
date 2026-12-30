@@ -851,7 +851,7 @@ impl Names<'_> {
                 words: format!("{}{}", thing.words(None), said_where(&thing.stands)),
                 path: way_to(&thing.stands),
                 transition: Some(thing.transition),
-                name: Some(thing.name.clone()),
+                name: Some(thing.name().to_owned()),
                 firing: thing.firing,
                 at: thing.due.map(|(at, _)| at),
                 what: thing.due.map(|(_, kind)| kind),
@@ -1146,11 +1146,11 @@ impl Net {
     fn waiting_for_what_is_around(&self, thing: &Thing) -> Option<Waiting> {
         let (at, what) = thing.due?;
         let clock = crate::waiting::ClockWaiting {
-            words: thing.words(Some(&thing.net.name())),
+            words: thing.words(Some(&thing.net())),
             at,
             what,
             transition: thing.transition,
-            name: thing.name.clone(),
+            name: thing.name().to_owned(),
             path: Vec::new(),
             switched_off: thing.switched_off,
             holder: thing.held.as_ref().map(|held| WaitingHolder {
@@ -1356,18 +1356,18 @@ impl Thing {
         let Some((at, kind)) = self.due else {
             let firing = self
                 .firing
-                .map_or_else(String::new, |firing| firing_of(firing, &self.name));
+                .map_or_else(String::new, |firing| firing_of(firing, self.name()));
             return format!("{firing}{of} is in flight");
         };
         let what = match (kind, self.switched_off, net) {
             (DueKind::Deadline(firing), true, _) => format!(
                 "{} waits between tries for its transition to be switched on, and reached its \
                  net_time_deadline at {}",
-                format_args!("{}{of}", firing_of(firing, &self.name)),
+                format_args!("{}{of}", firing_of(firing, self.name())),
                 crate::clock::written(at)
             ),
-            (_, _, Some(net)) => crate::error::due_what_of(&self.name, net, at, kind),
-            (_, _, None) => crate::error::due_what(&self.name, at, kind, true),
+            (_, _, Some(net)) => crate::error::due_what_of(self.name(), net, at, kind),
+            (_, _, None) => crate::error::due_what(self.name(), at, kind, true),
         };
         let held = self.held.as_ref();
         let held = held.map_or_else(String::new, |held| {

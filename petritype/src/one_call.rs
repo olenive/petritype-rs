@@ -161,6 +161,9 @@ pub(crate) struct KeysDue {
     /// Whether a call on this net, or on a net around that reached into it,
     /// is under way, and works out what is due as it ends.
     open: bool,
+    /// Whether that call is one on this net, which tells as it ends what is
+    /// ahead here ([`Net::tell_ahead`]), so that no part of it does.
+    tells: bool,
     noted: Noted,
     /// The part the launching or cancelling call asked of this net is at;
     /// `None` outside one.
@@ -206,13 +209,17 @@ impl Net {
     ) -> R {
         if self.keys_due.open {
             let made = call(self);
-            self.tell_ahead(true);
+            if !self.keys_due.tells {
+                self.tell_ahead(true);
+            }
             return made;
         }
         self.keys_due.open = true;
+        self.keys_due.tells = true;
         self.keys_due.beside.clear();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self)));
         self.keys_due.open = false;
+        self.keys_due.tells = false;
         self.tell_ahead(true);
         let refused = self.refused_keys();
         match made {

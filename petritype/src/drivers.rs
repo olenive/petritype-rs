@@ -4248,6 +4248,70 @@ mod tests {
         }
     }
 
+    /// Where a run's instant ends a step, what the net holds still is up to date
+    /// before anything lands: `Crush`, whose function takes the clock past the
+    /// instant, takes the idle car and then waits for the busy one. The run's
+    /// last round, which comes before that landing, works the holds out too.
+    #[test]
+    fn case_a_a_round_that_the_run_s_instant_ends_checks_after_its_launch() {
+        use std::sync::mpsc;
+        use std::time::{Duration, SystemTime};
+
+        let hand = crate::ManualTime::new(SystemTime::UNIX_EPOCH);
+        let (finished, finish) = mpsc::channel::<()>();
+        let finish = Arc::new(Mutex::new(finish));
+        let car = |radios: u32| {
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let radio = b.place::<u32>("Radio");
+            b.seed(radio, 0..radios);
+            let arc = (TakeArc::new(radio).named("radio"),);
+            let finish = Arc::clone(&finish);
+            b.transition("Remove radio", arc, (), move |_: Lent<u32>| {
+                let _ = finish.lock().unwrap().recv();
+            });
+            b.build().unwrap()
+        };
+        let mut b = NetBuilder::new();
+        let clock = Clock::simulated(SystemTime::UNIX_EPOCH).rate(1.0);
+        b.clock(clock.source(hand.clone()));
+        let yard = b.place_nested::<Net>("Yard");
+        let busy = car(1);
+        let busy_id = busy.id();
+        b.seed(yard, [car(0), busy]);
+        let arc = (TakeArc::new(yard).named("car"),);
+        let crush = b
+            .transition("Crush", arc, (), move |_: Lent<Net>| {
+                hand.move_on(Duration::from_secs(2));
+            })
+            .auto_concurrency(2)
+            .inline()
+            .id();
+        let mut net = b.build().unwrap();
+        let token = net.tokens(yard.id()).last().unwrap().0;
+        net.nested_scope(yard.id(), token, |nets| {
+            let remove = nets[0].1.transition_named("Remove radio").unwrap();
+            nets[0].1.fire(remove).unwrap();
+        })
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&seen);
+        let mut finished = Some(finished);
+        net.observe(move |event, way, net| {
+            if way.is_empty() && matches!(event, crate::Event::Landed { .. }) {
+                noted.lock().unwrap().push(net.holds.clone());
+                drop(finished.take());
+            }
+        });
+        let limits = Limits {
+            until: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
+            ..Limits::default()
+        };
+        let summary = run(&mut net, Mode::Concurrent, limits).unwrap();
+        assert_eq!(summary.counts.launched, 1);
+        assert_eq!(*seen.lock().unwrap(), [[(crush, busy_id)]]);
+    }
+
     /// A try due that gets no worker, with nothing in flight, ends a run
     /// that would launch it, in either mode, in the net run or a net inside
     /// (`firing.md` 27): the error leads down to its net and says that its

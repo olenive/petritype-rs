@@ -3,7 +3,8 @@
 What one firing costs, measured alike in both libraries: one small net
 that uses what an ordinary net uses at every firing, run from N tokens to
 quiescence; what a run and a firing of a tiny net cost, from many short
-runs; and what a firing costs in a net that carries other nets. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
+runs; what a firing costs in a net that carries other nets; and what a step
+pays for the nets held still. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
 Python library builds the same nets and cases from this description.
 
 Decided 2026-12-21: a report only. Nothing in either library changes for
@@ -126,6 +127,39 @@ reservation stands.
 A call looks through the nets inside its own, so a firing costs more beside
 more nets. Costing more for more reservations in each would be a fault, and
 was one once: a run beside 10 nets took over three times as long.
+
+## Steps and the nets held still
+
+What a step pays for finding which nets its net holds still
+(`rules/nets-inside-nets.md` 21). A net with no place of nets should pay
+nothing, and one with such a place little until a transition waits for a busy
+net. Python steps the same five nets by a script of its own, `just
+bench-holds` (`scripts/holds_benchmark.py`), with its own names.
+
+Each step launches and lands one inline firing, of a transition `Turn n`,
+which takes the token of its own place `Wheel n`, a whole number, and puts it
+back. Only `Wheel 0` holds a token, 1.
+
+| Case | Python's | The net |
+|---|---|---|
+| `step-small` | `small` | `Turn 0` to `Turn 2`, no place of nets |
+| `step-large` | `large` | `Turn 0` to `Turn 2999`, no place of nets |
+| `step-at-rest` | `at-rest` | the yard: 99 cars at `Lot`, one at `Bay`, no operator |
+| `step-held` | `held` | the same with one operator, and the car at `Bay` busy, so that `Crush` waits for it and holds it still |
+| `step-deep` | `deep` | the yard with one operator and no car at `Lot`; at `Bay` a net whose one place, `Hold`, passive, holds a net, and so on, the fourth a car, busy |
+
+- **The yard:** `Lot` and `Bay`, passive, whose tokens are nets;
+  `Operators` and `Scrap`, whole numbers; `Crush`, inline, which takes the
+  net at `Bay` as `car` and an `operator`, and puts 1 into `Scrap`; then
+  `Turn 0`.
+- **A car:** `Jobs`, holding 1 and 2; `Done`; and `Work`, which moves a job
+  from one to the other, on a thread in Rust and async in Python. A car is
+  busy while the function of its `Work`, fired there by name, waits for the
+  sample to end.
+
+A sample is 300 calls of `step` on a fresh net, after one that is not timed,
+and is checked: each step landed one firing, and what should be held still
+refuses a step. The figures are nanoseconds per step.
 
 ## One net among many
 

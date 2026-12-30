@@ -27,6 +27,13 @@
 //! `batch-amount` of an amount alone, N 10 and 1,000,000, which should cost the
 //! same, and `batch-tokens` of tokens alone, N 10 and 200.
 //!
+//! The step cases (`step-...`) time one step that launches and lands one inline
+//! firing: of nets with no place of nets, 3 transitions or 3 000, and of nets that
+//! carry others, all at rest, one busy and held still, and one busy four deep and
+//! held still: what holding nets still costs a net (`nets-inside-nets.md` 21), and
+//! that it costs one without such a place nothing. The Python library measures the
+//! same five nets by `just bench-holds`.
+//!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
 //! relative path read from where `just` was started.
@@ -39,13 +46,13 @@ use std::fmt::Write as _;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    AmountArc, BindingFunction, Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, PlaceRef,
-    ReadArc, Spawner, TakeArc, TransitionBuilder, TransitionId,
+    AmountArc, BindingFunction, Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, NetError,
+    PlaceRef, ReadArc, Spawner, Stepping, TakeArc, TransitionBuilder, TransitionId,
 };
 
 /// The one token of `Settings`, which `Scale` reads.
@@ -76,6 +83,17 @@ const CARRYING_TOKENS: [u64; 1] = [1_000];
 const UNDER_WAY: [u64; 2] = [10, 1_000];
 /// The firings timed in each run of an under-way case or a batch case.
 const CALLS: u64 = 30;
+
+/// The tokens a step case's firing takes.
+const ONE_TOKEN: [u64; 1] = [1];
+/// The steps timed in each run of a step case.
+const STEPS: u64 = 300;
+/// The transitions of `step-large`.
+const MANY: usize = 3_000;
+/// The nets `step-at-rest` and `step-held` carry.
+const CARS: usize = 100;
+/// How deep what is busy in `step-deep` is.
+const DEPTH: usize = 4;
 
 // The transition functions, which the net and the plain loop share.
 
@@ -151,6 +169,23 @@ enum Case {
     BatchAmount,
     /// A batch firing of tokens alone.
     BatchTokens,
+    /// Steps of a net, one firing each.
+    OneStep(Stepped),
+}
+
+/// The net of a step case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stepped {
+    /// Three transitions, no place of nets.
+    Small,
+    /// The same with 3 000.
+    Large,
+    /// A hundred carried nets, nothing in flight in them.
+    AtRest,
+    /// The same, one of them busy, and a transition that waits for it.
+    Held,
+    /// The same with one carried net, busy four deep.
+    Deep,
 }
 
 /// The nets a carrying case's net carries, and the firings reserved in each.
@@ -173,7 +208,7 @@ impl Carried {
 }
 
 impl Case {
-    const ALL: [Case; 25] = [
+    const ALL: [Case; 30] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -199,6 +234,11 @@ impl Case {
         Case::UnderWayNamed,
         Case::BatchAmount,
         Case::BatchTokens,
+        Case::OneStep(Stepped::Small),
+        Case::OneStep(Stepped::Large),
+        Case::OneStep(Stepped::AtRest),
+        Case::OneStep(Stepped::Held),
+        Case::OneStep(Stepped::Deep),
     ];
 
     fn name(self) -> &'static str {
@@ -228,6 +268,11 @@ impl Case {
             Case::UnderWayNamed => "under-way-named",
             Case::BatchAmount => "batch-amount",
             Case::BatchTokens => "batch-tokens",
+            Case::OneStep(Stepped::Small) => "step-small",
+            Case::OneStep(Stepped::Large) => "step-large",
+            Case::OneStep(Stepped::AtRest) => "step-at-rest",
+            Case::OneStep(Stepped::Held) => "step-held",
+            Case::OneStep(Stepped::Deep) => "step-deep",
         }
     }
 
@@ -266,6 +311,11 @@ impl Case {
             }
             Case::BatchAmount => "fire a batch transition that moves an amount, N times each",
             Case::BatchTokens => "fire a batch transition that moves tokens, N times each",
+            Case::OneStep(Stepped::Small) => "one step of 3 transitions, no nets inside",
+            Case::OneStep(Stepped::Large) => "the same of 3000 transitions",
+            Case::OneStep(Stepped::AtRest) => "one step beside 100 carried nets at rest",
+            Case::OneStep(Stepped::Held) => "the same, one of them busy and held still",
+            Case::OneStep(Stepped::Deep) => "the same beside 1, what is busy four deep",
         }
     }
 
@@ -302,10 +352,20 @@ impl Case {
         matches!(self, Case::BatchAmount | Case::BatchTokens)
     }
 
+    /// Its net, for a step case.
+    fn stepped(self) -> Option<Stepped> {
+        match self {
+            Case::OneStep(stepped) => Some(stepped),
+            _ => None,
+        }
+    }
+
     /// The firings of one run from `tokens` tokens.
     fn firings(self, tokens: u64) -> u64 {
         if self.is_under_way() || self.is_batch() {
             CALLS
+        } else if self.stepped().is_some() {
+            STEPS
         } else if self.is_small() || self.carried().is_some() {
             tokens
         } else {
@@ -765,6 +825,143 @@ fn time_batches(case: Case, times: u64) -> Duration {
     elapsed
 }
 
+/// `Wheel` of this number, holding a token or none, and `Turn`, inline, which
+/// takes it and puts it back.
+fn turning(b: &mut NetBuilder, number: usize, tokens: Option<u64>) {
+    let wheel = b.place::<u64>(format!("Wheel {number}"));
+    b.seed(wheel, tokens);
+    b.transition(
+        format!("Turn {number}"),
+        (TakeArc::new(wheel).named("x"),),
+        (wheel.named("y"),),
+        |x: Lent<u64>| (*x,),
+    )
+    .inline();
+}
+
+/// What `Work` of a car waits for: that the benchmark drops the other end.
+type Finish = Arc<Mutex<mpsc::Receiver<()>>>;
+
+/// A car's net: `Jobs`, holding two, and `Work`, on a thread, which takes one and,
+/// given `finish`, waits for it.
+fn car(finish: Option<&Finish>) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let jobs = b.place::<u64>("Jobs");
+    let done = b.place::<u64>("Done");
+    b.seed(jobs, [1, 2]);
+    let finish = finish.cloned();
+    b.transition(
+        "Work",
+        (TakeArc::new(jobs).named("job"),),
+        (done.named("done"),),
+        move |job: Lent<u64>| {
+            if let Some(finish) = &finish {
+                let finish = finish.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = finish.recv();
+            }
+            (*job,)
+        },
+    )
+    .real_time_limit(Duration::from_secs(3_600));
+    b.build().expect("the car builds")
+}
+
+/// A net whose one place, `Hold`, passive, holds `inner`.
+fn holding(inner: Net) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let hold = b.place_nested::<Net>("Hold");
+    b.stepping(hold, Stepping::Passive);
+    b.seed(hold, [inner]);
+    b.build().expect("the net around builds")
+}
+
+/// `act` done in the first net in the place `name` of `net`.
+fn in_the_first<R>(net: &mut Net, name: &str, act: impl FnOnce(&mut Net) -> R) -> R {
+    let place = net.place_named(name).expect("the place");
+    let token = net.tokens(place).next().expect("a net").0;
+    net.nested_scope(place, token, |nets| act(&mut *nets[0].1))
+        .expect("no firing holds it")
+}
+
+/// Fires `Work` in `net`, or in the net in its `Hold`, at any depth.
+fn work(net: &mut Net) {
+    if let Some(work) = net.transition_named("Work") {
+        net.fire(work).expect("a job is there");
+    } else {
+        in_the_first(net, "Hold", work);
+    }
+}
+
+/// The net of a step case, one step of it made. Where it carries nets, `Lot` and
+/// `Bay`, passive, hold them, and `Crush`, inline, takes the one at `Bay` and an
+/// operator; the operator is there where that net is busy.
+fn step_net(stepped: Stepped, finish: &Finish) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let (lot, bay) = match stepped {
+        Stepped::Small | Stepped::Large => {
+            let transitions = if stepped == Stepped::Small { 3 } else { MANY };
+            for number in 0..transitions {
+                turning(&mut b, number, (number == 0).then_some(1));
+            }
+            return b.build().expect("the wheels build");
+        }
+        Stepped::AtRest => (CARS - 1, car(None)),
+        Stepped::Held => (CARS - 1, car(Some(finish))),
+        Stepped::Deep => (0, (1..DEPTH).fold(car(Some(finish)), |net, _| holding(net))),
+    };
+    let busy = stepped != Stepped::AtRest;
+    let cars = ["Lot", "Bay"].map(|name| b.place_nested::<Net>(name));
+    for place in cars {
+        b.stepping(place, Stepping::Passive);
+    }
+    b.seed(cars[0], (0..lot).map(|_| car(None)));
+    b.seed(cars[1], [bay]);
+    let operators = b.place::<u64>("Operators");
+    let scrap = b.place::<u64>("Scrap");
+    b.seed(operators, busy.then_some(1));
+    b.transition(
+        "Crush",
+        (
+            TakeArc::new(cars[1]).named("car"),
+            TakeArc::new(operators).named("operator"),
+        ),
+        (scrap.named("scrap"),),
+        |_: Lent<Net>, _: Lent<u64>| (1,),
+    )
+    .inline();
+    turning(&mut b, 0, Some(1));
+    let mut net = b.build().expect("the yard builds");
+    if busy {
+        in_the_first(&mut net, "Bay", work);
+    }
+    net.step().expect("a step is refused nothing");
+    net
+}
+
+/// One run of a step case, checked: how long `STEPS` steps took, each of which
+/// launched and landed one firing.
+fn time_steps(case: Case, stepped: Stepped) -> Duration {
+    let name = case.name();
+    let (finished, finish) = mpsc::channel();
+    let mut net = step_net(stepped, &Arc::new(Mutex::new(finish)));
+    let before = net.counts().landed;
+    let started = Instant::now();
+    for _ in 0..STEPS {
+        net.step().expect("a step is refused nothing");
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(net.counts().landed - before, STEPS, "{name}: landed");
+    if matches!(stepped, Stepped::Held | Stepped::Deep) {
+        let refused = in_the_first(&mut net, "Bay", Net::step);
+        assert!(matches!(refused, Err(NetError::NetHeld(_))), "{name}: held");
+    }
+    drop(finished);
+    elapsed
+}
+
 /// The spawner of a Tokio runtime with threads of its own, for the async
 /// functions of the `small-async` case.
 fn spawner_of(runtime: &tokio::runtime::Runtime) -> Spawner {
@@ -956,6 +1153,8 @@ fn measure(case: Case, tokens: u64, repeats: usize, runs: usize, spawner: Option
             time_under_way(case, tokens)
         } else if case.is_batch() {
             time_batches(case, tokens)
+        } else if let Some(stepped) = case.stepped() {
+            time_steps(case, stepped)
         } else {
             time_once(case, tokens, &expected)
         }
@@ -1264,7 +1463,8 @@ const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repe
      small-thread, small-async, small-observed, fire-1x100, fire-10x100, fire-100x10,\n\
      run-1x100, run-10x100, run-100x10, under-way-tokens,\n\
      under-way-amount, under-way-no-function, under-way-reads,\n\
-     under-way-named, batch-amount, batch-tokens\n\
+     under-way-named, batch-amount, batch-tokens,\n\
+     step-small, step-large, step-at-rest, step-held, step-deep\n\
      N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
@@ -1356,6 +1556,8 @@ fn main() -> ExitCode {
             &TIMES
         } else if case == Case::BatchTokens {
             &TIMES_OF_TOKENS
+        } else if case.stepped().is_some() {
+            &ONE_TOKEN
         } else {
             &asked.tokens
         };

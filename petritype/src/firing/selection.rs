@@ -2472,7 +2472,8 @@ mod tests {
     /// once its function has returned. The step of a round is asked for here with
     /// its limit, since a run that its limit ends lands first what is in flight.
     #[test]
-    fn case_c_steps_each_ended_by_a_limit_of_one_launch_hold_the_car_until_crush_takes_it() {
+    fn case_c_repeated_steps_each_ended_by_a_limit_of_one_launch_hold_the_car_until_crush_takes_it()
+    {
         let mut car = NetBuilder::new();
         let radio = car.place::<u32>("Radio");
         let oil = car.place::<u32>("Oil");
@@ -2550,6 +2551,110 @@ mod tests {
         assert_eq!(limited(&mut net), crush);
         assert_eq!(net.holds, []);
         assert_eq!(net.count(yard.id()), 0);
+    }
+
+    /// A fire whose launch falls to a net inside works that net's holds out after
+    /// the launch, as a fire of it does: `Crush` takes the idle car, or reserves
+    /// a firing with it, and then waits for the busy one.
+    #[test]
+    fn a_fire_that_launches_inside_works_out_what_the_net_inside_holds() {
+        for waits_for_launch in [false, true] {
+            let car = |radios: u32| {
+                let mut b = NetBuilder::new();
+                let radio = b.place::<u32>("Radio");
+                b.seed(radio, 0..radios);
+                let arc = (TakeArc::new(radio).named("radio"),);
+                b.transition("Remove radio", arc, (), |_: Lent<u32>| {})
+                    .waits_for_launch();
+                b.build().expect("a car")
+            };
+            let busy = car(1);
+            let id = busy.id();
+            let mut b = NetBuilder::new();
+            let cars = b.place_nested::<Net>("Cars");
+            b.seed(cars, [car(0), busy]);
+            let arc = (TakeArc::new(cars).named("car"),);
+            let mut crush = b.transition("Crush", arc, (), |_: Lent<Net>| {});
+            crush.auto_concurrency(2).inline();
+            if waits_for_launch {
+                crush.waits_for_launch();
+            }
+            let crush = crush.id();
+            let mut depot = NetBuilder::new();
+            let yards = depot.place_nested::<Net>("Yards");
+            depot.seed(yards, [b.build().expect("a yard")]);
+            let mut net = depot.build().expect("a depot");
+            let yard = net.tokens(yards.id()).next().expect("the yard").0;
+            let _removing = net
+                .nested_scope(yards.id(), yard, |nets| {
+                    let yard = &mut *nets[0].1;
+                    let busy = yard.tokens(cars.id()).last().expect("the busy car").0;
+                    yard.nested_scope(cars.id(), busy, |nets| {
+                        let car = &mut *nets[0].1;
+                        let remove = car.transition_named("Remove radio").expect("its job");
+                        car.launch_by_hand(remove).expect("the radio is there")
+                    })
+                    .expect("a nested place")
+                })
+                .expect("a nested place");
+            let fired = net.fire(None).unwrap().expect("Crush can fire");
+            assert_eq!(
+                (fired.path().len(), fired.is_reserved()),
+                (1, waits_for_launch)
+            );
+            let held = &net.nested(yards.id(), yard).expect("the yard")[0].1.holds;
+            assert_eq!(*held, [(crush, id)], "{waits_for_launch}");
+        }
+    }
+
+    /// The end of a step looks for what to hold still only where the first offer
+    /// found that there could be something: a hold that stood, or a firing in
+    /// flight in a net inside. No launch of the net's own brings either.
+    #[test]
+    fn a_step_s_first_offer_says_whether_its_end_has_holds_to_look_at() {
+        let every = |_: &Net, _: TransitionId| true;
+        let mut car = NetBuilder::new();
+        let radio = car.place::<u32>("Radio");
+        car.seed(radio, [1]);
+        let arc = (TakeArc::new(radio).named("radio"),);
+        let remove = car
+            .transition("Remove radio", arc, (), |_: Lent<u32>| {})
+            .id();
+        let mut b = NetBuilder::new();
+        let yard = b.place_nested::<Net>("Yard");
+        b.seed(yard, [car.build().expect("a car")]);
+        let arc = (TakeArc::new(yard).named("car"),);
+        b.transition("Crush", arc, (), |_: Lent<Net>| {});
+        let mut net = b.build().expect("a yard");
+        assert!(!net.update_holds(&every), "an idle car");
+        let token = net.tokens(yard.id()).next().expect("the car").0;
+        let in_the_car = |net: &mut Net, act: &mut dyn FnMut(&mut Net)| {
+            net.nested_scope(yard.id(), token, |nets| act(&mut *nets[0].1))
+                .expect("a nested place");
+        };
+        let mut removing = None;
+        in_the_car(&mut net, &mut |car| {
+            removing = Some(car.launch_by_hand(remove).expect("the radio is there"));
+        });
+        assert!(net.update_holds(&every), "a busy car");
+        assert_eq!(net.holds.len(), 1);
+        in_the_car(&mut net, &mut |car| {
+            let done = removing.take().expect("under way").run();
+            car.land_handed_alone(done).expect("it lands");
+        });
+        assert!(net.update_holds(&|_, _| false), "a hold that stood");
+        assert_eq!(net.holds.len(), 1, "Crush waits for a thread");
+        assert!(net.update_holds(&every), "the same, as it is offered");
+        assert_eq!(net.holds, []);
+        assert!(!net.update_holds(&every), "none stood");
+
+        let mut b = NetBuilder::new();
+        let loads = b.place::<u32>("Loads");
+        b.seed(loads, [1]);
+        let arc = (TakeArc::new(loads).named("load"),);
+        b.transition("Weigh", arc, (), |_: Lent<u32>| {});
+        let mut net = b.build().expect("a flat net");
+        assert!(!net.update_holds(&every), "no place of nets");
     }
 
     /// A transition that held at a step's first offer, and was offered after

@@ -602,6 +602,9 @@ struct Watch {
     fuse: bool,
     /// The choice that blew the fuse, if one did.
     blown: Option<Blown>,
+    /// Whether the net that chose last, the one that launches, has holds to
+    /// look at as the fire ends ([`Net::update_holds`]).
+    looks_at_holds: bool,
 }
 
 /// The choice that blew a run's spent fuse ([`Net::fire_choice`]): the
@@ -677,6 +680,7 @@ impl Watch {
             wake: net.wake_in_force(),
             fuse: false,
             blown: None,
+            looks_at_holds: false,
         }
     }
 
@@ -1542,7 +1546,7 @@ impl Net {
                     .keeping_panics(|net| net.launch_started(transition, seat, chosen.priority));
                 called.push(firing.clone());
                 if told.is_none() {
-                    self.holds_after_fire(&watch.thread_limit);
+                    self.holds_after_fire(&watch);
                 }
                 let ((), told_landing) = self.keeping_panics(|net| {
                     if net.lands_at_launch(transition, firing.id) {
@@ -1563,7 +1567,7 @@ impl Net {
                     self.keeping_panics(|net| net.reserve_now(chosen.transition, chosen.priority));
                 called.push(firing.clone());
                 resume(told);
-                self.holds_after_fire(&watch.thread_limit);
+                self.holds_after_fire(&watch);
                 Ok(Some(firing))
             }
             Some(Staged::Inside(_)) => {
@@ -1585,14 +1589,14 @@ impl Net {
                     "the choice of a net inside is seated"
                 );
                 watch.reserve(self, chosen);
-                self.holds_after_fire(&watch.thread_limit);
+                self.holds_after_fire(watch);
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
             }
             Some(Staged::Chosen(chosen, Some(seat))) => {
                 watch.launch(self, chosen, seat);
-                self.holds_after_fire(&watch.thread_limit);
+                self.holds_after_fire(watch);
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
@@ -1793,7 +1797,7 @@ impl Net {
                 |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
             let (offered, priority) = self.offered(&can_start)?;
             if std::mem::take(&mut first) {
-                self.update_holds(&can_start);
+                watch.looks_at_holds = self.update_holds(&can_start);
             }
             let Some(chosen) = self.choose_among(&offered, priority)? else {
                 return Ok(None);
@@ -1846,9 +1850,9 @@ impl Net {
     /// Works out what this net holds still as a fire with no transition named
     /// ends, its own choice launched or reserved: after the launch, and
     /// before an inline firing lands, as a step does.
-    fn holds_after_fire(&mut self, thread_limit: &ThreadLimit) {
-        self.update_holds_at_end(&[], &|net: &Net, transition| {
-            fits(net, transition, thread_limit)
+    fn holds_after_fire(&mut self, watch: &Watch) {
+        self.update_holds_at_end(watch.looks_at_holds, &[], &|net: &Net, transition| {
+            fits(net, transition, &watch.thread_limit)
         });
     }
 

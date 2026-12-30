@@ -705,7 +705,8 @@ impl<Q: crate::quantity::Quantity> crate::sealed::PortHandleSealed for QuantityR
 pub(crate) fn foreign_place(method: &str, place: PlaceId, from: NetId, here: NetId) -> String {
     format!(
         "{method}: this handle points at place #{} of net #{}, but this is net #{} \
-         (a PlaceRef only works with the net whose builder handed it out)",
+         (a PlaceRef only works with the net whose builder handed it out, and with its \
+         duplicates)",
         place.0, from.0, here.0
     )
 }

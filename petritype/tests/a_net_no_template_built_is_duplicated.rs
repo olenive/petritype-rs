@@ -198,22 +198,26 @@ fn a_handle_of_a_net_of_another_family_is_refused_by_both() {
             ));
         }
         let own = net.id();
-        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            net.put(theirs.inbox, 1);
-        }));
-        let said = *said.expect_err("refused").downcast::<String>().unwrap();
-        assert_eq!(
-            said,
+        let refusal = |act: &mut dyn FnMut()| {
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
+            *said.expect_err("refused").downcast::<String>().unwrap()
+        };
+        let expected = |method: &str, place: u32| {
             format!(
-                "put: this handle points at place #0 of net #{}, but this is net #{own} \
-                 (a PlaceRef only works with the net whose builder handed it out)",
+                "{method}: this handle points at place #{place} of net #{}, but this is net \
+                 #{own} (a PlaceRef only works with the net whose builder handed it out, and with \
+                 its duplicates)",
                 other.id()
             )
-        );
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.level(theirs.ink)))
-                .is_err()
-        );
+        };
+        let put = refusal(&mut || {
+            net.put(theirs.inbox, 1);
+        });
+        assert_eq!(put, expected("put", 0));
+        let level = refusal(&mut || {
+            net.level(theirs.ink);
+        });
+        assert_eq!(level, expected("level", theirs.ink.id().index()));
         assert_eq!(held(&net, net.place_ref("Inbox").unwrap()), [3, 30]);
     }
 }

@@ -353,7 +353,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **Stage 4, places:** the viewer's drawing of limits; which further limit mechanics get a recording.
 - **The binding function and stage 5:** quantitative places, with the planned example of a reaction.
 - **Stage 6, nets inside nets:**
-  - autonomous and driven nets, the one fair rotation;
+  - autonomous and driven nets, the round of turns per level;
   - the `quiescent` key;
   - a read arc on a subnet place;
   - keys declared from a carried net, as a place's declaration;

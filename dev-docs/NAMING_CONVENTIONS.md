@@ -64,7 +64,7 @@ The words the two libraries share. Each rename and its reason is in
 | A set of places and transitions that only drawings read | group | Drawn open or closed |
 | A widget a net declares, and running it | control, press | |
 | How a conflict is settled | selector, tie-break | |
-| Nothing enabled and nothing in flight, at every depth | quiescent | |
+| No work outstanding in a net or in any net inside it: no transition enabled and no firing under way | quiescent | It does not say that the net reached its goal |
 
 Still in today's words, to change in the stage named: the stepping rules,
 `path` and `nested` (6), the operations' names (8).

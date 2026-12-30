@@ -25,14 +25,17 @@ what each part must settle when it is specified.
 |---|---|---|
 | The binding function | A transition's function that decides what a firing takes, seeing its input and output places (`API_MODEL.md`, "A transition's three functions"). One function for token places and quantitative places alike, in place of the amounts function first planned for quantitative places | Quantitative places rest on it. The firing benchmark (`BENCHMARK.md`) is taken before it, since it changes the path every firing takes |
 | 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
-| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets, the one rotation and the `quiescent` key in place of the four stepping rules; port directions | Rests on the firing, places and reach already built |
+| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets, a round of turns per level and the `quiescent` key in place of the four stepping rules; port directions | Rests on the firing, places and reach already built |
+| Weighted turns | A designer gives the nets of a round unequal shares of its turns, as fixed numbers or by a function | Changes the round that part 6 builds |
 | 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document | Needs the final shape of arcs and places |
 | 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
 | 9. Release | The viewer brought fully into line, examples and notebooks rewritten, the documents shrunk to what the code does not say, the people who depend on the libraries told | Last |
 
 The owner confirmed this order on 2026-12-30. Firing over time
 (`FUTURE.md`, "Quantitative Petri nets") is not among these parts.
-Whether it is built, and when, is decided again after part 8.
+Whether it is built, and when, is decided again after part 8. Weighted
+turns are planned after part 6 as a piece of their own (the owner,
+2026-12-30); their place among the later parts is not decided.
 
 ## What each part must settle
 
@@ -59,6 +62,15 @@ Whether it is built, and when, is decided again after part 8.
     launch, in the library and through a runner, and a wait asked of a
     net serves a firing of any net of its tree. This is being built
     first.
+  - The `quiescent` key, whose meaning is decided (`API_MODEL.md`, "Nets
+    inside nets"). Still to settle: a transition whose enabling depends on
+    state outside the net. The key is worked out only where something reads
+    it, and again when a place changes between driven and autonomous. A key
+    of the designer's own named `quiescent` is refused when the net is
+    built. Rust's `is_quiescent_deep` comes to mean the same, or goes.
+  - How a net tells successful completion, apart from `quiescent` (the
+    owner, 2026-12-30). The literature's final marking is the starting
+    point.
   - What a run's summary counts at every depth, and what it counts while
     a firing holds a token that carries a net.
   - How far a net's refusal to launch reaches while an abandoned function
@@ -87,7 +99,7 @@ Whether it is built, and when, is decided again after part 8.
   - A failure on the other side of a port, logged there as a removal and
     an addition, so that net's history shows the token at the back.
   - A launch that fails before taking anything, in a net inside a net,
-    after that net's turn in the rotation has moved on (found in Python).
+    after that net's turn in the round has moved on (found in Python).
   - Finding the net an event names. Python has it by path
     (`NestedNets.resolve`, which goes stale once the carrying token
     moves) and by id (`NestedNets.find`); a Rust program walks one level
@@ -103,6 +115,24 @@ Whether it is built, and when, is decided again after part 8.
     its take-turns nets is fixed only at the start, then follows which
     function returns first (the owner asked that the order of events follow
     the net's logic, not time, 2026-12-07).
+- **Weighted turns (after 6).** Every member of a round has an equal share
+  unless the designer says otherwise, and the default costs nothing more.
+  - The name. "Weight" is an arc's word here; `turns` is proposed.
+  - Where shares are declared: for the nets inside, on the place that holds
+    them, as a number or a function of the token; for the net itself, on
+    the net.
+  - A member of a round is one net, so many nets in one place still shrink
+    the share of the others in that round.
+  - What a function may read. A count of the nets inside should count only
+    those that have work.
+  - A share is a positive whole number, worked out when a round begins and
+    kept until it ends. Turns are spread evenly through the round by one
+    exact method, the same in every library. A member that is passed over
+    saves up no turns.
+  - A net that arrives or leaves during a round, and what a save keeps of
+    the round.
+  - What a share means in a concurrent run and in a step.
+  - How a drawing shows the shares.
 - **Definitions (7).**
   - P11 (the owner, 2026-12-01, asked by a game): a read arc may point at a
     subnet place itself and filter on `quiescent`; a place that holds nets

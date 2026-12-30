@@ -751,7 +751,7 @@ tree. With outer first on every place the transit city fires exactly what
 the old default walk fired, which a test beside the example compares
 under each tie-break. The ring's cursor lives in memory only, like the
 tie-break's. Planned (stage 6 of `dev-docs/API_BUILD_PLAN.md`): autonomous
-and driven nets and one rotation in place of the four rules.
+and driven nets and a round of turns per level in place of the four rules.
 
 - **An inner firing is in flight like any other** (the owner,
   2026-12-30). An unnamed `fire` answers at launch whichever net its firing

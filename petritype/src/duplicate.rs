@@ -199,7 +199,7 @@ impl Net {
         self.load(decoded, |copy| {
             copy.copy_settings(original);
             // A clock of its own, a copy of the one the net goes by, which
-            // the nets inside the duplicate go by.
+            // the nets inside the duplicate go by, and the net's horizon.
             copy.clock.take_copy_of(&original.clock);
             copy.share_clock_in_subnets();
             // What it waits for starts over on that clock.
@@ -302,7 +302,7 @@ impl Net {
             selector: self.selector.clone(),
             tie_break: self.tie_break,
             // The original's is copied over it as the copy is filled.
-            clock: NetClock::new(&Clock::default()),
+            clock: NetClock::new(&Clock::default(), Default::default()),
             thread_starter: crate::firing::start_thread,
             wake: None,
             wake_lent: None,

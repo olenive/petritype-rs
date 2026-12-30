@@ -1761,7 +1761,7 @@ impl NetBuilder {
             state_counter: 0,
             selector: self.selector,
             tie_break: self.tie_break,
-            clock: crate::clock::NetClock::new(&self.clock),
+            clock: crate::clock::NetClock::new(&self.clock, self.horizon),
             thread_starter: crate::firing::start_thread,
             wake: None,
             wake_lent: None,

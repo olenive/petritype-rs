@@ -5,21 +5,22 @@
 //! holds. So a scope lends beside the net what is ahead in the nets around
 //! ([`Around`]): whether a firing is in flight there, which holds the clock
 //! where it is, and the first instant at which something is due there, past
-//! which the run does not go.
+//! which the run does not go; and how far the outermost net lets such a run
+//! move the clock ([`HorizonForRunsInside`]).
 //!
 //! The nets around do not change while the scope lasts, but for those the
 //! same scope lent beside the run's, the other nets of one token: each of
 //! them tells what is ahead in it as each of its changes is whole.
 //!
 //! A scope looks only where such a run could move a clock: on one that stands
-//! still. What is first due in the nets of a place is kept with its tokens
+//! still, and that the outermost net lets one move. What is first due in the nets of a place is kept with its tokens
 //! ([`Queue::first_due`](crate::place::Queue::first_due)), so that a scope
 //! looks again only at the nets that changed since the last.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crate::clock::SystemTime;
+use crate::clock::{HorizonForRunsInside, SystemTime};
 use crate::ids::{NetId, PlaceId};
 use crate::net::Net;
 use crate::place::{Arrival, ErasedToken};
@@ -57,6 +58,9 @@ fn first_of(one: Option<SystemTime>, other: Option<SystemTime>) -> Option<System
 /// instant: kept by the scope, which each net lent holds a [`Weak`] to.
 #[derive(Debug)]
 pub(crate) struct Around {
+    /// How far the outermost net lets a run of a net inside it move the clock,
+    /// which nothing changes while the scope borrows that net.
+    horizon: HorizonForRunsInside,
     /// What is ahead in the net the scope was opened on and the nets inside
     /// it, but for the nets lent.
     rest: Ahead,
@@ -124,30 +128,24 @@ pub(crate) enum LentNets {
 impl Net {
     /// What a scope opened on this net lends `lent` for a run until an
     /// instant ([`Around`]). `None` where no such run moves a clock: on one
-    /// that moves by itself, and in a net that no scope lent, whose nets
+    /// that moves by itself, where the outermost net lets none move it, and in a net that no scope lent, whose nets
     /// around nothing here reaches.
     pub(crate) fn around_lent(&self, lent: LentNets) -> Option<Arc<Around>> {
-        if self.clock.rate() != Some(0.0) {
+        let (horizon, around) = match self.clock.horizon() {
+            Some(horizon) => (horizon, None),
+            None => {
+                let around = self.runs_around.as_ref()?.upgrade()?;
+                (around.horizon, Some(around))
+            }
+        };
+        if horizon == HorizonForRunsInside::NotAtAll || self.clock.rate() != Some(0.0) {
             return None;
         }
-        let beyond = if self.clock.is_outermost() {
-            None
-        } else {
-            let around = self
-                .runs_around
-                .as_ref()
-                .filter(|around| around.strong_count() > 0)?;
-            Some((self.id, Weak::clone(around)))
-        };
         let nets = self.nets_lent(lent);
         let flights = self.summary().flights;
         let lent_have = || nets.iter().map(|net| net.summary().flights).sum::<usize>();
         let around_is_in_flight = flights > 0 && flights > lent_have();
-        let several = nets.len() > 1
-            || beyond
-                .as_ref()
-                .and_then(|(_, around)| around.upgrade())
-                .is_some_and(|around| around.lent.is_some());
+        let several = nets.len() > 1 || around.as_ref().is_some_and(|around| around.lent.is_some());
         let rest = if around_is_in_flight {
             Ahead {
                 in_flight: true,
@@ -163,7 +161,12 @@ impl Net {
             let ahead = nets.iter().map(|net| (net.id, net.ahead()));
             Mutex::new(ahead.collect())
         });
-        Some(Arc::new(Around { rest, lent, beyond }))
+        Some(Arc::new(Around {
+            horizon,
+            rest,
+            lent,
+            beyond: around.map(|around| (self.id, Arc::downgrade(&around))),
+        }))
     }
 
     /// The nets `lent` says.
@@ -321,13 +324,15 @@ impl Net {
     /// Moves the clock on for a run until `until` that is asked of this net,
     /// inside another, at rest (`time.md` 26): to the next thing due in this
     /// net or a net inside it, or as far as the run may, which is no later
-    /// than `until` and the first instant at which something is due around
-    /// this net. True where it came to something due here, which a round more
+    /// than `until`, the horizon the outermost net sets and the first instant at
+    /// which something is due around this net. True where it came to something due here, which a round more
     /// does. It moves nothing while something here is due already, which the
     /// run could not do, nor while a firing is in flight anywhere in the tree.
     pub(crate) fn go_on_inside(&mut self, until: SystemTime) -> bool {
-        let around = self.runs_around.as_ref().and_then(Weak::upgrade);
-        let Some(around) = around.and_then(|around| around.of(self.id)) else {
+        let Some(lent) = self.runs_around.as_ref().and_then(Weak::upgrade) else {
+            return false;
+        };
+        let (horizon, Some(around)) = (lent.horizon, lent.of(self.id)) else {
             return false;
         };
         if around.in_flight || self.summary().flights > 0 {
@@ -339,7 +344,10 @@ impl Net {
         if own.is_some_and(|due| due <= now) {
             return false;
         }
-        let far = around.due.map_or(until, |due| due.min(until));
+        let Some(far) = horizon.as_far_as(until, now) else {
+            return false;
+        };
+        let far = around.due.map_or(far, |due| due.min(far));
         let next = own.filter(|&due| due <= far);
         let to = next.unwrap_or(far);
         if to <= now {

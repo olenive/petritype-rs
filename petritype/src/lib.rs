@@ -683,7 +683,7 @@ pub use carried::CarriedNet;
 /// `SystemTime`, or on `wasm32`, where std has no clock, `web-time`'s, which
 /// reads the page's and has the same methods.
 pub use clock::SystemTime;
-pub use clock::{Clock, DueKind, ManualTime, RealTime};
+pub use clock::{Clock, DueKind, HorizonForRunsInside, ManualTime, RealTime};
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;

@@ -544,7 +544,10 @@ pub struct Limits {
     /// does nothing in the nets around its own, so it never moves the clock
     /// past an instant at which something is due there, a timed transition, a
     /// recheck, a try or a deadline, and it moves none while a firing is in
-    /// flight there: it ends at the first. What is due around it then waits
+    /// flight there: it ends at the first. Nor does it move the clock past the
+    /// horizon that the outermost net sets
+    /// ([`HorizonForRunsInside`](crate::HorizonForRunsInside)), to any instant
+    /// unless it says otherwise. What is due around it then waits
     /// for a call on that net once the scope has ended, and the summary names
     /// what the run's own net waits for.
     ///

@@ -4623,8 +4623,11 @@ pub enum NetError {
     ClockNotSimulated,
     /// The clock asked of a net inside another, in a subnet place or
     /// carried by a token, to be moved or made again: it goes by the clock
-    /// of the outermost net, which is moved through that net. Nothing
-    /// changed.
+    /// of the outermost net, which is moved through that net. So too where it
+    /// is asked for, or handed, the horizon for runs of nets inside, which is
+    /// the outermost net's
+    /// ([`horizon_for_runs_inside`](crate::Net::horizon_for_runs_inside)).
+    /// Nothing changed.
     #[error("{}", own_words(&not_outermost_pieces(*.net)))]
     NotOutermost {
         /// The net asked.

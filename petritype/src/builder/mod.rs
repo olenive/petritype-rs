@@ -172,6 +172,9 @@ pub struct NetBuilder {
     /// The clock the built net makes its own, as set by
     /// [`clock`](NetBuilder::clock): the real clock unless said.
     clock: crate::Clock,
+    /// How far a run asked of a net inside the built net may move its clock,
+    /// as set by [`horizon_for_runs_inside`](NetBuilder::horizon_for_runs_inside).
+    horizon: crate::HorizonForRunsInside,
     /// The built net's selector, as set by
     /// [`selector`](NetBuilder::selector), or `None` for the tie-break.
     pub(super) selector: Option<crate::priority::Selector>,
@@ -234,6 +237,7 @@ impl NetBuilder {
             assert_no_source_transitions: false,
             tie_break: TieBreak::FirstDeclared,
             clock: crate::Clock::real(),
+            horizon: crate::HorizonForRunsInside::default(),
             selector: None,
             resettable: false,
             exposed: false,
@@ -2170,6 +2174,19 @@ impl NetBuilder {
     /// 9999-12-31T23:59:59.999Z.
     pub fn clock(&mut self, clock: crate::Clock) -> &mut Self {
         self.clock = clock;
+        self
+    }
+
+    /// Sets how far a run until an instant that is asked of a net inside the
+    /// built net may move its clock, where that stands still: to any instant
+    /// unless this says otherwise
+    /// ([`HorizonForRunsInside`](crate::HorizonForRunsInside)). It can be set
+    /// again while the net lives
+    /// ([`Net::set_horizon_for_runs_inside`]). Of a net built to go inside
+    /// another, the outermost net's counts once it is there, whatever this
+    /// said.
+    pub fn horizon_for_runs_inside(&mut self, horizon: crate::HorizonForRunsInside) -> &mut Self {
+        self.horizon = horizon;
         self
     }
 

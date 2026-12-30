@@ -5,7 +5,8 @@
 //! goes to each due instant on its way and never past one at which something
 //! is due that it cannot do. Around the car it can do nothing
 //! (`rules/in-rust.md` 19), so a timed transition, a try or a deadline there
-//! ends it, and it moves no clock while a firing is in flight there.
+//! ends it, and it moves no clock while a firing is in flight there. Nor does
+//! it move the clock past the horizon that the yard sets (`rules/time.md` 25).
 //!
 //! Each test's name begins with the letter of its case. The clock reads 09:00
 //! as each begins, and nothing here waits by time.
@@ -16,8 +17,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, ExternalState, Guard, Lent, Nested, Net, NetBuilder, NetError, PlaceRef, ReadArc,
-    Stepping, TakeArc, Timing, Waiting,
+    Clock, ExternalState, Guard, HorizonForRunsInside, Lent, ManualTime, Nested, Net, NetBuilder,
+    NetError, PlaceRef, ReadArc, Stepping, TakeArc, Timing, Waiting,
 };
 
 use crate::support::gate::{Gate, Returns};
@@ -715,6 +716,200 @@ fn c5_a_firing_reserved_around_it_does_not_end_it() {
         let mut net = b.build().unwrap();
         net.fire(crush).unwrap().expect("reserved");
         let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4], at(10)), "{mode:?}");
+    }
+}
+
+// ----- B: the horizon ----------------------------------------------------------
+
+use HorizonForRunsInside::{NotAtAll, ToAnyInstant, UpTo};
+
+/// Car 2 rings at each of `due`, and its yard has the horizon `horizon`.
+fn yard_with(horizon: HorizonForRunsInside, due: &[u64]) -> Net {
+    let mut net = yard(&[], vec![car(&[]), car(due)]);
+    net.set_horizon_for_runs_inside(horizon).unwrap();
+    net
+}
+
+#[test]
+fn b1_unless_the_net_says_otherwise_the_horizon_is_to_any_instant() {
+    let net = yard(&[], vec![car(&[4, 8])]);
+    assert_eq!(net.horizon_for_runs_inside().unwrap(), ToAnyInstant);
+    assert_eq!(HorizonForRunsInside::default(), ToAnyInstant);
+}
+
+#[test]
+fn b2_a_run_of_a_net_inside_ends_at_the_horizon() {
+    for mode in MODES {
+        let mut net = yard_with(UpTo(at(5)), &[4, 8]);
+        let (summary, rang) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rang, net.now()), (vec![4], at(5)), "{mode:?}");
+        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(waits_until(&summary), Some((at(8), "Ring 8")), "{mode:?}");
+        // Set to a later instant, it lets the next run go on.
+        net.set_horizon_for_runs_inside(UpTo(at(9))).unwrap();
+        let (_, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4, 8], at(9)), "{mode:?}");
+    }
+}
+
+/// What is due at the horizon itself is done.
+#[test]
+fn b2_it_does_what_is_due_at_the_horizon() {
+    for mode in MODES {
+        let mut net = yard_with(UpTo(at(8)), &[4, 8, 9]);
+        let (_, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4, 8], at(8)), "{mode:?}");
+    }
+}
+
+#[test]
+fn b2_the_horizon_holds_for_a_net_that_two_scopes_lend() {
+    let mut b = car_builder(&[]);
+    b.subnet_place("Engine", car(&[4, 8]));
+    let mut net = yard(&[], vec![b.build().unwrap()]);
+    net.set_horizon_for_runs_inside(UpTo(at(5))).unwrap();
+    in_car(&mut net, 1, |car| {
+        let engine = car.place_named("Engine").unwrap();
+        car.subnet_scope(engine, |engine| ran(engine, until(10)))
+            .unwrap();
+    });
+    assert_eq!(net.now(), at(5));
+}
+
+#[test]
+fn b3_a_later_horizon_lets_no_run_pass_its_own_instant() {
+    for mode in MODES {
+        let mut net = yard_with(UpTo(at(30)), &[4, 8, 12]);
+        let (_, rung) = local_run(&mut net, 2, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![4, 8], at(10)), "{mode:?}");
+    }
+}
+
+#[test]
+fn b4_b5_with_no_horizon_ahead_a_run_does_what_is_due_and_moves_nothing() {
+    for mode in MODES {
+        for horizon in [NotAtAll, UpTo(at(0)), UpTo(at(0) - minutes(10))] {
+            let mut net = yard_with(horizon, &[0, 4]);
+            let (summary, rung) = local_run(&mut net, 2, mode, until(10));
+            assert_eq!((rung, net.now()), (vec![0], at(0)), "{mode:?}, {horizon:?}");
+            assert_eq!(waits_until(&summary), Some((at(4), "Ring 4")));
+        }
+    }
+}
+
+/// B6 and B7 do not arise: a scope borrows the net whose horizon it is until
+/// it ends (`tests/ui/fail_the_horizon_is_set_during_a_run_inside.rs`), and
+/// the net it lends is refused.
+#[test]
+fn b6_b7_b9_the_horizon_is_asked_and_set_at_the_outermost_net_alone() {
+    let mut net = yard_with(UpTo(at(5)), &[4]);
+    in_car(&mut net, 2, |car| {
+        let id = car.id();
+        let asked = car.horizon_for_runs_inside().expect_err("refused");
+        let set = car
+            .set_horizon_for_runs_inside(NotAtAll)
+            .expect_err("refused");
+        let rate = car.set_clock_rate(1.0).expect_err("refused");
+        for refusal in [&asked, &set] {
+            assert!(matches!(refusal, NetError::NotOutermost { net } if *net == id));
+            assert_eq!(refusal.to_string(), rate.to_string());
+        }
+    });
+    assert_eq!(net.horizon_for_runs_inside().unwrap(), UpTo(at(5)));
+}
+
+#[test]
+fn b8_the_horizon_limits_no_run_nor_advance_of_the_outermost_net() {
+    for mode in MODES {
+        let mut net = yard_with(UpTo(at(5)), &[4, 8]);
+        drivers::run(&mut net, mode, until(10)).expect("it runs");
+        assert_eq!(in_car(&mut net, 2, |car| rung(car)), [4, 8], "{mode:?}");
+        assert_eq!(net.now(), at(10), "{mode:?}");
+        assert_eq!(net.advance_to(at(20)).unwrap(), at(20), "{mode:?}");
+    }
+}
+
+#[test]
+fn b10_the_net_keeps_its_horizon_as_it_is_given_another_clock() {
+    let (mut b, _) = yard_builder(&[], vec![car(&[]), car(&[4, 8])]);
+    b.horizon_for_runs_inside(UpTo(at(35)));
+    let mut net = b.build().unwrap();
+    assert_eq!(net.horizon_for_runs_inside().unwrap(), UpTo(at(35)));
+    for clock in [Clock::real(), Clock::simulated(at(30))] {
+        net.set_clock(clock).unwrap();
+        assert_eq!(net.horizon_for_runs_inside().unwrap(), UpTo(at(35)));
+    }
+    let (_, rung) = local_run(&mut net, 2, Mode::Sequential, until(40));
+    assert_eq!((rung, net.now()), (vec![4], at(35)));
+}
+
+/// A duplicate has the horizon of its original, as it has a copy of its clock;
+/// one of a net inside another is an outermost net that nobody set one for.
+/// A save holds none: a net restored has what its template builds it with.
+#[cfg(feature = "serde")]
+#[test]
+fn b11_a_duplicate_has_the_horizon_and_a_save_holds_none() {
+    use petritype::Templates;
+
+    let mut templates = Templates::new();
+    templates.register("lot", |_| {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::simulated(at(0)));
+        b.horizon_for_runs_inside(UpTo(at(7)));
+        b.build()
+    });
+    let mut net = templates.build("lot", &Default::default()).unwrap();
+    net.set_horizon_for_runs_inside(NotAtAll).unwrap();
+    let copy = net.duplicate().unwrap();
+    assert_eq!(copy.horizon_for_runs_inside().unwrap(), NotAtAll);
+    let saved = net.to_json().unwrap();
+    assert!(!saved.to_string().contains("orizon"));
+    let restored = templates.restore(saved).unwrap();
+    assert_eq!(restored.horizon_for_runs_inside().unwrap(), UpTo(at(7)));
+
+    // One that no template built, and one inside another.
+    let mut b = NetBuilder::new();
+    b.horizon_for_runs_inside(NotAtAll);
+    let office = b.subnet_place("Office", NetBuilder::new().build().unwrap());
+    let mut net = b.build().unwrap();
+    net.set_horizon_for_runs_inside(UpTo(at(5))).unwrap();
+    let copy = net.duplicate().unwrap();
+    assert_eq!(copy.horizon_for_runs_inside().unwrap(), UpTo(at(5)));
+    let copy = net.subnet(office.id()).unwrap().duplicate().unwrap();
+    assert_eq!(copy.horizon_for_runs_inside().unwrap(), ToAnyInstant);
+}
+
+#[test]
+fn b12_a_car_taken_out_of_its_tree_has_the_horizon_to_any_instant() {
+    let mut b = car_builder(&[4]);
+    b.horizon_for_runs_inside(UpTo(at(1)));
+    let (mut lot, yard) = yard_builder(&[], vec![b.build().unwrap()]);
+    lot.horizon_for_runs_inside(NotAtAll);
+    let mut net = lot.build().unwrap();
+    let car = net.take(yard, 1).pop().unwrap();
+    assert_eq!(car.horizon_for_runs_inside().unwrap(), ToAnyInstant);
+    assert_eq!(net.horizon_for_runs_inside().unwrap(), NotAtAll);
+}
+
+// ----- D: a clock that moves -----------------------------------------------------
+
+/// On a clock that moves the horizon does not count, nor does what is due
+/// around the net. D2 does not arise: nothing sets the rate while a scope
+/// lends, since the net whose clock it is is borrowed.
+#[test]
+fn d1_on_a_clock_that_moves_the_horizon_does_not_count() {
+    for mode in MODES {
+        let hand = ManualTime::new(at(0));
+        let (mut lot, _) = yard_builder(&[2], vec![car(&[4])]);
+        lot.clock(Clock::simulated(at(0)).rate(1.0).source(hand.clone()));
+        lot.horizon_for_runs_inside(NotAtAll);
+        let mut net = lot.build().unwrap();
+        // The run sleeps until the time has come, whenever that is.
+        let moving = std::thread::spawn(move || hand.move_on(minutes(10)));
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        moving.join().unwrap();
         assert_eq!((rung, net.now()), (vec![4], at(10)), "{mode:?}");
     }
 }

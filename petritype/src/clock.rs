@@ -413,6 +413,69 @@ impl Clock {
     }
 }
 
+/// How far a run until an instant
+/// ([`Limits::until`](crate::drivers::Limits::until)) that is asked of a net
+/// inside another may move the clock of the outermost net, where that stands
+/// still: a setting of the outermost net
+/// ([`NetBuilder::horizon_for_runs_inside`](crate::NetBuilder::horizon_for_runs_inside),
+/// [`Net::set_horizon_for_runs_inside`]). Such a run ends once the clock reads
+/// the horizon and it has done what is due then. The horizon never lets a run
+/// pass the instant it was given, nor moves the clock back.
+///
+/// It limits no [`advance`](Net::advance) and no run of the outermost net, and
+/// does not count on a clock that moves.
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use petritype::drivers::{self, Limits, Mode};
+/// use petritype::{Clock, HorizonForRunsInside, NetBuilder, Timing};
+///
+/// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+/// let minutes = |n: u64| Duration::from_secs(60 * n);
+/// let mut engine = NetBuilder::new();
+/// engine
+///     .transition("Tick", (), (), || ())
+///     .inline()
+///     .timing(Timing::every(minutes(4)));
+/// let mut car = NetBuilder::new();
+/// car.clock(Clock::simulated(nine));
+/// car.horizon_for_runs_inside(HorizonForRunsInside::UpTo(nine + minutes(5)));
+/// let engine = car.subnet_place("Engine", engine.build()?);
+/// let mut car = car.build()?;
+///
+/// let until = Limits { until: Some(nine + minutes(10)), ..Limits::default() };
+/// let ticked = car.subnet_scope(engine.id(), |engine| {
+///     drivers::run(engine, Mode::Sequential, until).map(|summary| summary.counts.landed)
+/// })??;
+/// assert_eq!((ticked, car.now()), (1, nine + minutes(5)));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HorizonForRunsInside {
+    /// To any instant: what a net has unless it says otherwise.
+    #[default]
+    ToAnyInstant,
+    /// Up to this instant. One at or before the clock's reading lets a run
+    /// move nothing, as [`NotAtAll`](HorizonForRunsInside::NotAtAll) does.
+    UpTo(SystemTime),
+    /// Not at all: such a run does what is due at the clock's reading and
+    /// ends.
+    NotAtAll,
+}
+
+impl HorizonForRunsInside {
+    /// The instant a run until `until` may move a clock that reads `now` to at
+    /// the latest; `None` where it may not move it.
+    pub(crate) fn as_far_as(self, until: SystemTime, now: SystemTime) -> Option<SystemTime> {
+        let far = match self {
+            HorizonForRunsInside::ToAnyInstant => until,
+            HorizonForRunsInside::UpTo(horizon) => horizon.min(until),
+            HorizonForRunsInside::NotAtAll => return None,
+        };
+        (far > now).then_some(far)
+    }
+}
+
 /// Whether `rate` is one a simulated clock may run at.
 fn valid_rate(rate: f64) -> bool {
     rate.is_finite() && rate >= 0.0
@@ -432,6 +495,10 @@ pub(crate) struct NetClock(Mutex<Link>, Mutex<Stands>);
 struct Link {
     shared: Arc<SharedClock>,
     outermost: bool,
+    /// How far a run of a net inside may move the clock, by an outermost net:
+    /// the net's and not its clock's, so kept as the clock is made again. No
+    /// say of a net inside.
+    horizon: HorizonForRunsInside,
 }
 
 /// The clock of a tree of nets, shared by every net in it; the spawner
@@ -773,15 +840,13 @@ enum Kind {
 }
 
 impl NetClock {
-    /// The clock of an outermost net, made from `setting`, a valid one.
-    pub(crate) fn new(setting: &Clock) -> NetClock {
-        NetClock::of(Arc::new(SharedClock::of(setting.made(RealTime::machine()))))
-    }
-
-    fn of(shared: Arc<SharedClock>) -> NetClock {
+    /// The clock of an outermost net, made from `setting`, a valid one, and
+    /// how far a run of a net inside may move it.
+    pub(crate) fn new(setting: &Clock, horizon: HorizonForRunsInside) -> NetClock {
         let link = Link {
-            shared,
+            shared: Arc::new(SharedClock::of(setting.made(RealTime::machine()))),
             outermost: true,
+            horizon,
         };
         NetClock(Mutex::new(link), Mutex::default())
     }
@@ -839,6 +904,21 @@ impl NetClock {
         self.link().outermost
     }
 
+    /// How far a run of a net inside may move the clock, as this net, an
+    /// outermost one, says; `None` of a net inside.
+    pub(crate) fn horizon(&self) -> Option<HorizonForRunsInside> {
+        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        link.outermost.then_some(link.horizon)
+    }
+
+    /// Sets it.
+    fn set_horizon(&self, horizon: HorizonForRunsInside) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .horizon = horizon;
+    }
+
     /// Whether this net is inside another.
     pub(crate) fn is_inside(&self) -> bool {
         let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -854,17 +934,20 @@ impl NetClock {
         }
         link.shared = Arc::clone(shared);
         link.outermost = false;
+        link.horizon = HorizonForRunsInside::default();
         true
     }
 
     /// Leaves the tree this net is in, the outermost net of a tree of its
     /// own, which goes by a copy of the clock it went by, the same kind,
-    /// reading, rate and source: the copy, for the nets inside it.
+    /// reading, rate and source, and lets a run of a net inside move it to any
+    /// instant: the copy, for the nets inside it.
     fn leave(&self) -> Arc<SharedClock> {
         let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
+        link.horizon = HorizonForRunsInside::default();
         copy
     }
 
@@ -894,11 +977,13 @@ impl NetClock {
 
     /// Makes the clock of this net's tree a copy of the one `original`
     /// goes by, the same kind, reading, rate and source: what a copy of a
-    /// net goes by, a clock of its own.
+    /// net goes by, a clock of its own. With it the horizon that net has, where
+    /// it is an outermost one.
     #[cfg(feature = "serde")]
     pub(crate) fn take_copy_of(&self, original: &NetClock) {
         let reading = original.shared().lock().clone();
         *self.shared().lock() = reading;
+        self.set_horizon(original.horizon().unwrap_or_default());
     }
 
     /// The reading the clock tells.
@@ -1619,6 +1704,43 @@ impl Net {
         Ok(())
     }
 
+    /// How far a run until an instant that is asked of a net inside this one
+    /// may move its clock ([`HorizonForRunsInside`]).
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NotOutermost`] for a net inside another: it is the
+    /// outermost net's.
+    pub fn horizon_for_runs_inside(&self) -> Result<HorizonForRunsInside, NetError> {
+        self.clock
+            .horizon()
+            .ok_or(NetError::NotOutermost { net: self.id })
+    }
+
+    /// Sets how far a run until an instant that is asked of a net inside this
+    /// one may move its clock, from the next such run on
+    /// ([`HorizonForRunsInside`]). It cannot change while one goes, which
+    /// borrows this net until it ends.
+    ///
+    /// The net keeps it as it is given another clock
+    /// ([`set_clock`](Net::set_clock)), and a duplicate has it too. No save
+    /// holds it: a net restored has what its template builds it with. A net
+    /// taken out of its tree has the default, to any instant.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NotOutermost`] for a net inside another. Nothing changed.
+    pub fn set_horizon_for_runs_inside(
+        &mut self,
+        horizon: HorizonForRunsInside,
+    ) -> Result<(), NetError> {
+        if self.clock.is_inside() {
+            return Err(NetError::NotOutermost { net: self.id });
+        }
+        self.clock.set_horizon(horizon);
+        Ok(())
+    }
+
     // ----- internals ------------------------------------------------------
 
     /// Refuses to move the clock of a net inside another, or the real
@@ -1793,7 +1915,7 @@ mod tests {
     #[test]
     fn the_real_clock_holds_while_the_time_of_day_is_set_back() {
         let hand = ManualTime::new(at(10_000, 0));
-        let clock = NetClock::new(&Clock::real().source(hand.clone()));
+        let clock = NetClock::new(&Clock::real().source(hand.clone()), Default::default());
         assert_eq!(clock.now(), at(10_000, 0));
         hand.lock().time_of_day = at(4_000, 0);
         assert_eq!(clock.now(), at(10_000, 0), "it holds");

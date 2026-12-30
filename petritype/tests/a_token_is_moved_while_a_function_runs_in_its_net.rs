@@ -913,6 +913,73 @@ fn the_call_that_lands_the_move_lands_the_work_that_has_returned() {
     assert!(landed(&assigning) && landed(&loading));
 }
 
+/// `Load`'s function has returned, and `Assign` has the player, as a wait
+/// asked of the hall begins: the wait goes on until the move has landed, and
+/// then lands `Load` where the player is (`rules/firing.md` 27).
+#[test]
+fn a_wait_asked_of_the_net_around_goes_on_while_the_move_has_the_net() {
+    let (gate, moves) = (Gate::new(), Gate::new());
+    let held = gate.clone();
+    let mut net = hall(vec![player(&gate)], |b, places| {
+        assign(b, places, &moves);
+        b.seed(places.out, [1]);
+        let taken = (TakeArc::new(places.out).named("x"),);
+        b.transition("Note", taken, (), move |_: Lent<u32>| held.pass());
+    });
+    let returns = Returns::of(&mut net);
+    let loading = load(&mut net, &["Waiting"]);
+    fire(&mut net, "Note");
+    fire(&mut net, "Assign");
+    gate.open();
+    returns.take(2);
+    // The wait's first landing lands `Note`, and only then can `Assign` end.
+    net.observe(move |event, way, _| {
+        if way.is_empty() && matches!(event, Event::Landed { .. }) {
+            moves.open();
+        }
+    });
+    let asked = vec![loading];
+    let waited = patiently("the wait", &mut net, move |net| net.wait(&asked));
+    assert!(waited.unwrap()[0].landed());
+    assert_eq!(data(&mut net, &["Lobby"]), [1]);
+}
+
+/// A loan that the program keeps holds the player, and nothing in a wait
+/// would end that: the wait is refused, and says so.
+#[test]
+fn a_wait_for_work_in_a_net_that_a_loan_keeps_is_refused_until_the_loan_is_dropped() {
+    let (keep, kept) = channel();
+    let gate = Gate::new();
+    let mut net = hall(vec![player(&gate)], |b, places| {
+        keeps_its_loan(b, (places.waiting, places.lobby), keep);
+    });
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    let loading = load(&mut net, &["Waiting"]);
+    fire(&mut net, "Assign");
+    returns.next();
+    net.catch_up().unwrap();
+    let loan = kept.recv().unwrap();
+    gate.open();
+    returns.next();
+    let asked = vec![loading];
+    let again = asked.clone();
+    let refused = patiently("the wait", &mut net, move |net| net.wait(&asked));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        format!(
+            "a wait on the net {:?} cannot end firing 1 of transition \"Load\": a loan that the \
+             program has not dropped keeps the token that carries its net, and nothing lands \
+             there until the loan is dropped",
+            net.id()
+        )
+    );
+    drop(loan);
+    let waited = patiently("the wait", &mut net, move |net| net.wait(&again));
+    assert!(waited.unwrap()[0].landed());
+}
+
 /// The hall whose `Assign` has ten seconds of `hand`'s time, with a player
 /// whose `Load` has a thousand.
 fn out_of_time(

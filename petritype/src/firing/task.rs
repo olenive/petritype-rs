@@ -721,7 +721,7 @@ impl crate::net::Net {
     /// [`NetError::NotOutermost`](crate::NetError::NotOutermost) for a net
     /// inside another, which goes by the outermost net's. Nothing changed.
     pub fn set_spawner(&mut self, spawner: Spawner) -> Result<(), crate::error::NetError> {
-        self.may_set_spawner()?;
+        self.outermost_for("setting the spawner")?;
         self.clock.shared().set_spawner(Some(spawner));
         Ok(())
     }
@@ -736,7 +736,7 @@ impl crate::net::Net {
     /// [`NetError::NotOutermost`](crate::NetError::NotOutermost) for a net
     /// inside another. Nothing changed.
     pub fn clear_spawner(&mut self) -> Result<(), crate::error::NetError> {
-        self.may_set_spawner()?;
+        self.outermost_for("clearing the spawner")?;
         self.clock.shared().set_spawner(None);
         Ok(())
     }
@@ -771,15 +771,6 @@ impl crate::net::Net {
     /// ```
     pub fn has_spawner(&self) -> bool {
         self.spawner().is_some()
-    }
-
-    /// Refuses to set the spawner of a net inside another.
-    fn may_set_spawner(&self) -> Result<(), crate::error::NetError> {
-        if self.clock.is_outermost() {
-            Ok(())
-        } else {
-            Err(crate::error::NetError::NotOutermost { net: self.id })
-        }
     }
 
     /// The spawner of this net's tree, if its outermost net was given one.

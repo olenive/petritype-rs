@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
     Clock, ExternalState, Guard, HorizonForRunsInside, Lent, ManualTime, Nested, Net, NetBuilder,
-    NetError, PlaceRef, ReadArc, Stepping, TakeArc, Timing, Waiting,
+    NetError, NetId, PlaceRef, ReadArc, Stepping, TakeArc, Timing, Waiting,
 };
 
 use crate::support::gate::{Gate, Returns};
@@ -331,29 +331,35 @@ fn a8_without_an_instant_it_moves_nothing_and_waits_for_the_clock() {
     }
 }
 
+/// That `refused` refuses `act` of the net `id`, inside another, in the words
+/// of the Python library.
+#[track_caller]
+fn refused_inside<T: std::fmt::Debug>(id: NetId, act: &str, refused: Result<T, NetError>) {
+    let refusal = refused.expect_err("refused");
+    assert!(
+        matches!(&refusal, NetError::NotOutermost { net, act: told, .. }
+        if (*net, *told) == (id, act))
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "{act} of the net {id:?} is refused: the net is inside another and goes by the clock \
+             of the outermost net, which is moved through that net"
+        )
+    );
+}
+
 #[test]
 fn a9_the_program_s_own_moves_of_the_clock_stay_refused_at_a_net_inside() {
     let mut net = yard(&[], vec![car(&[4])]);
     in_car(&mut net, 1, |car| {
         let id = car.id();
-        let refused = [
-            car.advance().err(),
-            car.advance_to(at(1)).err(),
-            car.advance_by(minutes(1)).err(),
-            car.set_clock_rate(1.0).err(),
-            car.set_clock(Clock::simulated(at(0))).err(),
-        ];
-        for refusal in refused {
-            let refusal = refusal.expect("refused");
-            assert!(matches!(refusal, NetError::NotOutermost { net } if net == id));
-            assert_eq!(
-                refusal.to_string(),
-                format!(
-                    "the net {id:?} is inside another and goes by the outermost net's clock, \
-                     which is moved through the outermost net"
-                )
-            );
-        }
+        let clock = Clock::simulated(at(0));
+        refused_inside(id, "advancing the clock", car.advance());
+        refused_inside(id, "advancing the clock", car.advance_to(at(1)));
+        refused_inside(id, "advancing the clock", car.advance_by(minutes(1)));
+        refused_inside(id, "setting the clock's rate", car.set_clock_rate(1.0));
+        refused_inside(id, "setting the clock", car.set_clock(clock));
     });
     assert_eq!(net.now(), at(0));
 }
@@ -905,15 +911,11 @@ fn b6_b7_b9_the_horizon_is_asked_and_set_at_the_outermost_net_alone() {
     let mut net = yard_with(UpTo(at(5)), &[4]);
     in_car(&mut net, 2, |car| {
         let id = car.id();
-        let asked = car.horizon_for_runs_inside().expect_err("refused");
-        let set = car
-            .set_horizon_for_runs_inside(NotAtAll)
-            .expect_err("refused");
-        let rate = car.set_clock_rate(1.0).expect_err("refused");
-        for refusal in [&asked, &set] {
-            assert!(matches!(refusal, NetError::NotOutermost { net } if *net == id));
-            assert_eq!(refusal.to_string(), rate.to_string());
-        }
+        let far = "how far a run of a net inside may move the clock";
+        let asked = car.horizon_for_runs_inside();
+        refused_inside(id, &format!("reading {far}"), asked);
+        let set = car.set_horizon_for_runs_inside(NotAtAll);
+        refused_inside(id, &format!("setting {far}"), set);
     });
     assert_eq!(net.horizon_for_runs_inside().unwrap(), UpTo(at(5)));
 }

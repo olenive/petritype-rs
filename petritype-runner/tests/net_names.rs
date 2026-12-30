@@ -1408,8 +1408,8 @@ fn a_library_refusal_a_function_met_names_its_nets_as_nets_that_are_not_loaded()
         ("due-first-till", due(&not_loaded(Some("Till")))),
         (
             "not-outermost",
-            "a net that is not loaded is inside another and goes by the outermost net's clock, \
-             which is moved through the outermost net"
+            "advancing the clock of a net that is not loaded is refused: the net is inside another \
+             and goes by the clock of the outermost net, which is moved through that net"
                 .to_owned(),
         ),
         (

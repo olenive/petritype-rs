@@ -1604,7 +1604,7 @@ impl Net {
     /// As [`advance_to`](Net::advance_to), and [`NetError::NothingDue`]
     /// when nothing in the tree is due.
     pub fn advance(&mut self) -> Result<SystemTime, NetError> {
-        self.may_move_clock()?;
+        self.may_move_clock("advancing the clock")?;
         let shared = self.clock.shared();
         let due = self.first_due();
         let now = shared.now();
@@ -1639,7 +1639,7 @@ impl Net {
     /// 9999-12-31T23:59:59.999Z, the last instant a clock keeps;
     /// [`NetError::DueFirst`] as above. Nothing changed.
     pub fn advance_to(&mut self, to: SystemTime) -> Result<SystemTime, NetError> {
-        self.may_move_clock()?;
+        self.may_move_clock("advancing the clock")?;
         let shared = self.clock.shared();
         let now = shared.now();
         if to < now {
@@ -1658,7 +1658,7 @@ impl Net {
     /// As [`advance_to`](Net::advance_to), but for an instant before the
     /// reading, which a length never reaches.
     pub fn advance_by(&mut self, by: Duration) -> Result<SystemTime, NetError> {
-        self.may_move_clock()?;
+        self.may_move_clock("advancing the clock")?;
         let shared = self.clock.shared();
         self.advance_from(&shared, |exact| exact.plus(&Fraction::whole(by.as_nanos())))
     }
@@ -1673,7 +1673,7 @@ impl Net {
     /// [`NetError::InvalidClockRate`] for a rate that is not a finite
     /// number 0 or more. Nothing changed.
     pub fn set_clock_rate(&mut self, rate: f64) -> Result<(), NetError> {
-        self.may_move_clock()?;
+        self.may_move_clock("setting the clock's rate")?;
         if !valid_rate(rate) {
             return Err(NetError::InvalidClockRate { rate });
         }
@@ -1705,9 +1705,7 @@ impl Net {
     /// import of a marking is refused, its `path` naming the way down to
     /// the first found in the order the tree is walked. Nothing changed.
     pub fn set_clock(&mut self, clock: Clock) -> Result<(), NetError> {
-        if !self.clock.is_outermost() {
-            return Err(NetError::NotOutermost { net: self.id });
-        }
+        self.outermost_for("setting the clock")?;
         if let Some(rate) = clock.refused_rate() {
             return Err(NetError::InvalidClockRate { rate });
         }
@@ -1730,9 +1728,9 @@ impl Net {
     /// [`NetError::NotOutermost`] for a net inside another: it is the
     /// outermost net's.
     pub fn horizon_for_runs_inside(&self) -> Result<HorizonForRunsInside, NetError> {
-        self.clock
-            .horizon()
-            .ok_or(NetError::NotOutermost { net: self.id })
+        let act = "reading how far a run of a net inside may move the clock";
+        self.outermost_for(act)?;
+        Ok(self.clock.horizon().unwrap_or_default())
     }
 
     /// Sets how far a run until an instant that is asked of a net inside this
@@ -1752,21 +1750,26 @@ impl Net {
         &mut self,
         horizon: HorizonForRunsInside,
     ) -> Result<(), NetError> {
-        if self.clock.is_inside() {
-            return Err(NetError::NotOutermost { net: self.id });
-        }
+        self.outermost_for("setting how far a run of a net inside may move the clock")?;
         self.clock.set_horizon(horizon);
         Ok(())
     }
 
     // ----- internals ------------------------------------------------------
 
-    /// Refuses to move the clock of a net inside another, or the real
-    /// clock.
-    fn may_move_clock(&self) -> Result<(), NetError> {
-        if !self.clock.is_outermost() {
-            return Err(NetError::NotOutermost { net: self.id });
+    /// Refuses `act`, which only the outermost net of a tree is asked for, of a
+    /// net inside another.
+    pub(crate) fn outermost_for(&self, act: &'static str) -> Result<(), NetError> {
+        match self.clock.is_inside() {
+            true => Err(NetError::NotOutermost { net: self.id, act }),
+            false => Ok(()),
         }
+    }
+
+    /// Refuses `act`, which moves the clock or sets its rate, of a net inside
+    /// another, and on the real clock.
+    fn may_move_clock(&self, act: &'static str) -> Result<(), NetError> {
+        self.outermost_for(act)?;
         if self.clock.shared().rate().is_none() {
             return Err(NetError::ClockNotSimulated);
         }

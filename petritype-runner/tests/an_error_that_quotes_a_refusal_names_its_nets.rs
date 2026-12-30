@@ -489,8 +489,9 @@ fn inside_another() -> NetError {
 /// other id, as the wire does.
 #[test]
 fn a_text_that_spells_a_net_by_its_id_names_it() {
-    let built = "a net that is not loaded is inside another and goes by the outermost net's \
-                 clock, which is moved through the outermost net";
+    let built = "advancing the clock of a net that is not loaded is refused: the net is inside \
+                 another and goes by the clock of the outermost net, which is moved through that \
+                 net";
     let mut h = H::of(|| {
         let mut b = NetBuilder::new();
         let bin = b.place::<u32>("Bin");

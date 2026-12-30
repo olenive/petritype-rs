@@ -1873,12 +1873,16 @@ fn the_outermost_net_s_spawner_serves_its_tree() {
     net.set_spawner(pool.spawner()).unwrap();
 
     let (token, _) = net.tokens(desks.id()).next().unwrap();
-    let inner = net
+    let refused = net
         .nested_scope(desks.id(), token, |nets| {
-            nets[0].1.set_spawner(pool.spawner())
+            let desk = &mut *nets[0].1;
+            [desk.set_spawner(pool.spawner()), desk.clear_spawner()]
         })
         .unwrap();
-    assert!(matches!(inner, Err(NetError::NotOutermost { .. })));
+    for (refused, asked) in refused.iter().zip(["setting", "clearing"]) {
+        assert!(matches!(refused, Err(NetError::NotOutermost { act, .. })
+            if *act == format!("{asked} the spawner")));
+    }
 
     // An unnamed fire runs the firing inside within the call, on the pool.
     let fired = patiently("the fire", &mut net, |net| net.fire(None))

@@ -4628,10 +4628,12 @@ pub enum NetError {
     /// the outermost net's
     /// ([`horizon_for_runs_inside`](crate::Net::horizon_for_runs_inside)).
     /// Nothing changed.
-    #[error("{}", own_words(&not_outermost_pieces(*.net)))]
+    #[error("{}", own_words(&not_outermost_pieces(*.net, .act)))]
     NotOutermost {
         /// The net asked.
         net: NetId,
+        /// What was refused, in the words before the net's name.
+        act: &'static str,
     },
     /// An [`advance`](crate::Net::advance) of a clock that stands still
     /// while something is due and has not happened, or past the next time
@@ -4686,17 +4688,19 @@ pub enum NetError {
     },
 }
 
-/// [`NetError::NotOutermost`]'s message, the net asked by its id.
-pub(crate) fn not_outermost_pieces(net: NetId) -> Vec<Piece> {
+/// [`NetError::NotOutermost`]'s message, `act` asked of the net, named by its
+/// id.
+pub(crate) fn not_outermost_pieces(net: NetId, act: &str) -> Vec<Piece> {
     vec![
+        Piece::text(format!("{act} of ")),
         Piece::Named {
             id: Some(net),
             name: format!("{net:?}"),
             own: format!("the net {net:?}"),
         },
         Piece::text(
-            " is inside another and goes by the outermost net's clock, which is moved through \
-             the outermost net",
+            " is refused: the net is inside another and goes by the clock of the outermost net, \
+             which is moved through that net",
         ),
     ]
 }

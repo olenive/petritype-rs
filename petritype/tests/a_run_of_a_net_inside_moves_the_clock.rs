@@ -918,6 +918,29 @@ fn b6_b7_b9_the_horizon_is_asked_and_set_at_the_outermost_net_alone() {
     assert_eq!(net.horizon_for_runs_inside().unwrap(), UpTo(at(5)));
 }
 
+/// A horizon between two milliseconds is taken down to the one before
+/// (`rules/time.md` 25), which the exact sum of the clock shows: 0.6
+/// milliseconds more is less than the next. It is given back as it was set.
+#[test]
+fn b5_the_instant_of_a_horizon_is_taken_down_to_a_whole_millisecond() {
+    let half = Duration::from_micros(500);
+    for mode in MODES {
+        let horizon = UpTo(at(5) + half);
+        let mut net = yard_with(horizon, &[4, 8]);
+        local_run(&mut net, 2, mode, until(10));
+        assert_eq!(net.now(), at(5), "{mode:?}");
+        assert_eq!(net.horizon_for_runs_inside().unwrap(), horizon);
+        net.advance_by(Duration::from_micros(600)).unwrap();
+        assert_eq!(net.now(), at(5), "{mode:?}");
+
+        // Less than a millisecond ahead of the reading is not ahead.
+        let mut net = yard_with(UpTo(at(0) + half), &[4]);
+        local_run(&mut net, 2, mode, until(10));
+        net.advance_by(half).unwrap();
+        assert_eq!(net.now(), at(0), "{mode:?}");
+    }
+}
+
 #[test]
 fn b8_the_horizon_limits_no_run_nor_advance_of_the_outermost_net() {
     for mode in MODES {

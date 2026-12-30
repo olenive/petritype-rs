@@ -457,8 +457,8 @@ pub enum HorizonForRunsInside {
     /// To any instant: what a net has unless it says otherwise.
     #[default]
     ToAnyInstant,
-    /// Up to this instant. One at or before the clock's reading lets a run
-    /// move nothing, as [`NotAtAll`](HorizonForRunsInside::NotAtAll) does.
+    /// Up to this instant, taken down to a whole millisecond. One at or before
+    /// the clock's reading lets a run move nothing, as [`NotAtAll`](HorizonForRunsInside::NotAtAll) does.
     UpTo(SystemTime),
     /// Not at all: such a run does what is due at the clock's reading and
     /// ends.
@@ -471,7 +471,7 @@ impl HorizonForRunsInside {
     pub(crate) fn as_far_as(self, until: SystemTime, now: SystemTime) -> Option<SystemTime> {
         let far = match self {
             HorizonForRunsInside::ToAnyInstant => until,
-            HorizonForRunsInside::UpTo(horizon) => horizon.min(until),
+            HorizonForRunsInside::UpTo(horizon) => whole_milliseconds_down(horizon).min(until),
             HorizonForRunsInside::NotAtAll => return None,
         };
         (far > now).then_some(far)

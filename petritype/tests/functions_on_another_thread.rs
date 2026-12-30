@@ -92,7 +92,7 @@ fn fire_step_and_press_run_a_transition_function_on_another_thread_unless_inline
 }
 
 /// An unnamed `fire` whose turn falls to a net inside runs the inner
-/// transition function as that net would, and lands it within the call.
+/// transition function as that net would.
 #[test]
 fn an_unnamed_fire_runs_an_inner_transition_function_on_another_thread_unless_inline() {
     for inline in [false, true] {
@@ -105,10 +105,7 @@ fn an_unnamed_fire_runs_an_inner_transition_function_on_another_thread_unless_in
         for _ in 0..3 {
             let firing = net.fire(None).unwrap().expect("one fires inside");
             assert_eq!(firing.path().len(), 1, "inside");
-            assert!(
-                firing.outcome().is_some_and(petritype::Outcome::landed),
-                "landed within the call"
-            );
+            landed(&mut net, &[firing]);
         }
         let (token, _) = net.tokens(desk.id()).next().unwrap();
         let landed = net.nested(desk.id(), token).unwrap()[0]

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use crate::clock::{LandingBegan, SharedClock, SystemTime};
 use crate::deep::{Level, Way};
-use crate::error::{FiringFailed, PathStep};
+use crate::error::{CarrierNames, FiringFailed, PathStep};
 use crate::event::PlacedToken;
 use crate::ids::{Family, FiringId, NetId, TransitionId};
 
@@ -106,8 +106,8 @@ impl From<FiringId> for Reservation {
 /// of its own, unless its transition is
 /// [inline](crate::TransitionBuilder::inline), and its result waits with
 /// the net once it has returned: the net changes only inside a call the
-/// program makes on it, and the next call of that net that launches, lands,
-/// waits or cancels lands it: a [`wait`](crate::Net::wait),
+/// program makes on it or on a net of its tree, and the next call of that net,
+/// or of a net around it, that launches, lands, waits or cancels lands it: a [`wait`](crate::Net::wait),
 /// [`catch_up`](crate::Net::catch_up), [`fire`](crate::Net::fire),
 /// [`step`](crate::Net::step), a launch of a reservation, a run, or a
 /// cancel. The same call fails it once it is past its real-time limit or
@@ -122,6 +122,17 @@ pub struct Firing {
     pub(crate) path: Vec<PathStep>,
     pub(crate) nested_ids: Vec<NetId>,
     pub(crate) end: Arc<End>,
+    /// For a firing of a net inside, handed back by a fire of a net around:
+    /// its failure as that net tells it.
+    from_around: Option<Arc<FromAround>>,
+}
+
+/// How a net around a firing's own tells the firing's failure: its path the
+/// way down from there.
+struct FromAround {
+    /// The places and nets on the way by name, as the launch left them.
+    names: Option<Box<CarrierNames>>,
+    failed: OnceLock<Outcome>,
 }
 
 impl Firing {
@@ -157,8 +168,30 @@ impl Firing {
 
     /// How it ended, once it has: `None` while it is reserved or in
     /// flight, its result not yet landed.
+    ///
+    /// The failure of a firing that an unnamed [`fire`](crate::Net::fire)
+    /// launched in a net inside says where that is from the net asked, by its
+    /// [`path`](FiringFailed::path).
     pub fn outcome(&self) -> Option<&Outcome> {
-        self.end.outcome.get()
+        let outcome = self.end.outcome.get()?;
+        let (Some(around), Outcome::Failed(failed)) = (&self.from_around, outcome) else {
+            return Some(outcome);
+        };
+        Some(around.failed.get_or_init(|| {
+            let mut failed = failed.clone().along(&self.way());
+            failed.names.clone_from(&around.names);
+            Outcome::Failed(failed)
+        }))
+    }
+
+    /// This firing, of a net inside, as a net around hands it back: a failure
+    /// of it says where it is from there, `names` naming the way.
+    pub(crate) fn seen_from_around(mut self, names: Option<Box<CarrierNames>>) -> Firing {
+        self.from_around = Some(Arc::new(FromAround {
+            names,
+            failed: OnceLock::new(),
+        }));
+        self
     }
 
     /// When it was reserved, on the net's clock, for a firing of a
@@ -237,6 +270,7 @@ impl Firing {
             path: Vec::new(),
             nested_ids: Vec::new(),
             end,
+            from_around: None,
         }
     }
 }
@@ -480,26 +514,17 @@ impl End {
     /// What a firing of the transition `name` shares, begun in the tree that
     /// goes by `tree`.
     pub(crate) fn of(name: &Arc<str>, tree: &Arc<SharedClock>) -> End {
-        End::with(Arc::clone(name), Arc::downgrade(tree))
-    }
-
-    fn with(name: Arc<str>, tree: Weak<SharedClock>) -> End {
         End {
             came: Mutex::default(),
             outcome: OnceLock::new(),
-            name,
-            tree,
+            name: Arc::clone(name),
+            tree: Arc::downgrade(tree),
             cancel_asked: OnceLock::new(),
             reserved_at: OnceLock::new(),
             launched_at: OnceLock::new(),
             due_at: OnceLock::new(),
             deadline_at: OnceLock::new(),
         }
-    }
-
-    /// What a firing of the same transition shares, begun in the same tree.
-    pub(crate) fn unended(&self) -> End {
-        End::with(Arc::clone(&self.name), Weak::clone(&self.tree))
     }
 
     /// The name of the firing's transition.
@@ -649,10 +674,5 @@ impl End {
     pub(crate) fn ended(&self, outcome: Outcome) {
         // Ended once: a second ending is never made.
         let _ = self.outcome.set(outcome);
-    }
-
-    /// How the firing ended, once it has.
-    pub(crate) fn outcome(&self) -> Option<&Outcome> {
-        self.outcome.get()
     }
 }

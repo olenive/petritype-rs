@@ -362,9 +362,8 @@ fn a_try_in_a_net_inside_is_told_with_its_address() {
     let mut h = H::load(till);
     let state = h.send("get_state", json!({}));
     let subnet = state[0]["result"]["marking"]["places"]["Till"]["subnet"]["nested_id"].clone();
-    // An unnamed fire's firing inside is run within the request.
     h.send("fire", json!({}));
-    h.wakes.take(1);
+    h.returned();
     let words = format!(
         "transition \"Charge\" in the net with nested_id {}, the subnet of place \"Till\",{STAYS}",
         subnet.as_str().unwrap()
@@ -388,7 +387,7 @@ fn a_try_in_a_net_inside_is_told_with_its_address() {
 fn a_request_that_waits_for_a_firing_in_a_net_inside_is_answered_thread_unavailable() {
     let mut h = H::load(till);
     h.send("fire", json!({"wait": true}));
-    h.wakes.take(1);
+    h.returned();
     let lines = h.due_with_no_thread();
     assert_eq!(told(&lines), ["error"], "{lines:#?}");
     let error = &lines[0]["error"];

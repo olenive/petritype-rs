@@ -442,8 +442,9 @@ pub enum Event {
     /// told of before, [`Resynced`](Event::Resynced):
     ///
     /// 1. after an inner firing made by an unnamed
-    ///    [`fire`](crate::Net::fire), its [`Launched`](Event::Launched) and
-    ///    what ends it, within the call, under the place the token sits in;
+    ///    [`fire`](crate::Net::fire), its [`Launched`](Event::Launched), within
+    ///    the call, and what ends it, within the call that lands it, under the
+    ///    place the token sits in;
     /// 2. when a firing produces the token, before its
     ///    [`Landed`](Event::Landed), under the place it landed in and the id
     ///    that event announces for it, so that what the transition function

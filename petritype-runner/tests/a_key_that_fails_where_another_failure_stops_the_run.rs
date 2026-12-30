@@ -326,10 +326,19 @@ impl H {
         }})
     }
 
-    /// `Load` between its tries, its first failed, asked for by a `fire`
-    /// that waits for it where `wait`, and the clock at its next try.
+    /// `Load`, inline, between its tries, its first failed, and the clock at
+    /// its next try.
+    fn at_the_next_try_of_an_inline_one(&mut self) {
+        self.send("fire", json!({}));
+        self.hand.move_on(WAIT);
+    }
+
+    /// `Load`, on a thread, between its tries, its first failed, asked for by
+    /// a `fire` that waits for it where `wait`, and the clock at its next try.
     fn at_the_next_try(&mut self, wait: bool) {
         self.send("fire", json!({"wait": wait}));
+        self.wakes.take(1);
+        self.input(Input::Returned);
         self.hand.move_on(WAIT);
     }
 }
@@ -396,7 +405,6 @@ fn with_a_failed_firing_that_stops_the_run_at_a_wake() {
         ..YARD
     });
     h.at_the_next_try(false);
-    h.wakes.take(1);
     h.send("start", json!({}));
     h.gate.arrivals(1);
     h.key.breaks();
@@ -430,7 +438,6 @@ fn with_a_failed_firing_an_answer_waits_for_the_answer_tells_the_key() {
         ..YARD
     });
     h.at_the_next_try(true);
-    h.wakes.take(1);
     h.send("start", json!({}));
     h.gate.arrivals(1);
     h.key.breaks();
@@ -460,7 +467,6 @@ fn where_the_firing_lands_the_answer_that_waits_for_it_tells_the_key() {
             ..YARD
         });
         h.at_the_next_try(waits);
-        h.wakes.take(1);
         if runs {
             h.send("start", json!({}));
         } else {
@@ -509,6 +515,7 @@ fn an_answer_that_waits_for_another_firing_does_not_tell_the_key() {
     h.input(Input::Returned);
     h.result("fire", json!({}));
     h.wakes.take(1);
+    h.input(Input::Returned);
     h.hand.move_on(WAIT + Duration::from_secs(1));
     h.input(Input::Tick);
     h.gate.arrivals(1);
@@ -562,7 +569,6 @@ fn with_a_turn_that_fails_once_its_own_landing_failed_the_key() {
             ..YARD
         });
         h.at_the_next_try(waits);
-        h.wakes.take(1);
         h.input(Input::Tick);
         h.gate.arrivals(1);
         h.key.breaks();
@@ -659,7 +665,7 @@ fn in_a_request_answered_with_an_error_of_its_own() {
         notes: true,
         ..YARD
     });
-    h.at_the_next_try(false);
+    h.at_the_next_try_of_an_inline_one();
     h.result("switch_off", json!({"transition": "Note"}));
     h.key.breaks();
     let lines = h.send("fire", json!({"transition": "Note"}));
@@ -682,7 +688,7 @@ fn a_run_a_key_stops_as_its_turn_launches_a_try_due_fires_nothing_more() {
         notes: true,
         ..YARD
     });
-    h.at_the_next_try(false);
+    h.at_the_next_try_of_an_inline_one();
     h.key.breaks();
     let lines = h.send("start", json!({}));
     let told = h.stopped("key_failed", "KeyRefused", WORDS);

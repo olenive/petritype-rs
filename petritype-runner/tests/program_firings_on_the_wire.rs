@@ -19,6 +19,7 @@ mod why;
 
 mod a_catch_up_of_the_runners_own_tells_a_refused_thread;
 mod a_failure_that_returned_stops_the_run_before_a_request_is_served;
+mod a_firing_inside_on_the_wire;
 mod a_firing_inside_with_no_transition_function_is_told_as_an_inline_one;
 mod a_key_that_fails_where_another_failure_stops_the_run;
 mod a_parameter_set_on_the_wire_works_a_wait_out_again;

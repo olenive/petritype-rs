@@ -225,7 +225,7 @@ fn a_late_firing_is_chosen_once_and_starts_again_when_chosen() {
 }
 
 /// A firing of a timed transition in a subnet, which an unnamed `fire` of
-/// the net around launches and lands within the call, is handed back
+/// the net around launches, is handed back
 /// telling its due instant and its launch, as the net inside kept them.
 #[test]
 fn a_firing_inside_a_subnet_tells_its_due_instant_to_the_fire_around() {

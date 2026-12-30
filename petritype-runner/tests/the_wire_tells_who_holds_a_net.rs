@@ -896,13 +896,12 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
     );
     assert_eq!(h.state(&dock)["marking_stamp"], v + 2);
 
-    // The subnet reads its own port, chosen by a deep step, which runs its
-    // transition function within the call.
+    // The subnet reads its own port, chosen by a deep step.
     let outer = h.result("get_state", json!({}))["marking_stamp"]
         .as_u64()
         .unwrap();
-    h.gate.let_one();
-    let lines = h.send("fire", json!({}));
+    let mut lines = h.send("fire", json!({}));
+    lines.extend(h.let_go(1));
     let peek: Vec<(String, Value)> = inside(&lines, &dock)
         .into_iter()
         .filter(|(method, ..)| method != "enabled")
@@ -944,10 +943,9 @@ fn the_net_around_a_net_that_fired_is_told_its_entries_changed() {
         json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
                "waiting_for_thread": false})
     );
-    // The deep step fires `Work` inside, its transition function running
-    // within the call.
-    h.gate.let_one();
-    let lines = h.send("fire", json!({}));
+    // The deep step fires `Work` inside.
+    let mut lines = h.send("fire", json!({}));
+    lines.extend(h.let_go(1));
     let told: Vec<(Value, Value)> = lines
         .iter()
         .filter(|line| line["method"] == "nested")

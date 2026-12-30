@@ -333,6 +333,9 @@ struct Loaded {
     /// The run's own firing in flight: the next turn comes once it has
     /// ended.
     turn: Option<petritype::Firing>,
+    /// The firings that the run launched in nets inside and that wait between
+    /// tries: a later try of one, in flight, is the run's own firing again.
+    turns_inside: Vec<petritype::Firing>,
     /// The first failure told in the tree while the net ran, a cancel
     /// excepted, whoever launched the firing: its net, its id there and
     /// its words. It stops the run ([`drive`](Owner::drive)).
@@ -665,6 +668,9 @@ struct InnerFlight {
     /// What it took, as its `reserved` or `launched` told it: what its log
     /// entry's `consumed` names.
     consumed: Vec<InputToken>,
+    /// When its `reserved` or `launched`, or its last try's `launched`, was
+    /// told, as a [`Flight`]'s `started` is.
+    started: Duration,
     /// When the library launched it, as its `launched` told it, or while it
     /// is reserved when it was reserved: its log entry's `started_at`.
     launched_at: SystemTime,
@@ -680,6 +686,10 @@ struct InnerFlight {
     /// ([`Owner::wake_in`]); `None` while it is reserved or between tries.
     ends_by: Option<Duration>,
 }
+
+/// A firing as an answer names it: its net, its id, its transition's name, and
+/// the address of its net when that is a net inside.
+type Named = ((NetId, FiringId), String, Option<InnerAddress>);
 
 /// How a firing ended, as its `landed` or `failed` told it: what an answer
 /// that names it carries (PROTOCOL.md §6.3).
@@ -708,12 +718,16 @@ type Made = (
 #[derive(Debug)]
 struct Waiting {
     id: String,
-    /// Each firing it launched, in launch order: its net, its id, and its
-    /// transition's name.
-    firings: Vec<((NetId, FiringId), String)>,
+    /// Each firing it launched, in launch order: its net, its id, its
+    /// transition's name, and the address of its net when that is a net
+    /// inside.
+    firings: Vec<Named>,
     /// Each firing it reserved, in the order chosen, as `firings` names
-    /// them, with the address of its net when that is a net inside.
-    reserved: Vec<((NetId, FiringId), String, Option<InnerAddress>)>,
+    /// them.
+    reserved: Vec<Named>,
+    /// The net inside that the request was addressed to, which its answer is
+    /// about, by its id and its address; `None` for the loaded net.
+    about: Option<(NetId, InnerAddress)>,
     /// Whether it waits for them to end; one that does not is answered as
     /// soon as what its call told is told.
     wait: bool,
@@ -1206,7 +1220,7 @@ impl Loaded {
             if each
                 .firings
                 .iter()
-                .any(|(key, _)| *key == unlaunched.firing)
+                .any(|(key, ..)| *key == unlaunched.firing)
             {
                 each.unlaunched = Some((unlaunched.code.clone(), unlaunched.message.clone()));
                 told = true;
@@ -1242,7 +1256,7 @@ impl Loaded {
         let answer = waits.iter_mut().find(|each| {
             each.firings
                 .iter()
-                .any(|(firing, _)| ended.contains(firing) && carries(net, key, firing.0))
+                .any(|(firing, ..)| ended.contains(firing) && carries(net, key, firing.0))
         });
         let told = answer.is_some();
         if let Some(answer) = answer {
@@ -1257,7 +1271,7 @@ impl Loaded {
         let waits = &self.waits;
         self.ends.retain(|key, _| {
             waits.iter().any(|each| {
-                each.firings.iter().any(|(firing, _)| firing == key)
+                each.firings.iter().any(|(firing, ..)| firing == key)
                     || each.reserved.iter().any(|(firing, ..)| firing == key)
             })
         });

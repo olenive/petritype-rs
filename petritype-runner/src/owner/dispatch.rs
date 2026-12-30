@@ -645,6 +645,7 @@ impl Owner {
                 loaded.until_turn = None;
                 loaded.over = false;
                 loaded.went_on = false;
+                loaded.turns_inside.clear();
                 // The end of a turn of an earlier run, told while the net
                 // did not run, does not stop this one.
                 if loaded

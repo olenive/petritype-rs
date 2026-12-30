@@ -580,10 +580,11 @@ fn two_levels_under_one_rule_step_as_the_old_policies_did() {
     );
 }
 
-/// An unnamed `fire` returns the outer net's own choice at its launch, in
-/// flight, and a firing inside once it has run and landed within the call.
+/// An unnamed `fire` returns the outer net's own choice and a firing inside
+/// alike at launch, each in its turn, and a wait asked of the outer net lands
+/// either.
 #[test]
-fn the_outer_choice_returns_in_flight_in_its_turn_and_an_inner_one_ended() {
+fn the_outer_choice_and_an_inner_one_return_in_flight_each_in_its_turn() {
     let mut c = carousel(Stepping::TakeTurns, &[1]);
     let wheel = c.net.place_named("Wheel").expect("a wheel");
 
@@ -609,9 +610,10 @@ fn the_outer_choice_returns_in_flight_in_its_turn_and_an_inner_one_ended() {
     };
     assert_eq!(fired_in(&worked), Some(worker));
     assert!(
-        worked.outcome().is_some_and(Outcome::landed),
-        "run and landed within the call: {worked:?}"
+        worked.outcome().is_none(),
+        "in flight until a call lands it"
     );
+    assert!(c.net.wait(&[worked]).unwrap()[0].landed());
     assert_eq!(desk_todo(&c), [0]);
 
     let spun = c.net.fire(None).expect("nothing refused").expect("Spin");

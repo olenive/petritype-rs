@@ -4,7 +4,7 @@
 //! nets, at any depth, has the token's keys worked out again once the change
 //! is whole (`rules/nets-and-tokens.md` 9). The change is the program's call,
 //! a named fire that first lands what has returned, a catch-up that lands
-//! several firings, an unnamed fire that launches and lands inside: however
+//! several firings, an unnamed fire that launches and lands an inline one inside: however
 //! often it changed the nets a token carries, the token's keys are asked for
 //! once, as it ends.
 //!

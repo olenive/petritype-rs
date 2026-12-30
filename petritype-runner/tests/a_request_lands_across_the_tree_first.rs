@@ -137,13 +137,17 @@ impl Loaded {
         assert_eq!(told.last().unwrap()["result"]["status"], "loaded");
         let told = loaded.send("fire", json!({"transition": "Approve"}));
         assert!(told.last().unwrap().get("result").is_some(), "{told:#?}");
-        // The turn falls to the first till, whose `Charge` declines within
-        // the fire; then to the second, whose `Rest` is reserved.
-        let told = loaded.send("fire", json!({}));
-        assert!(nested_methods(&told).contains(&"try_failed".to_owned()));
+        // The turn falls to the first till, whose `Charge` declines; then to
+        // the second, whose `Rest` is reserved.
+        loaded.send("fire", json!({}));
         heard
             .recv_timeout(PATIENCE)
             .expect("the first call's return");
+        let told = lines(loaded.owner.handle(Input::Tick));
+        assert!(
+            nested_methods(&told).contains(&"try_failed".to_owned()),
+            "{told:#?}"
+        );
         let told = loaded.send("fire", json!({}));
         assert!(
             nested_methods(&told).contains(&"reserved".to_owned()),
@@ -232,8 +236,8 @@ fn ends_and_launches(lines: &[Value]) -> Vec<String> {
 /// With one thread, `Charge`'s call in the first till has returned and
 /// nobody has landed it. Each request lands it, told first, and then does
 /// what it does on the thread that gave back: `Other` or `Approve`
-/// launched, `Approve` cancelled, or `Rest` launched and landed, or
-/// cancelled, in the second till.
+/// launched, `Approve` cancelled, or `Rest` launched, or cancelled, in the
+/// second till.
 #[test]
 fn a_request_lands_a_result_anywhere_in_the_tree_before_it_judges_the_thread_limit() {
     let cases: [(&str, Value, &[&str]); 8] = [
@@ -257,7 +261,7 @@ fn a_request_lands_a_result_anywhere_in_the_tree_before_it_judges_the_thread_lim
         (
             "launch",
             json!({"transition": "Rest"}),
-            &["nested landed", "nested launched", "nested landed"],
+            &["nested landed", "nested launched"],
         ),
         (
             "cancel",

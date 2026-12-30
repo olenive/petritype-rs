@@ -109,7 +109,7 @@ impl Owner {
         if events.is_empty() {
             // A launch the system refused a thread may be all it did.
             if self.listening && loaded.refusal_moved() {
-                loaded.compare_outer_enabled(self.marking_stamp, None, &mut out);
+                loaded.compare_outer_enabled(self.marking_stamp, &mut out);
             }
             return (result, out);
         }
@@ -119,7 +119,7 @@ impl Owner {
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
-            self.tell_events(events, placed, None, None, &mut out);
+            self.tell_events(events, placed, &mut out);
         } else {
             self.note_events(&events);
         }

@@ -8,7 +8,7 @@
 //! and a token's id is a string. No test sleeps: clocks stand still, and
 //! gates hold functions open.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -766,28 +766,16 @@ fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
         let gate = Gate::new();
         let held = gate.clone();
         let make = move |_: &Params| -> Result<Net, LoadError> {
-            let mixing = |b: &mut NetBuilder, inside: bool| {
+            let mixing = |b: &mut NetBuilder| {
                 let held = held.clone();
                 let jobs = b.place::<u32>("Jobs");
                 b.seed(jobs, [1]);
-                let declines = AtomicBool::new(inside);
-                let mut mix = b.transition(
+                b.transition(
                     "Mix",
                     (TakeArc::new(jobs).named("job"),),
                     (),
-                    move |_: Lent<u32>| {
-                        if declines.swap(false, Ordering::SeqCst) {
-                            return Err(Declined);
-                        }
-                        held.pass();
-                        Ok(())
-                    },
+                    move |_: Lent<u32>| held.pass(),
                 );
-                // A request runs a firing inside within its call; a later
-                // try of one, the runner launches, and it is in flight.
-                if inside {
-                    mix.tries(2).wait_between_tries(Timing::after(secs(10)));
-                }
             };
             let mut oven = NetBuilder::new();
             let bells = oven.place::<u32>("Bells");
@@ -800,10 +788,10 @@ fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
             );
             let mut b = NetBuilder::new();
             let mut bench = NetBuilder::new();
-            mixing(&mut bench, true);
+            mixing(&mut bench);
             b.subnet_place("Bench", bench.build()?);
             b.subnet_place("Oven", oven.build()?);
-            mixing(&mut b, false);
+            mixing(&mut b);
             Ok(b.build()?)
         };
         let threads = u32::from(beside) + u32::from(own);
@@ -815,8 +803,6 @@ fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
         let (oven, bench) = (json!([{"place": "Oven"}]), json!([{"place": "Bench"}]));
         if beside {
             h.result("fire", json!({}));
-            h.result("advance", json!({}));
-            h.raw(Input::Tick);
         }
         if own {
             h.result("fire", json!({"transition": "Mix"}));

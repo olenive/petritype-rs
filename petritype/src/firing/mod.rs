@@ -145,7 +145,9 @@ pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
 pub(crate) use tries::{Went, held_by_switch};
 
-use hand_over::{Returned, run_on};
+use hand_over::Returned;
+#[cfg(test)]
+use hand_over::run_on;
 
 impl Net {
     // ----- the switch -----------------------------------------------------
@@ -516,6 +518,7 @@ impl Launched {
     /// Not for a panicking function, as above. Under `panic = "abort"`
     /// there is nothing to catch and the process dies, as that profile
     /// asked.
+    #[cfg(test)]
     pub(crate) fn run(self) -> Completed {
         let (work, seat, head) = self.into_parts();
         let returned = match seat {
@@ -610,12 +613,6 @@ impl Launched {
         let seat =
             seat.expect("a firing whose function starts was launched, which gave it its seat");
         (work, seat, head)
-    }
-
-    /// Where its transition function's result waits for the net, and its
-    /// outcome.
-    pub(crate) fn end(&self) -> Arc<End> {
-        Arc::clone(&self.end)
     }
 
     /// Has its transition function's return call `wake`, unless the net

@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Event, FailureKind, Lent, Net, NetBuilder, NetError, Outcome, PlaceRef, TakeArc, TransitionId,
+    Event, FailureKind, Launch, Lent, Net, NetBuilder, NetError, Outcome, PlaceRef, TakeArc,
+    TransitionId,
 };
 
 use crate::support;
@@ -167,8 +168,8 @@ fn an_abandoned_function_wakes_the_program_when_it_returns() {
     assert!(net.fire(work).unwrap().is_some(), "launches again");
 }
 
-/// An unnamed `fire` runs a firing of a token's net within the call; one
-/// that runs out of time leaves its function abandoned in that net, and its
+/// A firing of a token's net that an unnamed `fire` launches and that runs
+/// out of time leaves its function abandoned in that net, and its
 /// return wakes the function of the net the `fire` was asked of, which the
 /// net inside does not have.
 #[test]
@@ -184,12 +185,13 @@ fn a_firing_inside_that_runs_out_of_time_wakes_the_outer_net_as_its_function_ret
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
 
-    let firing = net.fire(None).unwrap().expect("the inner Work");
+    let firing = net.fire_with(None, Launch::WAIT).unwrap();
+    let firing = firing.expect("the inner Work");
     assert_eq!(firing.path().len(), 1, "inside");
     let failed = firing
         .outcome()
         .and_then(Outcome::failure)
-        .expect("ended within the call, out of time");
+        .expect("ended, out of time");
     assert_eq!(failed.kind, FailureKind::TimedOut);
     let (token, _) = net.tokens(desk.id()).next().unwrap();
     let abandoned = |net: &Net| abandoned(net, desk, token);
@@ -209,8 +211,8 @@ fn a_firing_inside_that_runs_out_of_time_wakes_the_outer_net_as_its_function_ret
     assert_eq!(abandoned(&net), 0, "its return noticed in the inner net");
     let again = net.fire(None).unwrap().expect("its token is back");
     assert!(
-        again.outcome().is_some_and(Outcome::landed),
-        "the net launches again, and the inner Work lands within the call"
+        net.wait(&[again]).unwrap()[0].landed(),
+        "the net launches again, and the inner Work lands"
     );
 }
 
@@ -402,7 +404,8 @@ fn every_launch_through_a_scope_wakes_the_tree_s_function() {
             "an unnamed fire around" => {
                 gate.open();
                 let fired = down(&mut net, 1, |around| around.fire(None).unwrap());
-                assert!(fired.is_some_and(|firing| firing.outcome().is_some_and(Outcome::landed)));
+                let firing = fired.expect("the till's work");
+                assert!(net.wait(&[firing]).unwrap()[0].landed());
             }
             _ => {
                 gate.open();

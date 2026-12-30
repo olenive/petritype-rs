@@ -217,12 +217,12 @@ impl H {
     /// the clock where the next try is due.
     fn at_the_next_try(declared: Declared, waits: bool, runs: bool) -> H {
         let mut h = H::of(move |keys, hand| bays(declared, keys, hand));
-        let fired = h.send("fire", json!({"wait": waits}));
-        assert!(told(&fired).contains(&"nested try_failed".to_owned()));
+        let mut fired = h.send("fire", json!({"wait": waits}));
         if declared.on_a_thread {
-            // The first try's, which the request landed.
             h.wakes.take(1);
+            fired.extend(h.input(Input::Returned));
         }
+        assert!(told(&fired).contains(&"nested try_failed".to_owned()));
         for _ in 0..declared.packed {
             let reserved = h.result("fire", json!({}));
             assert_eq!(reserved["reserved"][0]["transition"], "Pack");
@@ -811,8 +811,10 @@ fn a_key_of_a_firing_landed_while_a_request_waits_for_its_own_is_the_other_answe
         assert_eq!(shift["transition"], "Shift");
         let all: &[_] = &["first", "second"];
         h.keys.breaks(if dock_fails { all } else { &all[1..] });
-        let params = json!({"transition": "Shift", "nested_id": shift["nested_id"]});
-        let lines = h.send("launch", params);
+        let params = json!({"transition": "Shift", "nested_id": shift["nested_id"], "wait": true});
+        let mut lines = h.send("launch", params);
+        h.wakes.take(1);
+        lines.extend(h.input(Input::Returned));
         let (answer, waited, keys) = h.both(&lines);
         assert_eq!(waited["data"]["place"], "Bays", "{lines:#?}");
         assert_eq!(keys, Vec::<String>::new());
@@ -827,10 +829,11 @@ fn a_key_of_a_firing_landed_while_a_request_waits_for_its_own_is_the_other_answe
 }
 
 /// A `launch` in a dock of `Turn`, on a thread, which cancels as it lands what
-/// is reserved in the bay it took: the bay's key, further in than the net
-/// addressed, is the request's to tell, whose firing changed it.
+/// is reserved in the bay it took: `Turn` ended in no net that the bay's token
+/// carries, so that a notification tells the bay's key, as for a firing of the
+/// loaded net, and the answer that waits for `Turn` says that it landed.
 #[test]
-fn a_key_that_a_launch_inside_failed_as_its_firing_landed_is_told_by_its_answer() {
+fn a_key_that_a_firing_inside_failed_further_in_as_it_landed_is_told_by_a_notification() {
     let mut h = H::of(|keys, hand| {
         let mut b = NetBuilder::new();
         b.exposed();
@@ -874,11 +877,12 @@ fn a_key_that_a_launch_inside_failed_as_its_firing_landed_is_told_by_its_answer(
     let turn = h.result("fire", json!({}))["reserved"][0].clone();
     assert_eq!(turn["transition"], "Turn");
     h.keys.breaks(&["second"]);
-    let params = json!({"transition": "Turn", "nested_id": turn["nested_id"]});
-    let lines = h.send("launch", params);
+    let params = json!({"transition": "Turn", "nested_id": turn["nested_id"], "wait": true});
+    let mut lines = h.send("launch", params);
+    h.wakes.take(1);
+    lines.extend(h.input(Input::Returned));
     let (answers, keys) = H::answers(&lines);
     assert_eq!(answers.len(), 1, "{lines:#?}");
-    assert_eq!(answers[0].1["code"], "key_failed", "{lines:#?}");
-    assert_eq!(answers[0].1["data"]["place"], "Bays");
-    assert_eq!(keys, Vec::<String>::new());
+    assert_eq!(answers[0].1["firings"][0]["status"], "landed", "{lines:#?}");
+    assert_eq!(keys, ["key_failed"]);
 }

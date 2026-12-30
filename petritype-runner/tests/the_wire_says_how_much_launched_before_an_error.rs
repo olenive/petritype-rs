@@ -17,7 +17,7 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-use crate::gate::Gate;
+use crate::gate::{Gate, Wakes};
 
 /// `Ship`, inline, three at once, takes the parcels 1, 2 and 3; its guard
 /// panics for the parcel `at`, and its function for parcel 2.
@@ -372,10 +372,6 @@ fn scrapyard(hand: &ManualTime, gate: &Gate, reserves: bool) -> Result<Net, Load
 /// `Crush` waits for the car, in which `Remove radio` runs. `Lunch` takes operator
 /// 1, and the guard of `Crush`, asked about operator 2 to find whether the car is
 /// held still, fails (`rules/nets-inside-nets.md` 21). A net that runs stops there.
-///
-/// A request waits for the firing it launches in a net that a token carries. A
-/// later try there, which the runner launches once it is due, runs on between
-/// requests.
 #[test]
 fn a_step_whose_check_after_its_last_launch_fails_is_answered_as_any_failed_step() {
     for (reserves, when, events) in [
@@ -387,8 +383,12 @@ fn a_step_whose_check_after_its_last_launch_fails_is_answered_as_any_failed_step
             let gate = Gate::new();
             let (source, held) = (hand.clone(), gate.clone());
             let mut h = H::loaded(move |_: &Params| scrapyard(&source, &held, reserves));
+            let wakes = Wakes::of(&mut h.owner);
             let first = h.send("fire", json!({}));
-            assert_eq!(told(&first), ["launched", "try_failed"], "{first:#?}");
+            assert_eq!(told(&first), ["launched"], "{first:#?}");
+            wakes.take(1);
+            let first = h.handle(Input::Returned);
+            assert_eq!(told(&first), ["try_failed"], "{first:#?}");
             hand.move_on(Duration::from_secs(1));
             let second = h.handle(Input::Tick);
             assert_eq!(told(&second), ["try_launched"], "{second:#?}");

@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Clock, Event, KeyRefused, Launch, Lent, ManualTime, Net, NetBuilder, PlaceRef, Stepping,
-    TakeArc, Timing, TransitionBuilder,
+    Clock, Event, KeyRefused, Lent, ManualTime, Net, NetBuilder, PlaceRef, Stepping, TakeArc,
+    Timing, TransitionBuilder,
 };
 
 use crate::support;
@@ -244,9 +244,7 @@ fn a_key_that_fails_as_a_started_net_s_turn_lands_is_followed_by_no_launch() {
         gate.open();
         returns.take(1);
         hand.move_on(secs(5));
-        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            net.fire_turn_with(Launch::default(), |_, _| {})
-        }));
+        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.fire_turn(&[])));
         let refused = turn.expect_err("the key goes on");
         let refused = refused.downcast::<KeyRefused>().expect("a key's failure");
         assert_eq!(refused.key, "jobs", "due {due}");

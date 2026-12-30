@@ -1131,7 +1131,7 @@ fn a_run_s_last_round_launches_a_try_its_landing_gave_a_thread_back() {
 /// function, abandoned in the net at `Desk` with its token put back, has
 /// returned, its return not yet told: the fire enters that net first,
 /// tells the return there, and launches `Work` again on the thread that
-/// frees, landing it within the call.
+/// frees.
 #[test]
 fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() {
     let Office {
@@ -1156,7 +1156,9 @@ fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() 
         .unwrap()
         .expect("Work again");
     assert_eq!(fired.transition(), work);
-    assert!(landed(&fired), "a firing inside lands within the fire");
+    assert_eq!(net.threads_in_use(), one_at(1), "the one thread, again");
+    net.wait(std::slice::from_ref(&fired)).unwrap();
+    assert!(landed(&fired));
     assert!(net.threads_in_use().is_empty());
     let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
     assert_eq!(abandoned, 0, "the fire told the return inside");

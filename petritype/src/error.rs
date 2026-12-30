@@ -5318,8 +5318,8 @@ fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
 /// step or a launch that waits, and a run, for a firing in flight, a try
 /// not yet launched, or the return of a function the engine abandoned. A
 /// fire, named or the net's choice, and a launch, that would wait for an
-/// async function are refused before they launch, and so is an unnamed
-/// fire whose turn falls to one inside a net. A step that waits is refused
+/// async function are refused before they launch, in whichever net the turn of
+/// an unnamed fire falls to. A step that waits is refused
 /// before its first choice where any of its net's firable transitions is
 /// async, since which of them it launches is known only as it launches. A
 /// run that comes to such a wait leaves what it launched in flight, for
@@ -8365,6 +8365,10 @@ pub(crate) struct LandError {
     /// The `Completed`, when the net left it as it was: boxed, so that the
     /// `Result` that `land` returns stays small, a firing that lands
     /// included.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "this crate's tests alone hand a firing back")
+    )]
     completed: Option<Box<Completed>>,
 }
 
@@ -8400,6 +8404,7 @@ impl LandError {
     }
 
     /// The error and the `Completed`, when there is one, taken apart.
+    #[cfg(test)]
     pub(crate) fn into_parts(self) -> (NetError, Option<Completed>) {
         (*self.error, self.completed.map(|completed| *completed))
     }

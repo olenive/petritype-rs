@@ -211,6 +211,7 @@ impl Net {
 
     /// Lands a firing the call under way launched and ran, failing no other
     /// firing that is out of time.
+    #[cfg(test)]
     pub(crate) fn land_handed_alone(&mut self, completed: Completed) -> Result<(), LandError> {
         self.one_call(Result::is_err, |net| {
             let completed = net.lands_here(completed)?;

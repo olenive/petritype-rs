@@ -1884,10 +1884,12 @@ fn the_outermost_net_s_spawner_serves_its_tree() {
             if *act == format!("{asked} the spawner")));
     }
 
-    // An unnamed fire runs the firing inside within the call, on the pool.
-    let fired = patiently("the fire", &mut net, |net| net.fire(None))
-        .unwrap()
-        .expect("the desk works");
+    // An unnamed fire launches the firing inside on the pool.
+    let fired = patiently("the fire", &mut net, |net| {
+        net.fire_with(None, Launch::WAIT)
+    })
+    .unwrap()
+    .expect("the desk works");
     assert_eq!(fired.path().len(), 1);
     assert!(fired.outcome().is_some_and(Outcome::landed));
     assert!(!pool.polled_on().is_empty());
@@ -1950,10 +1952,10 @@ fn a_net_says_whether_its_tree_has_a_spawner() {
     assert!(net.has_spawner());
 }
 
-/// An unnamed fire would run a firing inside within the call: one whose
-/// executor runs on the calling thread is refused before it launches.
+/// An unnamed fire that waits for a firing inside whose executor runs on the
+/// calling thread is refused before it launches.
 #[test]
-fn an_unnamed_fire_refuses_an_inner_async_firing_on_the_calling_thread() {
+fn an_unnamed_fire_that_waits_refuses_an_inner_async_firing_on_the_calling_thread() {
     let signal = Signal::new();
     let mut b = NetBuilder::new();
     let desks = b.place_nested::<Net>("Desks");
@@ -1961,7 +1963,7 @@ fn an_unnamed_fire_refuses_an_inner_async_firing_on_the_calling_thread() {
     let mut net = b.build().unwrap();
     let by_hand = ByHand::new();
     net.set_spawner(by_hand.spawner()).unwrap();
-    let refused = net.fire(None).expect_err("would block");
+    let refused = net.fire_with(None, Launch::WAIT).expect_err("would block");
     let NetError::WaitWouldBlock(refused) = refused else {
         panic!("{refused:?}")
     };

@@ -101,9 +101,9 @@
 //!   either clock a run that stops at `until` with something due by then
 //!   left undone, and nothing in flight, says what.
 //! - A firing inside an inner net, which an unnamed `fire`, a run's turn or
-//!   a `launch` addressed to that net makes, is launched, run and landed
-//!   within that request: the owner answers nothing else while its
-//!   transition function runs. The heartbeat counts the firings reserved,
+//!   a `launch` addressed to that net makes, is in flight like any other: the
+//!   request is answered at launch, or with `wait` once the firing has ended.
+//!   The heartbeat counts the firings reserved,
 //!   those in flight and the abandoned functions in the whole tree and
 //!   names the firing launched earliest, with its net's `path` and
 //!   `nested_id` for one inside ([`StatusCell`]).

@@ -2,7 +2,7 @@
 //! order, through the connection's projections, with the stamps they
 //! raise.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use std::time::Duration;
 
@@ -17,14 +17,12 @@ use crate::protocol::{self, EnabledTransitions, Enabling, HiddenKind, Notificati
 use crate::time::iso8601;
 use crate::translate::{self, AsPlaced, Names};
 
-use super::address::{Found, Level, Pairs, descend, find, locate};
-use super::firing::InnerStart;
-use super::held::token_nets;
+use super::address::{Found, Level, Pairs, descend, find};
 use super::hosted::reconcile;
 use super::lifted::Lifted;
 use super::placed::Placed;
 use super::room::Room;
-use super::{Around, End, Inner, Loaded, Outgoing, Owner, Running, Seat, millis, push};
+use super::{Around, End, Inner, Loaded, Outgoing, Owner, Running, millis, push};
 
 /// The places a state notification made of `event` changed, as its own net
 /// names them (PROTOCOL.md §12.7): what a firing took or put, what a failed
@@ -83,115 +81,6 @@ pub(super) fn taken(tokens: &[InputToken]) -> Vec<InputToken> {
         .filter(|token| token.does != Does::Read)
         .copied()
         .collect()
-}
-
-/// The entries as an inner firing's launch left them, taken just before
-/// its transition function ran within an unnamed `fire`
-/// (`Net::fire_choice_with`): what the `enabled`s right after its
-/// `launched` tell, ahead of the landing the same call made
-/// ([`Owner::tell_events`]).
-pub(super) struct AfterLaunch {
-    /// The thread limit and threads in use as the launch left them.
-    room: Room,
-    /// The loaded net's.
-    outer: Vec<(String, Enabling)>,
-    /// By nested id, the entries of each inner net the launch's events may
-    /// touch ([`Loaded::cross`]): the net the firing is in, its subnets,
-    /// the net around it when it is a subnet, the nets around it at any
-    /// depth, and the nets its tokens carry directly, which it holds. A net
-    /// with no topology on record yet is left out, and compared after the
-    /// landing.
-    inner: Vec<(NetId, Vec<(String, Enabling)>)>,
-}
-
-impl AfterLaunch {
-    /// The entries of `outer`, the loaded net as a launch left it, named by
-    /// `names`, its subnet places `seats`, the inner nets by `records`, for
-    /// the firing `within` names in an inner net, by that net and its id
-    /// there, or for one in the loaded net for `None`, each judged against
-    /// `room`, the thread limit and threads in use as that launch left
-    /// them.
-    pub(super) fn take(
-        outer: &Net,
-        names: &Names,
-        seats: &[Seat],
-        records: &HashMap<NetId, Inner>,
-        within: Option<(NetId, FiringId)>,
-        room: &Room,
-    ) -> AfterLaunch {
-        let mut ids: Vec<NetId> = Vec::new();
-        match within {
-            None => ids.extend(seats.iter().map(|seat| seat.id)),
-            Some((id, _)) => {
-                ids.push(id);
-                if let Some(record) = records.get(&id) {
-                    ids.extend(record.seats.iter().map(|seat| seat.id));
-                    if let Some(Around::Inner(around)) = record.around {
-                        ids.push(around);
-                    }
-                    if let Some((found, _)) = locate(outer, id, Some(&record.last_path)) {
-                        ids.extend(ancestors(outer, &found.levels));
-                    }
-                }
-            }
-        }
-        // The nets the launch holds, where it keeps them: a firing inside
-        // takes them from that net's places.
-        let mut held: Vec<(NetId, &Net)> = Vec::new();
-        let firing_net = within.and_then(|(id, firing)| {
-            if id == outer.id() {
-                return Some((outer, seats, firing));
-            }
-            let record = records.get(&id)?;
-            let (_, net) = locate(outer, id, Some(&record.last_path))?;
-            Some((net, &record.seats[..], firing))
-        });
-        if let Some((net, seats, firing)) = firing_net {
-            let tokens = net
-                .firings_in_flight()
-                .into_iter()
-                .find(|each| each.firing == firing)
-                .map(|each| each.tokens)
-                .unwrap_or_default();
-            for token in tokens {
-                if let Some(nets) = token_nets(net, seats, token.place, token.id) {
-                    held.extend(nets.into_iter().map(|(_, inner)| (inner.id(), inner)));
-                }
-            }
-        }
-        let mut inner: Vec<(NetId, Vec<(String, Enabling)>)> = ids
-            .into_iter()
-            .filter_map(|id| {
-                let record = records
-                    .get(&id)
-                    .filter(|record| record.topology.is_some())?;
-                let (found, net) = locate(outer, id, Some(&record.last_path))?;
-                Some((id, enablings((net, &found.path), &record.names, room)))
-            })
-            .collect();
-        for (id, net) in held {
-            if let Some(record) = records.get(&id).filter(|record| record.topology.is_some())
-                && !inner.iter().any(|(each, _)| *each == id)
-            {
-                let asked = (net, &record.last_path[..]);
-                inner.push((id, enablings(asked, &record.names, room)));
-            }
-        }
-        AfterLaunch {
-            room: room.clone(),
-            outer: enablings((outer, &[]), names, room),
-            inner,
-        }
-    }
-
-    /// The degrees the launch left the inner net `id` with, if they were
-    /// taken.
-    fn inner_of(&self, id: NetId) -> Option<&[(String, Enabling)]> {
-        self.inner
-            .iter()
-            .find(|(net, _)| *net == id)
-            .map(|(_, enabled)| enabled.as_slice())
-    }
 }
 
 /// What one flush wrote: the events, for the caller to read ids off.
@@ -1219,18 +1108,13 @@ impl Loaded {
 
     /// The loaded net's `enabled` ([`compare_outer_enabled`]), then each
     /// touched inner net's ([`compare_inner_enabled`]): the entries as they
-    /// stand, or with `after`, as a launch left them.
+    /// stand.
     ///
     /// [`compare_outer_enabled`]: Loaded::compare_outer_enabled
     /// [`compare_inner_enabled`]: Loaded::compare_inner_enabled
-    fn compare_enabled(
-        &mut self,
-        outer_stamp: u64,
-        after: Option<&AfterLaunch>,
-        out: &mut Vec<Outgoing>,
-    ) {
-        self.compare_outer_enabled(outer_stamp, after, out);
-        self.compare_inner_enabled(outer_stamp, after, out);
+    fn compare_enabled(&mut self, outer_stamp: u64, out: &mut Vec<Outgoing>) {
+        self.compare_outer_enabled(outer_stamp, out);
+        self.compare_inner_enabled(outer_stamp, out);
     }
 
     /// Whether the system began or ended a refusal of a thread in the
@@ -1246,22 +1130,11 @@ impl Loaded {
     /// The loaded net's `enabled`, naming each transition whose entry
     /// changed since the last one told, with `threads` when the threads in
     /// use, or whether the system refuses a thread, changed since the last
-    /// one told (PROTOCOL.md §7.2): the entries as they stand, or with
-    /// `after`, as a launch left them. None is sent where nothing changed.
-    pub(super) fn compare_outer_enabled(
-        &mut self,
-        outer_stamp: u64,
-        after: Option<&AfterLaunch>,
-        out: &mut Vec<Outgoing>,
-    ) {
-        let room = match after {
-            Some(after) => after.room.clone(),
-            None => Room::of(&self.net),
-        };
-        let now = match after {
-            Some(after) => after.outer.clone(),
-            None => enablings((&self.net, &[]), &self.names, &room),
-        };
+    /// one told (PROTOCOL.md §7.2): the entries as they stand. None is sent
+    /// where nothing changed.
+    pub(super) fn compare_outer_enabled(&mut self, outer_stamp: u64, out: &mut Vec<Outgoing>) {
+        let room = Room::of(&self.net);
+        let now = enablings((&self.net, &[]), &self.names, &room);
         let changed = changed_since(&self.last_enabled, &now);
         self.last_enabled = now;
         let (in_use, refused) = (room.in_use(), room.refused());
@@ -1289,16 +1162,8 @@ impl Loaded {
     /// one told: after the outer net's, and a net's before those of the
     /// nets inside it, so shallower nets first (PROTOCOL.md §12.4). Not a
     /// state notification, so no stamp moves. A net whose token is gone
-    /// is skipped; one a firing took is found where it keeps it. With
-    /// `after`, each net's entries are those the launch left, and a net
-    /// whose entries it did not take stays touched, to be compared after
-    /// the landing.
-    fn compare_inner_enabled(
-        &mut self,
-        outer_stamp: u64,
-        after: Option<&AfterLaunch>,
-        out: &mut Vec<Outgoing>,
-    ) {
+    /// is skipped; one a firing took is found where it keeps it.
+    fn compare_inner_enabled(&mut self, outer_stamp: u64, out: &mut Vec<Outgoing>) {
         let running = self.running;
         let touched = self.touched.take();
         // Each net touched, and the nets around it, each once.
@@ -1321,15 +1186,6 @@ impl Loaded {
             );
             found.push((id, at));
         }
-        if let Some(after) = after {
-            let later;
-            (found, later) = found
-                .into_iter()
-                .partition(|(id, _)| after.inner_of(*id).is_some());
-            for (id, _) in later {
-                self.touched.push(id);
-            }
-        }
         found.sort_by_key(|(_, at)| at.path.len());
         let room = Room::of(&self.net);
         for (id, at) in found {
@@ -1341,10 +1197,7 @@ impl Loaded {
             };
             inner.see(net);
             inner.last_path.clone_from(&at.path);
-            let now = match after.and_then(|after| after.inner_of(id)) {
-                Some(enabled) => enabled.to_vec(),
-                None => enablings((net, &at.path), &inner.names, &room),
-            };
+            let now = enablings((net, &at.path), &inner.names, &room);
             let changed = changed_since(&inner.last_enabled, &now);
             inner.last_enabled = now;
             if changed.is_empty() {
@@ -1399,25 +1252,18 @@ impl Owner {
         for id in ids {
             loaded.touch(id);
         }
-        loaded.compare_enabled(marking_stamp, None, out);
+        loaded.compare_enabled(marking_stamp, out);
     }
 
-    /// Drains the loaded net's log and tells what it holds ([`tell_events`],
-    /// the entries an inner launch left, `after`, told after that
-    /// launch's `launched`, and `started` when that inner firing began);
+    /// Drains the loaded net's log and tells what it holds ([`tell_events`]);
     /// takes silently the entries of the inner nets the batch brought;
     /// forgets the records of the inner nets it took away, once no firing
     /// of the loaded net holds a token; then answers the requests whose
     /// firings have all ended. Returns what it told.
     ///
     /// [`tell_events`]: Owner::tell_events
-    pub(super) fn tell_now(
-        &mut self,
-        after: Option<&AfterLaunch>,
-        started: InnerStart,
-        out: &mut Vec<Outgoing>,
-    ) -> Flushed {
-        let flushed = self.tell_change(after, started, out);
+    pub(super) fn tell_now(&mut self, out: &mut Vec<Outgoing>) -> Flushed {
+        let flushed = self.tell_change(out);
         self.answer_waits(out);
         flushed
     }
@@ -1439,12 +1285,11 @@ impl Owner {
     /// the net has stopped. Beside it, how many launches the change made.
     pub(super) fn tell_unasked(
         &mut self,
-        (after, started): (Option<&AfterLaunch>, InnerStart),
         (keys, stopped): (Option<&petritype::KeyRefused>, bool),
         unlaunched: Option<&super::Unlaunched>,
         out: &mut Vec<Outgoing>,
     ) -> (bool, usize) {
-        let flushed = self.tell_change(after, started, out);
+        let flushed = self.tell_change(out);
         let loaded = self.loaded_mut();
         let untold = keys.and_then(|keys| {
             let ended = flushed.ended(loaded.net.id());
@@ -1477,25 +1322,20 @@ impl Owner {
         let marking_stamp = self.marking_stamp;
         let loaded = self.loaded_mut();
         if std::mem::take(&mut loaded.enabled_owed) {
-            loaded.compare_enabled(marking_stamp, None, out);
+            loaded.compare_enabled(marking_stamp, out);
             self.answer_waits(out);
         }
     }
 
     /// [`tell_now`](Owner::tell_now), but for the answers.
-    pub(super) fn tell_change(
-        &mut self,
-        after: Option<&AfterLaunch>,
-        started: InnerStart,
-        out: &mut Vec<Outgoing>,
-    ) -> Flushed {
+    pub(super) fn tell_change(&mut self, out: &mut Vec<Outgoing>) -> Flushed {
         let loaded = self.loaded_mut();
         let (events, placed) = loaded.drain_named();
         // A token the batch put into a nested place may carry nets nobody
         // has seen: their entries are taken now, silently (§7.2), so that
         // the first `enabled` for one reports its first change.
         let moved = loaded.know_new_after(&events);
-        let flushed = self.tell_events(events, placed, started, after, out);
+        let flushed = self.tell_events(events, placed, out);
         let loaded = self.loaded_mut();
         // A token a firing consumed and did not put back took its inner
         // nets with it (§12.6); while a firing holds a token, here or in a
@@ -1522,23 +1362,12 @@ impl Owner {
     /// Each firing is kept from its `launched` for its log entry, and its
     /// end kept for an answer that names it. One that landed carries the
     /// time its function took, as `placed` noted it, but the host program's,
-    /// which carries 0. One of the loaded net that failed is logged with the
-    /// time since its `launched`, the inner firing `started` names with the
-    /// time since it began, and any other inside with 0.
-    ///
-    /// A batch one core call logged in which an inner firing was launched
-    /// and landed comes with `after_launch`, the entries as that launch
-    /// left them: they are compared right after the batch's first
-    /// `Launched` at any depth, and the entries as they stand at its end,
-    /// as always. What may come into a projection's view is compared at
-    /// the end alone, against the net as the landing left it, which lifts
-    /// through the same tokens as the launch.
+    /// which carries 0. One that failed is logged with the time since its
+    /// `launched`, or since the `launched` of its last try.
     pub(super) fn tell_events(
         &mut self,
         events: Vec<Event>,
         mut placed: Placed,
-        started: InnerStart,
-        mut after_launch: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) -> Flushed {
         let generation = self.generation;
@@ -1563,12 +1392,6 @@ impl Owner {
             if running.is && !hosted && loaded.failed_while_running.is_none() {
                 loaded.failed_while_running = failure_told(event, &loaded.net);
             }
-            // The entries a launch left go with the batch's first `Launched`.
-            let launched = matches!(
-                Lifted::of(event).map_or(event, |lifted| lifted.event),
-                Event::Launched { .. }
-            );
-            let after = if launched { after_launch.take() } else { None };
             if let Some(lifted) = Lifted::of(event) {
                 let mut above = None;
                 for level in &lifted.levels {
@@ -1584,9 +1407,12 @@ impl Owner {
                 let id = lifted.nested_id();
                 let took = match lifted.event {
                     Event::Landed { firing, .. } if !hosted => placed.took(id, *firing),
-                    Event::Failed { firing, .. } => started
-                        .filter(|(key, _)| *key == (id, *firing))
-                        .map(|(_, at)| loaded.net.real_time().elapsed().saturating_sub(at)),
+                    Event::Failed { firing, .. } if !hosted => {
+                        loaded.inner_flights.get(&(id, *firing)).map(|flight| {
+                            let elapsed = loaded.net.real_time().elapsed();
+                            elapsed.saturating_sub(flight.started)
+                        })
+                    }
                     _ => None,
                 };
                 let took = loaded.took(Some(id), lifted.event, took);
@@ -1594,9 +1420,6 @@ impl Owner {
                 loaded.keep_end_inside(&lifted, &line);
                 push(out, line);
                 loaded.tell_held(&moment, *marking_stamp, out, &mut unsettled);
-                if after.is_some() {
-                    loaded.compare_enabled(*marking_stamp, after, out);
-                }
                 continue;
             }
             // The connection's projection of the outer net, if it set one,
@@ -1671,9 +1494,6 @@ impl Owner {
             // Every firing of the loaded net is logged at its end, in order
             // with the inner ones, whoever launched it.
             loaded.record_firing(event, now, took);
-            if after.is_some() {
-                loaded.compare_enabled(*marking_stamp, after, out);
-            }
         }
         loaded.settle_held(unsettled, out);
         loaded.reproject(marking_stamp, &params_changed, &lifted_through, out);
@@ -1686,9 +1506,9 @@ impl Owner {
             loaded.enabled_owed |= !events.is_empty() || loaded.refusal_moved();
         } else if !events.is_empty() || std::mem::take(&mut loaded.enabled_owed) {
             loaded.enabled_owed = false;
-            loaded.compare_enabled(*marking_stamp, None, out);
+            loaded.compare_enabled(*marking_stamp, out);
         } else if loaded.refusal_moved() {
-            loaded.compare_outer_enabled(*marking_stamp, None, out);
+            loaded.compare_outer_enabled(*marking_stamp, out);
         }
         Flushed { events }
     }

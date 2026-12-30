@@ -301,8 +301,8 @@ fn a_run_launches_the_tries_due_across_its_tree_the_earliest_due_first() {
 
 /// A wait launches a try due inside too, and so waits for it where it waits
 /// for that firing. An unnamed fire that waits, on a clock that stands
-/// still, falls to `Charge` in the net at `Desk`, whose first call declines
-/// within the call, its next try due at once: the fire's wait launches that
+/// still, falls to `Charge` in the net at `Desk`, whose first call declines,
+/// its next try due at once: the fire's wait launches that
 /// try, its second call held at a gate an observer opens at the try's
 /// launch, waits for it, and answers with the firing landed. Bounded only
 /// to catch a wait that never ends.

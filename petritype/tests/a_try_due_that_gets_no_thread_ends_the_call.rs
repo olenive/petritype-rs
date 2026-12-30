@@ -217,7 +217,7 @@ fn refused<T>(called: Result<T, NetError>) -> Option<Refused> {
 }
 
 /// Every call that lands.
-const CALLS: [(&str, Call); 10] = [
+const CALLS: [(&str, Call); 9] = [
     ("a fire", |net, _| refused(net.fire(None))),
     ("a fire that waits", |net, _| {
         refused(net.fire_with(None, Launch::WAIT))
@@ -225,9 +225,6 @@ const CALLS: [(&str, Call); 10] = [
     ("a fire by name", |net, _| {
         let note = net.transition_named("Note").unwrap();
         refused(net.fire(note))
-    }),
-    ("a fire that tells an inner launch", |net, _| {
-        refused(net.fire_choice_with(Launch::default(), |_, _| {}))
     }),
     ("a step", |net, _| refused(net.step())),
     ("a launch", |net, _| {

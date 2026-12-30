@@ -132,9 +132,7 @@ is in `API_DEFINITION.md`, the operations and events in
   anything is a net parameter. A "not held" option can be added later
   without breaking a net. In Rust readers overlap, each holding a share of
   the token; no transition function of a net's own runs inside a launch,
-  so the Rust runner is not silent for the length of such a call. It still
-  is for a firing in a net inside, which a deep step runs within the call,
-  until stage 6.
+  so the Rust runner is not silent for the length of such a call.
 - **A priority holds lower transitions back**, the literature's meaning
   (the owner, 2026-12-01). So "apply changes before anything else" is one
   number, and "end the phase when nothing else can fire" is the lowest

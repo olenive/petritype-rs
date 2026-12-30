@@ -25,6 +25,7 @@ use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+#[cfg(test)]
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -594,6 +595,7 @@ fn let_go_of<T: ?Sized>(held: Option<Box<T>>) -> Option<Box<dyn Any + Send>> {
 /// runs out of a limit: what came back, or `None` once it has with the
 /// function not returned, the engine having given it up, or once the
 /// executor let go of the task.
+#[cfg(test)]
 pub(crate) fn run_task(seat: TaskSeat, work: Work) -> Option<Returned> {
     let watch = Arc::clone(&work.watch);
     let (back, came) = mpsc::channel();

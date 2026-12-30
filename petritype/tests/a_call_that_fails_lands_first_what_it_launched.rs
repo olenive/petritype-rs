@@ -965,7 +965,7 @@ fn charging(b: &mut NetBuilder, declined: u32) -> (TransitionId, PlaceRef<u32>) 
 /// and the fires, and for a launch by a firing that is not reserved.
 #[test]
 fn a_try_due_that_the_call_launched_lands_before_the_error_goes_on() {
-    for act in ["step", "fire", "fire told", "named fire", "launch"] {
+    for act in ["step", "fire", "named fire", "launch"] {
         let asked = Asked::default();
         let mut b = NetBuilder::new();
         let at = shipping(
@@ -984,9 +984,6 @@ fn a_try_due_that_the_call_launched_lands_before_the_error_goes_on() {
         let words = failed_with(|| match act {
             "step" => net.step().map(drop),
             "fire" => net.fire(None).map(drop),
-            "fire told" => net
-                .fire_choice_with(petritype::Launch::default(), |_, _| {})
-                .map(drop),
             "named fire" => net.fire(at.ship).map(drop),
             _ => net.launch(FiringId::new(99), Value::None).map(drop),
         });

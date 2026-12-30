@@ -247,11 +247,12 @@ fn the_refusal_covers_the_net_and_every_net_inside_it() {
     let returns = Returns::of(&mut net);
 
     // Inner first: the inner `Slow` fires, and runs out of time.
-    let firing = net.fire(None).unwrap().expect("the inner Slow");
+    let firing = net.fire_with(None, Launch::WAIT).unwrap();
+    let firing = firing.expect("the inner Slow");
     let failed = firing
         .outcome()
         .and_then(petritype::Outcome::failure)
-        .expect("ended within the call, out of time");
+        .expect("ended, out of time");
     assert_eq!(failed.transition, inner.slow);
     let (token, _) = net.tokens(desk.id()).next().unwrap();
     assert!(net.abandoned().is_empty(), "the outer net's own are none");

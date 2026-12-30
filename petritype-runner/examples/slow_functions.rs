@@ -13,11 +13,8 @@
 //! desk's one token carries, who files `jobs` letters one at a time, and
 //! out in the office a `Tally`, which moves `tallies` receipts one at a
 //! time to `Tallied` and reads the office's `Stamp` as it does. Every
-//! transition function sleeps `ms` milliseconds. `File` runs inline, on the
-//! owner's thread, inside the deep step, so while it runs the process
-//! answers no request; `Tally` runs on a thread of its own, as every
-//! function of the loaded net does, one that reads included, so reads are
-//! answered meanwhile. The heartbeat names the function that runs: `File`
+//! transition function sleeps `ms` milliseconds on a thread of its own, so
+//! requests are answered meanwhile. The heartbeat names the function that runs: `File`
 //! with the clerk's `path` and `nested_id`, `Tally` with neither. The desk
 //! is inner first, so the clerk files every letter before the first tally.
 //! `Tally` prints a line for each receipt, which the runner sends to

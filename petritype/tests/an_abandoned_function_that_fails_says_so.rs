@@ -532,12 +532,13 @@ fn a_late_result_of_a_firing_inside_a_token_s_net_that_panics_as_it_is_let_go_of
     net.record_events(true);
     let returns = Returns::of(&mut net);
 
-    let firing = net.fire(None).unwrap().expect("the inner Fire");
+    let firing = net.fire_with(None, Launch::WAIT).unwrap();
+    let firing = firing.expect("the inner Fire");
     assert_eq!(firing.path().len(), 1, "inside");
     let failed = firing
         .outcome()
         .and_then(Outcome::failure)
-        .expect("ended within the call");
+        .expect("it has ended");
     assert_eq!(failed.kind, FailureKind::TimedOut);
     let (token, _) = net.tokens(kilns.id()).next().unwrap();
     gate.open();

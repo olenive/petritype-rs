@@ -3076,7 +3076,7 @@ mod tests {
             (net.id(), net.family()),
             launched.id(),
             work,
-            launched.end(),
+            std::sync::Arc::clone(&launched.end),
         );
         let (done, results) = mpsc::channel();
         launched.start(move |completed| done.send(completed).expect("the test listens"));
@@ -3465,7 +3465,7 @@ mod tests {
             let case = if async_ { "async" } else { "on a thread" };
             let (mut net, work, inbox, tasks) = pen(async_);
             let launched = net.launch_by_hand(work).expect("enabled");
-            let end = launched.end();
+            let end = Arc::clone(&launched.end);
             end.mind();
             let firing = Firing::own(
                 (net.id(), net.family()),
@@ -3608,7 +3608,7 @@ mod tests {
                 let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
                 let (mut net, work, inbox, tasks) = late_pen(&hand, late, async_);
                 let launched = net.launch_by_hand(work).expect("enabled");
-                let end = launched.end();
+                let end = Arc::clone(&launched.end);
                 end.mind();
                 let firing = Firing::own(
                     (net.id(), net.family()),
@@ -3705,7 +3705,7 @@ mod tests {
         let on_its_way = held.clone();
         net.subnet_scope(yard, |yard| {
             let launched = yard.launch_by_hand(work).expect("enabled");
-            let end = launched.end();
+            let end = std::sync::Arc::clone(&launched.end);
             end.mind();
             launched.start(move |completed| {
                 tell.send(()).unwrap();
@@ -3864,7 +3864,7 @@ mod tests {
                     let hand = crate::ManualTime::new(placing_start());
                     let (mut net, work, inbox, tasks) = placing_pen(&hand, ended_by, async_);
                     let launched = net.launch_by_hand(work).expect("enabled");
-                    let end = launched.end();
+                    let end = Arc::clone(&launched.end);
                     end.mind();
                     let firing = Firing::own(
                         (net.id(), net.family()),

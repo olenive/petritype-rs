@@ -7,7 +7,9 @@
 use std::any::Any;
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+#[cfg(test)]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
@@ -975,6 +977,7 @@ impl FunctionWatch {
     /// out of a limit and got no result: true if the function has returned
     /// meanwhile, its result on its way; otherwise the engine abandons the
     /// firing here, and its function, called or not, is abandoned.
+    #[cfg(test)]
     pub(super) fn give_up(&self) -> bool {
         let mut phase = self.phase();
         if phase.returned.is_some() {
@@ -1582,6 +1585,7 @@ impl Work {
 /// Hands `work` to `jobs` and waits for the transition function until it
 /// runs out of a limit: what came back, or `None` once it has with the
 /// function not returned, the engine having abandoned it.
+#[cfg(test)]
 pub(crate) fn run_on(jobs: &Sender<Job>, work: Work) -> Option<Returned> {
     let watch = Arc::clone(&work.watch);
     let (back, came) = mpsc::channel();

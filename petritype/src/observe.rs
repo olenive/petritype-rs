@@ -757,8 +757,7 @@ impl Net {
     /// the caller of the call that made the change, once the change is
     /// whole: a [`fire`](Net::fire), a [`step`](Net::step) or a
     /// [`press`](Net::press) panics once its firings are in flight and an
-    /// inline one has landed, an unnamed `fire` that fired inside once that
-    /// firing has landed, and a run once every firing it has in flight has
+    /// inline one has landed, in whichever net, and a run once every firing it has in flight has
     /// landed, as for a panic of the net's own code. Either way a failing
     /// observer stays attached and is called again at the next change.
     ///

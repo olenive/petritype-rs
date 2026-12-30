@@ -701,8 +701,8 @@ fn office(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
 
 /// The runner's wake tells the return of a function abandoned in a net
 /// inside, whose only work it is, and frees its share of the thread limit.
-/// Loaded with one thread, an unnamed `fire` runs `Dry` in the net at
-/// `Desk` within the request, past its real-time limit, so that it fails
+/// Loaded with one thread, an unnamed `fire` launches `Dry` in the net at
+/// `Desk`, which runs past its real-time limit, so that a tick fails it
 /// and its function runs on, holding the thread. Once the function
 /// returns, the wake its return brings tells `function_returned` there,
 /// with nothing in use, and `Other` launches.
@@ -731,15 +731,10 @@ fn the_wake_tells_the_return_of_a_function_abandoned_inside() {
     let loaded = send(&mut owner, "load", json!({"net": "office", "threads": 1}));
     assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
 
-    // Real time passes the limit once `Dry`'s function has begun, while the
-    // fire runs it within the request.
-    let (arrived, moved) = (gate.clone(), hand.clone());
-    let timer = thread::spawn(move || {
-        arrived.arrivals(1);
-        moved.move_on(LIMIT);
-    });
-    let fired = send(&mut owner, "fire", json!({}));
-    timer.join().unwrap();
+    let mut fired = send(&mut owner, "fire", json!({}));
+    gate.arrivals(1);
+    hand.move_on(LIMIT);
+    fired.extend(lines(owner.handle(Input::Tick)));
     let failed = fired
         .iter()
         .find(|line| line["method"] == "nested" && line["params"]["event"]["method"] == "failed")
@@ -918,21 +913,17 @@ fn the_runner_wakes_for_the_limits_of_a_firing_in_flight_inside() {
                 .expect("the state, once Shelve has landed");
             let kiln =
                 state["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["nested_id"].clone();
-            let launched = send(
+            send(
                 &mut owner,
                 "launch",
                 json!({"transition": "Dry", "nested_id": kiln}),
             );
-            // The first call's thread tells of its return after the launch
-            // landed it.
             wakes.take(1);
-            launched
+            lines(owner.handle(Input::Returned))
         } else {
-            let fired = send(&mut owner, "fire", json!({}));
-            // The first call's thread tells of its return after the fire
-            // landed it.
+            send(&mut owner, "fire", json!({}));
             wakes.take(1);
-            fired
+            lines(owner.handle(Input::Returned))
         };
         assert!(
             nested(&tried, "try_failed").is_some(),

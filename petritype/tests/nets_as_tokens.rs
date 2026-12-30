@@ -13,9 +13,9 @@ use std::fmt;
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    BuildError, Does, Event, FailureKind, Filter, FiringFailed, FiringId, InputToken, Lent, Nested,
-    Net, NetBuilder, NetError, Out, Outcome, PassOn, PathStep, PlaceId, PlaceRef, PlacedToken,
-    ReadArc, Stepping, TakeArc, TokenId, TransitionId,
+    BuildError, Does, Event, FailureKind, Filter, FiringFailed, FiringId, InputToken, Launch, Lent,
+    Nested, Net, NetBuilder, NetError, Out, Outcome, PassOn, PathStep, PlaceId, PlaceRef,
+    PlacedToken, ReadArc, Stepping, TakeArc, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -820,12 +820,10 @@ fn an_unnamed_fire_fires_an_inner_first_net_before_the_outer_one_and_never_a_pas
     assert!(!net.enabled().is_empty(), "the outer net has work");
     let out_here = net.transition_named("Out Here").unwrap();
 
-    let fired = net.fire(None).unwrap().expect("the shelf's bin had work");
+    let fired = net.fire_with(None, Launch::WAIT).unwrap();
+    let fired = fired.expect("the shelf's bin had work");
     assert!(matches!(fired.path(), [PathStep::Token { place, .. }] if *place == shelf.id()));
-    assert!(
-        fired.outcome().is_some_and(Outcome::landed),
-        "run and landed within the call: {fired:?}"
-    );
+    assert!(fired.outcome().is_some_and(Outcome::landed), "{fired:?}");
     assert_eq!(
         net.count(ready.id()),
         1,
@@ -868,7 +866,7 @@ fn an_unnamed_fire_reports_an_inner_failure_with_its_path() {
     let mut net = b.build().unwrap();
     net.record_events(true);
     let fired = net
-        .fire(None)
+        .fire_with(None, Launch::WAIT)
         .expect("a failure is not refused")
         .expect("the bin has work");
     let failed = fired
@@ -1279,7 +1277,7 @@ fn an_inner_failure_says_where_it_happened() {
     let bus = only(&net, depot.id());
 
     let fired = net
-        .fire(None)
+        .fire_with(None, Launch::WAIT)
         .expect("a failure is not refused")
         .expect("the inner function runs");
     let failure = fired

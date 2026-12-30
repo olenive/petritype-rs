@@ -592,8 +592,9 @@ fn a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it() {
     let own = o.net.fire_choice_and_wait().unwrap().expect("Forward");
     assert!(own.path().is_empty(), "the net's own turn");
     // The worker's turn: a failure inside is the firing's outcome, and the
-    // firing comes back ended.
-    let inside = o.net.fire(None).unwrap().expect("the worker's turn");
+    // firing comes back ended where the fire waits for it.
+    let inside = o.net.fire_with(None, Launch::WAIT).unwrap();
+    let inside = inside.expect("the worker's turn");
     let failed = inside
         .outcome()
         .and_then(|outcome| outcome.failure())
@@ -646,12 +647,11 @@ fn no_rule_waits_for_a_firing_in_flight_in_the_net_around() {
             goes,
             "{stepping:?}, with Forward airborne: {step:?}"
         );
-        if let Some(step) = &step {
-            assert!(
-                step.outcome().is_some_and(|outcome| outcome.landed()),
-                "a firing inside comes back ended: {step:?}"
-            );
+        if let Some(step) = step {
+            let waited = o.net.wait(&[step]).expect("it lands");
+            assert!(waited[0].landed(), "with Forward airborne still");
         }
+        assert!(firing.outcome().is_none(), "{stepping:?}");
         gate.open();
         assert!(o.net.wait(&[firing]).expect("it lands")[0].landed());
     }

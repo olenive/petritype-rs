@@ -1194,7 +1194,9 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         json!({"net": "tills", "threads": 4}),
     );
     assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
-    let fired = send(&mut owner, "2", "fire", json!({}));
+    send(&mut owner, "2", "fire", json!({}));
+    wakes.take(1);
+    let fired = lines(owner.handle(Input::Returned));
     assert!(
         nested_methods(&fired).contains(&"try_failed".to_owned()),
         "{fired:#?}"
@@ -1204,11 +1206,6 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         Some(Duration::from_secs(1)),
         "woken at the next try, not started"
     );
-    // The fire waited for the first try's transition function and landed
-    // its return. The function's thread tells of the return after handing
-    // over its result, which may be after the fire answered: waited for
-    // here, so that the next return heard is the second try's.
-    wakes.take(1);
     hand.move_on(Duration::from_secs(1));
     let woken = lines(owner.handle(Input::Tick));
     assert_eq!(
@@ -1329,14 +1326,14 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
         json!({"net": "busy-tills", "threads": 1}),
     );
     assert_eq!(told.last().unwrap()["result"]["status"], "loaded");
-    let fired = send(&mut owner, "fire", json!({}));
+    told.extend(send(&mut owner, "fire", json!({})));
+    wakes.take(1);
+    let fired = lines(owner.handle(Input::Returned));
     assert!(
         nested_methods(&fired).contains(&"try_failed".to_owned()),
         "{fired:#?}"
     );
     told.extend(fired);
-    // The first call's thread tells of its return after the fire landed it.
-    wakes.take(1);
     told.extend(send(&mut owner, "fire", json!({"transition": "Work"})));
     gate.arrivals(1);
     assert_eq!(
@@ -1484,14 +1481,15 @@ fn a_wake_lands_in_every_net_before_it_launches_a_try_due() {
         json!({"net": "retrying-tills", "threads": 1}),
     );
     assert_eq!(told.last().unwrap()["result"]["status"], "loaded");
-    // The turn falls to the net inside, whose `Charge` declines within it.
-    let fired = send(&mut owner, "fire", json!({}));
+    // The turn falls to the net inside, whose `Charge` declines.
+    told.extend(send(&mut owner, "fire", json!({})));
+    wakes.take(1);
+    let fired = lines(owner.handle(Input::Returned));
     assert!(
         nested_methods(&fired).contains(&"try_failed".to_owned()),
         "{fired:#?}"
     );
     told.extend(fired);
-    wakes.take(1);
     hand.move_on(Duration::from_millis(500));
     told.extend(send(
         &mut owner,
@@ -1649,18 +1647,17 @@ fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() 
     let till =
         state["result"]["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["nested_id"].clone();
     assert!(till.is_string(), "{state:#?}");
-    let launched = send(
+    send(
         &mut owner,
         "launch",
         json!({"transition": "Charge", "nested_id": till}),
     );
+    wakes.take(1);
+    let launched = lines(owner.handle(Input::Returned));
     assert!(
         nested_methods(&launched).contains(&"try_failed".to_owned()),
         "{launched:#?}"
     );
-    // The first call's thread tells of its return after the launch landed
-    // it.
-    wakes.take(1);
     let advanced = send(&mut owner, "advance", json!({}));
     assert!(
         advanced.last().unwrap().get("result").is_some(),
@@ -1798,14 +1795,13 @@ impl Desk {
                    "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
         );
         assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
-        let fired = desk.send("fire", json!({}));
+        desk.send("fire", json!({}));
+        desk.wakes.take(1);
+        let fired = desk.handle(Input::Returned);
         assert!(
             nested_methods(&fired).contains(&"try_failed".to_owned()),
             "{fired:#?}"
         );
-        // The first call's thread tells of its return after the fire
-        // landed it.
-        desk.wakes.take(1);
         for _ in 0..reservations {
             let reserved = desk.send("fire", json!({}));
             assert!(
@@ -1946,9 +1942,8 @@ fn a_cancel_or_a_launch_inside_launches_a_try_there_only_within_the_tree_s_threa
     desk.finish(&gate);
 }
 
-/// A `launch` addressed to a net inside, whose firing runs and lands
-/// within the request, launches a try due there as its firing lands only
-/// where the try fits the loaded net's thread limit, counted over the
+/// Where the firing that a `launch` addressed to a net inside launched lands, a
+/// try due there launches only where it fits the loaded net's thread limit, counted over the
 /// whole tree. Loaded with one thread, `Work` holds half of it;
 /// `Charge`'s next try, which needs a whole thread, is due in the net at
 /// `Desk`. `Approve`, half a thread, launches there and lands, and the try
@@ -1959,10 +1954,12 @@ fn a_launch_inside_launches_no_try_there_past_the_tree_s_thread_limit_as_its_fir
     let mut desk = Desk::at_a_try_due(&gate, true, 1);
     let till = desk.till.clone();
 
-    let launched = desk.send(
+    let mut launched = desk.send(
         "launch",
-        json!({"transition": "Approve", "nested_id": till}),
+        json!({"transition": "Approve", "nested_id": till, "wait": true}),
     );
+    desk.wakes.take(1);
+    launched.extend(desk.handle(Input::Returned));
     assert_eq!(
         launched.last().unwrap()["result"]["firings"][0]["status"],
         "landed",
@@ -1972,8 +1969,6 @@ fn a_launch_inside_launches_no_try_there_past_the_tree_s_thread_limit_as_its_fir
         !nested_methods(&launched).contains(&"try_launched".to_owned()),
         "the try waits for a whole thread: {launched:#?}"
     );
-    // `Approve`'s thread tells of its return after the launch landed it.
-    desk.wakes.take(1);
     assert_eq!(desk.in_use_and_between(), (json!([[2, 1]]), 1));
     desk.finish(&gate);
 }
@@ -2051,14 +2046,13 @@ fn a_try_a_request_inside_launches_wakes_the_runner_when_its_function_returns() 
                    "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
         );
         assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
-        let fired = desk.send("fire", json!({}));
+        desk.send("fire", json!({}));
+        desk.wakes.take(1);
+        let fired = desk.handle(Input::Returned);
         assert!(
             nested_methods(&fired).contains(&"try_failed".to_owned()),
             "{method}: {fired:#?}"
         );
-        // The first call's thread tells of its return after the fire
-        // landed it.
-        desk.wakes.take(1);
         let reserved = desk.send("fire", json!({}));
         assert!(
             nested_methods(&reserved).contains(&"reserved".to_owned()),

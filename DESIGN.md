@@ -753,11 +753,12 @@ under each tie-break. The ring's cursor lives in memory only, like the
 tie-break's. Planned (stage 6 of `dev-docs/API_BUILD_PLAN.md`): autonomous
 and driven nets and one rotation in place of the four rules.
 
-- **Watching a deep step.** An inner firing runs its function within the
-  unnamed `fire`, so a program that tells what runs cannot see its launch
-  from outside. `Net::fire_choice_with` calls a function once that firing
-  has launched and before its function runs. It stands until inner firings
-  are in flight like any other (stage 6 of `dev-docs/API_BUILD_PLAN.md`).
+- **An inner firing is in flight like any other** (the owner,
+  2026-12-30). An unnamed `fire` answers at launch whichever net its firing
+  is in, so that one rule covers every firing and a caller waits only where
+  it asks to. A wait asked of a net serves a firing of any net of its tree,
+  so the caller can wait where it got the firing. A firing keeps the name of
+  its transition, for a net that cannot reach it to refuse the wait by.
 - **Going inside.** A transition function reads a taken token's nets
   through `CarriedNet` and writes at the places its arc reaches (§7, §8.5);
   a guard that names the arc reads them; the program uses `nested_scope`.
@@ -1486,9 +1487,6 @@ release) and later wishes in `dev-docs/FUTURE.md`. Open here:
 - **An id-preserving import** of a marking.
 - **Returning a token to the front of a place** from a transition
   function.
-- **Inner firings in flight like any other** (stage 6): an inner firing of
-  a deep step runs within its call, and the runner answers nothing else
-  while its function runs (§19.3.5).
 - **Interop follow-ups**, deferred until a user asks: parameter lists for
   `describe` derived from a schema crate rather than written by hand;
   serving a net process's run concurrently, where a running net takes one
@@ -1660,9 +1658,8 @@ launches state none; the wire's `threads` is the limit in force in the tree
 and the library's count, so they change only at a line. A
 running net takes one turn at a time, an unnamed `fire`, and a turn that
 ended within its call asks the loop for a tick, which the loop holds back
-until no request waits, so a `stop` is heard first. An inner firing runs
-within its turn's call (§17), so the owner answers nothing else while its
-function runs.
+until no request waits, so a `stop` is heard first. A turn whose firing is
+in a net inside waits for it in the same way, a later try of it included.
 
 #### 19.3.6 Load, reset, shutdown
 

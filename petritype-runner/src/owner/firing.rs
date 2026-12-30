@@ -5,7 +5,6 @@
 //! at a time.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Duration;
 
 use petritype::{FailedKey, Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation};
 
@@ -19,11 +18,11 @@ use super::address::{Found, Level, Target, descend, descend_mut, inner_address};
 use super::args::{Args, firing_arg, flag, optional, optional_string};
 use super::clock::next_due_of;
 use super::dispatch::Method;
-use super::events::{AfterLaunch, Flushed};
+use super::events::Flushed;
 use super::room::Room;
 use super::{
-    ErrorData, Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push,
-    respond, respond_error,
+    ErrorData, InnerAddress, Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message,
+    path_text, push, respond, respond_error,
 };
 
 /// A launching call that launched nothing: the answer that says why, and,
@@ -43,11 +42,6 @@ impl Refusal {
         }
     }
 }
-
-/// A firing inside a net within the loaded one that an unnamed `fire`
-/// launched, and the real time the loaded net's source had passed then:
-/// how long it took, should it fail, is counted from here.
-pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
 /// What a call that launches or cancels had done by the time it ended, for
 /// the answer to an error it met (PROTOCOL.md §6.3, §6.7).
@@ -164,7 +158,7 @@ impl Owner {
                 .fire_choice("a firing", out)
                 .map_err(|refusal| refusal.answer)?,
         };
-        self.answer(id, fired.into_iter().collect(), wait, out);
+        self.answer(id, fired.into_iter().collect(), wait, None, out);
         Ok(())
     }
 
@@ -180,7 +174,7 @@ impl Owner {
         let wait = flag(args, "wait")?;
         let called = self.call(out, |net| net.step_with(LAUNCH));
         let firings = self.launched("a step", called)?;
-        self.answer(id, firings, wait, out);
+        self.answer(id, firings, wait, None, out);
         Ok(())
     }
 
@@ -210,7 +204,7 @@ impl Owner {
         let Some(found) = found else {
             let called = self.call(out, |net| net.launch_with(reservation, value, LAUNCH));
             let fired = self.launched(&act, called)?;
-            self.answer(id, vec![fired], wait, out);
+            self.answer(id, vec![fired], wait, None, out);
             return Ok(());
         };
         let mut ended = Vec::new();
@@ -218,7 +212,13 @@ impl Owner {
             owner.catch_up_first(&act, &mut ended, out)?;
             owner.launch_inside(&found, (reservation, value), &act, &mut ended, out)
         });
-        self.answer_inside(id, (answered, &keys), (&found, &ended), out)
+        let fired = self.made_inside((answered, &keys), (&found, &ended), out)?;
+        let about = InnerAddress {
+            path: found.path.clone(),
+            nested_id: found.nested_id.to_string(),
+        };
+        self.answer(id, vec![fired], wait, Some((found.nested_id, about)), out);
+        Ok(())
     }
 
     /// `cancel {transition | firing, path?, nested_id?}` (PROTOCOL.md
@@ -243,7 +243,7 @@ impl Owner {
         let Some(found) = found else {
             let called = self.call_with(out, true, |net| net.cancel(reservation));
             let cancelled = self.launched(&act, called)?;
-            self.answer(id, vec![cancelled], false, out);
+            self.answer(id, vec![cancelled], false, None, out);
             return Ok(());
         };
         let mut ended = Vec::new();
@@ -251,7 +251,9 @@ impl Owner {
             owner.catch_up_first(&act, &mut ended, out)?;
             owner.cancel_inside(&found, reservation, &act, &mut ended, out)
         });
-        self.answer_inside(id, (answered, &keys), (&found, &ended), out)
+        let cancelled = self.made_inside((answered, &keys), (&found, &ended), out)?;
+        respond(out, id, cancelled);
+        Ok(())
     }
 
     /// `work`, several calls of the library that one request makes, as one
@@ -339,16 +341,11 @@ impl Owner {
 
     /// A `launch` in the net inside `found` names, reached through the
     /// library's scopes as an `inject` is, so that the program's way of
-    /// launching there is the runner's (PROTOCOL.md §12.3). The firing is
-    /// told as an unnamed `fire` tells a firing inside: its `launched`, the
-    /// `enabled`s the launch left, and its end, for it runs and lands
-    /// within the request, which is answered once it has ended. The answer
-    /// is about that net, as an `inject`'s is: its stamp, `path` and
-    /// `nested_id`, the firing listed with its end. The thread limit and
+    /// launching there is the runner's (PROTOCOL.md §12.3): the firing, in
+    /// flight, or ended where its transition is inline. The thread limit and
     /// its count are the loaded tree's, as for every call the library
     /// takes on a net a scope lends: the launch, the tries due there it
-    /// launches first, and those its wait launches as its firing lands,
-    /// are judged against the calls on threads anywhere in the tree, and a
+    /// launches first, are judged against the calls on threads anywhere in the tree, and a
     /// launch that does not fit is refused as a named `fire` is, the
     /// reservation standing. What has returned lands, and the tries due
     /// launch, in every net of the loaded tree first
@@ -361,99 +358,43 @@ impl Owner {
         act: &str,
         ended: &mut Vec<(NetId, FiringId)>,
         out: &mut Vec<Outgoing>,
-    ) -> Result<Firings, RpcError> {
+    ) -> Result<Firing, RpcError> {
         self.mirror_running();
-        let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| {
                 inner.launch_with(reservation, value, LAUNCH)
             })
         }));
-        let no_net = || {
-            RpcError::new(
-                ErrorCode::UnknownNet,
-                format!("no live inner net at {}", path_text(&found.path)),
-            )
-        };
         self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
-        let firing = match called {
-            Ok(Some(Ok(firing))) => firing,
+        match called {
+            Ok(Some(Ok(firing))) => {
+                self.tell_part(ended, out);
+                Ok(firing)
+            }
             Ok(Some(Err(error))) => {
                 let done = self.done_inside(found, false, ended, out);
-                return Err(self.refusal(act, &found.levels, (&error, done)).answer);
+                Err(self.refusal(act, &found.levels, (&error, done)).answer)
             }
             Ok(None) => {
-                self.tell_part(None, None, ended, out);
-                return Err(no_net());
+                self.tell_part(ended, out);
+                Err(RpcError::new(
+                    ErrorCode::UnknownNet,
+                    format!("no live inner net at {}", path_text(&found.path)),
+                ))
             }
             Err(panic) => {
                 let done = self.done_inside(found, false, ended, out);
-                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer);
-            }
-        };
-        let key = (firing.net(), firing.id());
-        // The entries as the launch left them, for the `enabled`s told
-        // after its `launched`, and what the heartbeat reads while the
-        // transition function runs; an inline function has landed already.
-        let after = firing.outcome().is_none().then(|| {
-            let Loaded {
-                net,
-                names,
-                inner,
-                seats,
-                ..
-            } = self.loaded.as_ref().expect("a launch needs a net");
-            let room = Room::of(net);
-            *lock(&self.status) = in_flight_now(net, names, inner);
-            AfterLaunch::take(
-                net,
-                names,
-                seats,
-                inner,
-                Some((firing.net(), firing.id())),
-                &room,
-            )
-        });
-        if after.is_some() {
-            let net = &mut self.loaded_mut().net;
-            let landed = catch_unwind(AssertUnwindSafe(|| {
-                descend_mut(net, &found.levels, |inner| {
-                    inner.wait(std::slice::from_ref(&firing)).map(drop)
-                })
-            }));
-            if let Err(panic) = landed {
-                let launches = self.tell_part(after.as_ref(), Some((key, began)), ended, out);
-                let done = Done::of(launches, std::slice::from_ref(&firing), false);
-                let met = (panic.as_ref(), done);
-                return Err(panicked(self.loaded_ref(), act, met).answer);
+                Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer)
             }
         }
-        self.tell_part(after.as_ref(), Some((key, began)), ended, out);
-        let loaded = self.loaded_ref();
-        let name = loaded.inner.get(&firing.net()).map_or_else(
-            || firing.transition().to_string(),
-            |record| record.names.transition(firing.transition()),
-        );
-        Ok(Firings {
-            firings: vec![loaded.fired(key, &name)],
-            reserved: None,
-            marking_stamp: loaded
-                .inner
-                .get(&found.nested_id)
-                .map_or(0, |inner| inner.marking_stamp),
-            running: loaded.running.is,
-            running_stamp: loaded.running.stamp,
-            path: Some(found.path.clone()),
-            nested_id: Some(found.nested_id.to_string()),
-        })
     }
 
     /// A `cancel` in the net inside `found` names, reached through the
     /// library's scopes as a `launch` there is (PROTOCOL.md §12.3): the
     /// firing's `failed` told inside `nested` lines, and the answer about
-    /// that net, as a `launch`'s there is, the firing listed with its end.
-    /// What has returned lands, and the tries due launch, in every net of
+    /// that net: its stamp, `path` and `nested_id`, the firing listed with its
+    /// end. What has returned lands, and the tries due launch, in every net of
     /// the loaded tree first, as for a `launch` there.
     fn cancel_inside(
         &mut self,
@@ -514,55 +455,46 @@ impl Owner {
     ) -> Done {
         let net = &mut self.loaded_mut().net;
         let own = descend_mut(net, &found.levels, Net::take_own_change).unwrap_or_default();
-        Done::of(self.tell_part(None, None, ended, out), &own, cancels)
+        Done::of(self.tell_part(ended, out), &own, cancels)
     }
 
     /// Tells what one of the calls a request made as one did, the firings it
     /// ended added to `ended`: the answers wait until the keys that failed in
-    /// them all are known ([`answer_inside`](Owner::answer_inside)). Gives
+    /// them all are known ([`made_inside`](Owner::made_inside)). Gives
     /// how many launches it told.
-    fn tell_part(
-        &mut self,
-        after: Option<&AfterLaunch>,
-        started: InnerStart,
-        ended: &mut Vec<(NetId, FiringId)>,
-        out: &mut Vec<Outgoing>,
-    ) -> usize {
-        let flushed = self.tell_change(after, started, out);
+    fn tell_part(&mut self, ended: &mut Vec<(NetId, FiringId)>, out: &mut Vec<Outgoing>) -> usize {
+        let flushed = self.tell_change(out);
         ended.extend(flushed.ended(self.loaded_ref().net.id()));
         flushed.launches()
     }
 
-    /// Answers request `id`, a `launch` or a `cancel` in the net inside that
-    /// `found` names, which came to `answered` having `ended` firings, its
-    /// own among them, and failed `keys`. A key that failed in a net further
-    /// inside as a firing another answer waits for ended, while the request
-    /// waited for its own, is that answer's alone.
-    fn answer_inside(
+    /// What a `launch` or a `cancel` in the net inside that `found` names made,
+    /// for its answer: it came to `made`, having `ended` firings and failed
+    /// `keys`. A key that failed in a net further inside as a firing another
+    /// answer waits for ended is that answer's alone; one of the request's own
+    /// is its error.
+    fn made_inside<T>(
         &mut self,
-        id: &str,
-        (answered, keys): (Result<Firings, RpcError>, &[FailedKey]),
+        (made, keys): (Result<T, RpcError>, &[FailedKey]),
         (found, ended): (&Found, &[(NetId, FiringId)]),
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
-        let made = answered.is_ok();
+    ) -> Result<T, RpcError> {
+        let is_made = made.is_ok();
         let own = self.tell_keys_of(
             keys,
             ended,
             |loaded, key, waited_for| {
-                made && key.own
+                is_made
+                    && key.own
                     && (!waited_for || super::carries(&loaded.net, &key.refused, found.nested_id))
             },
             out,
         );
         self.answer_waits(out);
-        let answer = answered?;
+        let made = made?;
         match own {
             Some(own) => Err(self.loaded_ref().key_failed(&own)),
-            None => {
-                respond(out, id, answer);
-                Ok(())
-            }
+            None => Ok(made),
         }
     }
 
@@ -571,7 +503,7 @@ impl Owner {
     /// net does first, for a request that then reaches a net inside: a panic
     /// of the net's own code is its answer, after what it told, and so is a
     /// try due that the system refuses a thread. A key that fails there is
-    /// told as the request ends ([`answer_inside`](Owner::answer_inside)).
+    /// told as the request ends ([`made_inside`](Owner::made_inside)).
     fn catch_up_first(
         &mut self,
         act: &str,
@@ -583,7 +515,7 @@ impl Owner {
         if matches!(caught, Ok(Ok(()))) {
             return Ok(());
         }
-        let launches = self.tell_part(None, None, ended, out);
+        let launches = self.tell_part(ended, out);
         self.launched(act, (caught, Done::found(launches)))
     }
 
@@ -630,22 +562,20 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.let_go |= matches!(called, Ok(Ok(_)));
         let own = loaded.net.take_own_change();
-        let (called, flushed) = self.tell_requested((called, &keys), (None, None), out);
+        let (called, flushed) = self.tell_requested((called, &keys), out);
         (called, Done::of(flushed.launches(), &own, cancels))
     }
 
-    /// Tells what a request's call on the loaded net did, `after` and
-    /// `started` as in [`tell_now`](Owner::tell_now), the keys that failed in
+    /// Tells what a request's call on the loaded net did, the keys that failed in
     /// it, `keys`, and the answers it completes. What it came to: `called`, or,
     /// where the call did not fail and its own change failed a key, that key's
     /// failure in its place.
     pub(super) fn tell_requested<R, E>(
         &mut self,
         (called, keys): (Called<R, E>, &[FailedKey]),
-        (after, started): (Option<&AfterLaunch>, InnerStart),
         out: &mut Vec<Outgoing>,
     ) -> (Called<R, E>, Flushed) {
-        let flushed = self.tell_change(after, started, out);
+        let flushed = self.tell_change(out);
         let ended = flushed.ended(self.loaded_ref().net.id());
         let made = matches!(called, Ok(Ok(_)));
         let own = self.tell_keys_of(keys, &ended, |_, key, _| made && key.own, out);
@@ -753,10 +683,9 @@ impl Owner {
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
-        let ((called, after, started), keys) = self.as_one_call(|owner| owner.choose(None));
+        let (called, keys) = self.as_one_call(|owner| owner.choose(None));
         let own = self.loaded_mut().net.take_own_change();
-        let (called, flushed) =
-            self.tell_requested((called, &keys), (after.as_ref(), started), out);
+        let (called, flushed) = self.tell_requested((called, &keys), out);
         self.came_to(act, (called, Done::of(flushed.launches(), &own, false)))
     }
 
@@ -766,7 +695,7 @@ impl Owner {
     /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
     /// refusal, `key_failed`, where the call met nothing else. Nothing
     /// launches after a failure it lands that stops the run
-    /// ([`Net::fire_turn_with`]), nor past the run's `until`, unless the turn
+    /// ([`Net::fire_turn`]), nor past the run's `until`, unless the turn
     /// is its `last`. `before` is
     /// how many launches the turn made before it.
     fn turn_choice(
@@ -775,7 +704,7 @@ impl Owner {
         (before, last): (usize, bool),
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
-        let (called, after, started) = self.choose(Some(last));
+        let called = self.choose(Some(last));
         let own = self.loaded_mut().net.take_own_change();
         let keys = self.keys_of(&called);
         let stopped = failed_of_its_own(&called);
@@ -787,75 +716,33 @@ impl Owner {
             self.loaded_mut().tell_waits(&unlaunched);
         }
         let met = (keys.as_ref(), stopped);
-        let (key, launches) = self.tell_unasked((after.as_ref(), started), met, None, out);
+        let (key, launches) = self.tell_unasked(met, None, out);
         if !stopped {
             self.may_have_held_back(key);
         }
         self.came_to(act, (called, Done::of(before + launches, &own, false)))
     }
 
-    /// The call of an unnamed `fire`, with what is told of it. Where the
-    /// turn falls to a net inside, the sets the launch left are taken just
-    /// before that transition function runs, to be told after its
-    /// `launched`, unless it lands at launch, and the heartbeat reads the tree as
-    /// that launch left it while the function runs within the call. A run's
-    /// turn says whether it is its last, `turn`.
-    fn choose(
-        &mut self,
-        turn: Option<bool>,
-    ) -> (Called<Option<Firing>>, Option<AfterLaunch>, InnerStart) {
+    /// The call of an unnamed `fire`. A run's turn says whether it is its last,
+    /// `turn`.
+    fn choose(&mut self, turn: Option<bool>) -> Called<Option<Firing>> {
         self.mirror_running();
-        let status = &self.status;
-        let Loaded {
-            net,
-            names,
-            inner,
-            seats,
-            until,
-            ..
-        } = self.loaded.as_mut().expect("a firing needs a net");
-        let mut after = None;
-        let mut started: InnerStart = None;
-        let mut past = (false, false);
-        let called = {
-            let hook = |firing: &Firing, outer: &Net| {
-                let key = (firing.net(), firing.id());
-                // The library's count as the launch left it, before the
-                // function runs within the call. One that lands at launch
-                // does so before anything is told, as in the Python runner's
-                // call.
-                let known = inner.get(&firing.net()).map(|each| &each.last_path[..]);
-                if !lands_at_launch(outer, firing, known) {
-                    let room = Room::of(outer);
-                    after = Some(AfterLaunch::take(
-                        outer,
-                        names,
-                        seats,
-                        inner,
-                        Some((firing.net(), firing.id())),
-                        &room,
-                    ));
-                }
-                *lock(status) = in_flight_now(outer, names, inner);
-                started = Some((key, outer.real_time().elapsed()));
-            };
-            match (turn, *until) {
-                (Some(last), Some(until)) => {
-                    let (called, was) =
-                        net.in_a_run_until(until, last, |net| net.fire_turn_with(LAUNCH, hook));
-                    past = was;
-                    called
-                }
-                (Some(_), None) => {
-                    catch_unwind(AssertUnwindSafe(|| net.fire_turn_with(LAUNCH, hook)))
-                }
-                (None, _) => catch_unwind(AssertUnwindSafe(|| net.fire_choice_with(LAUNCH, hook))),
-            }
-        };
         let loaded = self.loaded_mut();
+        let net = &mut loaded.net;
+        let inside = &loaded.turns_inside;
+        let mut past = (false, false);
+        let called = match (turn, loaded.until) {
+            (Some(last), Some(until)) => {
+                let (called, was) = net.in_a_run_until(until, last, |net| net.fire_turn(inside));
+                past = was;
+                called
+            }
+            (Some(_), None) => catch_unwind(AssertUnwindSafe(|| net.fire_turn(inside))),
+            (None, _) => catch_unwind(AssertUnwindSafe(|| net.fire_with(None, LAUNCH))),
+        };
         loaded.keep_past(past);
         loaded.let_go |= matches!(called, Ok(Ok(Some(_))));
-        (called, after, started)
+        called
     }
 
     /// What a call that had `done` that came to, its refusal naming `act`.
@@ -905,12 +792,15 @@ impl Owner {
     /// Answers request `id`, which launched or reserved `firings`, in the
     /// order chosen: at once, or with `wait` once each it launched has
     /// ended, when it has not yet. A reserved firing is listed apart, under
-    /// `reserved`, and never waited for (PROTOCOL.md §6.3).
+    /// `reserved`, and never waited for (PROTOCOL.md §6.3). The answer to a
+    /// request addressed to a net inside is `about` that net: it carries the
+    /// net's stamp and address.
     pub(super) fn answer(
         &mut self,
         id: &str,
         firings: Vec<Firing>,
         wait: bool,
+        about: Option<(NetId, InnerAddress)>,
         out: &mut Vec<Outgoing>,
     ) {
         let loaded = self.loaded_mut();
@@ -924,34 +814,30 @@ impl Owner {
                 )
             }
         };
+        // A firing that has not ended was told by no `landed` or `failed` that
+        // carries its address: one in a net inside is given its own.
+        let named = |firing: &Firing| {
+            let address = match &about {
+                Some((id, address)) if *id == firing.net() => Some(address.clone()),
+                _ if firing.net() == loaded.net.id() => None,
+                _ => inner_address(
+                    &loaded.names,
+                    &loaded.inner,
+                    firing.path(),
+                    firing.nested_ids(),
+                ),
+            };
+            ((firing.net(), firing.id()), name(firing), address)
+        };
         let (reserved, launched): (Vec<&Firing>, Vec<&Firing>) =
             firings.iter().partition(|firing| firing.is_reserved());
-        let launched = launched
-            .into_iter()
-            .map(|firing| ((firing.net(), firing.id()), name(firing)))
-            .collect();
-        // A reservation has not ended, so no `landed` or `failed` carries
-        // its address: a reservation in a net inside is given its own.
-        let reserved = reserved
-            .into_iter()
-            .map(|firing| {
-                let address = (firing.net() != loaded.net.id())
-                    .then(|| {
-                        inner_address(
-                            &loaded.names,
-                            &loaded.inner,
-                            firing.path(),
-                            firing.nested_ids(),
-                        )
-                    })
-                    .flatten();
-                ((firing.net(), firing.id()), name(firing), address)
-            })
-            .collect();
+        let launched = launched.into_iter().map(named).collect();
+        let reserved = reserved.into_iter().map(named).collect();
         loaded.waits.push(Waiting {
             id: id.to_owned(),
             firings: launched,
             reserved,
+            about,
             wait,
             keys_failed: Vec::new(),
             unlaunched: None,
@@ -998,7 +884,7 @@ impl Owner {
         for each in std::mem::take(&mut loaded.waits) {
             if !each.wait
                 || each.unlaunched.is_some()
-                || each.firings.iter().all(|(key, _)| ended(key))
+                || each.firings.iter().all(|(key, ..)| ended(key))
             {
                 ready.push(each);
             } else {
@@ -1031,16 +917,17 @@ impl Owner {
                 respond_error(out, &each.id, loaded.key_failed(&refused));
                 continue;
             }
-            let firings = each
-                .firings
-                .iter()
-                .map(|(key, name)| loaded.fired(*key, name))
-                .collect();
-            let reserved: Vec<Fired> = each
-                .reserved
-                .iter()
-                .map(|(key, name, address)| loaded.fired_reserved(*key, name, address.as_ref()))
-                .collect();
+            let fired =
+                |(key, name, address): &super::Named| loaded.fired_at(*key, name, address.as_ref());
+            let firings = each.firings.iter().map(fired).collect();
+            let reserved: Vec<Fired> = each.reserved.iter().map(fired).collect();
+            let (path, nested_id, marking_stamp) = match each.about {
+                None => (None, None, marking_stamp),
+                Some((id, address)) => {
+                    let stamp = loaded.inner.get(&id).map_or(0, |inner| inner.marking_stamp);
+                    (Some(address.path), Some(address.nested_id), stamp)
+                }
+            };
             respond(
                 out,
                 &each.id,
@@ -1050,8 +937,8 @@ impl Owner {
                     marking_stamp,
                     running: loaded.running.is,
                     running_stamp: loaded.running.stamp,
-                    path: None,
-                    nested_id: None,
+                    path,
+                    nested_id,
                 },
             );
         }
@@ -1108,7 +995,7 @@ impl Owner {
         self.loaded_mut().turn_goes_on &= matches!(caught, Ok(Ok(_)));
         let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(&[], refused));
         let met = (keys.as_ref(), own_panic);
-        let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
+        let (stops, launches) = self.tell_unasked(met, unlaunched.as_ref(), out);
         self.may_have_held_back(stops);
         if let Some(refused) = refused {
             let loaded = self.loaded_ref();
@@ -1177,8 +1064,8 @@ impl Owner {
     /// tree, a passive place's net included, it waits for a landing. What the
     /// tries due that a turn launches first change is told with what its own
     /// firing changes, one `enabled` for each net after the turn's last
-    /// change (PROTOCOL.md §7.2). A turn that ended within its call, inline
-    /// or inside, or an advance of the clock, asks for a tick before the next
+    /// change (PROTOCOL.md §7.2). A turn that ended within its call, an inline
+    /// one, or an advance of the clock, asks for a tick before the next
     /// ([`wants_tick`](Owner::wants_tick)).
     pub(super) fn drive(&mut self, out: &mut Vec<Outgoing>) {
         let Some(loaded) = &mut self.loaded else {
@@ -1202,13 +1089,14 @@ impl Owner {
         // A turn between tries is followed by the next at once, as one
         // reserved is: it holds no thread, and its next try launches in a
         // call that finds it due.
-        if loaded
+        if let Some(turn) = loaded
             .turn
-            .as_ref()
-            .is_some_and(petritype::Firing::is_between_tries)
+            .take_if(|turn| turn.is_between_tries())
+            .filter(|turn| !turn.path().is_empty())
         {
-            loaded.turn = None;
+            loaded.turns_inside.push(turn);
         }
+        loaded.take_up_a_turn_inside();
         if let Some(turn) = &loaded.turn {
             let Some(outcome) = turn.outcome().cloned() else {
                 return;
@@ -1260,6 +1148,11 @@ impl Owner {
             }
         }
         let at_until = self.until_reached();
+        // One of the tries was of a firing that the run launched inside.
+        if !at_until && self.loaded_mut().take_up_a_turn_inside() {
+            self.turn_told(out);
+            return;
+        }
         if self.loaded_ref().net.function_still_running().is_some() {
             // It launches nothing (below).
             self.turn_told(out);
@@ -1324,6 +1217,9 @@ impl Owner {
                     // nor a firing between tries: the next turn comes as
                     // after one that ended.
                     None if firing.is_reserved() || firing.is_between_tries() => {
+                        if firing.is_between_tries() && !firing.path().is_empty() {
+                            loaded.turns_inside.push(firing.clone());
+                        }
                         self.poke = true;
                     }
                     None => self.loaded_mut().turn = Some(firing.clone()),
@@ -1967,22 +1863,6 @@ fn handed_to_no_function(
     })
 }
 
-/// Whether `firing`, just launched in a net inside `outer`, last found at
-/// `known`, lands within its launch: its transition function runs inline, or
-/// it has none (PROTOCOL.md §5.1).
-fn lands_at_launch(
-    outer: &Net,
-    firing: &Firing,
-    known: Option<&[crate::protocol::PathStep]>,
-) -> bool {
-    use petritype::Runs;
-    super::address::locate(outer, firing.net(), known).is_some_and(|(_, net)| {
-        net.transitions().any(|(id, info)| {
-            id == firing.transition() && matches!(info.runs, Runs::Inline | Runs::None)
-        })
-    })
-}
-
 /// What is in flight in the tree of the loaded net `outer`, as the library
 /// reads it ([`Net::in_flight_summary`]), with the firing launched earliest
 /// named on the wire: its transition by the name its net gives it, from
@@ -2041,12 +1921,11 @@ impl Loaded {
         )
     }
 
-    /// Firing `key`, which a request reserved, as its answer's `reserved`
-    /// names it (PROTOCOL.md §6.3), shaped as an entry of `firings`: with
-    /// `address`, its net's, for a firing in a net inside, and with its end
-    /// should it have been launched and ended before the answer was
-    /// written.
-    pub(super) fn fired_reserved(
+    /// Firing `key`, which a request launched or reserved, as its answer names
+    /// it (PROTOCOL.md §6.3): with its end where it has ended before the
+    /// answer is written, and else with `address`, its net's, for a firing in a
+    /// net inside.
+    pub(super) fn fired_at(
         &self,
         key: (NetId, FiringId),
         name: &str,
@@ -2117,6 +1996,25 @@ impl Loaded {
     }
 }
 
+impl Loaded {
+    /// Makes a firing that the run launched in a net inside the run's own firing
+    /// in flight again, where a later try of it runs and the run has no other:
+    /// whether it did.
+    fn take_up_a_turn_inside(&mut self) -> bool {
+        self.turns_inside
+            .retain(|firing| firing.outcome().is_none());
+        if self.turn.is_some() {
+            return false;
+        }
+        let mut inside = self.turns_inside.iter();
+        let Some(at) = inside.position(|firing| !firing.is_between_tries()) else {
+            return false;
+        };
+        self.turn = Some(self.turns_inside.remove(at));
+        true
+    }
+}
+
 /// The net a failure happened in: the loaded net's own, or the last on its
 /// way down.
 fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
@@ -2173,6 +2071,7 @@ mod tests {
     use crate::registry::{NetEntry, Params};
     use petritype::{NetBuilder, Stepping};
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     /// An owner with a place of tanks loaded, each a net with a `Level`,
     /// keyed by its sum, a key function that panics below empty.
@@ -2250,6 +2149,7 @@ mod tests {
             id: "7".into(),
             firings: Vec::new(),
             reserved: Vec::new(),
+            about: None,
             wait: true,
             keys_failed: vec![refused],
             unlaunched: Some((ErrorCode::ThreadUnavailable, "no thread".into())),

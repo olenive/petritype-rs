@@ -325,7 +325,7 @@ fn words(all: &[(&str, &str)]) -> Vec<(String, String)> {
 #[test]
 fn a_call_that_lands_several_firings_asks_each_carrier_once() {
     type Call = fn(&mut Port, &Firing);
-    let calls: [(&str, usize, Call); 9] = [
+    let calls: [(&str, usize, Call); 8] = [
         ("catch_up", 0, |f, _| drop(f.net.catch_up().unwrap())),
         ("catch_up_deep", 0, |f, _| {
             drop(f.net.catch_up_deep().unwrap())
@@ -333,13 +333,6 @@ fn a_call_that_lands_several_firings_asks_each_carrier_once() {
         ("a named fire", 1, |f, _| drop(f.net.fire(f.sail).unwrap())),
         ("an unnamed fire", 1, |f, _| {
             drop(f.net.fire(None).unwrap());
-        }),
-        ("fire_choice_with", 1, |f, _| {
-            drop(
-                f.net
-                    .fire_choice_with(petritype::Launch::default(), |_, _| {})
-                    .unwrap(),
-            );
         }),
         ("launch", 1, |f, reserved| {
             drop(f.net.launch(reserved.id(), Value::None).unwrap());
@@ -536,7 +529,7 @@ fn a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_key_first() 
             let came = match by {
                 "catch-up" => met(|| drop(net.catch_up().expect("nothing is refused"))),
                 "turn" => met(|| {
-                    let fired = net.fire_turn_with(petritype::Launch::default(), |_, _| {});
+                    let fired = net.fire_turn(&[]);
                     assert!(fired.expect("nothing is refused").is_none(), "{case}");
                 }),
                 "sequential run" => runs(Mode::Sequential),

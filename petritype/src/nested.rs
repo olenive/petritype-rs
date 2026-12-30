@@ -19,11 +19,10 @@
 //!   [`drivers::run`](crate::drivers::run) steps that way, so running a net
 //!   to quiescence runs its inner nets too; its concurrent mode lets the
 //!   inner nets a rule lets go launch together, beside the outer net.
-//! - **Watched.** An inner firing runs its transition function within the
-//!   unnamed `fire`. [`Net::fire_choice_with`] calls a function with the
-//!   firing and the net as its launch left it, just before the transition
-//!   function runs, until stage 6 makes an inner firing one in flight like
-//!   any other.
+//! - **In flight.** An inner firing is a firing in flight like any other: the
+//!   unnamed `fire` that launches it answers at launch, and its
+//!   [`Firing`] says where it is by its [`path`](Firing::path). A
+//!   [`Net::wait`] on the outer net waits for it.
 //! - **Reached.** A transition function is lent the token of a
 //!   [`TakeArc`](crate::TakeArc) and its inner nets as
 //!   [`CarriedNet`](crate::CarriedNet)s, to read and to change at the
@@ -64,7 +63,7 @@ use crate::deep::Level;
 use crate::encapsulated::{self, REACH_INTO};
 use crate::error::{NetError, PathStep, StepError};
 use crate::event::Event;
-use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
+use crate::firing::{Choice, Firing, NoSeat, Outcome, Seat};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, ObserverId, Observing, resume};
@@ -580,7 +579,7 @@ enum Staged {
 /// whether the choice of the net stepped is seated here; a run's spent
 /// limit on launches, its fuse, which blows at the choice of a firing that
 /// would launch; and, once the step has launched a firing down there, that
-/// firing, which the step runs and lands back at the top.
+/// firing.
 struct Watch {
     path: Vec<PathStep>,
     nested_ids: Vec<NetId>,
@@ -588,13 +587,15 @@ struct Watch {
     above: Vec<NetId>,
     thread_limit: ThreadLimit,
     seat_own: bool,
-    /// Whether the call waits for the firing of the net stepped, as one
-    /// inside is always run within the call.
+    /// Whether the call waits for the firing it launches.
     wait: bool,
-    launched: Option<LaunchedInside>,
-    /// A firing the step reserved down there, its handle with the way down
-    /// to its net: nothing runs it at the top.
-    reserved: Option<Firing>,
+    /// The firing the step launched or reserved down there, with the way down
+    /// to its net.
+    fired: Option<Firing>,
+    /// Whether that firing lands in this call
+    /// ([`lands_at_launch`](Net::lands_at_launch)), which the step sees to
+    /// back at the top.
+    lands: bool,
     /// What the net stepped calls when a transition function returns, for a
     /// firing it launches inside.
     wake: Option<crate::firing::Wake>,
@@ -618,52 +619,6 @@ pub(crate) struct Blown {
     pub(crate) path: Vec<PathStep>,
 }
 
-/// What an unnamed `fire` calls once a firing inside has launched, before
-/// its transition function runs ([`Net::fire_choice_with`]).
-pub(crate) type AtInnerLaunch<'a> = &'a mut dyn FnMut(&Firing, &Net);
-
-/// An inner firing a watched deep step launched, its transition function
-/// not yet run: the firing, and the way down to its net.
-struct LaunchedInside {
-    firing: Launched,
-    path: Vec<PathStep>,
-    nested_ids: Vec<NetId>,
-}
-
-/// The end of a firing of a net inside, `outcome` its outcome as the net
-/// asked tells it, with the firing's instants as its own net kept them,
-/// `kept`.
-fn ended_as(kept: &End, outcome: Outcome) -> Arc<End> {
-    let end = kept.unended();
-    for (to, from) in [
-        (&end.reserved_at, &kept.reserved_at),
-        (&end.launched_at, &kept.launched_at),
-        (&end.due_at, &kept.due_at),
-        (&end.deadline_at, &kept.deadline_at),
-    ] {
-        if let Some(at) = from.get() {
-            let _ = to.set(*at);
-        }
-    }
-    end.ended(outcome);
-    Arc::new(end)
-}
-
-impl LaunchedInside {
-    /// The firing as the net it was launched in keeps it, with its way down
-    /// from `asked`, the net the step was asked of.
-    fn handle(&self, asked: NetId) -> Firing {
-        Firing {
-            net: self.nested_ids.last().copied().unwrap_or(asked),
-            id: self.firing.id(),
-            transition: self.firing.transition(),
-            path: self.path.clone(),
-            nested_ids: self.nested_ids.clone(),
-            end: self.firing.end(),
-        }
-    }
-}
-
 impl Watch {
     /// A watch at the top of a deep step judged against `thread_limit`,
     /// which seats the choice of the net stepped when `seat_own` says so,
@@ -676,8 +631,8 @@ impl Watch {
             thread_limit,
             seat_own,
             wait,
-            launched: None,
-            reserved: None,
+            fired: None,
+            lands: false,
             wake: net.wake_in_force(),
             fuse: false,
             blown: None,
@@ -687,47 +642,44 @@ impl Watch {
 
     /// Whether the step has launched or reserved a firing down there.
     fn has_fired(&self) -> bool {
-        self.launched.is_some() || self.reserved.is_some()
+        self.fired.is_some()
     }
 
     /// Launches `chosen` of `net`, the net this watch is down at, its
-    /// transition function on `seat`, and keeps the firing for the step to
-    /// run and land at the top.
+    /// transition function started on `seat`, and keeps its handle for the
+    /// step to hand back at the top, where one that lands in this call is
+    /// landed.
     fn launch(&mut self, net: &mut Net, chosen: Choice, seat: Seat) {
         let transition = chosen.transition;
-        debug_assert!(
-            !self.path.is_empty(),
-            "only an inner firing is launched so, and it is at least one level down"
-        );
-        debug_assert!(self.launched.is_none(), "a deep step launches one firing");
         // An observer that panics at the launch does so once the firing is
-        // kept here, for the step to run and land it first.
-        let (firing, told) =
-            net.keeping_panics(|net| net.launch_seated(transition, seat, chosen.priority));
-        firing.wake_if_none(self.wake.as_ref());
-        self.launched = Some(LaunchedInside {
-            firing,
-            path: self.path.clone(),
-            nested_ids: self.nested_ids.clone(),
+        // kept here, for the step to land it first.
+        let (firing, told) = net.keeping_panics(|net| {
+            let launched = net.launch_seated(transition, seat, chosen.priority);
+            launched.wake_if_none(self.wake.as_ref());
+            net.start(launched)
         });
+        self.lands = net.lands_at_launch(transition, firing.id);
+        self.keep(firing);
         resume(told);
     }
 
     /// Reserves `chosen` of `net`, the net this watch is down at, a
-    /// transition that waits for its launch, and keeps its handle, with the
-    /// way down, for the step to hand back at the top.
+    /// transition that waits for its launch, and keeps its handle for the
+    /// step to hand back at the top.
     fn reserve(&mut self, net: &mut Net, chosen: Choice) {
-        debug_assert!(
-            self.launched.is_none() && self.reserved.is_none(),
-            "a deep step begins one firing"
-        );
         let transition = chosen.transition;
-        let (mut firing, told) =
-            net.keeping_panics(|net| net.reserve_now(transition, chosen.priority));
+        let (firing, told) = net.keeping_panics(|net| net.reserve_now(transition, chosen.priority));
+        self.keep(firing);
+        resume(told);
+    }
+
+    /// Keeps `firing`, of the net this watch is down at, with the way down.
+    fn keep(&mut self, mut firing: Firing) {
+        debug_assert!(self.fired.is_none(), "a deep step begins one firing");
+        debug_assert!(!self.path.is_empty(), "a firing kept is one inside");
         firing.path = self.path.clone();
         firing.nested_ids = self.nested_ids.clone();
-        self.reserved = Some(firing);
-        resume(told);
+        self.fired = Some(firing);
     }
 
     /// The turn of the net one level down, through `step` to the net
@@ -1538,17 +1490,10 @@ impl Net {
     /// rules of its own places, and the first firing found is the one: at
     /// most one transition fires, in the whole tree.
     ///
-    /// This net's own firing returns at launch, an inline one landed. An
-    /// inner firing is launched, run and landed within the call, its events
-    /// lifted into this net, and comes back ended, with the way down to its
-    /// net.
-    ///
-    /// `at_inner_launch`, if given, is called with the inner firing once it
-    /// has launched, before its transition function runs, and this net as
-    /// the launch left it ([`fire_choice_with`](Net::fire_choice_with)).
-    /// With `wait`, a choice of this net's own whose async function's
-    /// executor runs on the calling thread is refused before it launches,
-    /// as one inside always is.
+    /// The firing returns at launch, an inline one landed, in whichever net
+    /// it is; one of a net inside comes back with the way down to its net.
+    /// With `wait`, a choice whose async function's executor runs on the
+    /// calling thread is refused before it launches.
     ///
     /// Given `blown`, a run's spent fuse: the first choice, in whichever net
     /// of the step, of a transition whose firing would launch rather than
@@ -1562,12 +1507,11 @@ impl Net {
         &mut self,
         thread_limit: ThreadLimit,
         wait: bool,
-        at_inner_launch: Option<AtInnerLaunch<'_>>,
         blown: Option<&mut Option<Blown>>,
         launched: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
-            net.choose_and_fire(thread_limit, wait, at_inner_launch, blown, launched)
+            net.choose_and_fire(thread_limit, wait, blown, launched)
         })
     }
 
@@ -1576,7 +1520,6 @@ impl Net {
         &mut self,
         thread_limit: ThreadLimit,
         wait: bool,
-        at_inner_launch: Option<AtInnerLaunch<'_>>,
         blown: Option<&mut Option<Blown>>,
         called: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
@@ -1593,16 +1536,11 @@ impl Net {
         if let Some(blown) = blown {
             *blown = watch.blown.take();
         }
-        if let Some(launched) = watch.launched.take() {
-            called.push(launched.handle(self.id));
-            let firing = self.run_inside(launched, stepped, at_inner_launch)?;
-            return Ok(Some(self.try_inside_again(firing, called)?));
-        }
-        // A firing reserved inside is handed back as it stands.
-        if let Some(reserved) = watch.reserved.take() {
-            called.push(reserved.clone());
-            stepped.unwrap_or_else(|panic| resume_unwind(panic))?;
-            return Ok(Some(reserved));
+        if let Some(fired) = watch.fired.take() {
+            called.push(fired.clone());
+            return self
+                .fired_inside(fired, watch.lands, stepped, called)
+                .map(Some);
         }
         match stepped.unwrap_or_else(|panic| resume_unwind(panic))? {
             None => Ok(None),
@@ -1641,14 +1579,14 @@ impl Net {
                 Ok(Some(firing))
             }
             Some(Staged::Inside(_)) => {
-                unreachable!("an unnamed fire runs an inner firing")
+                unreachable!("an unnamed fire keeps an inner firing")
             }
         }
     }
 
     /// A member's turn in a deep step, this net one level down or more: a
     /// deep step of it, a firing of its own launched and kept in `watch`,
-    /// for the step to run and land at the top.
+    /// for the step to hand back at the top.
     fn step_deep_inside(&mut self, watch: &mut Watch) -> Result<Option<DeepStep>, StepError> {
         Ok(match self.step_deep_or_choose(watch)? {
             None => None,
@@ -1674,137 +1612,51 @@ impl Net {
         })
     }
 
-    /// The inner firing an unnamed fire launched, its transition function
-    /// run and landed where it was launched, as the step that launched it
-    /// ended: its handle, ended, a failure's path saying where from this
-    /// net.
-    fn run_inside(
+    /// `firing`, of a net inside, which an unnamed fire launched or reserved,
+    /// as the step that did so ended with `stepped`: where it `lands` in this
+    /// call, landed in its net, and its next tries run there where each is due
+    /// at once ([`try_again`](Net::try_again)), each added to `called`. What
+    /// each net on the way logged is lifted into the net around it on the way
+    /// back up ([`within_way`](Net::within_way)). Handed back so that a
+    /// failure of it, now or later, says where from this net.
+    fn fired_inside(
         &mut self,
-        launched: LaunchedInside,
+        firing: Firing,
+        lands: bool,
         stepped: std::thread::Result<Result<Option<Staged>, StepError>>,
-        at_inner_launch: Option<AtInnerLaunch<'_>>,
-    ) -> Result<Firing, NetError> {
-        let flight_end = launched.firing.end();
-        let mut handle = Firing {
-            end: Arc::new(flight_end.unended()),
-            ..launched.handle(self.id)
-        };
-        // The hook reads the net as the launch left it; should it panic,
-        // the firing still runs and lands, and the panic goes on after.
-        let hooked = match (&stepped, at_inner_launch) {
-            (Ok(_), Some(hook)) => catch_unwind(AssertUnwindSafe(|| hook(&handle, self))),
-            _ => Ok(()),
-        };
-        // A panic after the launch, an observer's, still runs and lands the
-        // firing first, and goes on before one at its landing.
-        let landed = catch_unwind(AssertUnwindSafe(|| self.land_inside(launched)));
-        stepped.unwrap_or_else(|panic| resume_unwind(panic))?;
-        let landed = landed.unwrap_or_else(|panic| resume_unwind(panic));
-        hooked.unwrap_or_else(|panic| resume_unwind(panic));
-        let outcome = match landed {
-            Ok(()) => match flight_end.outcome().cloned() {
-                Some(outcome) => outcome,
-                // Between tries: the handle follows the firing on.
-                None => {
-                    handle.end = flight_end;
-                    return Ok(handle);
-                }
-            },
-            Err(StepError::FiringFailed(failed)) => Outcome::Failed(failed),
-            Err(other) => return Err(other.into()),
-        };
-        handle.end = ended_as(&flight_end, outcome);
-        Ok(handle)
-    }
-
-    /// `firing`, which an unnamed fire launched, ran and landed in a net
-    /// inside, its next tries run there where each is due at once
-    /// ([`try_again`](Net::try_again)), each added to `called`: its handle,
-    /// ended where one of them ended it, a failure's path saying where from
-    /// this net.
-    fn try_inside_again(
-        &mut self,
-        mut firing: Firing,
         called: &mut Vec<Firing>,
     ) -> Result<Firing, NetError> {
-        if !firing.is_between_tries() {
+        let way = if lands { firing.way() } else { Vec::new() };
+        // A panic after the launch, an observer's, lands the firing first, and
+        // goes on before one at its landing.
+        let landed = catch_unwind(AssertUnwindSafe(|| {
+            if lands {
+                let land = |inner: &mut Net, _: &[Level]| inner.land_try(firing.id);
+                let _ = self.within_way(&way, land);
+            }
+        }));
+        stepped.unwrap_or_else(|panic| resume_unwind(panic))?;
+        landed.unwrap_or_else(|panic| resume_unwind(panic));
+        if firing.is_between_tries() && lands {
+            self.within_way(&way, |inner: &mut Net, _: &[_]| {
+                inner.try_again_inside(firing.id, firing.transition, called, &way)
+            })
+            .unwrap_or(Ok(()))
+            .map_err(|refused| refused.at(firing.path.clone()).named_from(self))?;
+        }
+        if firing.outcome().is_some_and(Outcome::landed) {
             return Ok(firing);
         }
-        let way: Vec<Level> = firing
-            .path
-            .iter()
-            .cloned()
-            .zip(&firing.nested_ids)
-            .map(|(step, &id)| Level { step, id })
-            .collect();
-        self.within_way(&way, |inner: &mut Net, _: &[_]| {
-            inner.try_again_inside(firing.id, firing.transition, called, &way)
-        })
-        .unwrap_or(Ok(()))
-        .map_err(|refused| refused.at(firing.path.clone()).named_from(self))?;
-        if let Some(outcome) = firing.end.outcome().cloned() {
-            let outcome = match outcome {
-                Outcome::Failed(failed) => {
-                    let mut failed = failed.along(&way);
-                    failed.names = self.way_names(&failed.path);
-                    Outcome::Failed(failed)
-                }
-                landed @ Outcome::Landed { .. } => landed,
-            };
-            firing.end = ended_as(&firing.end, outcome);
-        }
-        Ok(firing)
-    }
-
-    /// Runs the transition function of an inner firing a deep step
-    /// launched, here, and lands it in the net that launched it, what each
-    /// net on the way logged lifted into the net around it on the way back
-    /// up ([`within_way`](Net::within_way)), as the step lifts it.
-    ///
-    /// # Errors
-    ///
-    /// The firing's failure, its path the way down to its net.
-    fn land_inside(&mut self, launched: LaunchedInside) -> Result<(), StepError> {
-        let LaunchedInside {
-            firing,
-            path,
-            nested_ids,
-            ..
-        } = launched;
-        let completed = firing.run();
-        let way: Vec<Level> = path
-            .into_iter()
-            .zip(nested_ids)
-            .map(|(step, id)| Level { step, id })
-            .collect();
-        let land = |net: &mut Net, way: &[Level]| match net.land_handed_alone(completed) {
-            Ok(()) => Ok(()),
-            Err(refused) => match refused.into_parts() {
-                (NetError::FiringFailed(failed), _) => {
-                    Err(StepError::FiringFailed(failed.along(way)))
-                }
-                // The firing was launched in that very net, and nothing has
-                // landed it since.
-                (misuse, _) => {
-                    unreachable!("an inner firing lands where it was launched: {misuse}")
-                }
-            },
-        };
-        // Nothing has moved since the launch, and no firing reads a token
-        // on the way, or the net in it would have taken no turn.
-        self.within_way(&way, land)
-            .unwrap_or_else(|_| {
-                unreachable!("the way to an inner firing's net holds until it lands")
-            })
-            .map_err(|failed| failed.named_from(self))
+        let names = self.way_names(&firing.path);
+        Ok(firing.seen_from_around(names))
     }
 
     /// The three parts of a deep step, carried into every member's turn by
     /// `watch`: the turns ahead of this net's own (its inner-first places,
     /// then the ring's members before it), its own choice, handed back with
     /// its seat, and the turns behind it (the ring's members after it, then
-    /// its outer-first places). A firing inside is launched there and kept
-    /// in `watch`.
+    /// its outer-first places). A firing inside is launched or reserved there
+    /// and kept in `watch`.
     fn step_deep_or_choose(&mut self, watch: &mut Watch) -> Result<Option<Staged>, StepError> {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
@@ -1889,12 +1741,9 @@ impl Net {
             if !seated || self.needs_no_seat(chosen.transition) {
                 return Ok(Some((chosen, None)));
             }
-            // A firing inside is run within the call, and the net stepped's
-            // waited for when the call waits: an async one whose executor
-            // runs on the calling thread would block it.
-            if (!watch.path.is_empty() || watch.wait)
-                && self.waits_on_calling_thread(chosen.transition)
-            {
+            // A call that waits for an async function whose executor runs on
+            // the calling thread would block it.
+            if watch.wait && self.waits_on_calling_thread(chosen.transition) {
                 (self.last_pick, self.ring_cursor) = before;
                 return Err(StepError::WaitWouldBlock(
                     self.wait_would_block(chosen.transition, None),

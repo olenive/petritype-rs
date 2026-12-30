@@ -979,8 +979,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
 /// reservation a deep step made in the net a token carries: its `launched`
 /// and its `landed` are told inside `nested` lines, as an inner firing's
 /// are, and the answer is about that net, as an `inject`'s is: its stamp,
-/// `path` and `nested_id`, the firing listed with its end, since it lands
-/// within the request.
+/// `path` and `nested_id`, the firing listed with its end, since it is inline.
 #[test]
 fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
     let mut h = H::with("depot", depot, 4);
@@ -1032,17 +1031,19 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
 }
 
 /// A launch addressed by a path launches in a subnet too, the firing named
-/// by its id; a transition function on a thread of its own runs and lands
-/// within the request, its `enabled`s told after its `launched`.
+/// by its id. With `wait`, the request is answered once the firing has landed,
+/// at the stamp the subnet has then.
 #[test]
-fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
+fn a_launch_in_a_subnet_by_its_path_that_waits_is_answered_once_it_has_landed() {
     let mut h = H::with("lounge", lounge, 4);
     let state = h.state();
     let subnet = state["marking"]["places"]["Lounge"]["subnet"].clone();
     let (nested_id, path) = (subnet["nested_id"].clone(), subnet["path"].clone());
     let fired = h.result("fire", json!({}));
     assert_eq!(fired["reserved"][0]["transition"], "Rest");
-    let lines = h.send("launch", json!({"firing": 1, "path": path}));
+    let mut lines = h.send("launch", json!({"firing": 1, "path": path, "wait": true}));
+    assert!(lines.iter().all(|line| line.get("result").is_none()));
+    lines.extend(h.land(1));
     let methods: Vec<Value> = told(&lines, "nested")
         .iter()
         .map(|n| n["event"]["method"].clone())
@@ -1113,7 +1114,8 @@ fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
 
     h.let_one();
     let launched = h.result("launch", json!({"firing": 1, "path": path}));
-    assert_eq!(launched["firings"][0]["status"], "landed", "{launched}");
+    assert_eq!(launched["firings"][0]["transition"], "Rest", "{launched}");
+    h.land(1);
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["marking"]["places"]["Rested"]["count"], 1);
 }

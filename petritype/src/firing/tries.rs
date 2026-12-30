@@ -657,7 +657,7 @@ impl Net {
     /// Lands the try of firing `id` of this net that just ran here, and
     /// nothing else. An observer that panics as it is told does so once the
     /// landing is whole.
-    fn land_try(&mut self, id: FiringId) {
+    pub(crate) fn land_try(&mut self, id: FiringId) {
         let ((), told) = self.keeping_panics(|net| net.land_alone(id));
         resume(told);
     }

@@ -43,8 +43,8 @@
 //! ([`Nested`](crate::Nested)), the inner nets' firings in the order their
 //! places' [`Stepping`](crate::Stepping) rules give. The tries due launch
 //! before anything new is chosen, and a firing of the net run in flight,
-//! whoever launched it, lands first; one in
-//! a net inside is not waited for, as in the Python library. It is
+//! whoever launched it, lands first, and so does one that the run launched in a
+//! net inside; one that the program launched there is not waited for. It is
 //! **deterministic given the selectors**, which is what makes a sequential
 //! run the thing to write a test or a replay against.
 //!
@@ -1472,8 +1472,8 @@ enum Fired {
     WaitsFor(Vec<Arc<FunctionWatch>>),
     /// The round launched the tries due, or its fire fired.
     Moved,
-    /// A firing of the net run is in flight: nothing new is chosen until it
-    /// lands, so the run waits for a change.
+    /// A firing of the net run, or one the run launched inside, is in flight:
+    /// nothing new is chosen until it lands, so the run waits for a change.
     InFlight,
     /// The fire fired nothing, the clock reading `since` as it looked: what
     /// came due after that, the round did not see.
@@ -1510,9 +1510,9 @@ fn sequential_round(
     // instant ([`landing`](crate::clock::SharedClock::landing)), however late
     // the clock reads as it lands; one that has not, still out or out of time,
     // has held the run past it where the clock reads later.
-    let held = crew.watches_in(net.id());
+    let held = crew.watches_of_its_own(net.id());
     let landed = crew.land_tree(net, tally, ending);
-    if crew.in_flight_in(net.id()) || held.iter().any(|watch| !watch.returned()) {
+    if crew.its_own_in_flight(net.id()) || held.iter().any(|watch| !watch.returned()) {
         crew.clock.held_the_run();
     }
     // A failure in the tree stops it, whoever launched or landed the
@@ -1566,10 +1566,9 @@ fn sequential_round(
         return Ok((landed, nothing(net.now())));
     }
     // Each firing complete before the next begins: a firing of the net run
-    // in flight, whoever launched it, lands before anything new is chosen,
-    // as in Python's `_sequential_rounds`, which chooses nothing while a
-    // firing of its net is in flight.
-    if crew.in_flight_in(net.id()) {
+    // in flight, whoever launched it, and one that the run launched in a net
+    // inside, land before anything new is chosen (`firing.md` 4).
+    if crew.its_own_in_flight(net.id()) {
         let waits = if tried { Fired::Moved } else { Fired::InFlight };
         return Ok((landed, waits));
     }
@@ -1582,7 +1581,7 @@ fn sequential_round(
     let fuse = limits
         .error_after_n_firings
         .filter(|&limit| tally.launched >= limit);
-    let fired = one_firing(net, tally, ending, &crew.airborne, fuse);
+    let fired = one_firing(net, tally, ending, (&crew.airborne, &mut crew.inside), fuse);
     // What the fire launched and did not wait for, the tries that came due
     // as it went, is the run's to land.
     crew.take_over(net);
@@ -1817,7 +1816,7 @@ fn one_firing(
     net: &mut Net,
     tally: &mut Tally,
     ending: &mut Ending,
-    airborne: &HashMap<(NetId, FiringId), Airborne>,
+    (airborne, inside): (&ByFiring<Airborne>, &mut ByFiring<Firing>),
     fuse: Option<u64>,
 ) -> Result<bool, StepError> {
     let mut before = HashMap::new();
@@ -1829,7 +1828,10 @@ fn one_firing(
         .collect();
     let mut blown = None;
     let fired = net
-        .fire_of_a_run(fuse.is_some().then_some(&mut blown))
+        .fire_of_a_run(
+            &inside.values().cloned().collect::<Vec<_>>(),
+            fuse.is_some().then_some(&mut blown),
+        )
         .map_err(step_error);
     let mut after = HashMap::new();
     counts_by_net(net, &mut after);
@@ -1883,7 +1885,12 @@ fn one_firing(
         // Counted above, with every landing within the fire.
         Some(Outcome::Landed { .. }) => {}
         // Its try has failed: between tries, or on its next, due at once,
-        // which the run lands as it goes on.
+        // which the run lands as it goes on. One in a net inside is kept as
+        // the run's own, for the run to wait for each later try of it.
+        None if !firing.path().is_empty() => {
+            inside.retain(|_, each| each.outcome().is_none());
+            inside.insert((firing.net(), firing.id()), firing);
+        }
         None => {}
     }
     Ok(true)
@@ -2915,6 +2922,9 @@ struct Airborne {
     held: bool,
 }
 
+/// Something kept for each of several firings, by its net and its id there.
+type ByFiring<T> = HashMap<(NetId, FiringId), T>;
+
 /// The idle workers of a crew, each by the sender of a channel of its own
 /// that it waits on for its next transition function.
 type Idle = Mutex<Vec<Sender<Job>>>;
@@ -2990,6 +3000,10 @@ struct Crew {
     /// that carries its net once the firing that had it has ended
     /// ([`Net::may_keep_tokens`]): the return of one wakes the run.
     keepers: Vec<Arc<FunctionWatch>>,
+    /// Each firing that a sequential run launched in a net inside and that did
+    /// not end as its first try did: the run waits for each later try of it as
+    /// for a firing of its own net.
+    inside: ByFiring<Firing>,
     /// What a test does as the run is about to say why it ends, once.
     #[cfg(test)]
     about_to_end: Option<AboutToEnd>,
@@ -3042,6 +3056,7 @@ impl Crew {
             went_on_at: None,
             blocked: None,
             keepers: Vec::new(),
+            inside: HashMap::new(),
             #[cfg(test)]
             about_to_end: None,
         };
@@ -3238,18 +3253,25 @@ impl Crew {
         self.airborne.values().any(|each| !each.held)
     }
 
-    /// Whether a firing of the net `id`, the net run, is in flight, kept by
-    /// the run, whoever launched it: what a sequential round waits for
-    /// before it chooses anything new. A firing in a net inside is not
-    /// waited for, as the Python library does not wait for it.
-    fn in_flight_in(&self, id: NetId) -> bool {
-        self.airborne.keys().any(|&(net, _)| net == id)
+    /// Whether a sequential round waits for the firing `key`, airborne,
+    /// before it chooses anything new: a firing of the net `id`, the net run,
+    /// whoever launched it, or one that the run launched in a net inside.
+    fn is_its_own(&self, id: NetId, key: &(NetId, FiringId)) -> bool {
+        key.0 == id || self.inside.contains_key(key)
     }
 
-    /// The watch of the try of each firing [`in_flight_in`](Crew::in_flight_in)
-    /// the net `id`.
-    fn watches_in(&self, id: NetId) -> Vec<Arc<FunctionWatch>> {
-        let own = self.airborne.iter().filter(|((net, _), _)| *net == id);
+    /// Whether a firing that [`is_its_own`](Crew::is_its_own) is in flight.
+    fn its_own_in_flight(&self, id: NetId) -> bool {
+        self.airborne.keys().any(|key| self.is_its_own(id, key))
+    }
+
+    /// The watch of the try of each firing in flight that
+    /// [`is_its_own`](Crew::is_its_own).
+    fn watches_of_its_own(&self, id: NetId) -> Vec<Arc<FunctionWatch>> {
+        let own = self
+            .airborne
+            .iter()
+            .filter(|(key, _)| self.is_its_own(id, key));
         own.map(|(_, each)| Arc::clone(&each.watch)).collect()
     }
 
@@ -3349,8 +3371,8 @@ impl Crew {
         self.wait_for_change_or(None, wake, &[]);
     }
 
-    /// What a sequential run does while a firing of its own net is in
-    /// flight, its round having looked at `since`: nothing new is chosen
+    /// What a sequential run does while a firing that
+    /// [`is_its_own`](Crew::is_its_own) is in flight, its round having looked at `since`: nothing new is chosen
     /// until that lands, so that beside a change only a try, or the deadline
     /// of a firing between tries, wakes it ([`Net::next_try_wake_since`]),
     /// which asks no function of a designer's.

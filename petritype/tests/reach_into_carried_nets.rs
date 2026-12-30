@@ -1111,7 +1111,7 @@ fn a_net_a_firing_holds_finds_the_room_it_reserved_taken() {
     // Asked through the net around first, as a deep step asks: the bus's
     // turn comes before the net's own, and its transition is free again.
     let fired = net
-        .fire_choice_with(Launch::WAIT, |_, _| {})
+        .fire_with(None, Launch::WAIT)
         .unwrap()
         .expect("something fires");
     assert_eq!(

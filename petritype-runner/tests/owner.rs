@@ -1519,12 +1519,14 @@ fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool)
 /// and the outer `Tally`, which reads `Count` through a read arc and looks
 /// once it has passed `gate`. With `fails`, `Work` fails.
 ///
-/// A function of a net inside runs within the call that fires it, which
-/// names it before it starts; `Tally` runs on its own thread, named once
-/// its launch has been handled, so it waits at the gate to look after that.
+/// A function runs on its own thread, named once its launch has been handled,
+/// so each waits at the gate to look after that.
 fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> NetEntry {
-    let look = look(status, seen);
-    let gate = gate.clone();
+    let (look, held) = (look(status, seen), gate.clone());
+    let look = move || {
+        held.pass();
+        look();
+    };
     NetEntry::new("watched", move |_: &Params| {
         let mut b = NetBuilder::new();
         b.subnet_place("Hold", chore("Stow", look.clone(), false));
@@ -1539,7 +1541,7 @@ fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> N
         b.seed(quay, [ship]);
         b.seed(inbox, [1]);
         b.seed(count, [0]);
-        let (look, gate) = (look.clone(), gate.clone());
+        let look = look.clone();
         b.transition(
             "Tally",
             (
@@ -1547,10 +1549,7 @@ fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> N
                 ReadArc::new(count).named("count"),
             ),
             (),
-            move |_: Lent<u32>, _: &u64| {
-                gate.pass();
-                look();
-            },
+            move |_: Lent<u32>, _: &u64| look(),
         );
         Ok(b.build()?)
     })
@@ -1566,14 +1565,11 @@ fn the_status_names_a_transition_function_in_an_inner_net_with_its_address_while
         Arc::clone(&status),
     );
     h.load("watched");
+    h.follow = false;
 
     for (n, transition) in ["Work", "Climb", "Stow"].into_iter().enumerate() {
-        let lines = h.send("fire", json!({"wait": true}));
-        // The transition function ran on a thread of its own within the
-        // fire, which landed it. Its thread tells of the return after
-        // handing over its result, which may be after the fire answered:
-        // waited for here, so that the next return heard is Tally's.
-        h.wakes.take(1);
+        h.send("fire", json!({"wait": true}));
+        let lines = h.let_one(&gate);
         let fired = answered(&lines);
         assert_eq!(fired["transition"], transition);
         let sightings = seen.lock().unwrap().clone();
@@ -1596,7 +1592,6 @@ fn the_status_names_a_transition_function_in_an_inner_net_with_its_address_while
         );
     }
     // The outer transition function: named from its launch until it lands.
-    h.follow = false;
     let lines = h.send("fire", json!({}));
     assert_eq!(answered(&lines)["transition"], "Tally");
     assert!(answered(&lines).get("path").is_none());
@@ -1639,16 +1634,12 @@ fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a
     );
     h.load("watched");
     h.follow = false;
-    let lines = h.send("start", json!({}));
-    assert_eq!(
-        firings_launched(&lines),
-        ["inside/Work", "inside/Climb", "inside/Stow", "Tally"],
-        "the run's turns, inner first, up to Tally, held"
-    );
-    // Each inner transition function ran on a thread of its own within its
-    // turn, which landed it. Their returns are told after, and are waited
-    // for here, so that the next return heard is Tally's.
-    h.wakes.take(3);
+    let mut lines = h.send("start", json!({}));
+    for transition in ["inside/Work", "inside/Climb", "inside/Stow"] {
+        assert_eq!(firings_launched(&lines), [transition], "one at a time");
+        lines = h.let_one(&gate);
+    }
+    assert_eq!(firings_launched(&lines), ["Tally"], "inner first");
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines).last().unwrap(), "execution_stopped");
     let names: Vec<(String, bool)> = seen
@@ -1676,12 +1667,15 @@ fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a
     // cleared.
     let status = StatusCell::default();
     let seen = Sightings::default();
+    let gate = Gate::new();
     let mut h = H::watched(
         vec![watched(&status, &seen, true, &gate)],
         Arc::clone(&status),
     );
     h.load("watched");
-    let lines = h.send("fire", json!({"wait": true}));
+    h.follow = false;
+    h.send("fire", json!({"wait": true}));
+    let lines = h.let_one(&gate);
     let fired = answered(&lines);
     assert_eq!(fired["status"], "failed");
     let (name, address) = longest(&seen.lock().unwrap()[0]).expect("Work runs");
@@ -5659,7 +5653,7 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         ("passive", vec!["Spin"; 6]),
     ] {
         // The wheel spins for ever: each Spin is held until the test lets
-        // it go, and the worker's firings, inside, end within their turn.
+        // it go, and the worker's firings, inside, return by themselves.
         let gate = Gate::new();
         let held = gate.clone();
         let mut h = H::over(vec![
@@ -5677,21 +5671,16 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         if expected[0] == "Spin" {
             assert_eq!(tags(&lines), ["#2", "launched", "enabled"], "{stepping}");
         }
-        // The worker's firings run on a thread of their own within their
-        // turn, which lands them. Each return is told after, and is waited
-        // for once the lines of its turn are in, so that the next return
-        // heard is the Spin's.
-        let inside = |lines: &[Value]| {
-            firings(lines)
-                .iter()
-                .filter(|firing| firing.starts_with("inside/"))
-                .count()
-        };
-        h.wakes.take(inside(&lines));
         while firings(&lines).len() < expected.len() {
-            assert!(h.owner.functions_running(), "{stepping}: a Spin is held");
-            let more = h.let_one(&gate);
-            h.wakes.take(inside(&more));
+            assert!(h.owner.functions_running(), "{stepping}: one runs");
+            // The run waits for the firing it launched last, wherever it is.
+            let last = firings_launched(&lines).pop().expect("a launch");
+            let more = if last.starts_with("inside/") {
+                h.wakes.take(1);
+                h.feed(Input::Returned)
+            } else {
+                h.let_one(&gate)
+            };
             lines.extend(more);
         }
         assert_eq!(firings(&lines), expected, "{stepping}");

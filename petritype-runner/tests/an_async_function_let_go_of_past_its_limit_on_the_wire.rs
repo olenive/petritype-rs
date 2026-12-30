@@ -164,8 +164,8 @@ fn a_task_dropped_slowly_past_its_limit_asks_for_no_wake() {
             let pages = b.place::<u32>("Pages");
             b.seed(pages, [7]);
             let (held, begins) = (held.clone(), begins.clone());
-            // A firing inside is in flight beside the runner's requests only
-            // on a later try, which the runner's wake launches.
+            // Inside, it is the later try that is let go of, which the runner's
+            // wake launches.
             let tried = AtomicBool::new(false);
             let mut fetch = b.transition_async(
                 "Fetch",
@@ -239,6 +239,7 @@ fn a_task_dropped_slowly_past_its_limit_asks_for_no_wake() {
         }
         if inside {
             wakes.take(1);
+            lines(settle(&mut owner, &wakes, Input::Returned, false));
             hand.move_on(Duration::from_secs(1));
             lines(settle(&mut owner, &wakes, Input::Tick, false));
         }

@@ -415,7 +415,8 @@
 //!   [`Firing::path`] saying where, in the order each nested place's
 //!   [`Stepping`] rule gives ([`NetBuilder::stepping`]: inner first, the
 //!   default, take turns, outer first, or passive, which leaves a place's
-//!   inner nets to the program), and [`Net::is_quiescent_deep`] asks
+//!   inner nets to the program); it is in flight like any other, and
+//!   [`Net::wait`] waits for it. [`Net::is_quiescent_deep`] asks
 //!   whether anything can happen at any depth. [`Net::nested_scope`] is the
 //!   reach inside for a caller that is not a transition function; a net
 //!   inside is held still while a firable transition of the net around

@@ -858,7 +858,7 @@ impl WorkbenchHarness {
             WorkbenchOp::FireChoice => {
                 let before_slow = self.slow_in_flight_count();
                 let resp = self.send("fire", json!({}))?;
-                let core_res = self.shadow.fire_choice_with(launch_cfg(), |_, _| {});
+                let core_res = self.shadow.fire_with(None, launch_cfg());
                 prop_assert_eq!(
                     resp.get("result").is_some(),
                     core_res.is_ok(),
@@ -1699,7 +1699,7 @@ impl NestedHarness {
             }
             NestedOp::FireChoice => {
                 let resp = self.send("fire", json!({}))?;
-                let core_res = self.shadow.fire_choice_with(launch_cfg(), |_, _| {});
+                let core_res = self.shadow.fire_with(None, launch_cfg());
                 prop_assert_eq!(
                     resp.get("result").is_some(),
                     core_res.is_ok(),

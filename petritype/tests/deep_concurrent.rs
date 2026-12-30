@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
-    BuildError, Event, Filter, Guard, InhibitorArc, Lent, Nested, Net, NetBuilder, Offered,
+    BuildError, Event, Filter, Guard, InhibitorArc, Launch, Lent, Nested, Net, NetBuilder, Offered,
     PathStep, PlaceId, PlaceRef, Priority, ReadArc, ResetArc, SelectionFault, Selector, Stepping,
     SurveyArc, TakeArc,
 };
@@ -2597,7 +2597,7 @@ fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
         let mut net = build();
         net.record_events(true);
         let ran = catch_unwind(AssertUnwindSafe(|| match mode {
-            None => net.fire(None).map(drop).map_err(drop),
+            None => net.fire_with(None, Launch::WAIT).map(drop).map_err(drop),
             Some(mode) => match drivers::run(&mut net, mode, Limits::default()) {
                 Err(drivers::DriverError::KeyRefused { .. }) => Err(()),
                 other => panic!("the run ends on the key: {other:?}"),

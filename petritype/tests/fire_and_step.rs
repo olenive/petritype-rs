@@ -271,21 +271,20 @@ fn a_dropped_firing_still_lands() {
 
 // ----- the net's own choice, and a maximal step ----------------------------
 
-/// An unnamed `fire` takes turns as the stepping rules say: an inner net's
-/// firing is run and landed within the call and comes back ended with the
-/// way down to its net; the net's own returns at launch; nothing to fire is
-/// `None`.
+/// An unnamed `fire` takes turns as the stepping rules say, and returns at
+/// launch: an inner net's firing with the way down to its net, and the net's
+/// own; nothing to fire is `None`.
 #[test]
-fn an_unnamed_fire_takes_turns_and_runs_an_inner_firing_within_the_call() {
+fn an_unnamed_fire_takes_turns_and_returns_at_launch() {
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
     let done = inner.place::<u32>("Done");
     inner.seed(todo, [1]);
-    let work = plain(&mut inner, "Work", todo, done);
+    let gate = Gate::new();
+    let held = gate.clone();
+    let work = gated(&mut inner, "Work", todo, done, held);
     let inner = inner.build().unwrap();
     let cabin = inner.id();
-
-    let gate = Gate::new();
 
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -302,19 +301,14 @@ fn an_unnamed_fire_takes_turns_and_runs_an_inner_firing_within_the_call() {
         (first.transition(), first.nested_ids()),
         (work, &[cabin][..])
     );
-    assert!(
-        first.outcome().unwrap().landed(),
-        "run and landed within the call"
-    );
+    assert!(first.outcome().is_none(), "in flight inside");
 
     let second = net.fire(None).unwrap().expect("then Forward");
     assert_eq!((second.transition(), second.path()), (forward, &[][..]));
-    assert!(
-        second.outcome().is_none(),
-        "the net's own returns at launch"
-    );
+    assert!(second.outcome().is_none(), "beside it, the net's own");
     gate.open();
-    net.wait(std::slice::from_ref(&second)).unwrap();
+    let waited = net.wait(&[first, second]).unwrap();
+    assert!(waited.iter().all(Waited::landed));
     assert_eq!(net.fire(None).unwrap(), None, "nothing left");
 }
 

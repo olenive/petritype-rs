@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, ExternalState, Guard, Lent, ManualTime, Nested, Net, NetBuilder, PlaceRef, Priority,
-    ReadArc, TakeArc, TokenId, TransitionId,
+    Clock, ExternalState, Guard, Launch, Lent, ManualTime, Nested, Net, NetBuilder, PlaceRef,
+    Priority, ReadArc, TakeArc, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -939,7 +939,8 @@ fn a_deep_step_enters_only_the_net_inside_that_changed() {
 
     feed(&mut net, yard, tokens[37]);
     bumped(&entered);
-    let fired = net.fire(None).unwrap().expect("the fed worker fires");
+    let fired = net.fire_with(None, Launch::WAIT).unwrap();
+    let fired = fired.expect("the fed worker fires");
     assert_eq!(fired.path().len(), 1, "inside");
     assert_eq!(done(&net, yard, tokens[37]), 1);
     assert_eq!(bumped(&entered), [37], "the one fed alone is entered");

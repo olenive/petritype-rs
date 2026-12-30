@@ -169,12 +169,16 @@ fn nor_does_one_the_program_launches_as_a_run_goes() {
 
 /// Nor does a later try the run launches, whoever launched the firing: a try
 /// due launches before anything is chosen, in whichever net, and the net
-/// around then takes its turn. So too where the run launched the firing, its
-/// next try due as the first fails, which a sequential run waited through.
+/// around then takes its turn. So too where a concurrent run launched the
+/// firing. A run that fires one firing at a time waits for each try of a firing
+/// it launched (`rules/firing.md` 4).
 #[test]
 fn nor_does_a_later_try_the_run_launches() {
     for by_the_run in [false, true] {
         for mode in MODES {
+            if by_the_run && mode == Mode::Sequential {
+                continue;
+            }
             let (gate, fired) = (Gate::new(), Fired::default());
             let wait = Duration::from_secs(if by_the_run { 0 } else { 5 });
             let inner = boxed(&gate, Some(wait), false, &fired);

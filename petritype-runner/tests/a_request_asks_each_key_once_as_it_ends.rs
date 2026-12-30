@@ -273,8 +273,8 @@ type Case = (
 /// The tries due in the dock and in the bay launch and land first, whatever
 /// the request does then: the dock is asked once, after the bay, though it
 /// changed first. A `launch` and a `cancel` in the bay reach it by calls of
-/// their own, and the firing a `launch` puts on a thread there lands within
-/// the request.
+/// their own, and the firing a `launch` puts on a thread there is in flight as
+/// the request ends.
 #[test]
 fn a_request_asks_each_key_once_as_it_ends() {
     let threaded = || Built {
@@ -319,14 +319,14 @@ fn a_request_asks_each_key_once_as_it_ends() {
             |h| h.pack("launch"),
             threaded(),
             true,
-            [2, 3],
+            [1, 2],
         ),
         (
             "a launch on a thread, nothing due",
             |h| h.pack("launch"),
             threaded(),
             false,
-            [1, 1],
+            [0, 0],
         ),
         (
             "a cancel",

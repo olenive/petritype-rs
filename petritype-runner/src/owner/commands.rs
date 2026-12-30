@@ -77,7 +77,7 @@ impl Owner {
                     self.put_json((None, false), (&place, port.as_deref()), token)
                 }));
                 self.injected(put, (None, ACT), out)??;
-                let flushed = self.tell_now(None, None, out);
+                let flushed = self.tell_now(out);
                 let added = added_to(None, &flushed.events).ok_or_else(no_event)?;
                 self.respond_with_run(
                     out,
@@ -90,7 +90,7 @@ impl Owner {
                     self.put_json((Some(&found), held), (&place, port.as_deref()), token)
                 }));
                 self.injected(put, (Some(found.nested_id), ACT), out)??;
-                let flushed = self.tell_now(None, None, out);
+                let flushed = self.tell_now(out);
                 let added =
                     added_to(Some(found.nested_id), &flushed.events).ok_or_else(no_event)?;
                 let stamp = self
@@ -159,7 +159,7 @@ impl Owner {
             self.put_amount(into, (&place, port.as_deref()), write)
         }));
         self.injected(written, (within, method.act()), out)??;
-        self.tell_now(None, None, out);
+        self.tell_now(out);
         let mut answer = json!({"status": status});
         self.address_answer(&mut answer, found.as_ref());
         self.respond_with_run(out, id, answer);
@@ -351,7 +351,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<R, RpcError> {
         put.map_err(|payload| {
-            let flushed = self.tell_now(None, None, out);
+            let flushed = self.tell_now(out);
             // The token went in, and a key of a token whose net it changed
             // failed: the change stands (PROTOCOL.md §13.1).
             if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
@@ -427,7 +427,7 @@ impl Owner {
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
         let own = self.loaded_mut().net.take_own_change();
-        let (pressed, flushed) = self.tell_requested((pressed, &keys), (None, None), out);
+        let (pressed, flushed) = self.tell_requested((pressed, &keys), out);
         let wrote = flushed.wrote();
         let done = Done::of(flushed.launches(), &own, cancels);
         let act = format!("a press of {control:?}");
@@ -555,7 +555,7 @@ impl Owner {
         if let Ok(Err(error)) = &applied {
             return Err(RpcError::core(CoreError::Command(error)));
         }
-        let wrote = self.tell_now(None, None, out).wrote();
+        let wrote = self.tell_now(out).wrote();
         self.loaded_mut().let_go |= makes_due && (applied.is_ok() || wrote);
         applied
             .map(drop)
@@ -768,7 +768,7 @@ impl Owner {
             (cancelled, catch_unwind(AssertUnwindSafe(|| net.end_left())))
         });
         let keys = super::keys_together(keys.into_iter().map(|key| key.refused).collect());
-        self.tell_unasked((None, None), (keys.as_ref(), false), None, out);
+        self.tell_unasked((keys.as_ref(), false), None, out);
         for panic in [cancelled, left].into_iter().filter_map(Result::err) {
             eprintln!(
                 "petritype-runner: the net's own code panicked cancelling its firings: {}",
@@ -776,6 +776,7 @@ impl Owner {
             );
         }
         self.loaded_mut().turn = None;
+        self.loaded_mut().turns_inside.clear();
     }
 
     /// Installs `net` as the next generation of the entry at `entry`, with
@@ -852,6 +853,7 @@ impl Owner {
             ends: HashMap::new(),
             waits: Vec::new(),
             turn: None,
+            turns_inside: Vec::new(),
             failed_while_running: None,
             carried: Vec::new(),
             key_landed: None,

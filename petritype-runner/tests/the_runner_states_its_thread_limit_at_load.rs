@@ -539,7 +539,7 @@ fn a_launch_in_a_net_inside_is_judged_by_the_one_thread() {
 
     assert_eq!(told(&h.let_one(), "landed"), [1]);
     let answer = h.result("launch", launch);
-    assert_eq!(answer["firings"][0]["status"], "landed", "{answer}");
+    assert_eq!(answer["firings"][0]["transition"], "Booked", "{answer}");
     assert_eq!(h.threads(), json!({"limit": 1, "in_use": []}));
 }
 

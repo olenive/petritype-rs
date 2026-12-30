@@ -228,10 +228,9 @@ fn nothing_in_flight(params: &Value) -> bool {
 }
 
 /// A heartbeat written while a transition function runs counts its firing
-/// and names it as the one in flight longest: one inside the clerk's net,
-/// run inline, with the net's `path` and `nested_id`, the same two a read
-/// of the desk gives, and one with a read arc in the loaded net, run on a
-/// thread of its own, with neither. Every heartbeat naming a function is
+/// and names it as the one in flight longest: one inside the clerk's net, with
+/// the net's `path` and `nested_id`, the same two a read of the desk gives,
+/// and one with a read arc in the loaded net, with neither. Every heartbeat naming a function is
 /// checked, those the writer let out after the function's own lines
 /// included, so none needs to come at a given moment; the functions are
 /// many heartbeats long, so some come.
@@ -287,10 +286,7 @@ fn a_heartbeat_names_the_transition_function_that_runs_and_the_inner_net_it_runs
 }
 
 /// The heartbeat's `running` is true, at its raised `running_stamp`, while
-/// the first transition function of a run runs, which it does inside the
-/// `start` that began the run, before `start` is answered. The heartbeats that come before that answer and
-/// name the function are of the first function alone: the second starts
-/// only after the answer has gone to the writer.
+/// the first transition function of a run runs, in a net inside.
 #[test]
 fn running_is_true_during_the_first_firing_of_a_run() {
     let mut s = Session::slow();
@@ -303,9 +299,8 @@ fn running_is_true_during_the_first_firing_of_a_run() {
     let mark = s.seen.len();
     let start = s.call("2", "start", json!({}));
     assert_eq!(start["result"]["running"], true);
-    let first = heartbeats_naming(&s.seen[mark..], "File");
-    assert!(!first.is_empty(), "a heartbeat while the first File ran");
-    for params in first {
+    s.heartbeat_where(|params| params["longest"]["transition"] == "File");
+    for params in heartbeats_naming(&s.seen[mark..], "File") {
         assert_eq!(params["running"], true, "{params}");
         assert_eq!(params["running_stamp"], 1, "{params}");
     }
@@ -315,13 +310,13 @@ fn running_is_true_during_the_first_firing_of_a_run() {
     assert_eq!(shutdown["result"]["status"], "ok");
 }
 
-/// A `stop` sent while an inline transition function of a running net runs
-/// is answered once that function lands, and the net fires nothing more
-/// first. The test sends the `stop` on seeing a heartbeat that names the
-/// run's second function, told apart from the first by its firing's id, so
-/// the stop comes in while that function has most of its time still to run.
+/// A `stop` sent while a transition function of a net inside a running net
+/// runs is answered while it runs, and the net fires nothing more. The test
+/// sends the `stop` on seeing a heartbeat that names the run's second function,
+/// told apart from the first by its firing's id, so the stop comes in while
+/// that function has most of its time still to run.
 #[test]
-fn a_stop_during_an_inline_transition_function_is_answered_after_it() {
+fn a_stop_during_a_transition_function_of_a_net_inside_is_answered_while_it_runs() {
     let mut s = Session::slow();
     s.call(
         "1",
@@ -329,16 +324,7 @@ fn a_stop_during_an_inline_transition_function_is_answered_after_it() {
         json!({"net": "slow-office", "params": {"ms": FUNCTION_MS, "jobs": 4, "tallies": 0},
                "threads": 4}),
     );
-    let mark = s.seen.len();
     s.call("2", "start", json!({}));
-    let first = heartbeats_naming(&s.seen[mark..], "File");
-    assert!(!first.is_empty(), "a heartbeat while the first File ran");
-    for params in first {
-        assert_eq!(params["longest"]["firing"], 1, "{params}");
-    }
-
-    // The first transition function's own lines came with `start`'s answer,
-    // before any heartbeat that names the second.
     s.heartbeat_where(|params| {
         params["longest"]["transition"] == "File" && params["longest"]["firing"] == 2
     });
@@ -346,6 +332,9 @@ fn a_stop_during_an_inline_transition_function_is_answered_after_it() {
     s.send("3", "stop", json!({}));
     let stop = s.response("3");
     assert_eq!(stop["result"]["status"], "stopped");
+    let landed = |line: &Value| line["params"]["event"]["method"] == "landed";
+    assert!(!s.seen[mark..].iter().any(landed), "it runs still");
+    s.line_where("the landing", landed);
     let firings: Vec<(&Value, &Value, &Value)> = s.seen[mark..]
         .iter()
         .filter(|line| line["method"] == "nested")
@@ -363,11 +352,8 @@ fn a_stop_during_an_inline_transition_function_is_answered_after_it() {
         .collect();
     assert_eq!(
         firings,
-        [
-            (&json!("launched"), &json!(2), &json!("File")),
-            (&json!("landed"), &json!(2), &json!("File")),
-        ],
-        "the second function, and no other, before the stop's answer"
+        [(&json!("landed"), &json!(2), &json!("File"))],
+        "the second function lands, and no other launches"
     );
 
     // Nothing fires after it either: the run is over, nothing is in flight

@@ -138,11 +138,10 @@ impl H {
     }
 
     /// `Load` in flight in the player's net, in its second try, which the
-    /// runner launches once it is due and waits for no more than for its own
-    /// firings, as a request waits for one a fire launches inside.
+    /// runner launches once it is due.
     fn load(&mut self) -> Vec<Value> {
         self.send("fire", json!({}));
-        self.wakes.take(1);
+        self.returned();
         self.hand.move_on(SECOND);
         self.feed(Input::Tick)
     }

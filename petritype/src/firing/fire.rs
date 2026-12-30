@@ -287,10 +287,11 @@ impl Net {
     /// transition function fits the thread limit, and it moves the round
     /// robin's cursor. A transition whose function does not fit is firable
     /// all the same, holds lower ones back and is not offered. Where the
-    /// turn falls to a net inside, that firing is launched, run and landed
-    /// within the call, and the [`Firing`] says where by its
-    /// [`path`](Firing::path). `Ok(None)` when nothing could fire, which is
-    /// not an error. It is refused only for what stops the whole net, an
+    /// turn falls to a net inside, the fire launches a firing there by the same
+    /// rules and answers at launch too, and the [`Firing`] says where by its
+    /// [`path`](Firing::path). `Ok(None)` when nothing can launch now, which is
+    /// not an error, and which does not say that the nets are at rest: a
+    /// function may still run, here or inside. It is refused only for what stops the whole net, an
     /// abandoned function not yet returned or a hold, and for a choice that
     /// cannot be made ([`NetError::SelectionFailed`]).
     ///
@@ -354,9 +355,9 @@ impl Net {
     /// in the tree, which it would launch first, that the system refuses a
     /// thread, as [`catch_up`](Net::catch_up) says;
     /// [`NetError::NoSpawner`] for an async function no executor
-    /// takes, a try due so launched among them, and [`NetError::WaitWouldBlock`] for a firing inside, run
-    /// within the call, or a fire that waits, whose async function's
-    /// executor runs on the calling thread. A transition function that
+    /// takes, a try due so launched among them, and [`NetError::WaitWouldBlock`] for a fire
+    /// that waits for an async function whose executor runs on the calling
+    /// thread. A transition function that
     /// fails is not an error of the call: it is its firing's
     /// [`Outcome`](super::Outcome).
     ///
@@ -420,7 +421,7 @@ impl Net {
                 Some(transition) => {
                     Some(net.fire_named(transition, &thread_limit, launch.wait, launched)?)
                 }
-                None => net.fire_choice(thread_limit, launch.wait, None, None, launched)?,
+                None => net.fire_choice(thread_limit, launch.wait, None, launched)?,
             };
             if launch.wait
                 && let Some(firing) = &fired
@@ -446,21 +447,26 @@ impl Net {
     /// each landing it waits for are then calls of their own
     /// ([`one_call`](Net::one_call)), as a run works out what each of its
     /// changes leaves due.
+    ///
+    /// It chooses nothing, `Ok(None)`, while a later try is in flight of a
+    /// firing of this net, or of one of `inside`, which the run launched in a
+    /// net inside.
     pub(crate) fn fire_of_a_run(
         &mut self,
+        inside: &[Firing],
         blown: Option<&mut Option<crate::nested::Blown>>,
     ) -> Result<Option<Firing>, NetError> {
         if blown.is_some() {
             let _work = self.begin_need();
             // The run lands what is in flight, whatever ends it.
             let launched = &mut Vec::new();
-            let fired = self.turn(Launch::WAIT, None, blown, launched)?;
+            let fired = self.turn(Launch::WAIT, inside, blown, launched)?;
             return self.wait_for_the_try(fired, launched);
         }
         self.one_call(Result::is_err, |net| {
             let _work = net.begin_need();
             net.landing_where_it_fails(|net, launched| {
-                let fired = net.turn(Launch::WAIT, None, None, launched)?;
+                let fired = net.turn(Launch::WAIT, inside, None, launched)?;
                 net.wait_for_the_try(fired, launched)
             })
         })
@@ -491,11 +497,11 @@ impl Net {
     /// launch, and then the net's choice. Where a firing failed so far that
     /// ends the run, or a key did as a net its token carries changed, nothing
     /// launches after it, `Ok(None)` (`firing.md` 4). Nor is there a choice while
-    /// a later try of a firing of this net is in flight, which the run waits for.
+    /// a later try is in flight of a firing of this net or of one of `inside`.
     fn turn(
         &mut self,
         launch: Launch,
-        at_inner_launch: Option<crate::nested::AtInnerLaunch<'_>>,
+        inside: &[Firing],
         blown: Option<&mut Option<crate::nested::Blown>>,
         launched: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
@@ -505,27 +511,33 @@ impl Net {
         }
         let (thread_limit, tried) =
             self.launch_due_first(launch.threads, launched, Looks::UntilNoneDue)?;
-        if one_ends_a_run(&tried) || self.a_key_failed_so_far() || self.tries_again() {
+        if one_ends_a_run(&tried) || self.a_key_failed_so_far() || self.tries_again(inside) {
             return Ok(None);
         }
         self.own_part_begins(launched);
-        self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
+        self.fire_choice(thread_limit, launch.wait, blown, launched)
     }
 
-    /// Whether a firing of this net itself is in flight on a try after its first.
-    fn tries_again(&self) -> bool {
+    /// Whether a firing of this net is in flight on a try after its first, or
+    /// one of `inside` is in flight.
+    fn tries_again(&self, inside: &[Firing]) -> bool {
         let mut flights = self.transitions.iter().flat_map(|slot| &slot.flights);
         flights.any(|flight| flight.try_number > 1 && !flight.is_waiting())
+            || inside.iter().any(|firing| {
+                let waits = firing.is_reserved() || firing.is_between_tries();
+                !waits && firing.outcome().is_none()
+            })
     }
 
     /// The turn of the run that the protocol runner drives, its started net:
-    /// [`fire_choice_with`](Net::fire_choice_with), but that nothing
+    /// an unnamed [`fire`](Net::fire), but that nothing
     /// launches where a firing fails as the call lands what has returned,
     /// or as a try due it launches lands, unless that failure ends no run,
     /// nor where a key fails so (`firing.md` 4): `Ok(None)` then too, the
     /// failure told as any is, and a key's met as the call ends; and that it
     /// chooses nothing, `Ok(None)`, while a firing of this net itself is in flight
-    /// on a try after its first, whoever launched it.
+    /// on a try after its first, whoever launched it, or one of `inside`, which
+    /// the run launched in a net inside, is in flight.
     ///
     /// # Errors
     ///
@@ -533,87 +545,11 @@ impl Net {
     ///
     /// Hidden: for the runner crate.
     #[doc(hidden)]
-    pub fn fire_turn_with(
-        &mut self,
-        launch: Launch,
-        mut at_inner_launch: impl FnMut(&Firing, &Net),
-    ) -> Result<Option<Firing>, NetError> {
+    pub fn fire_turn(&mut self, inside: &[Firing]) -> Result<Option<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
             let _work = net.begin_need();
             net.landing_where_it_fails(|net, launched| {
-                net.turn(launch, Some(&mut at_inner_launch), None, launched)
-            })
-        })
-    }
-
-    /// An unnamed [`fire`](Net::fire), judged against `launch` as
-    /// [`fire_with`](Net::fire_with) is, that calls `at_inner_launch` when
-    /// the turn falls to a net inside: once that firing has launched and
-    /// before its transition function runs, with the firing, whose
-    /// [`path`](Firing::path) says where it is, and this net as the launch
-    /// left it, to read. It is called at most once, and not at all for a
-    /// firing of this net's own. Should it panic, the firing still runs and
-    /// lands, and the panic then goes on.
-    ///
-    /// For a program that tells what happens as it happens, as the
-    /// protocol runner does: an unnamed `fire` runs a firing inside within
-    /// the call, so this is the one moment the net stands as that launch
-    /// left it, a token whose net has a firing in flight being busy. It
-    /// stands until stage 6, which makes a firing in a net inside a firing
-    /// in flight like any other, and then goes.
-    ///
-    /// ```
-    /// # use petritype::{CarriedNet, Launch, Lent, Nested, Net, NetBuilder, TakeArc};
-    /// # #[derive(Debug)]
-    /// # struct Bus { cabin: Net }
-    /// # impl Nested for Bus {
-    /// #     fn nets(&self) -> Vec<(&str, &Net)> { vec![("cabin", &self.cabin)] }
-    /// #     fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> { vec![("cabin", &mut self.cabin)] }
-    /// # }
-    /// let mut inner = NetBuilder::new();
-    /// let door = inner.place::<u32>("Door");
-    /// let seats = inner.place::<u32>("Seats");
-    /// inner.seed(door, [1]);
-    /// inner.transition("Sit", (TakeArc::new(door).named("p"),), (seats.named("seats").passing_on("p"),), |p: Lent<u32>| (p.pass_on(),));
-    /// let cabin = inner.build()?;
-    ///
-    /// let mut b = NetBuilder::new();
-    /// let depot = b.place_nested::<Bus>("Depot");
-    /// b.seed(depot, [Bus { cabin }]);
-    /// let mut net = b.build()?;
-    ///
-    /// let mut seen = Vec::new();
-    /// let firing = net
-    ///     .fire_choice_with(Launch::default(), |firing, net| {
-    ///         seen.push((firing.path().len(), firing.outcome().is_none(), net.in_flight().len()));
-    ///     })?
-    ///     .expect("the bus's cabin had a turn");
-    /// assert_eq!(seen, [(1, true, 0)], "called at the inner launch, before its landing");
-    /// assert!(firing.outcome().is_some_and(|outcome| outcome.landed()));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// As [`fire`](Net::fire)'s, unnamed.
-    pub fn fire_choice_with(
-        &mut self,
-        launch: Launch,
-        mut at_inner_launch: impl FnMut(&Firing, &Net),
-    ) -> Result<Option<Firing>, NetError> {
-        self.one_call(Result::is_err, |net| {
-            let _work = net.begin_need();
-            net.landing_where_it_fails(|net, launched| {
-                let thread_limit = net.begin_launching(launch.threads, launched)?;
-                net.own_part_begins(launched);
-                let hook = Some(&mut at_inner_launch as &mut dyn FnMut(&Firing, &Net));
-                let fired = net.fire_choice(thread_limit, launch.wait, hook, None, launched)?;
-                if launch.wait
-                    && let Some(firing) = &fired
-                {
-                    net.wait_through(std::slice::from_ref(firing), true, launched)?;
-                }
-                Ok(fired)
+                net.turn(Launch::default(), inside, None, launched)
             })
         })
     }

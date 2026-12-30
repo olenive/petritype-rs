@@ -45,8 +45,7 @@ impl std::error::Error for NotDone {}
 
 /// The box, on `Boxes`, inner first: `Work`, on a thread, fails its first
 /// try and tries again `WAIT` later, its second try waiting at the gate, so
-/// that the call that launches that try returns with it in flight, where a
-/// deep step lands a firing inside within its call; `Note`, inline, takes
+/// that the call that launches that try returns with it in flight; `Note`, inline, takes
 /// from `Notes`, asking what `note` says. `Check`, reserved, reads the
 /// order `Ship` would take with the box. Every net exposed, real time read
 /// on `hand`.
@@ -318,16 +317,17 @@ fn landed_with_the_box_held(h: &mut H, case: &str) -> Value {
         json!([{"firing": 1, "transition": "Check"}]),
         "{case}"
     );
-    // The deep step's firing inside fails its first try and waits between
-    // tries, ended by nothing.
+    // The firing that the fire launches inside fails its first try and waits
+    // between tries, ended by nothing.
     let tried = h.result("fire", json!({}));
+    let fired = &tried["firings"][0];
     assert_eq!(
-        tried["firings"],
-        json!([{"firing": 1, "transition": "Work"}]),
+        (&fired["firing"], &fired["transition"], &fired["nested_id"]),
+        (&json!(1), &json!("Work"), &the_box),
         "{case}: {tried}"
     );
-    // Its thread tells of the first try's return after the request.
     h.wakes.take(1);
+    lines(h.owner.handle(Input::Returned));
     if h.moving {
         h.hand.move_on(WAIT);
     } else {

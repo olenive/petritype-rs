@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, Event, Firing, Launch, Lent, Loan, ManualTime, Net, NetBuilder, NetError, PlaceRef,
-    TakeArc, Timing,
+    Clock, Event, Firing, Lent, Loan, ManualTime, Net, NetBuilder, NetError, PlaceRef, TakeArc,
+    Timing,
 };
 
 use crate::support;
@@ -267,7 +267,7 @@ fn with_no_call_counting_the_tries_due_after_one_refused_a_thread_wait_behind_it
                     "step" => net.step().map(drop),
                     "fire" => net.fire(None).map(drop),
                     "fire by name" => net.fire(slow).map(drop),
-                    "fire of a turn" => net.fire_turn_with(Launch::default(), |_, _| {}).map(drop),
+                    "fire of a turn" => net.fire_turn(&[]).map(drop),
                     "launch" => net.launch(book, Value::None).map(drop),
                     "cancel" => net.cancel(book).map(drop),
                     _ => net.wait(std::slice::from_ref(&charge)).map(drop),

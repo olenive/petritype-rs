@@ -164,9 +164,8 @@ impl Loaded {
     /// with the full path and the loaded net's stamp, each token it tells
     /// as `placed` noted it at the event. An inner firing also
     /// gets its log entry and its net's progress here. `took` is how long
-    /// the firing this event ends took, when the owner timed it: one that
-    /// landed, or that an unnamed `fire` made inside; a firing it did not
-    /// time, one of the host program's, carries 0.
+    /// the firing this event ends took, when the owner timed it; a firing it did
+    /// not time, one of the host program's, carries 0.
     ///
     /// A change of a port place (§12.7) moves the stamps on its far side
     /// too ([`cross`](Loaded::cross)), which the inner notification
@@ -309,6 +308,7 @@ impl Loaded {
             } => {
                 let flight = InnerFlight {
                     consumed: taken(tokens),
+                    started: self.net.real_time().elapsed(),
                     launched_at: *reserved_at,
                     due_at: *due_at,
                     deadline_at: None,
@@ -341,6 +341,7 @@ impl Loaded {
                 };
                 let flight = InnerFlight {
                     consumed,
+                    started: self.net.real_time().elapsed(),
                     launched_at: *launched_at,
                     due_at: *due_at,
                     deadline_at: *deadline_at,
@@ -362,8 +363,10 @@ impl Loaded {
                 firing, transition, ..
             } => {
                 let ends_by = self.ends_by(nested_id, *transition);
+                let started = self.net.real_time().elapsed();
                 if let Some(flight) = self.inner_flights.get_mut(&(nested_id, *firing)) {
                     flight.ends_by = Some(ends_by);
+                    flight.started = started;
                 }
                 return;
             }

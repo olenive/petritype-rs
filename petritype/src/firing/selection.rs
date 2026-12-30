@@ -163,11 +163,15 @@ pub struct TransitionStatus {
     /// false of the first token that the filter of an arc of it refused for
     /// that, where the filter accepted fewer tokens than the arc needs, or that
     /// an inhibitor arc counts for that, where the arc would be met without such
-    /// tokens. Of an arc that a [`same_key`](crate::Guard::same_key) pairs, only
-    /// the tokens that have one to pair with count as accepted. What failed is a
-    /// guard, a filter or a binding function, as the nets the token carries were
-    /// judged ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
+    /// tokens. What failed is a guard, a filter or a binding function, as the nets
+    /// the token carries were judged
+    /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
     /// where something else also keeps those nets from being quiescent.
+    ///
+    /// Of an arc that a [`same_key`](crate::Guard::same_key) pairs, only the
+    /// tokens that have one to pair with count as accepted. What the arcs with the
+    /// same filter at one place need is counted together. Two filters of a function
+    /// that captures something are the same where one is a clone of the other.
     pub failure_inside: Option<crate::FailureInside>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the

@@ -1212,7 +1212,8 @@ impl<'s> Search<'s> {
 
     /// The first of `not_judged`, the positions of the tokens that the filter of the
     /// arc at `arc`, which takes or reads, refused for a failure inside, where the
-    /// filter accepts fewer tokens than the arc needs.
+    /// filter accepts fewer tokens than the arc needs, or than it needs together with
+    /// the other arcs that have the same filter at its place: no token serves two.
     ///
     /// Of an arc that a `same_key` pairs, only the tokens with the key of one that
     /// the filter of the other arc accepts are counted, since no other is of use to
@@ -1224,7 +1225,27 @@ impl<'s> Search<'s> {
         let (inputs, pins) = (&self.transition.inputs, &self.transition.pins);
         let (place, _) = inputs[arc];
         let needs = tokens_needed(self.transition, arc);
+        if needs == 0 {
+            return None;
+        }
+        let all_need = |alike: &mut dyn Iterator<Item = usize>| {
+            alike.fold(0_usize, |sum, arc| {
+                sum.saturating_add(tokens_needed(self.transition, arc))
+            })
+        };
+        let together = all_need(&mut self.arcs_alike(arc));
+        let short = |needs: usize| {
+            let accepted = self.tokens(arc, place, self.plain(arc));
+            accepted.take(needs).count() < needs
+        };
         if let Some(Pin { from, .. }) = pins.iter().find(|pin| pin.arc == arc) {
+            // Those looked up by the same keys of the same token.
+            let looked_up = |arc: usize| {
+                let of_arc = pins.iter().filter(move |pin| pin.arc == arc);
+                of_arc.map(|pin| (pin.from, &pin.from_key, &pin.key))
+            };
+            let alike = self.arcs_alike(arc);
+            let needs = all_need(&mut alike.filter(|&alike| looked_up(alike).eq(looked_up(arc))));
             let (other, kind) = inputs[*from];
             // Each time of a batch firing has a token of its own from an arc that
             // takes, and so a key of its own.
@@ -1238,12 +1259,11 @@ impl<'s> Search<'s> {
                 found.extend(self.paired_with((*from, at), arc).take(needs));
                 found.len() >= needs
             });
-            return (!enough).then_some(first);
+            return (!enough || together > needs && short(together)).then_some(first);
         }
         let later = || pins.iter().filter(|pin| pin.from == arc);
         let pairs =
             |at: usize| later().all(|pin| self.paired_with((arc, at), pin.arc).next().is_some());
-        let mut accepted = self.tokens(arc, place, self.plain(arc));
         if later().next().is_some()
             && let Some(&refused) = not_judged.iter().find(|&&at| pairs(at))
         {
@@ -1251,6 +1271,7 @@ impl<'s> Search<'s> {
             // token for every time of a batch firing.
             let mut found: HashMap<Vec<Option<KeyValue>>, usize> = HashMap::new();
             let slot = slot_of(self.places, place)?;
+            let mut accepted = self.tokens(arc, place, self.plain(arc));
             let enough = accepted.any(|(at, _)| {
                 if !pairs(at) {
                     return false;
@@ -1261,9 +1282,21 @@ impl<'s> Search<'s> {
                 *count += 1;
                 *count >= needs
             });
-            return (!enough).then_some(refused);
+            return (!enough || together > needs && short(together)).then_some(refused);
         }
-        (accepted.take(needs).count() < needs).then_some(first)
+        short(together).then_some(first)
+    }
+
+    /// The arcs that take or read at the place of the arc at `arc` with the same
+    /// filter ([`Filter::asks_the_same_as`]), that arc among them.
+    fn arcs_alike(&self, arc: usize) -> impl Iterator<Item = usize> {
+        let (inputs, filters) = (&self.transition.inputs, &self.transition.filters);
+        let filter = filters[arc].as_ref();
+        let same =
+            move |other: &Filter| filter.is_some_and(|filter| filter.asks_the_same_as(other));
+        (0..inputs.len())
+            .filter(move |&other| inputs[other].0 == inputs[arc].0 && !inputs[other].1.inhibits())
+            .filter(move |&other| other == arc || filters[other].as_ref().is_some_and(same))
     }
 
     /// The positions of the tokens that the filter of the arc at `other` accepts and

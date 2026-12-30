@@ -1241,6 +1241,161 @@ fn an_arc_paired_by_a_key_with_one_that_reads_needs_every_token_of_one_key() {
     }
 }
 
+/// `Couple` takes a front car and a back car along two arcs at one place, with the same
+/// filter, and a hitch, of which there is one. Car 1's guard fails. With one quiescent car
+/// beside it each arc accepts as many as it needs, but the two are one car short, and the
+/// failure is why. With two, only a hitch can be missing.
+#[test]
+fn two_arcs_with_one_filter_at_one_place_name_the_failure_that_keeps_them_short() {
+    let coupling = |cars: Vec<Net>, filters: [Filter; 2], hitches: u32| {
+        let mut b = still();
+        let yard = b.place_nested::<Net>("Cars");
+        let hitch = b.place::<u32>("Hitches");
+        b.stepping(yard, Stepping::TakeTurns);
+        b.key(yard, "oil", |car: &Net| {
+            car.count(car.place_named("Oil").unwrap()) as i64
+        });
+        b.seed(yard, cars);
+        b.seed(hitch, 0..hitches);
+        let [front, back] = filters;
+        let arcs = (
+            TakeArc::new(yard).filter(front).named("front"),
+            TakeArc::new(yard).filter(back).named("back"),
+            TakeArc::new(hitch).named("hitch"),
+        );
+        b.transition(
+            "Crush",
+            arcs,
+            (),
+            |_: Lent<Net>, _: Lent<Net>, _: Lent<u32>| (),
+        )
+        .inline();
+        b.build().unwrap()
+    };
+    let same = || [quiescent(), quiescent()];
+    let too_few = || vec![broken(false), car(0)];
+    let enough = || vec![broken(false), car(0), car(0)];
+    assert_eq!(car_named(&coupling(too_few(), same(), 1)), Some(0));
+    assert_eq!(car_named(&coupling(enough(), same(), 0)), None);
+    assert_eq!(
+        car_named(&coupling(vec![car(0), broken(false)], same(), 1)),
+        Some(1)
+    );
+
+    // A designer's filter that captures something is the same one where one is a clone of
+    // the other. Two made apart may have captured different things, and each arc is judged
+    // by itself, as with two filters that are written differently.
+    let has_a_tank = |tanks: usize| {
+        let has = Filter::function("has a tank", move |car: &Net| car.places().count() >= tanks);
+        Filter::all_of([quiescent(), has])
+    };
+    let one = has_a_tank(1);
+    let cloned = [one.clone(), one];
+    assert_eq!(car_named(&coupling(too_few(), cloned, 1)), Some(0));
+    let apart = [has_a_tank(1), has_a_tank(1)];
+    assert_eq!(car_named(&coupling(too_few(), apart, 1)), None);
+    let written_apart = [quiescent(), Filter::not_equal("quiescent", false)];
+    assert_eq!(car_named(&coupling(too_few(), written_apart, 1)), None);
+}
+
+/// Two arcs at one place take one car and every car that is left, at least two; or a batch
+/// firing takes one along each, two times at least. What they need is counted together.
+#[test]
+fn arcs_with_one_filter_at_one_place_need_the_sum_of_what_each_needs() {
+    for batch in [false, true] {
+        for (quiescent_cars, named) in [(0, true), (2, true), (3, batch), (4, false)] {
+            let mut b = still();
+            let yard = b.place_nested::<Net>("Cars");
+            let hitch = b.place::<u32>("Hitches");
+            b.stepping(yard, Stepping::TakeTurns);
+            b.seed(yard, [broken(false)]);
+            b.seed(yard, (0..quiescent_cars).map(|_| car(0)));
+            b.seed(hitch, 0..if named { 2 } else { 0 });
+            let car = || TakeArc::new(yard).filter(quiescent());
+            let hitch = TakeArc::new(hitch);
+            if batch {
+                let arcs = (
+                    car().list_of(1).named("front"),
+                    car().list_of(1).named("back"),
+                    hitch.list_of(1).named("hitch"),
+                );
+                b.transition(
+                    "Crush",
+                    arcs,
+                    (),
+                    |_: Vec<Lent<Net>>, _: Vec<Lent<Net>>, _: Vec<Lent<u32>>| (),
+                )
+                .batch()
+                .batch_at_least(2)
+                .inline();
+            } else {
+                let rest = ResetArc::new(yard).filter(quiescent()).at_least(2);
+                let arcs = (
+                    car().named("front"),
+                    rest.named("rest"),
+                    hitch.named("hitch"),
+                );
+                b.transition(
+                    "Crush",
+                    arcs,
+                    (),
+                    |_: Lent<Net>, _: Vec<Lent<Net>>, _: Lent<u32>| (),
+                )
+                .inline();
+            }
+            let found = car_named(&b.build().unwrap());
+            let what = format!("{batch}, {quiescent_cars}");
+            assert_eq!(found, named.then_some(0), "{what}");
+        }
+    }
+}
+
+/// `Couple` takes two cars of one owner, both with the same filter: a `same_key` pairs its
+/// two arcs, which are at one place. Ann has a quiescent car and one whose guard fails, and
+/// Ben has one quiescent car, which makes no pair. A slip that names the owner of both,
+/// where there is one, pairs each arc with it instead.
+#[test]
+fn two_paired_arcs_with_one_filter_at_one_place_need_two_tokens_of_one_key() {
+    for by_a_slip in [false, true] {
+        let named = |cars: Vec<(&'static str, Net)>| {
+            let mut b = still();
+            let yard = b.place_nested::<Convoy>("Cars");
+            let slips = b.place::<&'static str>("Slips");
+            let hitch = b.place::<u32>("Hitches");
+            b.stepping(yard, Stepping::TakeTurns);
+            b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
+            b.key(slips, "owner", |slip: &&'static str| (*slip).to_owned());
+            b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
+            b.seed(slips, ["Ann", "Ben"]);
+            let arcs = (
+                TakeArc::new(slips).named("slip"),
+                TakeArc::new(yard).filter(quiescent()).named("front"),
+                TakeArc::new(yard).filter(quiescent()).named("back"),
+                TakeArc::new(hitch).named("hitch"),
+            );
+            let pair = |one, other| Guard::same_key((one, "owner"), (other, "owner"));
+            let pairs = match by_a_slip {
+                true => Guard::all_of([pair("slip", "front"), pair("slip", "back")]),
+                false => pair("front", "back"),
+            };
+            b.transition(
+                "Crush",
+                arcs,
+                (),
+                |_: Lent<&'static str>, _: Lent<Convoy>, _: Lent<Convoy>, _: Lent<u32>| (),
+            )
+            .guard(pairs)
+            .inline();
+            car_named(&b.build().unwrap())
+        };
+        let (ann, ben) = (|| ("Ann", car(0)), || ("Ben", car(0)));
+        let fails = || ("Ann", broken(false));
+        assert_eq!(named(vec![ben(), fails(), ann()]), Some(1), "{by_a_slip}");
+        let enough = vec![ben(), fails(), ann(), ann()];
+        assert_eq!(named(enough), None, "{by_a_slip}");
+    }
+}
+
 /// Each firing of `Crush` does its work for two cars at least, and there is no permit,
 /// so that the search asks for one car alone: car 1's guard fails, and car 2 is
 /// quiescent. A third would do, and the designer's filter fails of it. Nothing says

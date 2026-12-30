@@ -787,6 +787,14 @@ impl Filter {
         found
     }
 
+    /// Whether this filter and `other` are written alike and ask the same designer's
+    /// functions ([`FunctionId`]), so that they accept the same tokens. Two closures
+    /// that capture something are the same function only where one filter is a clone
+    /// of the other.
+    pub(crate) fn asks_the_same_as(&self, other: &Filter) -> bool {
+        self == other && self.function_ids() == other.function_ids()
+    }
+
     /// Which function each designer's filter in this one asks.
     pub(crate) fn function_ids(&self) -> Vec<FunctionId> {
         let mut found = Vec::new();

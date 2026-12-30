@@ -491,8 +491,8 @@ impl Net {
                 };
                 (flight.reserved_at, holder)
             });
-        // A try's function, its firing still kept between tries or on a
-        // later try, is named by the firing.
+        // The function of a firing that is kept, between tries, adds no holder:
+        // that firing is listed already.
         let abandoned = self
             .abandoned
             .iter()
@@ -644,12 +644,11 @@ impl Net {
 
     /// Why the function was abandoned that
     /// [`holds_net_with_its_function`](Net::holds_net_with_its_function) tells of.
+    /// A firing kept while such a function runs is between tries, as no try
+    /// launches beside it, and the function keeps, of the tokens it was handed,
+    /// those the firing reads: those it took are the firing's until it ends.
     pub(crate) fn kept_beside(&self, firing: FiringId, held: NetId) -> Option<crate::FailureKind> {
-        let flight = self
-            .transitions
-            .iter()
-            .find_map(|slot| slot.flight(firing))?;
-        if !flight.is_between_tries() || self.any_carries(&flight.consumed, held) {
+        if !self.keeps(firing) {
             return None;
         }
         self.abandoned

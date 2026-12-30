@@ -2398,31 +2398,35 @@ mod tests {
 
     /// The refusal for a token an abandoned function keeps names that
     /// firing by its number, why its function was abandoned, and why the
-    /// transition waits, as what the net waits for does: `Look`, cancelled,
-    /// keeps the token `Change` would take, until its function returns. A
+    /// transition waits, as what the net waits for does: `Look`, cancelled, or
+    /// out of time and between tries, keeps the token `Change` would take, until
+    /// its function returns, and between tries until the firing ends too. A
     /// named fire meets the abandoned function first.
     #[test]
     fn a_refusal_for_a_token_an_abandoned_function_keeps_says_so() {
         use std::sync::{Arc, Barrier};
+        use std::time::{Duration, SystemTime};
 
         use crate::event::FailureKind;
-        use crate::{Launch, ReadArc};
+        use crate::{Clock, Launch, ManualTime, ReadArc, Timing};
 
-        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
-        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
-        let mut b = NetBuilder::new();
-        let bay = b.place::<u32>("Bay");
-        b.seed(bay, [1]);
-        let change = b
-            .transition(
-                "Change",
-                (TakeArc::new(bay).named("n"),),
-                (),
-                |_: Lent<u32>| (),
-            )
-            .id();
-        let look = b
-            .transition(
+        for tried_again in [false, true] {
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+            let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+            let mut b = NetBuilder::new();
+            b.clock(Clock::simulated(SystemTime::UNIX_EPOCH).source(hand.clone()));
+            let bay = b.place::<u32>("Bay");
+            b.seed(bay, [1]);
+            let change = b
+                .transition(
+                    "Change",
+                    (TakeArc::new(bay).named("n"),),
+                    (),
+                    |_: Lent<u32>| (),
+                )
+                .id();
+            let mut look = b.transition(
                 "Look",
                 (ReadArc::new(bay).named("n"),),
                 (),
@@ -2430,45 +2434,69 @@ mod tests {
                     starts.wait();
                     held.wait();
                 },
-            )
-            .id();
-        let mut net = b.build().expect("a bay");
-        let firing = net.fire_with(look, Launch::default()).unwrap().unwrap();
-        started.wait();
-        net.cancel_in_flight();
-        assert_eq!(net.abandoned().len(), 1);
+            );
+            if tried_again {
+                look.tries(2)
+                    .real_time_limit(Duration::from_secs(1))
+                    .wait_between_tries(Timing::after(Duration::from_secs(60)));
+            }
+            let look = look.id();
+            let mut net = b.build().expect("a bay");
+            let firing = net.fire_with(look, Launch::default()).unwrap().unwrap();
+            started.wait();
+            let (kind, how) = if tried_again {
+                hand.move_on(Duration::from_secs(2));
+                net.catch_up().unwrap();
+                (FailureKind::TimedOut, "ran out of time")
+            } else {
+                net.cancel_in_flight();
+                (FailureKind::Cancelled, "was cancelled")
+            };
+            assert_eq!(net.abandoned().len(), 1);
 
-        let refused = net.cannot_launch(change);
-        assert!(
-            matches!(
-                &refused,
-                NetError::TokensBeingRead {
-                    reader: Some((reader, _)),
-                    firing: Some(id),
-                    abandoned: Some(FailureKind::Cancelled),
-                    takes: true,
-                    ..
-                } if *reader == look && *id == firing.id()
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(
-            refused.to_string(),
-            format!(
-                "transition \"Change\" waits for a free token: the function of firing {} of \
-                 transition \"Look\", abandoned when its firing was cancelled, was handed a \
-                 token it would take, until it returns, and a firing that ran out of time, \
-                 passed its deadline or was cancelled keeps every token it was handed in use, \
-                 those put back included, while its function, abandoned, has not returned. \
-                 Make the change once the function has returned",
-                firing.id()
-            )
-        );
-        assert!(matches!(
-            net.fire(change),
-            Err(NetError::FunctionStillRunning(_))
-        ));
-        gate.wait();
+            let refused = net.cannot_launch(change);
+            assert!(
+                matches!(
+                    &refused,
+                    NetError::TokensBeingRead {
+                        reader: Some((reader, _)),
+                        firing: Some(id),
+                        abandoned: Some(why),
+                        between_tries,
+                        takes: true,
+                        ..
+                    } if (*reader, *id, *why) == (look, firing.id(), kind)
+                        && *between_tries == tried_again
+                ),
+                "{refused:?}"
+            );
+            let (reads, ended) = if tried_again {
+                (
+                    ", and the firing, between tries, reads it, until it lands, fails for good \
+                     or is cancelled",
+                    " and that firing has ended",
+                )
+            } else {
+                ("", "")
+            };
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "transition \"Change\" waits for a free token: the function of firing {} of \
+                     transition \"Look\", abandoned when its firing {how}, was handed a token it \
+                     would take, until it returns{reads}, and a firing that ran out of time, \
+                     passed its deadline or was cancelled keeps every token it was handed in \
+                     use, those put back included, while its function, abandoned, has not \
+                     returned. Make the change once the function has returned{ended}",
+                    firing.id()
+                )
+            );
+            assert!(matches!(
+                net.fire(change),
+                Err(NetError::FunctionStillRunning(_))
+            ));
+            gate.wait();
+        }
     }
 
     /// [`Net::select`] asks the net's selector, so a rule that no caller

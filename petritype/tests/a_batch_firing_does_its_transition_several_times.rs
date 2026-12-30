@@ -1401,7 +1401,8 @@ fn a_least_whose_takes_together_no_place_could_give_is_refused_when_built() {
 }
 
 /// A batch whose least is one time is judged as a firing that is no batch
-/// is, and refused in the same words: they count no times.
+/// is, and refused in the same words: they count no times. One of two is told
+/// by its times.
 #[test]
 fn a_least_of_one_time_is_refused_as_one_firing_is() {
     let refused = |declare: &dyn Fn(&mut NetBuilder)| {
@@ -1409,18 +1410,23 @@ fn a_least_of_one_time_is_refused_as_one_firing_is() {
         declare(&mut b);
         b.build().expect_err("refused").to_string()
     };
-    let hydrogen = |h2: u32, minimum: u32| {
+    let hydrogen = |h2: u32, minimum: u32, least: u64| {
         move |b: &mut NetBuilder| {
             let places = lab_places(b, 0, 0, 0);
             b.capacity(places.h2, h2);
             b.minimum(places.h2, minimum);
-            react_in(b, &places).batch_at_least(1);
+            react_in(b, &places).batch_at_least(least);
         }
     };
     assert_eq!(
-        refused(&hydrogen(2, 1)),
+        refused(&hydrogen(2, 1, 1)),
         "arc \"h\" of transition \"React\" has a weight of 2: place \"H2\" has a capacity of 2 and \
          keeps 1, so it never has 2 tokens to give, and the transition could never be enabled"
+    );
+    let twice = refused(&hydrogen(3, 0, 2));
+    assert!(
+        twice.contains("does it at least 2 times, so it takes 4 tokens from place \"H2\""),
+        "{twice}"
     );
     assert_eq!(
         refused(&|b| {

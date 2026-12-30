@@ -791,14 +791,7 @@ impl Net {
     /// transition asked.
     pub(super) fn may_launch_now(&self, index: usize) -> Result<bool, SelectionFailed> {
         let now = self.timed_now();
-        let ranked = self.ranked_gated(index, now, true)?;
-        let Some(own) = ranked.priority.filter(|_| ranked.launch) else {
-            return Ok(false);
-        };
-        let mut each =
-            self.ranked_above(index, own, |other| self.ranked_gated(other, now, true))?;
-        each[index] = ranked;
-        Ok(self.ranked_all(each).is_firable(index))
+        Ok(self.ranked_gated(index, now, true)?.launch && self.is_firable_at(index, now)?)
     }
 
     /// Every transition as the choice sees it, each asked by `ask`, but for
@@ -1198,23 +1191,26 @@ impl Net {
     /// the transition that holds it.
     ///
     /// It asks only the transitions with an arc at a place of nets
-    /// ([`waits_for_nets`](Net::waits_for_nets)), and, only once one of them
-    /// waits so, the priorities of the rest, where they are not all the same.
+    /// ([`waits_for_nets`](Net::waits_for_nets)), in declaration order, and
+    /// stops at the first failure. Of each it asks its bindings; then, only
+    /// where it waits so, its priority and its timing; and then, of the
+    /// others, those that could outrank it
+    /// ([`ranked_above`](Net::ranked_above)), as a fire by name asks them.
     /// Where the net checks what it keeps, what this gives is compared with
     /// what every transition asked in turn gives.
     ///
     /// # Errors
     ///
-    /// A priority or a timing that fails, as [`ranking`](Net::ranking)'s.
+    /// A priority or a timing that fails, of a transition asked. A panic of
+    /// a function goes on.
     pub(crate) fn holding_nets(
         &self,
         held: impl Fn(TransitionId) -> bool,
         can_start: impl Fn(TransitionId) -> bool,
     ) -> Result<Vec<(TransitionId, NetId)>, SelectionFailed> {
         let mut holding = Vec::new();
-        // The priorities, asked for once one of these would hold: none where
-        // every transition has the same.
-        let mut ranking = None;
+        let uniform = self.uniform_priority().is_some();
+        let now = self.timed_now();
         for &index in &*self.waits_for_nets {
             if !self.kept_enabled(index) {
                 continue;
@@ -1222,12 +1218,7 @@ impl Net {
             let Some(nets) = self.held_for(index, &held, &can_start) else {
                 continue;
             };
-            if ranking.is_none() {
-                let uniform = self.uniform_priority().is_some();
-                ranking = Some((!uniform).then(|| self.ranking()).transpose()?);
-            }
-            let ranked = ranking.as_ref().and_then(Option::as_ref);
-            if ranked.is_none_or(|ranking| ranking.is_firable(index)) {
+            if uniform || self.is_firable_at(index, now)? {
                 let transition = TransitionId::of(self.family(), index);
                 holding.extend(nets.into_iter().map(|net| (transition, net)));
             }
@@ -1236,6 +1227,29 @@ impl Net {
             self.check_holding(&holding, &held, &can_start);
         }
         Ok(holding)
+    }
+
+    /// Whether the transition at `index` is firable, what is due judged by
+    /// `now`: its own priority and timing asked first, and then, where it has
+    /// a priority, those that could outrank it
+    /// ([`ranked_above`](Net::ranked_above)).
+    ///
+    /// # Errors
+    ///
+    /// The first priority that is not finite or timing that failed.
+    fn is_firable_at(
+        &self,
+        index: usize,
+        now: Option<crate::SystemTime>,
+    ) -> Result<bool, SelectionFailed> {
+        let ranked = self.ranked_gated(index, now, true)?;
+        let Some(own) = ranked.priority else {
+            return Ok(false);
+        };
+        let mut each =
+            self.ranked_above(index, own, |other| self.ranked_gated(other, now, true))?;
+        each[index] = ranked;
+        Ok(self.ranked_all(each).is_firable(index))
     }
 
     /// Compares `holding`, what [`holding_nets`](Net::holding_nets) found, with
@@ -2614,6 +2628,81 @@ mod tests {
             let held = &net.nested(yards.id(), yard).expect("the yard")[0].1.holds;
             assert_eq!(*held, [(crush, id)], "{waits_for_launch}");
         }
+    }
+
+    /// A fire whose launch falls to a net inside fails where the check after that
+    /// launch does, the firing landed and told with the way down, and it was that
+    /// net's turn: the next fire goes on with the net after it.
+    #[test]
+    fn a_fire_that_fails_as_it_looks_at_what_a_net_inside_holds_was_that_net_s_turn() {
+        let mut car = NetBuilder::new();
+        let radio = car.place::<u32>("Radio");
+        car.seed(radio, [1]);
+        let arc = (TakeArc::new(radio).named("radio"),);
+        car.transition("Remove radio", arc, (), |_: Lent<u32>| {})
+            .waits_for_launch();
+        let mut b = NetBuilder::new();
+        let cars = b.place_nested::<Net>("Cars");
+        let operators = b.place::<u32>("Operators");
+        b.seed(cars, [car.build().expect("a car")]);
+        b.seed(operators, [1, 2]);
+        let arc = (TakeArc::new(operators).named("operator"),);
+        b.transition("Lunch", arc, (), |_: Lent<u32>| {}).inline();
+        let arcs = (
+            TakeArc::new(cars).named("car"),
+            TakeArc::new(operators).named("operator"),
+        );
+        let crush = b
+            .transition("Crush", arcs, (), |_: Lent<Net>, _: Lent<u32>| {})
+            .priority(crate::Priority::function(
+                "first",
+                ("operator",),
+                |operator: &u32| if *operator == 1 { 0.0 } else { f64::NAN },
+            ))
+            .id();
+        let mut other = NetBuilder::new();
+        let loads = other.place::<u32>("Loads");
+        other.seed(loads, [1]);
+        let arc = (TakeArc::new(loads).named("load"),);
+        other
+            .transition("Weigh", arc, (), |_: Lent<u32>| {})
+            .inline();
+        let mut depot = NetBuilder::new();
+        let yards = depot.place_nested::<Net>("Yards");
+        depot.stepping(yards, crate::Stepping::TakeTurns);
+        depot.seed(
+            yards,
+            [b.build().expect("a yard"), other.build().expect("another")],
+        );
+        let mut net = depot.build().expect("a depot");
+        let yard = net.tokens(yards.id()).next().expect("the yard").0;
+        let removing = net
+            .nested_scope(yards.id(), yard, |nets| {
+                let yard = &mut *nets[0].1;
+                let busy = yard.tokens(cars.id()).next().expect("the car").0;
+                yard.nested_scope(cars.id(), busy, |nets| {
+                    let car = &mut *nets[0].1;
+                    let remove = car.transition_named("Remove radio").expect("its job");
+                    car.launch_by_hand(remove).expect("the radio is there")
+                })
+                .expect("a nested place")
+            })
+            .expect("a nested place");
+
+        let failed = net.fire(None).expect_err("Crush has no priority");
+        let crate::NetError::SelectionFailed(failed) = failed else {
+            panic!("{failed}")
+        };
+        assert_eq!(failed.path.len(), 1);
+        let first = &net.nested(yards.id(), yard).expect("the yard")[0].1;
+        assert_eq!(first.counts().landed, 1, "Lunch");
+        assert_eq!(first.count(operators.id()), 1);
+        assert_eq!(first.holds.len(), 1, "by the first offer");
+        assert_eq!(first.holds[0].0, crush);
+        let next = net.fire(None).unwrap().expect("Weigh can fire");
+        let first = &net.nested(yards.id(), yard).expect("the yard")[0].1;
+        assert_ne!(next.net(), first.id());
+        drop(removing);
     }
 
     /// The end of a step looks for what to hold still only where the first offer

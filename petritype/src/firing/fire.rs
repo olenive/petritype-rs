@@ -362,7 +362,9 @@ impl Net {
     ///
     /// Not for a panicking transition function, which fails its firing. A
     /// panic of the net's own code, a filter, a guard, a priority or the
-    /// selector while the choice is made, or what the launch runs (a
+    /// selector while the choice is made, one of these as an unnamed fire
+    /// works out after its launch what the net holds still
+    /// ([`NetHeld`](crate::NetHeld)), or what the launch runs (a
     /// token's or a parameter's `Clone`,
     /// [`Nested::nets_mut`](crate::Nested::nets_mut)), goes on to the
     /// caller, and a panic before the firing takes its tokens moves
@@ -653,6 +655,8 @@ impl Net {
     /// firable transition waits for a token whose nets have a firing in
     /// flight, the nets of the tokens of its binding and of those a filter
     /// over all of its reset arcs would be handed ([`NetHeld`](crate::NetHeld)).
+    /// A function that fails as it does so after its last launch fails the
+    /// step, and the holds stay as at the first offer.
     ///
     /// ```
     /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -677,7 +681,8 @@ impl Net {
     ///
     /// [`NetError::FunctionStillRunning`] and [`NetError::NetHeld`], which
     /// stop the whole net; [`NetError::SelectionFailed`] for a choice that
-    /// cannot be made;
+    /// cannot be made, or a priority or a timing that fails as the step works
+    /// out after its last launch what the net holds still;
     /// [`NetError::ThreadUnavailable`] when the step launched nothing, and
     /// for a try due as for a [`fire`](Net::fire);
     /// [`NetError::NoSpawner`] for an async function no executor takes;
@@ -2487,14 +2492,15 @@ impl Net {
     /// The step works out what the net holds still
     /// ([`update_holds`](Net::update_holds)) as it makes its first offer, and
     /// again as it ends, after its last launch, a limit on launches or a
-    /// run's instant ending it among them. One that ends in a failure keeps
-    /// the holds of its first offer, and one that makes no offer those it
-    /// found.
+    /// run's instant ending it among them. One that ends in a failure, of a
+    /// designer's function asked at that end among them, keeps the holds of
+    /// its first offer, and one that makes no offer those it found.
     ///
     /// # Errors
     ///
     /// [`StepError::SelectionFailed`](crate::StepError::SelectionFailed)
-    /// for a choice that cannot be made, and
+    /// for a choice that cannot be made, or a priority or a timing that fails
+    /// as the step ends, and
     /// [`StepError::ThreadUnavailable`](crate::error::StepError::ThreadUnavailable)
     /// when the system refuses a thread with no transition function in
     /// flight on one, unless it ends there as one a limit ends does
@@ -2622,7 +2628,7 @@ impl Net {
         let (since, looks) = since.unwrap_or_default();
         self.update_holds_at_end(launched && looks, &since, &|net: &Net, transition| {
             net.needs_no_seat(transition) || seats.can_start(net, transition)
-        });
+        })?;
         Ok(())
     }
 
@@ -2665,27 +2671,28 @@ impl Net {
     /// ended it: `looks` what that said at the first offer, `since` the
     /// transitions that held then and were offered after it, chosen or not.
     ///
-    /// A designer's function that fails here fails nothing, since all that
-    /// could launch has: the holds stay as they are, and the next choice,
-    /// which asks that function again, meets its failure.
+    /// A designer's function that fails here fails the step or the fire,
+    /// though all that could launch has, and the holds stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// As [`holding_nets`](Net::holding_nets)'.
     pub(crate) fn update_holds_at_end(
         &mut self,
         looks: bool,
         since: &[TransitionId],
         can_start: &dyn Fn(&Net, TransitionId) -> bool,
-    ) {
+    ) -> Result<(), crate::SelectionFailed> {
         let held = |transition| !since.contains(&transition) && self.holds_for(transition);
         let can_start = |transition| can_start(self, transition);
         if !looks {
             if self.kept.check {
                 self.check_holding(&self.holds, &held, &can_start);
             }
-            return;
+            return Ok(());
         }
-        let holds = catch_unwind(AssertUnwindSafe(|| self.holding_nets(held, can_start)));
-        if let Ok(Ok(holds)) = holds {
-            self.holds = holds;
-        }
+        self.holds = self.holding_nets(held, can_start)?;
+        Ok(())
     }
 
     /// What [`update_holds`](Net::update_holds) would set now; `None`, and

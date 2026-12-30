@@ -12,12 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use petritype::control::Value;
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
 use petritype::priority::{Offered, Priority, Selector};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, Firing, Guard, InhibitorArc, Inside, Launch,
     Lent, Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, ResetArc,
-    Stepping, TakeArc, TransitionBuilder, TransitionId,
+    Stepping, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -37,7 +38,7 @@ struct Places {
 type More<'m> = &'m dyn Fn(&mut NetBuilder, Places);
 
 /// What a case adds to `Crush`.
-type Declares<'m> = &'m dyn Fn(&mut TransitionBuilder<'_>);
+type Declares<'m> = &'m dyn Fn(&mut TransitionBuilder<'_>, Places);
 
 /// What a scrapyard starts with.
 struct Shape<'m> {
@@ -54,6 +55,8 @@ struct Shape<'m> {
     on_a_thread: bool,
     /// What `Crush` declares besides.
     crush: Declares<'m>,
+    /// The arc by which `Crush` takes its operator.
+    operator: &'m dyn Fn(PlaceRef<u32>) -> TakeArc<u32>,
     /// Declared before `Crush`, and so chosen before it.
     before: More<'m>,
     /// Declared after it.
@@ -70,7 +73,8 @@ impl Default for Shape<'_> {
             loads: &[],
             async_radio: false,
             on_a_thread: false,
-            crush: &|_| {},
+            crush: &|_, _| {},
+            operator: &TakeArc::new,
             before: &nothing,
             after: &nothing,
         }
@@ -189,7 +193,7 @@ fn scrapyard(shape: &Shape) -> Yard {
         "Crush",
         (
             TakeArc::new(at.yard).named("car"),
-            TakeArc::new(at.operators).named("operator"),
+            (shape.operator)(at.operators).named("operator"),
         ),
         (),
         |_: Lent<Net>, _: Lent<u32>| {},
@@ -198,7 +202,7 @@ fn scrapyard(shape: &Shape) -> Yard {
     if !shape.on_a_thread {
         crush.inline();
     }
-    (shape.crush)(&mut crush);
+    (shape.crush)(&mut crush, at);
     let crush = crush.id();
     (shape.after)(&mut b, at);
     let mut net = b.build().unwrap();
@@ -415,7 +419,7 @@ fn case_a_a_step_holds_the_car_that_crush_waits_for_after_its_launch() {
 fn case_a_a_reservation_counts_as_a_launch() {
     for how in ["step", "fire"] {
         let mut yard = scrapyard(&Shape {
-            crush: &|crush| {
+            crush: &|crush, _| {
                 crush.waits_for_launch();
             },
             ..a_with(&nothing)
@@ -1184,53 +1188,596 @@ fn a_step_whose_first_offer_fails_changes_no_hold() {
     }
 }
 
-/// What fails as the holds are worked out after the last launch, a function
-/// asked of the operator that `Lunch` left `Crush`, fails nothing: all that could
-/// launch has. The holds stay as they were, and the next step meets it.
+/// What a function of a transition fails as, asked of an operator but the first.
+const OF_AN_OPERATOR: [Fails; 5] = [
+    Fails::Guard,
+    Fails::Filter,
+    Fails::BindingFunction,
+    Fails::PriorityPanics,
+    Fails::PriorityIsNoNumber,
+];
+
+/// The operators each function that judges them was asked of, in order.
+type Asked = Arc<Mutex<Vec<u32>>>;
+
+/// What takes the operator of `Crush`, or of `Press` where `PRESS`: an arc whose
+/// filter fails of any but the first, where that is what `fails`, and notes whom
+/// it is asked of.
+fn operator_arc<const PRESS: bool>(
+    fails: Fails,
+    asked: &Asked,
+    from: PlaceRef<u32>,
+) -> TakeArc<u32> {
+    let arc = TakeArc::new(from);
+    if fails != Fails::Filter {
+        return arc;
+    }
+    let judge = judge::<PRESS>(asked);
+    arc.filter(Filter::function(
+        name::<PRESS>(fails),
+        move |number: &u32| judge(*number),
+    ))
+}
+
+/// The name of a function, each kind of each transition another function.
+fn name<const PRESS: bool>(fails: Fails) -> String {
+    format!("{fails:?} of {}", if PRESS { "Press" } else { "Crush" })
+}
+
+/// Notes whom it is asked of, and fails of any operator but the first.
+fn judge<const PRESS: bool>(asked: &Asked) -> impl Fn(u32) -> bool + Send + Sync + use<PRESS> {
+    let asked = Arc::clone(asked);
+    move |number| {
+        asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(number);
+        assert_eq!(number, 1, "no answer today");
+        true
+    }
+}
+
+/// Declares, but for a filter, the function of `transition` that `fails` so.
+fn judges<const PRESS: bool>(transition: &mut TransitionBuilder<'_>, fails: Fails, asked: &Asked) {
+    let judge = judge::<PRESS>(asked);
+    let name = name::<PRESS>(fails);
+    match fails {
+        Fails::Guard => {
+            let ask = move |number: &u32| judge(*number);
+            transition.guard(Guard::function(name, ("operator",), ask));
+        }
+        Fails::BindingFunction => {
+            transition.binding_function(BindingFunction::function(
+                name,
+                ("operator",),
+                ("operator",),
+                one_list(move |operators| {
+                    judge(*operators[0]);
+                    Some((vec![operators[0]],))
+                }),
+            ));
+        }
+        Fails::PriorityPanics => {
+            let ask = move |number: &u32| f64::from(u8::from(!judge(*number)));
+            transition.priority(Priority::function(name, ("operator",), ask));
+        }
+        Fails::PriorityIsNoNumber => {
+            let asked = Arc::clone(asked);
+            let ask = move |number: &u32| {
+                asked.lock().unwrap().push(*number);
+                if *number == 1 { 0.0 } else { f64::NAN }
+            };
+            transition.priority(Priority::function(name, ("operator",), ask));
+        }
+        _ => {}
+    }
+}
+
+/// Every act that chooses for itself.
+const ACTS: [&str; 4] = ["step", "fire", "run", "run one at a time"];
+
+impl Yard {
+    /// `act`, a failure in its words.
+    fn acts(&mut self, act: &str, limits: Limits) -> Result<(), String> {
+        let said = |error: NetError| error.to_string();
+        match act {
+            "step" => self.net.step().map(drop).map_err(said),
+            "fire" => self.net.fire(None).map(drop).map_err(said),
+            "run" => (self.run(Mode::Concurrent, limits).map(drop)).map_err(|e| e.to_string()),
+            _ => (self.run(Mode::Sequential, limits).map(drop)).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// A scrapyard with two operators, of whom `Lunch` takes the first, and
+    /// whose `Crush` has a function that `fails` of the second.
+    fn with_lunch(fails: Fails, asked: &Asked) -> Yard {
+        let mut yard = scrapyard(&Shape {
+            operators: &[1, 2],
+            before: &lunch,
+            crush: &|crush, _| judges::<false>(crush, fails, asked),
+            operator: &|from| operator_arc::<false>(fails, asked, from),
+            ..Shape::default()
+        });
+        yard.net.check_kept_answers(false);
+        yard
+    }
+}
+
+/// `Lunch` takes the operator `Crush` waits with, and a function of `Crush` fails
+/// of the other as the holds are worked out: the act fails with that, `Lunch`
+/// having launched and landed. Car 2 is held as by the first offer, and the next
+/// step asks again only what failed, and fails too. Of a step whose priorities are
+/// functions, the launch of `Lunch` asks it already.
 #[test]
-fn a_function_that_fails_in_the_check_after_the_last_launch_leaves_the_holds_and_the_next_step_raises()
- {
-    let guard = |crush: &mut TransitionBuilder<'_>| {
+fn a_function_that_fails_in_the_check_after_the_last_launch_fails_the_step_there() {
+    for fails in OF_AN_OPERATOR {
+        for act in ACTS {
+            let asked = Asked::default();
+            let mut yard = Yard::with_lunch(fails, &asked);
+            yard.radio_returns_at("Lunch");
+            fails.meets(|| yard.acts(act, Limits::default()));
+            assert_eq!(yard.launched(), ["Lunch"], "{fails:?}, {act}");
+            assert_eq!(yard.net.counts().landed, 1, "{fails:?}, {act}");
+            assert_eq!(
+                yard.net.count(yard.at.operators.id()),
+                1,
+                "{fails:?}, {act}"
+            );
+            assert!(yard.is_held(), "{fails:?}, {act}: by the first offer");
+            for times in 1..3 {
+                let so_far = [&[1][..], &[2].repeat(times)].concat();
+                assert_eq!(*asked.lock().unwrap(), so_far, "{fails:?}, {act}");
+                fails.meets(|| yard.acts("step", Limits::default()));
+                assert_eq!(yard.launched(), [""; 0], "{fails:?}, {act}");
+                assert!(yard.is_held(), "{fails:?}, {act}");
+            }
+        }
+    }
+}
+
+/// The same of a timing, which is asked as a launch enables its transition:
+/// `Crush`, held back by the last load, which `Weigh` takes.
+#[test]
+fn a_timing_that_fails_in_the_check_after_the_last_launch_fails_the_step_there() {
+    for act in ACTS {
+        let mut yard = scrapyard(&Shape {
+            crush: &|crush, at| {
+                let never = |_: SystemTime| -> Option<SystemTime> { panic!("no answer today") };
+                crush
+                    .inhibitor(InhibitorArc::new(at.loads).named("loads"))
+                    .timing(Timing::function("never", (), never));
+            },
+            ..c_with(&[1], &nothing)
+        });
+        yard.radio_returns_at("Weigh");
+        Fails::Guard.meets(|| yard.acts(act, Limits::default()));
+        assert_eq!(yard.launched(), ["Weigh"], "{act}");
+        assert_eq!(yard.net.count(yard.at.loads.id()), 0, "{act}: landed");
+        assert!(
+            !yard.is_held(),
+            "{act}: Crush was not enabled at the first offer"
+        );
+        Fails::Guard.meets(|| yard.acts("step", Limits::default()));
+    }
+}
+
+/// What the act launched lands where its function has returned, a failure told
+/// beside the check's; a function still running is not waited for.
+#[test]
+fn a_check_after_the_last_launch_that_fails_lands_what_has_returned() {
+    for (act, fails_too) in [
+        ("step", true),
+        ("fire", true),
+        ("step", false),
+        ("fire", false),
+    ] {
+        let held = Gate::new();
+        let lunch = |b: &mut NetBuilder, at: Places| {
+            let arcs = (TakeArc::new(at.operators).named("operator"),);
+            if fails_too {
+                b.transition("Lunch", arcs, (), |_: Lent<u32>| {
+                    Err::<(), _>(std::io::Error::other("closed"))
+                })
+                .inline();
+            } else {
+                let held = held.clone();
+                b.transition("Lunch", arcs, (), move |_: Lent<u32>| held.pass());
+            }
+        };
+        let asked = Asked::default();
+        let mut yard = scrapyard(&Shape {
+            operators: &[1, 2],
+            before: &lunch,
+            crush: &|crush, _| judges::<false>(crush, Fails::Guard, &asked),
+            ..Shape::default()
+        });
+        Fails::Guard.meets(|| yard.acts(act, Limits::default()));
+        assert_eq!(yard.launched(), ["Lunch"], "{act}");
+        let told: Vec<String> = (yard.net.failed_beside_call_error().iter())
+            .map(|failed| failed.error.to_string())
+            .collect();
+        let in_flight = yard.net.firings_in_flight().len();
+        if fails_too {
+            assert_eq!((told, in_flight), (vec!["closed".to_owned()], 0), "{act}");
+        } else {
+            assert_eq!((told, in_flight), (vec![], 1), "{act}: still at lunch");
+        }
+        held.open();
+    }
+}
+
+/// The limit on launches ends no round whose check after its last launch fails:
+/// the run gives that failure, and what it did by then beside an error.
+#[test]
+fn a_run_that_reaches_its_limit_on_launches_fails_where_the_check_after_its_last_launch_fails() {
+    for mode in [Mode::Concurrent, Mode::Sequential] {
+        for fails in OF_AN_OPERATOR {
+            let mut yard = Yard::with_lunch(fails, &Asked::default());
+            yard.radio_returns_at("Lunch");
+            let mut counted = None;
+            fails.meets(|| match yard.run(mode, stop_after(1)) {
+                Err(DriverError::SelectionFailed { summary, error }) => {
+                    counted = Some((summary.counts.reserved, summary.counts.launched));
+                    Err(error.to_string())
+                }
+                other => other.map(drop).map_err(|error| error.to_string()),
+            });
+            assert_eq!(yard.launched(), ["Lunch"], "{mode:?}, {fails:?}");
+            assert!(yard.is_held(), "{mode:?}, {fails:?}");
+            let told = (fails == Fails::PriorityIsNoNumber).then_some((1, 1));
+            assert_eq!(counted, told, "{mode:?}, {fails:?}");
+        }
+    }
+}
+
+/// `Crush` and `Press` each take a car and an operator, and a function of each
+/// fails of the second: the first declared fails the act, and the other is asked
+/// nothing.
+#[test]
+fn the_check_after_the_last_launch_stops_at_the_first_failure_in_the_order_declared() {
+    for crush_first in [true, false] {
+        for (of_crush, of_press) in OF_AN_OPERATOR
+            .into_iter()
+            .flat_map(|one| OF_AN_OPERATOR.map(|other| (one, other)))
+        {
+            for act in ["step", "fire"] {
+                let (crush_asked, press_asked) = (Asked::default(), Asked::default());
+                let press = |b: &mut NetBuilder, at: Places| {
+                    let arcs = (
+                        TakeArc::new(at.yard).named("car"),
+                        operator_arc::<true>(of_press, &press_asked, at.operators)
+                            .named("operator"),
+                    );
+                    let mut press =
+                        b.transition("Press", arcs, (), |_: Lent<Net>, _: Lent<u32>| {});
+                    judges::<true>(press.inline(), of_press, &press_asked);
+                };
+                let first = |b: &mut NetBuilder, at: Places| {
+                    lunch(b, at);
+                    if !crush_first {
+                        press(b, at);
+                    }
+                };
+                let last = |b: &mut NetBuilder, at: Places| {
+                    if crush_first {
+                        press(b, at);
+                    }
+                };
+                let mut yard = scrapyard(&Shape {
+                    operators: &[1, 2],
+                    before: &first,
+                    after: &last,
+                    crush: &|crush, _| judges::<false>(crush, of_crush, &crush_asked),
+                    operator: &|from| operator_arc::<false>(of_crush, &crush_asked, from),
+                    ..Shape::default()
+                });
+                yard.net.check_kept_answers(false);
+                let case = format!("{of_crush:?}, {of_press:?}, {crush_first}, {act}");
+                let (fails, first, other) = if crush_first {
+                    (of_crush, &crush_asked, &press_asked)
+                } else {
+                    (of_press, &press_asked, &crush_asked)
+                };
+                fails.meets(|| yard.acts(act, Limits::default()));
+                assert_eq!(yard.launched(), ["Lunch"], "{case}");
+                assert_eq!(*first.lock().unwrap(), [1, 2], "{case}");
+                assert_eq!(*other.lock().unwrap(), [1], "{case}");
+            }
+        }
+    }
+}
+
+/// A transition beside `Crush` that takes no car, and is enabled by the launch
+/// of `Haul`, which takes the last load: the check is the first to ask it.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    name: &'static str,
+    /// Its priority, a number, or a function that answers one.
+    rank: Rank,
+    /// Whether its delay, of nothing, has it due at once.
+    timed: bool,
+    /// Which of its functions fails, its guard or its priority, if one does.
+    fails: Option<Fails>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Rank {
+    Number(f64),
+    Function(f64),
+}
+
+impl Beside {
+    fn declare(self, b: &mut NetBuilder, at: Places, asked: &Arc<Mutex<Vec<&'static str>>>) {
+        let Beside {
+            name, rank, fails, ..
+        } = self;
+        let permits = b.place::<u32>(format!("Permits of {name}"));
+        b.seed(permits, [1]);
+        let arcs = (TakeArc::new(permits).named("permit"),);
+        let mut beside = b.transition(name, arcs, (), |_: Lent<u32>| {});
+        let noted = Arc::clone(asked);
+        beside
+            .inline()
+            .inhibitor(InhibitorArc::new(at.loads).named("loads"))
+            .guard(Guard::function("any", ("permit",), move |_: &u32| {
+                noted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(name);
+                assert!(fails != Some(Fails::Guard), "{name} has no answer today");
+                true
+            }));
+        if self.timed {
+            beside.timing(Timing::after(Duration::ZERO));
+        }
+        match rank {
+            Rank::Number(number) => beside.priority(number),
+            Rank::Function(number) => {
+                beside.priority(Priority::function("rank", ("permit",), move |_: &u32| {
+                    assert!(fails.is_none(), "{name} has no answer today");
+                    number
+                }))
+            }
+        };
+    }
+}
+
+/// What the check comes to with `besides` declared, some before `Crush`:
+/// the words of its failure, or whether car 2 is held; and whom it asked.
+fn beside_crush(
+    act: &str,
+    crush: Declares,
+    (before, after): (&[Beside], &[Beside]),
+) -> (Result<bool, String>, Vec<&'static str>, Yard) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let first = |b: &mut NetBuilder, at: Places| {
+        let arcs = (
+            TakeArc::new(at.operators).named("operator"),
+            TakeArc::new(at.loads).named("load"),
+        );
+        b.transition("Haul", arcs, (), |_: Lent<u32>, _: Lent<u32>| {})
+            .inline();
+        before.iter().for_each(|each| each.declare(b, at, &asked));
+    };
+    let last = |b: &mut NetBuilder, at: Places| {
+        after.iter().for_each(|each| each.declare(b, at, &asked));
+    };
+    let mut yard = scrapyard(&Shape {
+        operators: &[1, 2],
+        loads: &[1],
+        before: &first,
+        after: &last,
+        crush,
+        ..Shape::default()
+    });
+    yard.net.check_kept_answers(false);
+    let ended = catch_unwind(AssertUnwindSafe(|| yard.acts(act, Limits::default())));
+    let ended = ended.unwrap_or_else(|panic| Err(panic.downcast_ref::<String>().unwrap().clone()));
+    assert_eq!(yard.launched(), ["Haul"]);
+    let asked = asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if ended.is_err() {
+        assert!(yard.is_held(), "by the first offer");
+    }
+    (ended.map(|()| yard.is_held()), asked, yard)
+}
+
+const STEP_AND_FIRE: [&str; 2] = ["step", "fire"];
+
+/// `Haul` takes an operator and the last load, which leaves `Crush` waiting and
+/// enables the others. The check asks, of those that could outrank
+/// `Crush`, first each whose priority is a function, in the order declared, and
+/// then the others from the highest number down, until one is found to.
+#[test]
+fn the_check_after_the_last_launch_asks_for_a_waiting_transition_what_could_come_before_it() {
+    let beside = |name, rank, fails| Beside {
+        name,
+        rank,
+        timed: false,
+        fails,
+    };
+    let guard = Some(Fails::Guard);
+    let (number, function) = (Rank::Number, Rank::Function);
+    let plain: Declares = &|_, _| {};
+    let fails_itself: Declares = &|crush, _| {
         crush.guard(Guard::function("first", ("operator",), |operator: &u32| {
-            assert_eq!(*operator, 1, "no answer today");
+            assert_eq!(*operator, 1, "Crush has no answer today");
             true
         }));
     };
-    let priority = |crush: &mut TransitionBuilder<'_>| {
-        crush.priority(Priority::function(
-            "first",
-            ("operator",),
-            |operator: &u32| {
-                if *operator == 1 { 0.0 } else { f64::NAN }
-            },
-        ));
-    };
-    let declared: [(Fails, Declares); 2] = [
-        (Fails::Guard, &guard),
-        (Fails::PriorityIsNoNumber, &priority),
+    type Case<'c> = (
+        &'c str,
+        Declares<'c>,
+        &'c [Beside],
+        &'c [Beside],
+        Result<bool, &'c str>,
+        &'c [&'c str],
+    );
+    let cases: &[Case] = &[
+        (
+            "one that ranks above",
+            plain,
+            &[],
+            &[beside("Scan", number(1.0), guard)],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "one of a priority that is a function",
+            plain,
+            &[],
+            &[beside("Scan", function(-1.0), guard)],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "a priority that fails",
+            plain,
+            &[],
+            &[beside("Scan", function(-1.0), Some(Fails::PriorityPanics))],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "a timed one that ranks above, due before it",
+            plain,
+            &[],
+            &[Beside {
+                timed: true,
+                ..beside("Scan", number(1.0), guard)
+            }],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "a function's before a number's",
+            plain,
+            &[beside("Sort", number(5.0), guard)],
+            &[beside("Scan", function(0.0), guard)],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "the highest number first",
+            plain,
+            &[beside("Sort", number(1.0), guard)],
+            &[beside("Scan", number(2.0), guard)],
+            Err("Scan"),
+            &["Scan"],
+        ),
+        (
+            "none below one found to outrank it",
+            plain,
+            &[beside("Sort", number(1.0), guard)],
+            &[beside("Scan", number(2.0), None)],
+            Ok(false),
+            &["Scan"],
+        ),
+        (
+            "its own first",
+            fails_itself,
+            &[beside("Sort", number(1.0), guard)],
+            &[beside("Scan", function(0.0), guard)],
+            Err("Crush"),
+            &[],
+        ),
     ];
-    for (fails, crush) in declared {
-        for act in ["step", "fire"] {
-            // Priorities that are functions have each launch of a step ask that
-            // of whatever was firable as it began, Crush's among them.
-            if act == "step" && fails == Fails::PriorityIsNoNumber {
-                continue;
+    for &(what, crush, before, after, comes_to, asks) in cases {
+        for act in STEP_AND_FIRE {
+            let (ended, asked, _) = beside_crush(act, crush, (before, after));
+            match (&ended, comes_to) {
+                (Err(said), Err(whose)) => assert!(
+                    said.contains(&format!("{whose} has no answer today")),
+                    "{what}, {act}: {said}"
+                ),
+                (Ok(held), Ok(holds)) => assert_eq!(*held, holds, "{what}, {act}"),
+                _ => panic!("{what}, {act}: {ended:?}"),
             }
-            let mut yard = scrapyard(&Shape {
-                operators: &[1, 2],
-                before: &lunch,
-                crush,
-                ..Shape::default()
-            });
-            match act {
-                "step" => drop(yard.net.step().unwrap()),
-                _ => drop(yard.net.fire(None).unwrap()),
-            }
-            assert_eq!(yard.launched(), ["Lunch"], "{fails:?}, {act}");
-            assert!(yard.is_held(), "{fails:?}, {act}: by the first offer");
-            fails.meets(|| yard.net.step().map(drop).map_err(|error| error.to_string()));
-            assert!(yard.is_held(), "{fails:?}, {act}");
+            assert_eq!(asked, asks, "{what}, {act}");
         }
+    }
+}
+
+/// The check asks nothing that no hold needs: a transition with no arc at a
+/// place of nets that cannot outrank `Crush`, `Scan`, whose guard fails; and the
+/// priority of `Crush` itself, where it can launch and so waits for nothing. The
+/// next step meets each.
+#[test]
+fn a_function_that_no_hold_needs_fails_nothing_in_the_check_after_the_last_launch() {
+    for rank in [0.0, -1.0] {
+        for act in STEP_AND_FIRE {
+            let scan = Beside {
+                name: "Scan",
+                rank: Rank::Number(rank),
+                timed: false,
+                fails: Some(Fails::Guard),
+            };
+            for (before, after) in [(&[scan][..], &[][..]), (&[], &[scan])] {
+                let (ended, asked, mut yard) = beside_crush(act, &|_, _| {}, (before, after));
+                assert_eq!(ended, Ok(true), "{rank}, {act}: Crush waits");
+                assert_eq!(asked, [""; 0], "{rank}, {act}");
+                Fails::Guard.meets(|| yard.acts("step", Limits::default()));
+            }
+        }
+    }
+    let asked = Asked::default();
+    let mut yard = scrapyard(&Shape {
+        idle_car: true,
+        operators: &[1, 2],
+        before: &lunch,
+        crush: &|crush, _| judges::<false>(crush, Fails::PriorityPanics, &asked),
+        ..Shape::default()
+    });
+    yard.net.check_kept_answers(false);
+    yard.net.fire(None).unwrap().expect("Lunch can fire");
+    assert_eq!(yard.launched(), ["Lunch"]);
+    assert!(!yard.is_held(), "Crush can take car 1");
+    assert_eq!(*asked.lock().unwrap(), [1]);
+    Fails::PriorityPanics.meets(|| yard.acts("step", Limits::default()));
+}
+
+/// `Book`, which waits for its launch, is reserved with the first operator, and
+/// a guard fails of the second: that of `Crush` in the check after the launch, or
+/// that of `Inspect` as the step goes on. The reservation stands, and launches.
+#[test]
+fn a_call_that_fails_keeps_what_it_reserved() {
+    let book = |b: &mut NetBuilder, at: Places| {
+        b.transition(
+            "Book",
+            (TakeArc::new(at.operators).named("operator"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .waits_for_launch();
+    };
+    let inspect =
+        |b: &mut NetBuilder, at: Places| Fails::Guard.declare(b, at.operators, &Arc::default());
+    let asked = Asked::default();
+    let in_the_check: Declares = &|crush, _| judges::<false>(crush, Fails::Guard, &asked);
+    let cases: [(&str, Declares, More); 3] = [
+        ("step", in_the_check, &nothing),
+        ("fire", in_the_check, &nothing),
+        ("step", &|_, _| {}, &inspect),
+    ];
+    for (act, crush, after) in cases {
+        let mut yard = scrapyard(&Shape {
+            operators: &[1, 2],
+            before: &book,
+            crush,
+            after,
+            ..Shape::default()
+        });
+        Fails::Guard.meets(|| yard.acts(act, Limits::default()));
+        assert_eq!(yard.launched(), [""; 0], "{act}");
+        assert!(yard.is_held(), "{act}: by the first offer");
+        let reserved = yard.net.firings_reserved();
+        assert_eq!(reserved.len(), 1, "{act}");
+        assert_eq!(yard.net.count(yard.at.operators.id()), 1, "{act}");
+        let book = yard.net.transition_named("Book").unwrap();
+        assert_eq!(yard.net.in_flight_summary().reserved, 1, "{act}");
+        let launch = yard.net.launch_with(book, Value::None, Launch::WAIT);
+        let launched = launch.expect("it stands");
+        assert_eq!(launched.id(), reserved[0].firing, "{act}");
+        assert!(launched.outcome().is_some_and(petritype::Outcome::landed));
     }
 }
 
@@ -1292,7 +1839,7 @@ fn both_checks_of_every_step_ask_no_function_again() {
 fn the_next_step_asks_no_function_again_what_the_check_after_a_launch_asked() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let noted = Arc::clone(&asked);
-    let guard = move |crush: &mut TransitionBuilder<'_>| {
+    let guard = move |crush: &mut TransitionBuilder<'_>, _: Places| {
         let noted = Arc::clone(&noted);
         crush.guard(Guard::function(
             "any",

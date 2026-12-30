@@ -765,14 +765,15 @@ pub enum DriverError {
         #[source]
         error: Box<FiringFailed>,
     },
-    /// A net whose turn it was could not choose what to fire: a priority
-    /// that is not a finite number, or a selector that declined or
-    /// answered with a transition it was not offered. See
+    /// A net whose turn it was could not choose what to fire, or work out
+    /// after its last launch what it holds still: a priority
+    /// that is not a finite number, a timing that failed, or a selector that
+    /// declined or answered with a transition it was not offered. See
     /// [`SelectionFailed`].
     ///
     /// The run stops launching, and in [`Mode::Concurrent`] the firings
     /// already airborne are landed first. Nothing of the failed choice is in the marking, the log or
-    /// [`counts`](RunSummary::counts).
+    /// [`counts`](RunSummary::counts); what launched before it is.
     #[error("the run stopped on a choice it could not make: {error}")]
     SelectionFailed {
         /// What the interrupted call had done by then.
@@ -1805,6 +1806,8 @@ impl Tries<'_> {
 /// [`each_round_counted`] counts one: the firing's own, and a try that a
 /// net inside launched and landed as the fire went down into it; but for
 /// that of a firing `airborne`, which the run counts as it accounts for it.
+/// A fire that fails after its launch, as a function asked then does, has what
+/// it reserved and launched counted too.
 fn one_firing(
     net: &mut Net,
     tally: &mut Tally,
@@ -1825,9 +1828,11 @@ fn one_firing(
         .map_err(step_error);
     let mut after = HashMap::new();
     counts_by_net(net, &mut after);
-    let mut landed = 0;
+    let (mut reserved, mut launched, mut landed) = (0, 0, 0);
     for (id, now) in &after {
         if let Some(then) = before.get(id) {
+            reserved += now.reserved.saturating_sub(then.reserved);
+            launched += now.launched.saturating_sub(then.launched);
             landed += now.landed.saturating_sub(then.landed);
         }
     }
@@ -1840,6 +1845,10 @@ fn one_firing(
         }
     }
     tally.landed += landed;
+    if fired.is_err() {
+        tally.reserved += reserved;
+        tally.launched += launched;
+    }
     let fired = fired?;
     if let (Some(limit), Some(blown)) = (fuse, blown) {
         ending.fuse = Some(Fuse {
@@ -2593,7 +2602,8 @@ impl Pass<'_> {
     /// `way`, which returns how many it launched. The firing limit and the
     /// fuse end it short, and a choice that cannot be made or a thread the
     /// system refuses with nothing in flight ends it, each recorded in
-    /// `ending`. The step works out what the net holds still.
+    /// `ending`. The step works out what the net holds still, and a function
+    /// that fails as it does ends it so too.
     fn own(&mut self, net: &mut Net, way: &Way) -> u64 {
         let before = net.holds.clone();
         let mut seats = CrewSeats {

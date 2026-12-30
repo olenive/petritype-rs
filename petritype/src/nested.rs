@@ -1613,8 +1613,10 @@ impl Net {
                 let (firing, told) = self
                     .keeping_panics(|net| net.launch_started(transition, seat, chosen.priority));
                 called.push(firing.clone());
+                // One that fails as it works the holds out leaves the firing
+                // for the call to land.
                 if told.is_none() {
-                    self.holds_after_fire(&watch);
+                    self.holds_after_fire(&watch)?;
                 }
                 let ((), told_landing) = self.keeping_panics(|net| {
                     if net.lands_at_launch(transition, firing.id) {
@@ -1635,7 +1637,7 @@ impl Net {
                     self.keeping_panics(|net| net.reserve_now(chosen.transition, chosen.priority));
                 called.push(firing.clone());
                 resume(told);
-                self.holds_after_fire(&watch);
+                self.holds_after_fire(&watch)?;
                 Ok(Some(firing))
             }
             Some(Staged::Inside(_)) => {
@@ -1657,14 +1659,14 @@ impl Net {
                     "the choice of a net inside is seated"
                 );
                 watch.reserve(self, chosen);
-                self.holds_after_fire(watch);
+                self.holds_after_fire(watch)?;
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
             }
             Some(Staged::Chosen(chosen, Some(seat))) => {
                 watch.launch(self, chosen, seat);
-                self.holds_after_fire(watch);
+                self.holds_after_fire(watch)?;
                 Some(DeepStep::Here {
                     transition: chosen.transition,
                 })
@@ -1918,10 +1920,15 @@ impl Net {
     /// Works out what this net holds still as a fire with no transition named
     /// ends, its own choice launched or reserved: after the launch, and
     /// before an inline firing lands, as a step does.
-    fn holds_after_fire(&mut self, watch: &Watch) {
+    ///
+    /// # Errors
+    ///
+    /// As [`update_holds_at_end`](Net::update_holds_at_end)'s, which end the
+    /// fire.
+    fn holds_after_fire(&mut self, watch: &Watch) -> Result<(), crate::SelectionFailed> {
         self.update_holds_at_end(watch.looks_at_holds, &[], &|net: &Net, transition| {
             fits(net, transition, &watch.thread_limit)
-        });
+        })
     }
 
     /// Changes the [`Stepping`] rule of a place that holds nets. Takes effect
@@ -2101,8 +2108,9 @@ impl Net {
             }
             let turned = catch_unwind(AssertUnwindSafe(|| self.member_turn(member, watch)));
             let Some(result) = turned.unwrap_or_else(|panic| {
-                // An observer's, told of the firing the turn launched: it was
-                // the member's turn all the same.
+                // An observer's, told of the firing the turn launched, or a
+                // function's, asked after it: it was the member's turn all the
+                // same.
                 if member.stepping == Stepping::TakeTurns && watch.has_fired() {
                     self.ring_cursor = Some(RingCursor::of(&member));
                 }
@@ -2114,7 +2122,9 @@ impl Net {
                 }
                 continue;
             };
-            let fired = !matches!(result, Err(StepError::SelectionFailed(_)));
+            // A choice that failed fired nothing, unless what failed is the
+            // look at what to hold still, after its launch.
+            let fired = watch.has_fired() || !matches!(result, Err(StepError::SelectionFailed(_)));
             if fired && member.stepping == Stepping::TakeTurns {
                 self.ring_cursor = Some(RingCursor::of(&member));
             }

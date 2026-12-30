@@ -4504,7 +4504,8 @@ pub enum NetError {
     /// The choice of what to fire could not be made: a
     /// priority that is not a finite number, or a selector that declined
     /// or answered with a transition it was not offered. See
-    /// [`SelectionFailed`]. Nothing changed.
+    /// [`SelectionFailed`], which says when what the call launched stands;
+    /// else nothing changed.
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
     /// A token was refused for its keys: see [`KeyRefused`]. Boxed, to
@@ -5787,8 +5788,8 @@ fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
 /// [`step`](crate::Net::step) or a [`launch`](crate::Net::launch) asked of
 /// a held net is refused, and so is a run when it starts. The net around
 /// works its holds out as an unnamed `fire`, a `step` or a step of a run there
-/// makes its first offer, and again after its last launch, unless it fails
-/// first; a fire by name changes none. A hold lasts until one of those moments
+/// makes its first offer, and again after its last launch, and one that fails,
+/// as it does so too, leaves the holds of its first offer; a fire by name changes none. A hold lasts until one of those moments
 /// finds that transition offered to the selector, no longer firable, or
 /// waiting only for firings reserved or between tries: it goes on while the
 /// transition waits for a thread, or, on an arc that takes, for one of those
@@ -7752,9 +7753,12 @@ fn reach_sentence(transition: &str, arc: &str, place: &str, why: &OutputFault) -
 /// was not offered; [`why`](SelectionFailed::why) says which. The Python library
 /// raises `ValueError` in both cases.
 ///
-/// Nothing fired and nothing in the net changed, the
-/// [round robin](crate::TieBreak::RoundRobin)'s cursor included, so the
-/// net is as it was and a later call asks again. It is returned by
+/// The failed choice fired nothing and changed nothing in the net, the
+/// [round robin](crate::TieBreak::RoundRobin)'s cursor included, so
+/// a later call asks again. What the call launched or reserved before it
+/// stands: a step chooses again after each launch, and a step or a fire asks
+/// after its last launch what the net holds still ([`NetHeld`]), where a
+/// priority or a timing can fail too. It is returned by
 /// [`Net::priority_of`](crate::Net::priority_of), and as
 /// [`NetError::SelectionFailed`] by an unnamed [`fire`](crate::Net::fire)
 /// and by [`step`](crate::Net::step). A choice made in an inner net by an
@@ -8066,8 +8070,8 @@ pub enum StepError {
     /// [`FiringFailed`].
     #[error(transparent)]
     FiringFailed(#[from] FiringFailed),
-    /// The step could not choose what to fire, and fired nothing. See
-    /// [`SelectionFailed`].
+    /// The step could not choose what to fire, or work out after its last
+    /// launch what the net holds still. See [`SelectionFailed`].
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
     /// The net launches nothing while a function the engine abandoned

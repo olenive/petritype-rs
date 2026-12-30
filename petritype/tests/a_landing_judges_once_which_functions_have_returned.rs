@@ -291,7 +291,7 @@ enum Call {
 /// before a call began lands in it, and the one that returned as the call
 /// landed the first is landed by the next call.
 #[test]
-fn a_call_leaves_a_function_that_returns_as_it_lands_to_the_next_call() {
+fn a_function_that_returns_while_a_call_lands_is_landed_by_the_next_landing() {
     for call in [
         Call::FireNamed,
         Call::FireAny,
@@ -370,7 +370,7 @@ fn a_round_leaves_a_function_that_returns_as_it_lands_to_the_next_landing() {
 /// A cancel of all in flight lands what had returned as it began, and
 /// cancels the rest, a function that returned as it landed among them.
 #[test]
-fn a_cancel_of_all_in_flight_cancels_a_function_that_returns_as_it_lands() {
+fn a_cancel_of_all_in_flight_cancels_what_returns_while_it_lands() {
     for (before, during) in pairs() {
         let mut tree = tree(Clock::real());
         let case = format!("{:?} then {:?}", HELD[before], HELD[during]);
@@ -388,7 +388,7 @@ fn a_cancel_of_all_in_flight_cancels_a_function_that_returns_as_it_lands() {
 /// as it began to: the second returns as the first lands, and is left to
 /// the next call.
 #[test]
-fn a_call_that_fails_leaves_a_function_that_returns_as_it_lands_to_the_next_call() {
+fn a_call_that_fails_lands_only_what_had_returned_as_it_failed() {
     let gates = [Gate::new(), Gate::new()];
     let returns: Arc<Mutex<Option<Returns>>> = Arc::default();
     let mut b = NetBuilder::new();
@@ -455,7 +455,7 @@ fn a_call_that_fails_leaves_a_function_that_returns_as_it_lands_to_the_next_call
 /// lands there. One that returns late has run out of time, and the same
 /// landing fails it, as it fails every firing out of time.
 #[test]
-fn a_landing_fails_a_function_that_returns_late_as_it_goes_on_and_none_that_returns_in_time() {
+fn a_function_that_returns_late_while_the_landing_goes_on_fails_by_its_limit_in_that_landing() {
     for late in [false, true] {
         for (before, during) in pairs() {
             let case = format!("late {late}, {:?} then {:?}", HELD[before], HELD[during]);
@@ -490,7 +490,7 @@ fn a_landing_fails_a_function_that_returns_late_as_it_goes_on_and_none_that_retu
 /// The return of a function the engine abandoned is told by a landing that
 /// began once it had returned.
 #[test]
-fn a_landing_tells_no_return_of_an_abandoned_function_that_returns_as_it_lands() {
+fn the_return_of_an_abandoned_function_while_a_landing_goes_on_is_told_by_the_next() {
     for (before, during) in pairs() {
         let mut tree = tree(Clock::real());
         let case = format!("{:?} then {:?}", HELD[before], HELD[during]);
@@ -577,7 +577,7 @@ fn a_net_that_left_its_tree_tells_the_return_of_a_function_abandoned_before() {
 /// `WA` return as `Quick` lands. They land in one order, `Quick`, `Own`,
 /// `WA`, in calls and in a run, a net before the nets inside it.
 #[test]
-fn what_returns_as_a_landing_goes_on_lands_net_by_net_in_calls_as_in_a_run() {
+fn a_run_lands_what_returns_as_its_round_begins_at_its_next_landing_a_net_before_those_inside() {
     for run in [None, Some(Mode::Concurrent), Some(Mode::Sequential)] {
         let (quick, rest) = (Gate::new(), Gate::new());
         let mut a = NetBuilder::new();
@@ -625,7 +625,7 @@ fn what_returns_as_a_landing_goes_on_lands_net_by_net_in_calls_as_in_a_run() {
 /// fire that names no transition, begins with. `WA` lands after the launch,
 /// so `Own` gets it.
 #[test]
-fn what_returns_as_a_landing_goes_on_gives_no_launch_to_its_transition() {
+fn what_returns_as_a_round_begins_makes_way_for_no_launch_of_that_round() {
     for run in [true, false] {
         let (own, inner) = (Gate::new(), Gate::new());
         let mut a = NetBuilder::new();

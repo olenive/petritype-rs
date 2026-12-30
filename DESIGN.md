@@ -1355,7 +1355,14 @@ tree's one thread limit, a firing landed in its net by its way down.
   every sweep and waited for as long as they ran, where the sequential
   driver fires it between their steps. The hold lapses once the
   transition has been offered, chosen or not, so a selector that never
-  chooses it slows those nets and never stops them for good.
+  chooses it slows those nets and never stops them for good. A step works
+  its holds out as it makes its first offer and again after its last launch
+  (`rules/nets-inside-nets.md` 21): the first alone would miss a transition
+  that comes to wait in the step, and the last alone one that waits as a
+  failure ends it. A net with no arc that takes or reads at a place of nets
+  does no work for it, which its build knows; another asks only the
+  transitions with such an arc, once it holds a net or one inside it has a
+  firing in flight, from the answers it keeps (`Net::update_holds`).
 - **Considered and not done.** Letting a reset arc take the tokens that are not busy:
   it took part of its place, which is not what it draws. Holding, of a
   transition with two such places, only the one whose tokens are busy: the

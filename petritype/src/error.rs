@@ -5766,8 +5766,10 @@ fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
 /// flight lands and the token it waits for comes free. The hold is the
 /// nets' own, whoever drives them: a [`fire`](crate::Net::fire), a
 /// [`step`](crate::Net::step) or a [`launch`](crate::Net::launch) asked of
-/// a held net is refused, and so is a run when it starts. It lasts until a
-/// choice of the net around (an unnamed `fire`, a `step` or a step of a run)
+/// a held net is refused, and so is a run when it starts. The net around
+/// works its holds out as an unnamed `fire`, a `step` or a step of a run there
+/// makes its first offer, and again after its last launch, unless it fails
+/// first; a fire by name changes none. A hold lasts until one of those moments
 /// finds that transition offered to the selector, no longer firable, or
 /// waiting only for firings reserved or between tries: it goes on while the
 /// transition waits for a thread, or, on an arc that takes, for one of those

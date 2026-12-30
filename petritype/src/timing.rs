@@ -39,6 +39,9 @@
 //! also where it failed between two of these, as a net is built or a token
 //! is put.
 //!
+//! A designer's timing given to several transitions of a net is asked once
+//! for all of them that have the same start.
+//!
 //! ```
 //! use std::time::{Duration, SystemTime};
 //! use petritype::{Clock, Lent, NetBuilder, TakeArc, Timing};
@@ -71,7 +74,7 @@ use std::time::Duration;
 
 use crate::arity::for_each_arity;
 use crate::clock::{SystemTime, last_instant, whole_milliseconds_up, written};
-use crate::filter::Parameter;
+use crate::filter::{FunctionId, Parameter};
 use crate::param::{ParamSlot, param_slot};
 use crate::sealed::{
     ErasedTiming, ErasedTimingFn, ErasedWait, ErasedWaitFn, GuardArg, GuardInput, Handed,
@@ -339,6 +342,7 @@ impl Timing {
                 asks,
                 handed,
                 function: TypeId::of::<F>(),
+                captures_nothing: size_of::<F>() == 0,
                 call: Call::Start(call),
             }),
         }
@@ -393,6 +397,7 @@ impl Timing {
                 asks,
                 handed,
                 function: TypeId::of::<F>(),
+                captures_nothing: size_of::<F>() == 0,
                 call: Call::Try(call),
             }),
         }
@@ -681,6 +686,8 @@ pub struct TimingFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     pub(crate) function: TypeId,
+    /// Whether the function captures nothing, so that its type is all of it.
+    captures_nothing: bool,
     call: Call,
 }
 
@@ -702,6 +709,15 @@ impl TimingFunction {
     /// arguments after the start.
     pub fn asks(&self) -> &[String] {
         &self.asks
+    }
+
+    /// Which function it is: two given one function that ask for the same
+    /// parameters answer the same for one start.
+    pub(crate) fn id(&self) -> FunctionId {
+        match &self.call {
+            Call::Start(call) => FunctionId::of(self.function, self.captures_nothing, call),
+            Call::Try(call) => FunctionId::of(self.function, self.captures_nothing, call),
+        }
     }
 
     /// Whether it is handed the number of the try: a

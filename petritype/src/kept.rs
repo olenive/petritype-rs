@@ -68,6 +68,7 @@
 //! half-stored and the lock unpoisoned.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -83,6 +84,7 @@ use crate::net::Net;
 use crate::priority::PriorityInfo;
 use crate::search::{Found, Notes, amounts_handed, handed, question, search_setting_aside};
 use crate::shared_answers::SharedAnswers;
+use crate::timing::Timing;
 use crate::transition::TransitionSlot;
 
 /// One transition's answer, as far as it has been worked out: one
@@ -390,6 +392,10 @@ pub(crate) struct Kept {
     /// Per transition, by index, whether it is timed; empty in a net with
     /// none, which then pays nothing for timing.
     timed: Vec<bool>,
+    /// Per transition, by index, the transitions given the same designer's
+    /// timing, itself among them, in declaration order; `None` where no
+    /// other is, and empty in a net where none is given to two.
+    same_timing: Vec<Option<Arc<[usize]>>>,
     /// What the net notes of its timed transitions
     /// ([`waits`](crate::waits)).
     waits: Mutex<Waits>,
@@ -420,22 +426,43 @@ pub(crate) fn rechecks_due(
         .filter_map(|(index, (_, until))| Some(((*until)?, index)))
 }
 
+/// What [`Kept::same_timing`] reads.
+fn same_timing(transitions: &[TransitionSlot]) -> Vec<Option<Arc<[usize]>>> {
+    let mut given: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, slot) in transitions.iter().enumerate() {
+        if let Some(function) = slot.timing.as_ref().and_then(Timing::function_info) {
+            let question = (function.id(), function.asks());
+            given.entry(question).or_default().push(index);
+        }
+    }
+    let mut same = Vec::new();
+    for group in given.into_values().filter(|group| group.len() > 1) {
+        same.resize(transitions.len(), None);
+        let group: Arc<[usize]> = group.into();
+        for &index in &*group {
+            same[index] = Some(Arc::clone(&group));
+        }
+    }
+    same
+}
+
 /// A timed transition that is enabled: since when, and when it is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wait {
     /// Its start: the reading when it was noted enabled, or chosen.
     pub(crate) start: SystemTime,
     /// Its due instant, worked out from the start and kept until the start
-    /// or a parameter its timing reads changes: `Err` where its timing
-    /// failed, which is asked again in a new piece of work; `None` until
-    /// worked out again.
-    ///
-    /// The error is the number of the piece of work it failed in, for the
-    /// rest of which it is not asked again. It is `None` where it failed in
-    /// none of this tree: as a net was built or a token put, or in a tree
-    /// the net has left, whose numbers mean nothing here.
-    pub(crate) due: Option<Result<SystemTime, Option<u64>>>,
+    /// or a parameter its timing reads changes; `None` until worked out
+    /// again.
+    pub(crate) due: Option<Due>,
 }
+
+/// What a timing gave for a start: the due instant, or, where it failed,
+/// the number of the piece of work it failed in, for the rest of which it is
+/// not asked again. That is `None` where it failed in no piece of work of
+/// this tree: as a net was built or a token put, or in a tree the net has
+/// left, whose numbers mean nothing here.
+pub(crate) type Due = Result<SystemTime, Option<u64>>;
 
 /// What a net notes of its timed transitions.
 #[derive(Debug, Default)]
@@ -596,6 +623,7 @@ impl Kept {
             } else {
                 Vec::new()
             },
+            same_timing: same_timing(transitions),
             // Each timed transition is noted when the net is made.
             waits: Mutex::new(Waits {
                 each: vec![None; transitions.len()],
@@ -618,6 +646,15 @@ impl Kept {
     /// Whether a transition of this net is timed.
     pub(crate) fn any_timed(&self) -> bool {
         !self.timed.is_empty()
+    }
+
+    /// The transitions given the designer's timing that the one at `index`
+    /// has, itself among them; none where no other is given it.
+    pub(crate) fn same_timing(&self, index: usize) -> &[usize] {
+        self.same_timing
+            .get(index)
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
     }
 
     /// Whether the transition at `index` is timed.

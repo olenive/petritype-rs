@@ -1300,3 +1300,56 @@ fn the_check_of_what_a_net_keeps_passes_over_a_timing_that_failed_and_would_answ
     assert_eq!(shop.net.next_due(), None);
     assert_eq!(shop.schedule.asked(), []);
 }
+
+/// `Ship` takes from `Orders`, and `Bill` from `Bills`, by one timing.
+#[test]
+fn a_timing_given_to_two_transitions_is_asked_once_for_both() {
+    let of_two = |bills: &[u32]| {
+        let schedule = Schedule::failing();
+        let mut b = still();
+        b.exposed();
+        let orders = b.place::<u32>("Orders");
+        let to_send = b.place::<u32>("Bills");
+        b.seed(orders, [1]);
+        b.seed(to_send, bills.iter().copied());
+        let timing = schedule.timing();
+        let [ship, bill] = [("Ship", orders), ("Bill", to_send)].map(|(name, from)| {
+            let arcs = (TakeArc::new(from).named("token"),);
+            (b.transition(name, arcs, (), |_: Lent<u32>| {}).inline())
+                .timing(timing.clone())
+                .id()
+        });
+        let mut net = b.build().unwrap();
+        net.check_kept_answers(false);
+        (net, [ship, bill], to_send, schedule)
+    };
+    for piece in PIECES_OF_WORK {
+        let (mut net, both, _, schedule) = of_two(&[1]);
+        assert_eq!(schedule.asked(), [nine()], "{piece}: as it is built");
+        for _ in 0..2 {
+            met_the_failure(piece_of_work(&mut net, both[0], piece), piece);
+            assert_eq!(schedule.asked(), [nine()], "{piece}");
+        }
+        schedule.answers_from_now_on();
+        piece_of_work(&mut net, both[0], piece).unwrap();
+        for each in both {
+            let status = net.transition_status(each).unwrap();
+            assert_eq!(status.due, Some(nine() + TEN_MINUTES), "{piece}");
+        }
+        assert_eq!(schedule.asked(), [nine()], "{piece}");
+
+        // `Bill` becomes enabled a minute after `Ship`.
+        let (mut net, both, to_send, schedule) = of_two(&[]);
+        let later = nine() + secs(60);
+        net.advance_by(secs(60)).unwrap();
+        net.put(to_send, 1);
+        assert_eq!(schedule.asked(), [nine(), later], "{piece}");
+        schedule.answers_from_now_on();
+        piece_of_work(&mut net, both[0], piece).unwrap();
+        for (each, start) in both.into_iter().zip([nine(), later]) {
+            let status = net.transition_status(each).unwrap();
+            assert_eq!(status.due, Some(start + TEN_MINUTES), "{piece}");
+        }
+        assert_eq!(schedule.asked(), [nine(), later], "{piece}");
+    }
+}

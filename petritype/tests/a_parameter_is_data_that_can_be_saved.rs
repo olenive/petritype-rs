@@ -581,3 +581,99 @@ fn a_variant_that_comes_back_as_another_of_the_same_fields_is_refused() {
     assert!(refused.contains("reads back as another value"), "{refused}");
     net.set_param("slip", Slip::Order(Order { id: 2 })).unwrap();
 }
+
+/// A parameter of an enum of two structs with the same fields, alone or inside a
+/// value, is written under the variant's name in a save, comes back as it was,
+/// and is set and loaded in that form alone.
+#[cfg(feature = "serde")]
+#[test]
+fn a_variant_is_written_under_its_name_and_read_only_so() {
+    use petritype::serde_json::{Value, json};
+    use petritype::{JsonCommand, Net, NetBuilder, Params, Templates};
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Order {
+        id: u32,
+    }
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Twin {
+        id: u32,
+    }
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    enum Slip {
+        Order(Order),
+        Twin(Twin),
+    }
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Deal {
+        slips: Vec<Slip>,
+        spare: Option<Slip>,
+    }
+    let mut templates = Templates::new();
+    templates.register("Shed", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.param("slip", Slip::Order(Order { id: 1 }));
+        b.param("spare", None::<Slip>);
+        b.param(
+            "deal",
+            Deal {
+                slips: Vec::new(),
+                spare: None,
+            },
+        );
+        b.build()
+    });
+    let mut net = templates.build("Shed", &Params::new()).unwrap();
+    let (order, twin) = (Slip::Order(Order { id: 5 }), Slip::Twin(Twin { id: 5 }));
+    let (named_order, named_twin) = (json!({"Order": {"id": 5}}), json!({"Twin": {"id": 5}}));
+    let deal = Deal {
+        slips: vec![order, twin.clone()],
+        spare: Some(twin.clone()),
+    };
+    let written = json!({
+        "slip": named_twin,
+        "spare": named_twin,
+        "deal": {"slips": [named_order, named_twin], "spare": named_twin},
+    });
+    for (param, value) in written.as_object().unwrap() {
+        net.apply_json(JsonCommand::SetParam {
+            param: param.clone(),
+            value: value.clone(),
+        })
+        .unwrap_or_else(|refused| panic!("{param}: {refused}"));
+    }
+    let holds = |net: &Net| {
+        assert_eq!(net.param::<Slip>("slip"), Some(&twin));
+        assert_eq!(
+            net.param::<Option<Slip>>("spare"),
+            Some(&Some(twin.clone()))
+        );
+        assert_eq!(net.param::<Deal>("deal"), Some(&deal));
+    };
+    holds(&net);
+    let form = net.to_json().expect("it saves");
+    assert_eq!(form["params"], written);
+    holds(&templates.restore(form.clone()).expect("it restores"));
+
+    // Without the name it is refused at a set and in a load, and nothing changes.
+    let bare = json!({"id": 6});
+    for at in ["/slip", "/spare", "/deal/slips/1", "/deal/spare"] {
+        let mut params: Value = written.clone();
+        *params.pointer_mut(at).expect("a slip") = bare.clone();
+        let param = at.split('/').nth(1).unwrap();
+        let refused = net
+            .apply_json(JsonCommand::SetParam {
+                param: param.to_owned(),
+                value: params[param].clone(),
+            })
+            .expect_err(at)
+            .to_string();
+        let told = "unknown variant `id`, expected `Order` or `Twin`";
+        assert!(refused.contains(told), "{at}: {refused}");
+        let mut given = form.clone();
+        given["params"] = params;
+        let refused = net.load_saved(&given).expect_err(at).to_string();
+        assert!(refused.contains(told), "{at}: {refused}");
+    }
+    holds(&net);
+}

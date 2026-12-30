@@ -453,3 +453,89 @@ fn inside_a_token_two_variants_are_told_apart_by_the_types_they_hold() {
     let (_, back) = there_and_back(unseen).unwrap();
     assert_eq!(back, sound);
 }
+
+/// An enum of two structs with the same fields, inside a token at any depth, is
+/// written under its variant's name, comes back as the variant it was, and is read
+/// in that form alone, as the Python library's class of several in a field.
+#[test]
+fn a_variant_inside_a_token_is_written_under_its_name_and_read_only_so() {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    enum Slip {
+        Order(Order),
+        Twin(Twin),
+    }
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Basket {
+        item: Slip,
+        items: Vec<Slip>,
+        spare: Option<Slip>,
+        by_name: BTreeMap<String, Slip>,
+        inner: Option<Box<Basket>>,
+    }
+    let (order, twin) = (Slip::Order(Order { id: 5 }), Slip::Twin(Twin { id: 5 }));
+    let (named_order, named_twin) = (json!({"Order": {"id": 5}}), json!({"Twin": {"id": 5}}));
+    for (item, other, named, named_other) in [
+        (&order, &twin, &named_order, &named_twin),
+        (&twin, &order, &named_twin, &named_order),
+    ] {
+        let basket = |inner| Basket {
+            item: item.clone(),
+            items: vec![other.clone(), item.clone()],
+            spare: Some(item.clone()),
+            by_name: BTreeMap::from([("a".to_owned(), other.clone())]),
+            inner,
+        };
+        let token = basket(Some(Box::new(basket(None))));
+        let form = |inner| {
+            json!({
+                "item": named,
+                "items": [named_other, named],
+                "spare": named,
+                "by_name": {"a": named_other},
+                "inner": inner,
+            })
+        };
+        let written = form(form(json!(null)));
+        assert_eq!(
+            there_and_back(token.clone()),
+            Ok((written.clone(), token.clone()))
+        );
+        // The JSON a query and a look give out.
+        let mut net = holding(token);
+        let shelf = net.place_named("Shelf").unwrap();
+        let (id, _) = net.tokens(shelf).next().unwrap();
+        assert_eq!(net.json(shelf, id), Some(Ok(written.clone())));
+
+        // Without its name, at each depth, it is refused, and nothing changes.
+        let bare = json!({"id": 5});
+        for at in [
+            "/item",
+            "/items/1",
+            "/spare",
+            "/by_name/a",
+            "/inner/item",
+            "/inner/items/0",
+        ] {
+            let mut given = written.clone();
+            *given.pointer_mut(at).expect("a slip") = bare.clone();
+            let command = petritype::JsonCommand::Extend {
+                place: "Shelf".to_owned(),
+                tokens: vec![given.clone()],
+            };
+            let refused = net.apply_json(command).expect_err(at);
+            assert!(
+                matches!(&refused, CommandError::Net(NetError::InvalidToken { source, .. })
+                    if source.to_string() == "unknown variant `id`, expected `Order` or `Twin`"),
+                "{at}: {refused}"
+            );
+            let mut marking = net.export_marking().unwrap();
+            marking.insert("Shelf", vec![given]);
+            let refused = net.import_marking(&marking).expect_err(at);
+            assert!(
+                matches!(refused, CommandError::Net(NetError::InvalidToken { .. })),
+                "{at}: {refused}"
+            );
+        }
+        assert_eq!(net.count(shelf), 1);
+    }
+}

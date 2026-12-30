@@ -207,9 +207,6 @@ impl Net {
             return;
         }
         let now = self.now();
-        // Those whose timing fails here: outside a piece of work, the
-        // failure stands for this noting alone.
-        let mut failed_here = Vec::new();
         for (index, _) in pending {
             let enabled =
                 catch_unwind(AssertUnwindSafe(|| self.kept_enabled(index))).unwrap_or(false);
@@ -219,15 +216,13 @@ impl Net {
                 (true, Some(wait @ Wait { due: Some(_), .. })) => Some(wait),
                 (true, wait) => {
                     let start = wait.map_or(now, |wait| wait.start);
-                    let (due, panic) = self
-                        .answered_to_another(index, start, &failed_here)
-                        .unwrap_or_else(|| match self.due_from(index, start) {
-                            Ok(due) => (Ok(due), None),
-                            Err(panic) => (Err(self.clock.work_under_way()), panic),
+                    let (due, panic) =
+                        self.answered_to_another(index, start).unwrap_or_else(|| {
+                            match self.due_from(index, start) {
+                                Ok(due) => (Ok(due), None),
+                                Err(panic) => (Err(Some(self.clock.work())), panic),
+                            }
                         });
-                    if due.is_err() {
-                        failed_here.push(index);
-                    }
                     let mut waits = self.kept.waits();
                     waits.panics[index] = panic;
                     if due.is_err() && !waits.failed.contains(&index) {
@@ -247,13 +242,12 @@ impl Net {
     /// What the designer's timing of the transition at `index` answered for
     /// `start` to another transition given it, whose wait has that start, so
     /// that it is asked once for both: the due instant, which stands, or the
-    /// failure, with its panic's message, where it failed in the piece of
-    /// work under way or for one of `failed_here`.
+    /// failure, with its panic's message, where no piece of work has begun
+    /// since it failed.
     fn answered_to_another(
         &self,
         index: usize,
         start: SystemTime,
-        failed_here: &[usize],
     ) -> Option<(Due, Option<Arc<str>>)> {
         let same = self.kept.same_timing(index);
         if same.is_empty() {
@@ -268,11 +262,7 @@ impl Net {
             let due = wait.due?;
             let stands = match due {
                 Ok(_) => true,
-                Err(_) if failed_here.contains(&other) => true,
-                Err(work) => {
-                    let works = self.clock.works_under_way();
-                    work.is_some_and(|work| works.is_some_and(|works| works.contains(&work)))
-                }
+                Err(work) => work.is_some_and(|work| self.clock.holds(work)),
             };
             stands.then(|| (due, waits.panics[other].clone()))
         })

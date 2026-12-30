@@ -37,7 +37,8 @@
 //! A timing that failed is asked again, for the same start, by the next
 //! choice, step, round of a run or reading of where the transition stands,
 //! also where it failed between two of these, as a net is built or a token
-//! is put.
+//! is put. Until then its failure stands, also for another transition that is
+//! given the same timing and enabled at the same start.
 //!
 //! A designer's timing given to several transitions of a net is asked once
 //! for all of them that have the same start.

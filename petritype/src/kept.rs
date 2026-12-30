@@ -458,10 +458,10 @@ pub(crate) struct Wait {
 }
 
 /// What a timing gave for a start: the due instant, or, where it failed,
-/// the number of the piece of work it failed in, for the rest of which it is
-/// not asked again. That is `None` where it failed in no piece of work of
-/// this tree: as a net was built or a token put, or in a tree the net has
-/// left, whose numbers mean nothing here.
+/// the number of the piece of work it failed in, or, where it failed outside
+/// one, as a net is built or a token is put, of the last one before. It is
+/// not asked again until the next piece of work. The number is `None` where
+/// it failed in a tree the net has left, whose numbers mean nothing here.
 pub(crate) type Due = Result<SystemTime, Option<u64>>;
 
 /// What a net notes of its timed transitions.
@@ -494,8 +494,8 @@ impl Waits {
     }
 
     /// Before the waits of the transitions `reads` says are read in the
-    /// pieces of work `works`: has each whose timing failed in another, or in
-    /// none, asked again, from the same start.
+    /// pieces of work `works`: has each whose timing failed in none of these
+    /// asked again, from the same start.
     pub(crate) fn ask_failed_again(
         &mut self,
         works: &RangeInclusive<u64>,

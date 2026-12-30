@@ -1387,6 +1387,51 @@ fn a_timing_given_to_two_transitions_is_asked_once_for_both() {
     }
 }
 
+/// A program's put is no piece of work, so a failure from before it stands for the
+/// transition that the put enables. The next piece of work asks once for both.
+#[test]
+fn a_timing_that_failed_is_not_asked_again_for_a_transition_that_a_put_enables() {
+    for piece in [None].into_iter().chain(PIECES_OF_WORK.map(Some)) {
+        let schedule = Schedule::failing();
+        let (mut net, both, to_send) = given_to_two(still(), &schedule.timing(), &[]);
+        if let Some(piece) = piece {
+            met_the_failure(piece_of_work(&mut net, both[0], piece), piece);
+        }
+        schedule.asked();
+        net.put(to_send, 1);
+        assert_eq!(schedule.asked(), [], "failed in {piece:?}");
+        let failed = net
+            .transition_statuses()
+            .iter()
+            .map(|status| status.timing_failed)
+            .collect::<Vec<_>>();
+        assert_eq!(failed, [true, true], "{piece:?}");
+        assert_eq!(schedule.asked(), [nine()], "{piece:?}: a new piece of work");
+    }
+}
+
+/// `Pack`, which has no timing, is fired by name, a piece of work that has no need of
+/// the timing that failed before it. The put comes after that piece of work.
+#[test]
+fn a_timing_that_failed_before_the_last_piece_of_work_is_asked_for_a_transition_that_a_put_enables()
+{
+    let schedule = Schedule::failing();
+    let mut b = still();
+    let parcels = b.place::<u32>("Parcels");
+    b.seed(parcels, [1]);
+    let arcs = (TakeArc::new(parcels).named("parcel"),);
+    let pack = b
+        .transition("Pack", arcs, (), |_: Lent<u32>| {})
+        .inline()
+        .id();
+    let (mut net, _, to_send) = given_to_two(b, &schedule.timing(), &[]);
+    schedule.asked();
+    net.fire(pack).unwrap().expect("named");
+    assert_eq!(schedule.asked(), []);
+    net.put(to_send, 1);
+    assert_eq!(schedule.asked(), [nine()]);
+}
+
 #[test]
 fn a_parameter_that_a_shared_timing_reads_asks_it_once_when_it_is_set() {
     let asked = Arc::new(Mutex::new(Vec::new()));

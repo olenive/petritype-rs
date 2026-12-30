@@ -160,9 +160,10 @@ pub struct TransitionStatus {
     /// for a binding did not come to the arc.
     pub waiting_for_work_inside: Option<crate::WorkInside>,
     /// Where it has no binding, the failure that makes the key `quiescent`
-    /// false of the first token that the filter of an arc of it refused for
-    /// that: a guard, a filter or a binding function that failed as the nets
-    /// the token carries were judged
+    /// false of the first token that the filter of an arc of it that
+    /// [needs a token](crate::ArcKind::requires_presence) refused for that:
+    /// a guard, a filter or a binding function that failed as the nets the
+    /// token carries were judged
     /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
     /// where something else also keeps those nets from being quiescent.
     pub failure_inside: Option<crate::FailureInside>,

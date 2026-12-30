@@ -322,13 +322,19 @@ fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
     *first = at.min(*first);
 }
 
-/// The first token that the filter of an input arc refused, as the searches
-/// `notes` keep asked it, for its key `quiescent`, false because a designer's
-/// function failed in a net the token carries: the arc, the first in the order
-/// declared, and the token's position in the arc's place.
-pub(crate) fn refused_not_judged(notes: &Notes) -> Option<(usize, usize)> {
-    let each = notes.not_judged.iter().enumerate();
-    each.filter_map(|(arc, at)| Some((arc, (*at)?))).next()
+/// The first token that the filter of an input arc of `transition` refused, as
+/// the searches `notes` keep asked it, for its key `quiescent`, false because a
+/// designer's function failed in a net the token carries: the arc, the first in
+/// the order declared, and the token's position in the arc's place. An arc that
+/// needs no token keeps its transition waiting for none, and is passed over.
+pub(crate) fn refused_not_judged(
+    transition: &TransitionSlot,
+    notes: &Notes,
+) -> Option<(usize, usize)> {
+    let refused = notes.not_judged.iter().enumerate();
+    refused
+        .filter_map(|(arc, at)| Some((arc, (*at)?)))
+        .find(|(arc, _)| transition.inputs[*arc].1.requires_presence())
 }
 
 /// The position of the token whose work inside the input arc at `arc` of

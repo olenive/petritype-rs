@@ -9,7 +9,6 @@
 use std::fmt;
 
 use crate::amount_arcs::{AmountHeld, reads_words, waiting_words};
-use crate::arc::Count;
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::deep::Level;
 use crate::error::{PathStep, SelectionFailed, TokenUse, carrier_said, token_use_words};
@@ -2148,8 +2147,7 @@ impl Net {
             let (place, kind) = slot.inputs[arc];
             // An arc that needs no token keeps its transition waiting for
             // nothing.
-            let needs = !matches!(kind.count, Count::All { at_least: 0, .. });
-            if !asks(arc) || kind.inhibits() || !needs {
+            if !asks(arc) || !kind.requires_presence() {
                 return None;
             }
             let at = self.with_notes(index, |notes| waits_inside(self, slot, arc, notes))?;
@@ -2192,8 +2190,8 @@ impl Net {
     }
 
     /// Why the first token that the filter of an arc of the transition at
-    /// `index` refused for its key `quiescent` has that key false, where a
-    /// designer's function failed in a net it carries. `None` for a transition
+    /// `index` that needs a token refused for its key `quiescent` has that key
+    /// false, where a designer's function failed in a net it carries. `None` for a transition
     /// with a binding, or that a place's limit alone holds back. Read from the
     /// notes of its answer, and what failed fails again with nothing asked in
     /// the piece of work under way.
@@ -2202,7 +2200,7 @@ impl Net {
             return None;
         }
         let refused = |notes: &std::cell::RefCell<crate::search::Notes>| {
-            crate::search::refused_not_judged(&notes.borrow())
+            crate::search::refused_not_judged(&self.transitions[index], &notes.borrow())
         };
         let (arc, at) = self.with_notes(index, refused)?;
         let (place, _) = self.transitions[index].inputs[arc];

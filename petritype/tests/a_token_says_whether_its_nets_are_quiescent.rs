@@ -12,9 +12,10 @@ use std::time::Duration;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::timing::Timing;
 use petritype::{
-    BuildError, Clock, ExternalState, Filter, Firing, Guard, GuardRefusal, KeyInfo, KeyKind,
-    KeyValue, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, Parameter, PathStep,
-    PlaceId, PlaceRef, Query, Stepping, TakeArc, TokenId, TransitionBuilder,
+    BuildError, Clock, ExternalState, Filter, Firing, Guard, GuardRefusal, InhibitorArc, KeyInfo,
+    KeyKind, KeyValue, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, Parameter,
+    PathStep, PlaceId, PlaceRef, Query, ResetArc, Stepping, SurveyArc, TakeArc, TokenId,
+    TransitionBuilder,
 };
 
 use crate::support;
@@ -805,6 +806,104 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
         b.key(cars, "plate", |_: &Net| 7_i64);
     });
     assert_eq!(net.transition_status(crush).unwrap().failure_inside, None);
+}
+
+/// The arc through which `Crush` of [`crushing`] meets its cars.
+#[derive(Debug, Clone, Copy)]
+enum Meets {
+    /// Every car, and at least so many.
+    Every(u32),
+    /// Every car, and at least the parameter `least`, this many.
+    EveryByParameter(u32),
+    /// Every car, read, and at least so many.
+    Reads(u32),
+    /// None: a car the filter accepts holds `Crush` back.
+    Inhibited,
+}
+
+/// A yard whose `Crush` takes a permit, and meets the cars through the arc
+/// `meets` with a filter on `quiescent`. The first of its two arcs of tokens
+/// is that of the cars.
+fn crushing(meets: Meets, permits: usize) -> Net {
+    let mut b = still();
+    let cars = b.place_nested::<Net>("Cars");
+    let permit = b.place_nested::<Net>("Permits");
+    b.stepping(cars, Stepping::TakeTurns);
+    b.seed(cars, [broken(false)]);
+    b.seed(permit, (0..permits).map(|_| broken(false)));
+    let permit = TakeArc::new(permit).filter(quiescent()).named("permit");
+    let every = ResetArc::new(cars).filter(quiescent());
+    match meets {
+        Meets::Every(least) => {
+            let every = every.at_least(least).named("cars");
+            b.transition(
+                "Crush",
+                (every, permit),
+                (),
+                |_: Vec<Lent<Net>>, _: Lent<Net>| (),
+            )
+            .inline();
+        }
+        Meets::EveryByParameter(least) => {
+            b.param("least", least);
+            let every = every.at_least(Parameter::named("least")).named("cars");
+            b.transition(
+                "Crush",
+                (every, permit),
+                (),
+                |_: Vec<Lent<Net>>, _: Lent<Net>| (),
+            )
+            .inline();
+        }
+        Meets::Reads(least) => {
+            let every = SurveyArc::new(cars).filter(quiescent()).at_least(least);
+            let every = every.named("cars");
+            b.transition(
+                "Crush",
+                (every, permit),
+                (),
+                |_: Vec<&Net>, _: Lent<Net>| (),
+            )
+            .inline();
+        }
+        Meets::Inhibited => {
+            b.transition("Crush", (permit,), (), |_: Lent<Net>| ())
+                .inhibitor(InhibitorArc::new(cars).filter(quiescent()).named("cars"))
+                .inline();
+        }
+    }
+    b.build().unwrap()
+}
+
+/// An arc that needs no token, one of every token with no least or an
+/// inhibitor arc, keeps its transition waiting for none that its filter
+/// refuses, so the failure that makes the key of such a token false is not
+/// why the transition is not enabled, and is not named: where another arc
+/// waits for a token it refused for a failure, that one is, and otherwise
+/// none. An arc of every token with a least waits for its tokens.
+#[test]
+fn an_arc_that_needs_no_token_names_no_failure_inside() {
+    let named = |meets: Meets, permits: usize| {
+        let net = crushing(meets, permits);
+        let crush = net.transition_named("Crush").unwrap();
+        let status = net.transition_status(crush).unwrap();
+        assert!(!status.enabled, "{meets:?}");
+        let failure = status.failure_inside;
+        failure.map(|failure| failure.token.name)
+    };
+    for meets in [
+        Meets::Every(0),
+        Meets::EveryByParameter(0),
+        Meets::Reads(0),
+        Meets::Inhibited,
+    ] {
+        assert_eq!(named(meets, 0), None, "{meets:?}");
+        assert_eq!(named(meets, 1).as_deref(), Some("Permits"), "{meets:?}");
+    }
+    for meets in [Meets::Every(1), Meets::EveryByParameter(1), Meets::Reads(1)] {
+        assert_eq!(named(meets, 0).as_deref(), Some("Cars"), "{meets:?}");
+        assert_eq!(named(meets, 1).as_deref(), Some("Cars"), "{meets:?}");
+    }
 }
 
 #[test]

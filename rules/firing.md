@@ -62,9 +62,10 @@ nothing and launch nothing.
 
 **A call that itself fails.** If a fire, step, launch, wait, catch-up
 or cancel itself fails, it launches nothing more, and it does not wait
-for any function that is still running. Before it gives its error, it
-lands each firing it launched whose function had returned as that
-landing began, later tries included. It reports the firings that
+for any function that is still running. What the call launched stays
+launched, and what it reserved stays reserved. Before it gives its
+error, it lands each firing it launched whose function had returned as
+that landing began, later tries included. It reports the firings that
 failed together with its own error.
 
 ### 3. Firing a transition by name

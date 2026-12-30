@@ -357,7 +357,17 @@ A round of a run does the same as a step here. A step that a limit on
 launches ends is no exception. If a step or fire ends in a failure,
 the holds stay as they were at its first offer.
 
-The library may work this out in any way that gives the same holds.
+**A function that fails as a step ends.** When checking holds after
+the last launch, the library asks a designer's function only if its
+answer is needed to determine a hold. It goes through the transitions
+that have an arc at a place that holds nets, in the order in which the
+net declares them, and it stops at the first failure. The step or fire
+then fails immediately, even though it has already launched or
+reserved one or more firings. The usual rules for a failed call apply
+(`firing.md` 2).
+
+The library may determine the holds in any way that produces the same
+holds and the same failures.
 
 **How holds are applied and released.** At each of the two moments, a
 hold is applied for each firable transition that waits for such a

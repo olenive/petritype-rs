@@ -1449,8 +1449,7 @@ fn r28_an_instant_that_is_the_reading_is_reached() {
     }
 }
 
-/// The clock comes to the instant, which its reading, a whole millisecond, does
-/// not show.
+/// The clock comes to the instant, rounded up to a whole millisecond.
 #[test]
 fn an_instant_between_two_milliseconds_is_reached() {
     for mode in MODES {
@@ -1461,6 +1460,7 @@ fn an_instant_between_two_milliseconds_is_reached() {
         };
         let summary = run(&mut net, mode, limits);
         assert_told(&net, &summary, &[InstantReached], &[]);
+        assert_eq!(net.now(), at(0) + Duration::from_millis(1));
     }
 }
 

@@ -516,7 +516,8 @@ pub struct Limits {
     /// net that quiesces at exactly the limit does not trip at all, because
     /// nothing was about to launch past it.
     pub error_after_n_firings: Option<u64>,
-    /// An instant on the net's clock to run to. On a clock that stands
+    /// An instant on the net's clock to run to, rounded up to a whole
+    /// millisecond as the run begins. On a clock that stands
     /// still, whenever the net is at rest and something is due at or before
     /// it ([`Net::next_due`]), the run advances the clock there and goes
     /// on; when nothing more is, it advances the clock to `until` and ends.
@@ -835,7 +836,7 @@ pub enum DriverError {
         crate::clock::written(*.now)
     )]
     BeforeNow {
-        /// The instant asked.
+        /// The instant asked, rounded up to a whole millisecond.
         until: SystemTime,
         /// The clock's reading.
         now: SystemTime,
@@ -851,7 +852,7 @@ pub enum DriverError {
         crate::clock::written(*.until)
     )]
     PastLastInstant {
-        /// The instant asked.
+        /// The instant asked, rounded up to a whole millisecond.
         until: SystemTime,
         /// What the call had done: nothing.
         summary: Box<RunSummary>,
@@ -952,6 +953,11 @@ pub enum DriverError {
 /// (see [the module docs](self#nothing-is-left-in-flight)).
 pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, DriverError> {
     refuse_while_held(net)?;
+    // Rounded once, here: the whole run goes by a whole millisecond.
+    let limits = Limits {
+        until: limits.until.map(crate::clock::whole_milliseconds_up),
+        ..limits
+    };
     if let Some(until) = limits.until {
         let now = net.now();
         if until < now {
@@ -5173,6 +5179,47 @@ mod tests {
                 );
                 assert_eq!((net.in_flight_summary().in_flight, tries), (0, 1), "{case}");
             }
+        }
+    }
+
+    /// On a clock that moves, a run until half a millisecond on sleeps until the
+    /// next whole millisecond, and launches what is due then (`time.md` 5).
+    #[test]
+    fn on_a_clock_that_moves_a_run_until_half_a_millisecond_on_ends_at_the_next_whole_one() {
+        let milli = Duration::from_millis(1);
+        let unlimited = |(_, limits): &(Mode, Limits)| limits.stop_after_n_firings.is_none();
+        for (mode, limits) in runs(Some(milli / 2)).filter(unlimited) {
+            let case = format!("{mode:?}, {limits:?}");
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let bells = b.place::<u32>("Bells");
+            b.seed(bells, [1]);
+            b.transition(
+                "Ring",
+                (TakeArc::new(bells).named("x"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .timing(crate::Timing::after(milli))
+            .inline();
+            let mut net = b.build().unwrap();
+            let waits = hand.hear_waits();
+            let summary = std::thread::scope(|scope| {
+                let running = scope.spawn(|| run(&mut net, mode, limits));
+                let left = waits.recv_timeout(Duration::from_secs(60));
+                hand.move_on(milli);
+                let ran = running.join().unwrap();
+                assert_eq!(left.expect("the run waits"), Some(milli), "{case}");
+                ran
+            });
+            let summary = summary.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(summary.counts.launched, 1, "{case}");
+            assert_eq!(
+                summary.reasons,
+                [EndReason::InstantReached, EndReason::AtRest],
+                "{case}"
+            );
         }
     }
 

@@ -57,7 +57,8 @@ milliseconds.
   denominator of at most a million that the rate is the nearest float
   to, so that `1/3` is a third. If there is no such fraction, the rate
   is taken as the decimal that it is written as.
-- A due instant, a deadline and a recheck are rounded up.
+- A due instant, a deadline and a recheck are rounded up. So is the
+  instant that a run is given to run until.
 - A clock's reading never goes back, even if the machine's time of day
   is set back.
 

@@ -365,6 +365,11 @@ deadline or a firing in flight there is a thing that it cannot do. It
 never moves the clock past one, and it ends at the first, naming it
 (`firing.md` 36).
 
+- Such a run names every firing that is in flight in the nets around
+  as it ends, whatever else kept it from moving the clock.
+- A transition that is due in a net around can wait for a token in
+  use besides. The run does not name that token: to find it would ask
+  functions of nets that the scope holds.
 - A firing around that holds the run's net does not arise: a scope is
   refused while such a firing holds the net.
 - The nets that one token carries are lent together, and each is

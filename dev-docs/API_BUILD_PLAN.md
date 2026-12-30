@@ -30,6 +30,10 @@ what each part must settle when it is specified.
 | 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
 | 9. Release | The viewer brought fully into line, examples and notebooks rewritten, the documents shrunk to what the code does not say, the people who depend on the libraries told | Last |
 
+The owner confirmed this order on 2026-12-30. Firing over time
+(`FUTURE.md`, "Quantitative Petri nets") is not among these parts.
+Whether it is built, and when, is decided again after part 8.
+
 ## What each part must settle
 
 - **Quantitative places (5).**

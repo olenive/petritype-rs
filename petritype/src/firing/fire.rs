@@ -827,7 +827,13 @@ impl Net {
     /// before the call met its own failure, and one that failed as the call
     /// landed it, a try among them. Empty where the last such call did not
     /// fail, or launched nothing that failed, and for a net no such call was
-    /// asked of; a run tells of its firings itself.
+    /// asked of.
+    ///
+    /// Of a [run](crate::drivers) that failed: what the call it failed in
+    /// tells, then each other firing that failed in the net's tree while the
+    /// run went, whoever launched it, in the order told. Not the one that is
+    /// the run's own error, and none whose failure ends no run: one
+    /// cancelled, or one that switched its transition off.
     ///
     /// The caller of a call that fails gets no [`Firing`] to read an
     /// [`outcome`](Firing::outcome) from, so it reads here what failed
@@ -895,6 +901,27 @@ impl Net {
             log::error!("a firing launched by a call that failed itself failed too: {each}");
         }
         self.failed_beside = failed;
+    }
+
+    /// Keeps, and logs, each of `told`, the failures told in this net's tree
+    /// while a run of it went that failed, but `own`, the run's error, and
+    /// those the call it failed in has kept already.
+    pub(crate) fn keep_failed_beside_a_run(
+        &mut self,
+        told: Vec<crate::FiringFailed>,
+        own: Option<&crate::FiringFailed>,
+    ) {
+        for mut failed in told {
+            let same = |other: &crate::FiringFailed| {
+                (other.firing, &other.nested_ids) == (failed.firing, &failed.nested_ids)
+            };
+            if own.is_some_and(same) || self.failed_beside.iter().any(same) {
+                continue;
+            }
+            failed.names = self.way_names(&failed.path);
+            log::error!("a firing failed too in a run that failed itself: {failed}");
+            self.failed_beside.push(failed);
+        }
     }
 
     /// Lands each firing of `launched`, which a call that failed launched

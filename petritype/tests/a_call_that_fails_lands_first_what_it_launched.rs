@@ -25,6 +25,7 @@ use std::task::{Context, Wake, Waker};
 use std::time::{Duration, SystemTime};
 
 use petritype::control::Value;
+use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::priority::{Offered, Selector};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, FiringId, FiringTask, Guard, Inside, Launch,
@@ -726,6 +727,70 @@ fn a_call_that_ends_well_tells_none() {
     let firing = net.fire(None).expect("a choice").expect("Ship");
     assert!(firing.outcome().is_some_and(|outcome| !outcome.landed()));
     assert!(beside(&net).is_empty());
+}
+
+/// A run ends with the first firing that failed in its tree, and each other is told
+/// beside that error, whoever launched it, until the next run.
+#[test]
+fn a_run_that_fails_tells_each_other_firing_that_failed_while_it_went() {
+    for mode in [Mode::Concurrent, Mode::Sequential] {
+        let (asked, gate) = (Asked::default(), Gate::new());
+        let shipping_of = |b: &mut NetBuilder, held: &[u32; 2]| {
+            let parcels = Parcels {
+                held,
+                at: 0,
+                broken: held,
+            };
+            let runs = Runs::OnAThread(gate.clone());
+            shipping(b, Fails::Guard, parcels, runs, (&asked, &First::default()))
+        };
+        let mut inner = NetBuilder::new();
+        let inside = shipping_of(&mut inner, &[3, 4]);
+        let mut b = NetBuilder::new();
+        let harbour = b.subnet_place("Harbour", made(inner)).id();
+        let at = shipping_of(&mut b, &[1, 2]);
+        let mut net = made(b);
+        let returns = Returns::of(&mut net);
+        assert_eq!(net.step().unwrap().len(), 2);
+        let launched = net.subnet_scope(harbour, |harbour| harbour.step().unwrap().len());
+        assert_eq!(launched.unwrap(), 2);
+        gate.open();
+        returns.take(4);
+
+        match drivers::run(&mut net, mode, Limits::default()) {
+            Err(DriverError::FiringFailed { error, .. }) => {
+                assert_eq!(error.to_string(), broke(at, 1), "{mode:?}");
+            }
+            other => panic!("{mode:?}: parcel 1 broke, not {other:?}"),
+        }
+        let told = net.failed_beside_call_error();
+        let words: Vec<_> = told.iter().map(|each| each.error.to_string()).collect();
+        assert_eq!(
+            words,
+            ["parcel 2 broke", "parcel 3 broke", "parcel 4 broke"],
+            "{mode:?}"
+        );
+        let to_harbour = [PathStep::Subnet { place: harbour }];
+        assert_eq!(told[0].path, [], "{mode:?}");
+        assert_eq!(told[1].path, to_harbour, "{mode:?}");
+        assert!(told[1].to_string().contains("Harbour"), "{}", told[1]);
+
+        let refused = Limits {
+            until: Some(SystemTime::UNIX_EPOCH),
+            ..Limits::default()
+        };
+        assert!(matches!(
+            drivers::run(&mut net, mode, refused),
+            Err(DriverError::BeforeNow { .. })
+        ));
+        assert!(beside(&net).is_empty(), "{mode:?}: it launched nothing");
+        net.switch_off(at.ship).unwrap();
+        (net.subnet_scope(harbour, |harbour| harbour.switch_off(inside.ship))
+            .unwrap())
+        .unwrap();
+        drivers::run(&mut net, mode, Limits::default()).unwrap();
+        assert!(beside(&net).is_empty(), "{mode:?}: it did not fail");
+    }
 }
 
 // ----- a landing that fails -----------------------------------------------------

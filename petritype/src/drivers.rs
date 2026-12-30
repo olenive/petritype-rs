@@ -945,6 +945,9 @@ pub enum DriverError {
 /// run with an async function no executor takes, and one that would block
 /// an executor of the calling thread, whose firing it leaves in flight.
 /// [`DriverError::NetHeld`] refuses a run of a net held still as it starts.
+/// Each other firing that failed in the net's tree while the run went is told
+/// by [`failed_beside_call_error`](Net::failed_beside_call_error), after a
+/// panic too.
 ///
 /// # Panics
 ///
@@ -956,6 +959,7 @@ pub enum DriverError {
 /// inside it, goes on to the caller once every firing airborne has landed
 /// (see [the module docs](self#nothing-is-left-in-flight)).
 pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, DriverError> {
+    net.failed_beside.clear();
     refuse_while_held(net)?;
     // Rounded once, here: the whole run goes by a whole millisecond. An error
     // keeps the instant as given.
@@ -1091,6 +1095,7 @@ pub fn run_indefinitely<F>(
 where
     F: FnMut(&mut Net),
 {
+    net.failed_beside.clear();
     refuse_while_held(net)?;
     let mut tally = Tally::default();
     let mut program = Program {
@@ -2832,6 +2837,16 @@ impl Ending {
         self.fuse.is_some() || self.first_failure.is_some()
     }
 
+    /// The failed firing that is the run's own error, if one is.
+    fn failed_firing(&self) -> Option<&FiringFailed> {
+        match &self.first_failure {
+            Some(Stopped::Step(StepError::FiringFailed(failed))) if self.fuse.is_none() => {
+                Some(failed)
+            }
+            _ => None,
+        }
+    }
+
     /// Keeps `error` if it is the first, after a failure told before it.
     fn fail(&mut self, error: StepError) {
         self.hear();
@@ -4017,7 +4032,8 @@ fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
 /// lands, goes on once they have all come home. What the loop returned
 /// comes back with what told it to stop launching. The run listens for the
 /// failures told in the net's tree from before the loop to its last
-/// landing.
+/// landing, and each but the one it ends with is then kept for
+/// [`Net::failed_beside_call_error`].
 fn with_crew<T>(
     net: &mut Net,
     tally: &mut Tally,
@@ -4041,6 +4057,13 @@ fn with_crew<T>(
     }
     ending.hear();
     net.stop_listening(&ending.listener);
+    let panicked = ended.is_err() || landed.is_some();
+    let own = if panicked {
+        None
+    } else {
+        ending.failed_firing()
+    };
+    net.keep_failed_beside_a_run(ending.listener.take_failures(), own);
     match (ended, landed) {
         (Ok(turned), None) => (turned, ending),
         // The crew goes with the unwind, and so the idle workers go home.

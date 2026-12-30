@@ -207,8 +207,9 @@ pub struct Net {
     /// duplicated or copied.
     pub(crate) keys_due: crate::one_call::KeysDue,
     /// The firings the last fire, step, launch, wait, catch-up or cancel asked
-    /// of this net launched, a later try among them, and that failed, where that call failed too
-    /// ([`failed_beside_call_error`](Net::failed_beside_call_error)). In
+    /// of this net launched, a later try among them, and that failed, where that
+    /// call failed too, or those that failed while its last run went, where the
+    /// run failed ([`failed_beside_call_error`](Net::failed_beside_call_error)). In
     /// memory only: never saved, duplicated or copied.
     pub(crate) failed_beside: Vec<crate::FiringFailed>,
     /// What the last fire, step, launch or cancel asked of this net did

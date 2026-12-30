@@ -1415,9 +1415,7 @@ fn a_check_after_the_last_launch_that_fails_lands_what_has_returned() {
         let told: Vec<String> = (yard.net.failed_beside_call_error().iter())
             .map(|failed| failed.error.to_string())
             .collect();
-        // A concurrent run tells it by its `Failed` event, and not beside.
-        let beside: &[&str] = if act == "run" { &[] } else { &["closed"] };
-        assert_eq!(told, beside, "{act}");
+        assert_eq!(told, ["closed"], "{act}");
         assert_eq!(yard.net.counts().failed, 1, "{act}");
         assert_eq!(
             yard.net.count(yard.at.operators.id()),

@@ -169,6 +169,8 @@ impl Above {
 #[derive(Debug, Default)]
 pub(crate) struct FailureListener {
     first: Mutex<Option<Heard>>,
+    /// Every failure heard that ends a run, in the order told.
+    failures: Mutex<Vec<FiringFailed>>,
     failed: AtomicU64,
     /// The net the run runs, where the way of what it hears begins.
     net: std::sync::OnceLock<NetId>,
@@ -193,6 +195,10 @@ impl FailureListener {
         if !failed.ends_a_run() {
             return;
         }
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(failed.clone());
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -218,6 +224,11 @@ impl FailureListener {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// Every failure heard that ends a run, in the order told, taken.
+    pub(crate) fn take_failures(&self) -> Vec<FiringFailed> {
+        std::mem::take(&mut *self.failures.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// How many firings it has heard fail, cancelled ones included.

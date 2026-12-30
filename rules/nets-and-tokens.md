@@ -196,6 +196,11 @@ A place can declare keys. A key is a named value that the library works
 out from each token of the place. A key is a string, a whole number,
 true or false, or a number with a fraction.
 
+A place that holds nets also has the key `quiescent`, which the library
+defines. `nets-inside-nets.md` 24 says what it means and when it is
+worked out. The rest of this rule and rule 12 are about the keys that a
+place declares.
+
 **When a token's keys are first worked out.** The library works out a
 token's keys when the token lands in the place. For a token that a
 write brings in, it works them out once, when it checks the write,

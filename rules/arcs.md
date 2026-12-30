@@ -273,7 +273,7 @@ It fails every other standard filter on that key.
 
 When the net is built, the library refuses:
 
-- a standard filter on a key that its place does not declare;
+- a standard filter on a key that its place does not have;
 - a test for equality on a key with a fraction;
 - a test of order on a key that is true or false;
 - a fixed value, or a parameter's value, of another kind than the key.

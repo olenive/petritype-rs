@@ -465,3 +465,63 @@ outer-first nets.
 
 A step that the program asks for, and a fire that names its transition,
 take no turn.
+
+## Outstanding work
+
+### 24. The key `quiescent`
+
+Every place declared to hold nets gives each of its tokens a key named
+`quiescent`, which is true or false.
+
+The name is reserved by the library. If the designer declares a key of
+the same name on such a place, the library refuses to build the net.
+
+**What it means.** The key is true when every net carried by the token
+is quiescent.
+
+A net is quiescent when both of the following hold in the net itself
+and in every net inside it, at every depth:
+
+- no transition is enabled;
+- no firing is under way.
+
+A firing is under way if any of the following applies:
+
+- it is in flight;
+- it is reserved;
+- it is between tries;
+- a function it abandoned is still running.
+
+An enabled timed transition prevents its net from being quiescent,
+even if it is not yet due. A transition that is switched off is not
+enabled.
+
+**Nets in driven places.** A driven place is one whose stepping rule is
+passive (rule 23). Only the program fires transitions in a net in a
+driven place, or in any net inside it. When determining quiescence, the
+library therefore ignores enabled transitions in those nets. It still
+counts any firings under way there.
+
+**Quiescence and completion.** A quiescent net has not necessarily
+reached its goal. A net that is stuck because it lacks a required token
+can also be quiescent.
+
+**When the key is worked out.** The library works the key out only when
+it is read by an arc filter, a query or a reader of the net's state.
+
+The net's state includes the key only for places where an arc of the
+net filters on it.
+
+**External state.** If the value of the key depends on a transition
+that reads external state, the library works it out again in each piece
+of work that reads the key (`nets-and-tokens.md` 14).
+
+**When a designer's function fails.** If a guard, filter or binding
+function fails while the library is determining whether a transition is
+enabled, and its answer is needed to determine quiescence, the key is
+false.
+
+Reading the key does not raise the error. A fire, step or run that
+encounters the failure reports it in the usual way. When the library
+says why a transition is not enabled, and the reason is a key that is
+false because of such a failure, it names the failure.

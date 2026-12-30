@@ -98,7 +98,7 @@ use crate::filter_answers::{Asking, FilterAnswers};
 use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId};
 use crate::index::{KeyIndex, matching};
-use crate::keys::{key_at, keys_at};
+use crate::keys::{KeyValue, key_at, keys_at};
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
@@ -327,10 +327,11 @@ fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
 /// searches `notes` keep asked the filters of its input arcs, for its key
 /// `quiescent`, false because a designer's function failed in a net the token
 /// carries: the arc, the first in the order declared, and the token's position
-/// in the arc's place. It is one that the filter refused for that, where it
-/// accepts fewer than the arc needs, or one that an inhibitor arc counts for
-/// that, where the arc would be met without such tokens. The filter is asked of
-/// the tokens that no search came to, until that is known.
+/// in the arc's place. It is one that the filter refused for that, where the arc
+/// is short of tokens ([`Search::short_by_not_judged`]), or one that an inhibitor
+/// arc counts for that, where the arc would be met without such tokens
+/// ([`Search::closed_by_not_judged`]). The filter is asked of the tokens that no
+/// search came to, until that is known.
 pub(crate) fn held_back_by_not_judged(
     net: &Net,
     transition: &TransitionSlot,
@@ -339,28 +340,14 @@ pub(crate) fn held_back_by_not_judged(
     let aside = Aside::default();
     let search = Search::new(net, transition, Busy::enabling(), &aside, false, notes);
     let mut inputs = transition.inputs.iter().enumerate();
-    inputs.find_map(|(arc, &(place, kind))| {
-        let first = *notes.borrow().not_judged.get(arc)?.first()?;
-        let mut accepted = search.tokens(arc, place, search.plain(arc));
-        let is_why = if kind.inhibits() {
-            let closes = closes_at(kind);
-            let (mut not_judged, mut others) = (0, 0);
-            while others < closes
-                && let Some((at, _)) = accepted.next()
-            {
-                let counted_for_it = notes.borrow().not_judged[arc].contains(&at);
-                *(if counted_for_it {
-                    &mut not_judged
-                } else {
-                    &mut others
-                }) += 1;
-            }
-            others < closes && others + not_judged >= closes
+    inputs.find_map(|(arc, (_, kind))| {
+        let not_judged = notes.borrow().not_judged.get(arc)?.clone();
+        let at = if kind.inhibits() {
+            search.closed_by_not_judged(arc, &not_judged)
         } else {
-            let needs = tokens_needed(transition, arc);
-            accepted.take(needs).count() < needs
+            search.short_by_not_judged(arc, &not_judged)
         };
-        is_why.then_some((arc, first))
+        at.map(|at| (arc, at))
     })
 }
 
@@ -1198,6 +1185,111 @@ impl<'s> Search<'s> {
                 return Some((at, slot.tokens[at].0));
             }
         }))
+    }
+
+    /// The first of `not_judged`, the positions of the tokens that the inhibitor
+    /// arc at `arc` counts for a failure inside, where the arc finds its count and
+    /// would not without them.
+    fn closed_by_not_judged(&self, arc: usize, not_judged: &BTreeSet<usize>) -> Option<usize> {
+        let first = *not_judged.first()?;
+        let (place, kind) = self.transition.inputs[arc];
+        let closes = closes_at(kind);
+        let mut accepted = self.tokens(arc, place, self.plain(arc));
+        let (mut for_it, mut others) = (0, 0);
+        while others < closes
+            && let Some((at, _)) = accepted.next()
+        {
+            // The filter is asked as the tokens are come to, and notes more.
+            let counted_for_it = self.notes.borrow().not_judged[arc].contains(&at);
+            *(if counted_for_it {
+                &mut for_it
+            } else {
+                &mut others
+            }) += 1;
+        }
+        (others < closes && others + for_it >= closes).then_some(first)
+    }
+
+    /// The first of `not_judged`, the positions of the tokens that the filter of the
+    /// arc at `arc`, which takes or reads, refused for a failure inside, where the
+    /// filter accepts fewer tokens than the arc needs.
+    ///
+    /// Of an arc that a `same_key` pairs, only the tokens with the key of one that
+    /// the filter of the other arc accepts are counted, since no other is of use to
+    /// it. The later arc of the pair was asked of those alone. Of the earlier one a
+    /// token refused that has none to pair with is passed over, unless none of them
+    /// has: then the other arc is short too, and this one is judged by itself.
+    fn short_by_not_judged(&self, arc: usize, not_judged: &BTreeSet<usize>) -> Option<usize> {
+        let first = *not_judged.first()?;
+        let (inputs, pins) = (&self.transition.inputs, &self.transition.pins);
+        let (place, _) = inputs[arc];
+        let needs = tokens_needed(self.transition, arc);
+        if let Some(Pin { from, .. }) = pins.iter().find(|pin| pin.arc == arc) {
+            let (other, kind) = inputs[*from];
+            // Each time of a batch firing has a token of its own from an arc that
+            // takes, and so a key of its own.
+            let a_key_each_time = self.transition.batch.is_some() && kind.consumes();
+            let mut found = BTreeSet::new();
+            let mut offered = self.tokens(*from, other, self.plain(*from));
+            let enough = offered.any(|(at, _)| {
+                if !a_key_each_time {
+                    found.clear();
+                }
+                found.extend(self.paired_with((*from, at), arc).take(needs));
+                found.len() >= needs
+            });
+            return (!enough).then_some(first);
+        }
+        let later = || pins.iter().filter(|pin| pin.from == arc);
+        let pairs =
+            |at: usize| later().all(|pin| self.paired_with((arc, at), pin.arc).next().is_some());
+        let mut accepted = self.tokens(arc, place, self.plain(arc));
+        if later().next().is_some()
+            && let Some(&refused) = not_judged.iter().find(|&&at| pairs(at))
+        {
+            // How many there are with each key of an arc that reads, which has one
+            // token for every time of a batch firing.
+            let mut found: HashMap<Vec<Option<KeyValue>>, usize> = HashMap::new();
+            let slot = slot_of(self.places, place)?;
+            let enough = accepted.any(|(at, _)| {
+                if !pairs(at) {
+                    return false;
+                }
+                let read = later().filter(|pin| !inputs[pin.arc].1.consumes());
+                let key = read.map(|pin| key_at(slot, at, &pin.from_key)).collect();
+                let count = found.entry(key).or_default();
+                *count += 1;
+                *count >= needs
+            });
+            return (!enough).then_some(refused);
+        }
+        (accepted.take(needs).count() < needs).then_some(first)
+    }
+
+    /// The positions of the tokens that the filter of the arc at `other` accepts and
+    /// that the `same_key`s between the two arcs pair with the token at `at` of the
+    /// arc at `arc`, oldest first. No token pairs with itself, where both arcs are on
+    /// one place.
+    fn paired_with(
+        &self,
+        (arc, at): (usize, usize),
+        other: usize,
+    ) -> Box<dyn Iterator<Item = usize> + '_> {
+        let ((place, _), (on, _)) = (self.transition.inputs[arc], self.transition.inputs[other]);
+        let Some(slot) = slot_of(self.places, place) else {
+            return Box::new(std::iter::empty());
+        };
+        let filter = self.transition.filters[other].as_ref();
+        let mut resolved = resolve(filter, self.params, self.holds_nets(on));
+        for pin in &self.transition.pins {
+            if (pin.from, pin.arc) == (arc, other) {
+                resolved.pin(&pin.key, key_at(slot, at, &pin.from_key));
+            } else if (pin.arc, pin.from) == (arc, other) {
+                resolved.pin(&pin.from_key, key_at(slot, at, &pin.key));
+            }
+        }
+        let found = self.tokens(other, on, &resolved).map(|(at, _)| at);
+        Box::new(found.filter(move |&found| on != place || found != at))
     }
 
     /// What the survey arc at `arc` reads beside what the other arcs on its

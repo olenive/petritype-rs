@@ -1042,6 +1042,205 @@ fn an_arc_that_found_its_tokens_names_no_failure_inside() {
     }
 }
 
+/// A yard whose `Crush` takes a slip and a car of the owner that the slip names, and an
+/// operator, of whom there is none. The nets of the cars are named by their owners.
+fn crushing_for(slips: &[&'static str], cars: Vec<(&'static str, Net)>, cars_first: bool) -> Net {
+    let mut b = still();
+    let yard = b.place_nested::<Convoy>("Cars");
+    let desk = b.place::<&'static str>("Slips");
+    let operators = b.place::<u32>("Operators");
+    b.stepping(yard, Stepping::TakeTurns);
+    b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
+    b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
+    b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
+    b.seed(desk, slips.iter().copied());
+    let car = TakeArc::new(yard).filter(quiescent()).named("car");
+    let slip = TakeArc::new(desk).named("slip");
+    let operator = TakeArc::new(operators).named("operator");
+    let pairs = Guard::same_key(("slip", "owner"), ("car", "owner"));
+    if cars_first {
+        let arcs = (car, slip, operator);
+        b.transition(
+            "Crush",
+            arcs,
+            (),
+            |_: Lent<Convoy>, _: Lent<&'static str>, _: Lent<u32>| (),
+        )
+        .guard(pairs)
+        .inline();
+    } else {
+        let arcs = (slip, car, operator);
+        b.transition(
+            "Crush",
+            arcs,
+            (),
+            |_: Lent<&'static str>, _: Lent<Convoy>, _: Lent<u32>| (),
+        )
+        .guard(pairs)
+        .inline();
+    }
+    b.build().unwrap()
+}
+
+/// The position among the cars of the one whose failure the status of `Crush` names.
+fn car_named(net: &Net) -> Option<usize> {
+    let crush = net.transition_named("Crush").unwrap();
+    let status = net.transition_status(crush).unwrap();
+    assert!(!status.enabled && !status.enabling_failed);
+    assert_eq!(net.transition_statuses()[crush.index() as usize], status);
+    let failure = status.failure_inside?;
+    let cars = ids(net, "Cars");
+    cars.iter().position(|&id| id == failure.token.id)
+}
+
+/// The slip names Ann, whose car's guard fails. Ben has a quiescent car, which is of no use
+/// to `Crush`, and one whose guard fails, of which nothing is said. It makes no difference
+/// which of the two arcs is declared first.
+#[test]
+fn an_arc_paired_by_a_key_names_the_failure_of_a_token_of_that_key() {
+    for cars_first in [false, true] {
+        let ann = || ("Ann", broken(false));
+        let ben = || ("Ben", broken(false));
+        let idle = || ("Ben", car(0));
+        let named = |cars| car_named(&crushing_for(&["Ann"], cars, cars_first));
+        assert_eq!(named(vec![ann(), ben(), idle()]), Some(0), "{cars_first}");
+        assert_eq!(named(vec![ben(), idle(), ann()]), Some(2), "{cars_first}");
+        // Ann's other car has work left.
+        let cars = vec![ben(), ("Ann", car(1)), ann(), idle()];
+        assert_eq!(named(cars), Some(2), "{cars_first}");
+    }
+}
+
+/// Ann has a second car, which is quiescent, so that what is missing is an operator alone.
+/// With a slip for each owner, a car of either is enough.
+#[test]
+fn an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside() {
+    for cars_first in [false, true] {
+        let named =
+            |slips: &[&'static str], cars| car_named(&crushing_for(slips, cars, cars_first));
+        let cars = || vec![("Ann", broken(false)), ("Ann", car(0)), ("Ben", car(1))];
+        assert_eq!(named(&["Ann"], cars()), None, "{cars_first}");
+        let cars = || vec![("Ann", broken(false)), ("Ben", car(0))];
+        assert_eq!(named(&["Ann", "Ben"], cars()), None, "{cars_first}");
+        assert_eq!(named(&["Ann"], cars()), Some(0), "{cars_first}");
+    }
+    // There is no slip, and the arc at the cars is judged by itself.
+    let named = |cars| car_named(&crushing_for(&[], cars, true));
+    assert_eq!(named(vec![("Ann", broken(false)), ("Ann", car(0))]), None);
+    assert_eq!(
+        named(vec![("Ann", broken(false)), ("Ann", car(1))]),
+        Some(0)
+    );
+}
+
+/// Each firing of `Crush` does its work for two slips at least, each with a car of its owner,
+/// and there is no permit. Each slip has found its car, though no owner has two; and where one
+/// has not, the failure in the car that it would take is named.
+#[test]
+fn an_arc_paired_by_a_key_needs_a_token_for_each_time_of_a_batch_firing() {
+    let named = |slips: &[&'static str], cars: Vec<(&'static str, Net)>, permits: u32| {
+        let mut b = still();
+        let yard = b.place_nested::<Convoy>("Cars");
+        let desk = b.place::<&'static str>("Slips");
+        let permit = b.place::<u32>("Permits");
+        b.stepping(yard, Stepping::TakeTurns);
+        b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
+        b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
+        b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
+        b.seed(desk, slips.iter().copied());
+        b.seed(permit, 0..permits);
+        let arcs = (
+            TakeArc::new(desk).list_of(1).named("slip"),
+            TakeArc::new(yard)
+                .filter(quiescent())
+                .list_of(1)
+                .named("car"),
+            TakeArc::new(permit).list_of(1).named("permit"),
+        );
+        b.transition(
+            "Crush",
+            arcs,
+            (),
+            |_: Vec<Lent<&'static str>>, _: Vec<Lent<Convoy>>, _: Vec<Lent<u32>>| (),
+        )
+        .guard(Guard::same_key(("slip", "owner"), ("car", "owner")))
+        .batch()
+        .batch_at_least(2)
+        .inline();
+        car_named(&b.build().unwrap())
+    };
+    let cars = || {
+        vec![
+            ("Ann", broken(false)),
+            ("Ann", car(0)),
+            ("Ben", car(0)),
+            ("Cat", car(0)),
+        ]
+    };
+    assert_eq!(named(&["Ann", "Ben"], cars(), 0), None);
+    assert_eq!(named(&["Ann", "Ann"], cars(), 2), Some(0));
+}
+
+/// `Crush` reads one slip for all the times of a firing, which are two at least, so the cars
+/// are all of the owner that this slip names. Ann has a quiescent car and one whose guard
+/// fails, and Ben has a quiescent one: the failure keeps Ann short of a car, whichever arc is
+/// declared first. With one more quiescent car of hers, only the permits are missing.
+#[test]
+fn an_arc_paired_by_a_key_with_one_that_reads_needs_every_token_of_one_key() {
+    for cars_first in [false, true] {
+        let named = |cars: Vec<(&'static str, Net)>, permits: u32| {
+            let mut b = still();
+            let yard = b.place_nested::<Convoy>("Cars");
+            let desk = b.place::<&'static str>("Slips");
+            let permit = b.place::<u32>("Permits");
+            b.stepping(yard, Stepping::TakeTurns);
+            b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
+            b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
+            b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
+            b.seed(desk, ["Ann", "Ben"]);
+            b.seed(permit, 0..permits);
+            let car = TakeArc::new(yard)
+                .filter(quiescent())
+                .list_of(1)
+                .named("car");
+            let slip = ReadArc::new(desk).named("slip");
+            let permit = TakeArc::new(permit).list_of(1).named("permit");
+            let pairs = Guard::same_key(("slip", "owner"), ("car", "owner"));
+            if cars_first {
+                let arcs = (car, slip, permit);
+                b.transition(
+                    "Crush",
+                    arcs,
+                    (),
+                    |_: Vec<Lent<Convoy>>, _: &&'static str, _: Vec<Lent<u32>>| (),
+                )
+                .guard(pairs)
+                .batch()
+                .batch_at_least(2)
+                .inline();
+            } else {
+                let arcs = (slip, car, permit);
+                b.transition(
+                    "Crush",
+                    arcs,
+                    (),
+                    |_: &&'static str, _: Vec<Lent<Convoy>>, _: Vec<Lent<u32>>| (),
+                )
+                .guard(pairs)
+                .batch()
+                .batch_at_least(2)
+                .inline();
+            }
+            car_named(&b.build().unwrap())
+        };
+        let (ann, ben) = (|| ("Ann", car(0)), || ("Ben", car(0)));
+        let cars = vec![("Ann", broken(false)), ann(), ben()];
+        assert_eq!(named(cars, 2), Some(0), "{cars_first}");
+        let cars = vec![("Ann", broken(false)), ann(), ben(), ann()];
+        assert_eq!(named(cars, 0), None, "{cars_first}");
+    }
+}
+
 /// Each firing of `Crush` does its work for two cars at least, and there is no permit,
 /// so that the search asks for one car alone: car 1's guard fails, and car 2 is
 /// quiescent. A third would do, and the designer's filter fails of it. Nothing says

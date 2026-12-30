@@ -53,10 +53,12 @@ Whether it is built, and when, is decided again after part 8.
     transitions only and a runner's started net fires one transition at a
     time (the owner, 2026-12-07), since the libraries' runs treated nets inside
     differently and a rule built then would be built twice.
-  - A firing in a net inside made an ordinary firing in flight. Today
-    Rust's deep step runs it within the call, so its runner answers only
-    its heartbeat meanwhile (the owner, 2026-12-05), and Python's runner serves
-    requests meanwhile through private pieces of the library.
+  - A firing in a net inside is an ordinary firing in flight (the
+    owner, 2026-12-30; `rules/nets-inside-nets.md` 22, `rules/firing.md`
+    2, 4 and 27). A fire that leaves the choice to the net answers at
+    launch, in the library and through a runner, and a wait asked of a
+    net serves a firing of any net of its tree. This is being built
+    first.
   - What a run's summary counts at every depth, and what it counts while
     a firing holds a token that carries a net.
   - How far a net's refusal to launch reaches while an abandoned function
@@ -211,7 +213,20 @@ the release that carries it.
 |---|---|---|
 | The four stepping rules | Autonomous or driven, and an arc that filters on `quiescent` | 6 |
 | A path or a nested id as an address | The net's id; a path only describes, as a location | 6 |
+| A fire that leaves the choice to the net waits until a firing that it launched in a net inside has ended | It answers at launch unless it is asked to wait, as for a firing of the net itself. "Inner first" orders launches only: the net around may fire while a function of a net inside is still running | 6 |
+| A fire that finds nothing to fire shows that the nets inside have finished their work | It shows only that nothing can launch now: a function of a net inside may still be running | 6 |
+| The firing that such a fire hands back shows a failure inside | The firing is handed back in flight, and a later call that lands tells the failure | 6 |
+| Rust's `Net::fire_choice_with` | Gone: a fire answers at launch, so nothing is left for its function to watch | 6 |
 | `load` | `create` | 8 |
 | `set_param`, `get_place_tokens` | `set_parameter`, `get_tokens` | 8 |
 | `get_state` carrying structure and drawing | `get_definition`, `get_drawing`, and `get_state` for what changes | 8 |
 | One stream of every event, inner ones wrapped | A subscription per net | 8 |
+
+The release notes show the three rows on a fire with one example. A
+scrapyard has one car and two operators. Removing the car's radio
+takes a while, `Crush` takes the car and an operator, and `Lunch`
+takes an operator who does not come back. Five fires in a row crush
+the car today. After the change the third fire sends an operator to
+lunch, because the radio is still being removed, and the car is never
+crushed. A program that needs today's order asks each fire to wait
+for the end.

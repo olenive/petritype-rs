@@ -964,12 +964,14 @@ impl Net {
     }
 
     /// Whether, by its own parts alone, this net waits for nothing: an outermost
-    /// net that holds no nets, in which nothing is under way, abandoned or timed
-    /// and nothing reads external state.
+    /// net that holds no nets, in which nothing is under way, abandoned or timed,
+    /// no function that is over keeps a token and nothing reads external state.
     fn waits_for_nothing(&self) -> bool {
         !self.holds_nets
             && self.clock.is_outermost()
             && self.abandoned.is_empty()
+            && self.unreleased.is_empty()
+            && self.loaned.is_empty()
             && self.elsewhere.is_empty()
             && !self.kept.any_timed()
             && !self.kept.reads_external()
@@ -984,6 +986,11 @@ impl Net {
     /// short of it at something due by the clock's reading that it could not do,
     /// around its net too (`time.md` 26): the clock then names that.
     pub(crate) fn why_at_rest(&self, until: Option<SystemTime>) -> Option<WhyEnded> {
+        if self.waits_for_nothing() {
+            #[cfg(feature = "check-kept-answers")]
+            assert_eq!(self.waiting(), None, "a net with nothing under way waits");
+            return Some(self.waited_for_nothing(until, EndReason::AtRest));
+        }
         let _work = self.begin_need();
         let now = self.now();
         let still = self.clock_rate() == Some(0.0);
@@ -1092,6 +1099,19 @@ impl Net {
         ))
     }
 
+    /// Why a run of this net, given `until`, ended because of `ended`, waiting
+    /// for nothing: that, after its instant where the clock has come to it.
+    fn waited_for_nothing(&self, until: Option<SystemTime>, ended: EndReason) -> WhyEnded {
+        let reached = until.is_some_and(|until| self.clock.shared().has_come_to(until));
+        WhyEnded {
+            reasons: match reached {
+                true => vec![EndReason::InstantReached, ended],
+                false => vec![ended],
+            },
+            ..WhyEnded::default()
+        }
+    }
+
     /// Why a run of this net, given `until`, ended because of `ended`, its limit
     /// on launches or a stop: that, with every other reason that no function is
     /// asked for, and what is known without asking. It does not say that the
@@ -1101,6 +1121,9 @@ impl Net {
         ended: EndReason,
         until: Option<SystemTime>,
     ) -> WhyEnded {
+        if self.waits_for_nothing() {
+            return self.waited_for_nothing(until, ended);
+        }
         let still = until.filter(|_| self.clock_rate() == Some(0.0));
         let around = still.and_then(|until| Some((until, self.around_a_run()?)));
         let now = self.now();

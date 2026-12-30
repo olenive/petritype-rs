@@ -1423,12 +1423,14 @@ fn run_sequential_with(
 }
 
 /// How the rounds of a [`run`] ended where nothing stopped them.
+// A run makes one, so that it is not boxed.
+#[allow(clippy::large_enum_variant)]
 enum Ended {
     /// At its limit on launches, nothing in flight and no try due that can
     /// launch: why is told once the run is over, asking no function.
     Capped,
     /// For what this says, read in the piece of work of its last round.
-    Why(Box<WhyEnded>),
+    Why(WhyEnded),
 }
 
 impl Ended {
@@ -1436,7 +1438,7 @@ impl Ended {
     fn summary(self, net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
         let why = match self {
             Ended::Capped => net.why_without_asking(EndReason::LaunchLimitReached, limits.until),
-            Ended::Why(why) => *why,
+            Ended::Why(why) => why,
         };
         tally.summary_of(why)
     }
@@ -1612,7 +1614,7 @@ fn end_at_until(
     }
     let until = limits.until.expect("a run ends at an instant it was given");
     match net.why_at(until, tally.capped(limits)) {
-        Ok(why) => Some(Ended::Why(Box::new(why))),
+        Ok(why) => Some(Ended::Why(why)),
         Err(failed) => {
             ending.fail(StepError::SelectionFailed(failed));
             None
@@ -3423,7 +3425,7 @@ impl Crew {
             self.thread_limit = ThreadLimit::of(net.threads(), Arc::clone(&self.clock));
             std::thread::yield_now();
         }
-        why.map(|why| Ended::Why(Box::new(why)))
+        why.map(Ended::Why)
     }
 
     /// Whether a run about to end or sleep goes on at once instead: a

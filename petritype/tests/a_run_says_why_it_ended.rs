@@ -17,8 +17,9 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
     Clock, DueKind, EndReason, ExternalState, Guard, HeldBackBy, HolderState, HorizonForRunsInside,
-    Lent, ManualTime, Net, NetBuilder, NotFiredHere, PassOn, PathStep, PlaceId, PlaceRef, ReadArc,
-    Stepping, SurveyArc, TakeArc, Timing, TransitionBuilder, WaitedFor, WaitedForKind, Waiting,
+    Lent, Loan, ManualTime, Net, NetBuilder, NotFiredHere, PassOn, PathStep, PlaceId, PlaceRef,
+    ReadArc, Stepping, SurveyArc, TakeArc, Timing, TransitionBuilder, WaitedFor, WaitedForKind,
+    Waiting,
 };
 
 use EndReason::{
@@ -26,6 +27,7 @@ use EndReason::{
 };
 
 use crate::support;
+use support::executors::Pool;
 use support::gate::{Gate, Returns, patiently};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
@@ -1606,6 +1608,56 @@ fn a_net_held_still_for_a_transition_says_so() {
         );
         gate.open();
         returns.take(2);
+    }
+}
+
+/// `Cut`, async, was handed a loan of the tool and failed; the program keeps the
+/// loan, and `Grind` would take the tool. Nothing else is under way in the net.
+#[test]
+fn a_token_that_a_kept_loan_holds_is_named() {
+    for mode in MODES {
+        for limits in [Limits::default(), until(0)] {
+            let (keep, kept) = std::sync::mpsc::channel();
+            let keep = Mutex::new(keep);
+            let mut net = still(|b| {
+                let tools = b.place::<u32>("Tools");
+                b.seed(tools, [1]);
+                let tool = (TakeArc::new(tools).named("tool"),);
+                b.transition_async("Cut", tool, (), move |tool: Loan<u32>| {
+                    keep.lock().unwrap().send(tool).unwrap();
+                    async { Err::<(), _>(std::io::Error::other("slipped")) }
+                })
+                .switched_off_when_failed(true);
+                let tool = (TakeArc::new(tools).named("tool"),);
+                b.transition("Grind", tool, (), |_: Lent<u32>| {}).inline();
+            });
+            let pool = Pool::new(1);
+            net.set_spawner(pool.spawner()).unwrap();
+            let returns = Returns::of(&mut net);
+            begin(&mut net, "Cut");
+            returns.next();
+            net.catch_up().unwrap();
+            let loan = kept.recv().unwrap();
+            let summary = run(&mut net, mode, limits);
+            let reasons: &[EndReason] = match limits.until {
+                Some(_) => &[InstantReached, Waits],
+                None => &[Waits],
+            };
+            let named = [said("free_token", "Grind", None, None, &[], &["token"])];
+            assert_told(&net, &summary, reasons, &named);
+            let HeldBackBy::Token {
+                holder: Some(holder),
+                ..
+            } = &summary.waits_for[0].held_back_by[0]
+            else {
+                panic!("{summary:?}");
+            };
+            assert_eq!(
+                (holder.name.as_str(), holder.state),
+                ("Cut", HolderState::Keeps)
+            );
+            drop(loan);
+        }
     }
 }
 

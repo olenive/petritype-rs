@@ -2380,6 +2380,192 @@ fn case_f_a_hold_stays_after_a_launch_while_crush_waits_for_a_thread() {
     }
 }
 
+/// The one thread a call is given.
+fn one_thread() -> Launch {
+    Launch {
+        threads: std::num::NonZeroUsize::new(1),
+        ..Launch::default()
+    }
+}
+
+/// The yard in which `holder`, `Crush` declared further by `crush` or a transition
+/// that `more` declares, holds the busy car 2 and needs the one thread, which `Press`
+/// has until the gate opens, as the idle car 3 comes: that gate, the firing of
+/// `Press`, and the id of car 3's net. `Weigh` is switched off, and the parameter
+/// `broken` is false.
+fn with_an_idle_car_come(
+    crush: Declares,
+    more: More,
+    holder: &str,
+) -> (Yard, Gate, Firing, petritype::NetId) {
+    let pressed = Gate::new();
+    let press = |b: &mut NetBuilder, at: Places| {
+        more(b, at);
+        b.param("broken", false);
+        let bales = b.place::<u32>("Bales");
+        b.seed(bales, [1]);
+        let pressed = pressed.clone();
+        let arcs = (TakeArc::new(bales).named("bale"),);
+        b.transition("Press", arcs, (), move |_: Lent<u32>| pressed.pass());
+    };
+    let mut yard = scrapyard(&Shape {
+        async_radio: true, // so that Press alone has a thread
+        on_a_thread: true,
+        crush,
+        ..c_with(&[1], &press)
+    });
+    yard.net.check_kept_answers(false);
+    let named = |yard: &Yard, name| yard.net.transition_named(name).unwrap();
+    let press = named(&yard, "Press");
+    let pressing = yard.net.fire(press).unwrap().expect("named");
+    let weigh = named(&yard, "Weigh");
+    yard.net.switch_off(weigh).unwrap();
+    if holder != "Crush" {
+        yard.net.switch_off(yard.crush).unwrap();
+        yard.crush = named(&yard, holder);
+    }
+    assert_eq!(yard.net.step_with(one_thread()).unwrap(), []);
+    assert!(yard.is_held());
+    yard.launched();
+    let car_3 = car(false, false, &yard.gate);
+    let id = car_3.id();
+    yard.net.put(yard.at.yard, car_3);
+    (yard, pressed, pressing, id)
+}
+
+impl Yard {
+    /// Whether the car of the net `id` is held still.
+    fn holds(&mut self, id: petritype::NetId) -> bool {
+        let busy = std::mem::replace(&mut self.busy, id);
+        let held = self.is_held();
+        self.busy = busy;
+        held
+    }
+
+    /// Lets an async `Remove radio` return, and the thread that polls it end.
+    fn ends(mut self) {
+        self.gate.open();
+        drop(self.pool.take());
+    }
+
+    fn switch(&mut self, name: &str, on: bool) {
+        let transition = self.net.transition_named(name).unwrap();
+        match on {
+            true => self.net.switch_on(transition).unwrap(),
+            false => self.net.switch_off(transition).unwrap(),
+        };
+    }
+}
+
+/// Car 2 is still the car of its oldest binding, tokens in use counted: `Crush` holds
+/// it, and not car 3, which a launch would take, before a launch and after one, until
+/// it has a thread.
+#[test]
+fn case_f_crush_holds_the_busy_car_on_while_it_waits_for_a_thread_though_an_idle_car_comes() {
+    // Else it would wait for car 2 anew, as it takes car 3.
+    let once_at_a_time = |crush: &mut TransitionBuilder<'_>, _: Places| {
+        crush.auto_concurrency(1);
+    };
+    for how in STEP_AND_FIRE {
+        let (mut yard, pressed, pressing, car_3) =
+            with_an_idle_car_come(&once_at_a_time, &nothing, "Crush");
+        assert_eq!(yard.net.step_with(one_thread()).unwrap(), []);
+        assert!(yard.is_held() && !yard.holds(car_3), "{how}");
+        yard.switch("Weigh", true);
+        match how {
+            "step" => drop(yard.net.step_with(one_thread()).unwrap()),
+            _ => drop(yard.net.fire_with(None, one_thread()).unwrap()),
+        }
+        assert_eq!(yard.launched(), ["Weigh"], "{how}");
+        assert!(yard.is_held() && !yard.holds(car_3), "{how}");
+        yard.switch("Weigh", false);
+        pressed.open();
+        yard.net.wait(&[pressing]).unwrap();
+        let crushing = yard.net.step_with(one_thread()).unwrap();
+        yard.net.wait(&crushing).unwrap();
+        assert_eq!(yard.launched(), ["Crush"], "{how}");
+        let left = yard.net.tokens(yard.at.yard.id()).next().unwrap().1;
+        assert_eq!(left.downcast_ref::<Net>().unwrap().id(), yard.busy, "{how}");
+        assert_eq!(yard.net.count(yard.at.yard.id()), 1, "{how}: car 3 is gone");
+        assert!(!yard.is_held(), "{how}");
+        yard.ends();
+    }
+}
+
+/// A launch would take car 3, for which the guard passes. Which car is held on is for
+/// car 2 to say, for which it fails, once, before anything launches.
+#[test]
+fn case_f_a_guard_that_fails_for_the_busy_car_alone_fails_the_step_and_keeps_the_hold() {
+    let asked: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let judged: Declares = &|crush, _| {
+        let noted = Arc::clone(&asked);
+        crush.guard(Guard::function(
+            "judge",
+            ("car", "broken"),
+            move |car: &Net, broken: &bool| {
+                // Car 2 has oil left, and car 3 has none.
+                let is_car_2 = car.count(car.place_named("Oil").unwrap()) > 0;
+                let name = if is_car_2 { "car 2" } else { "car 3" };
+                noted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(name);
+                assert!(!(is_car_2 && *broken), "no answer today");
+                true
+            },
+        ));
+    };
+    let asks = || std::mem::take(&mut *asked.lock().unwrap_or_else(PoisonError::into_inner));
+    let (mut yard, pressed, pressing, _) = with_an_idle_car_come(judged, &nothing, "Crush");
+    let steps = |yard: &mut Yard| {
+        let stepped = yard.net.step_with(one_thread());
+        stepped.map(drop).map_err(|error| error.to_string())
+    };
+    yard.switch("Weigh", true);
+    yard.net.set_param("broken", true).unwrap();
+    asks();
+    Fails::Guard.meets(|| steps(&mut yard));
+    assert_eq!(yard.launched(), [""; 0]);
+    assert_eq!(asks(), ["car 3", "car 2"]);
+    assert!(yard.is_held());
+    yard.switch("Weigh", false);
+    yard.net.set_param("broken", false).unwrap();
+    asks();
+    steps(&mut yard).unwrap();
+    assert_eq!(asks(), ["car 3", "car 2"]);
+    steps(&mut yard).unwrap();
+    assert_eq!(asks(), [""; 0], "nothing has changed");
+    assert_eq!(yard.launched(), [""; 0]);
+    assert!(yard.is_held());
+    pressed.open();
+    yard.net.wait(&[pressing]).unwrap();
+    yard.ends();
+}
+
+/// `Clear` accepts a car that stands alone in the yard. Car 3 stands alone for a launch,
+/// whose arcs pass over the busy car 2; with car 2 counted, neither car does.
+#[test]
+fn case_f_a_transition_with_no_binding_but_the_one_a_launch_would_take_holds_nothing() {
+    let clear = |b: &mut NetBuilder, at: Places| {
+        let arcs = (
+            TakeArc::new(at.yard).named("car"),
+            SurveyArc::new(at.yard).named("others"),
+        );
+        b.transition("Clear", arcs, (), |_: Lent<Net>, _: Vec<&Net>| {})
+            .guard(Guard::function(
+                "alone",
+                ("others",),
+                |others: &[&Net]| others.is_empty(),
+            ));
+    };
+    let (mut yard, pressed, pressing, car_3) = with_an_idle_car_come(&|_, _| {}, &clear, "Clear");
+    assert_eq!(yard.net.step_with(one_thread()).unwrap(), []);
+    assert!(!yard.is_held() && !yard.holds(car_3));
+    pressed.open();
+    yard.net.wait(&[pressing]).unwrap();
+    yard.ends();
+}
+
 // ----- a timed transition that one due earlier keeps off the offer --------------------
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -2389,6 +2575,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// `each` says; so it cannot launch, and keeps `Crush` off the offer. `Weigh` and
 /// `Sort`, chosen before `Crush`, take a load each.
 fn with_wash(loads: &[u32], each: u32) -> Yard {
+    with_wash_due(1, loads, each)
+}
+
+/// The same with `Wash` due so many `minutes` past 9.
+fn with_wash_due(minutes: u32, loads: &[u32], each: u32) -> Yard {
     let hand = ManualTime::new(NINE);
     let washes = |b: &mut NetBuilder, at: Places| {
         b.clock(Clock::simulated(NINE).rate(1.0).source(hand.clone()));
@@ -2410,7 +2601,7 @@ fn with_wash(loads: &[u32], each: u32) -> Yard {
             )
         }
         .inline()
-        .timing(Timing::after(MINUTE));
+        .timing(Timing::after(minutes * MINUTE));
     };
     let weighs_and_sorts = |b: &mut NetBuilder, at: Places| {
         weigh(b, at);
@@ -2652,4 +2843,68 @@ fn an_amount_that_a_launched_firing_reads_begins_no_hold() {
         }
         looked.open();
     }
+}
+
+/// `Wash`, due at 9:01, 9:02 or 9:03, waits for its van. Due earlier, it keeps `Crush`
+/// off the offer, but `Crush` is firable, and holds the car it waits for, as the step
+/// finds before `Weigh` launches and after.
+#[test]
+fn a_timed_transition_holds_a_net_still_though_one_due_earlier_is_firable() {
+    for minutes in [1, 2, 3] {
+        for loads in [&[][..], &[1]] {
+            for how in STEP_AND_FIRE {
+                let mut yard = with_wash_due(minutes, loads, 0);
+                yard.launches(how);
+                let what = format!("{minutes}, {loads:?}, {how}");
+                assert_eq!(yard.launched(), vec!["Weigh"; loads.len()], "{what}");
+                assert!(yard.is_held(), "{what}");
+            }
+        }
+    }
+}
+
+/// `Crush`, due at 9:02, holds car 2. The car is idle now, and `Press` has the one
+/// thread: `Crush` holds the car on, though `Wash`, due at 9:01, came first and waits
+/// for a van that `Look`, reserved, reads.
+#[test]
+fn a_timed_transition_that_waits_for_a_thread_holds_on_though_one_due_earlier_is_firable() {
+    let (hand, pressed) = (ManualTime::new(NINE), Gate::new());
+    let washes_and_presses = |b: &mut NetBuilder, _: Places| {
+        b.clock(Clock::simulated(NINE).rate(1.0).source(hand.clone()));
+        let (vans, bales) = (b.place::<u32>("Vans"), b.place::<u32>("Bales"));
+        b.seed(vans, [1]);
+        b.seed(bales, [1]);
+        let van = (TakeArc::new(vans).named("van"),);
+        b.transition("Wash", van, (), |_: Lent<u32>| {})
+            .inline()
+            .timing(Timing::after(MINUTE));
+        b.transition("Look", (ReadArc::new(vans).named("van"),), (), |_: &u32| {})
+            .inline()
+            .waits_for_launch();
+        let (arcs, pressed) = ((TakeArc::new(bales).named("bale"),), pressed.clone());
+        b.transition("Press", arcs, (), move |_: Lent<u32>| pressed.pass());
+    };
+    let mut yard = scrapyard(&Shape {
+        on_a_thread: true,
+        crush: &|crush, _| {
+            crush.timing(Timing::after(2 * MINUTE));
+        },
+        ..c_with(&[1], &washes_and_presses)
+    });
+    let [look, press] = ["Look", "Press"].map(|name| yard.net.transition_named(name).unwrap());
+    yard.net.fire(look).unwrap();
+    let pressing = yard.net.fire(press).unwrap().expect("named");
+    hand.move_on(2 * MINUTE);
+    yard.switch("Weigh", false);
+    assert_eq!(yard.net.step_with(one_thread()).unwrap(), []);
+    yard.remove_the_radio();
+    assert_eq!(yard.net.step_with(one_thread()).unwrap(), []);
+    assert!(yard.is_held());
+    yard.switch("Weigh", true);
+    yard.launched();
+    yard.net.step_with(one_thread()).unwrap();
+    assert_eq!(yard.launched(), ["Weigh"]);
+    assert!(yard.is_held());
+    pressed.open();
+    yard.net.wait(&[pressing]).unwrap();
 }

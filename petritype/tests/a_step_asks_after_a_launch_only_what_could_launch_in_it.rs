@@ -10,12 +10,16 @@
 
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
     BindingFunction, Candidates, Clock, Filter, Firing, Guard, Launch, Lent, ManualTime, Net,
     NetBuilder, PlaceRef, Priority, ReadArc, SurveyArc, TakeArc, Timing, TransitionBuilder,
 };
+
+use crate::support;
+use support::gate::Gate;
 
 const NINE: SystemTime = SystemTime::UNIX_EPOCH;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -255,6 +259,14 @@ fn a_timed_transition_that_has_launched_keeps_none_off_the_offer() {
     assert_eq!(step(&mut net, Launch::default()), ["Ring", "Polish"]);
 }
 
+/// The one thread a call is given.
+fn one_thread() -> Launch {
+    Launch {
+        threads: Some(NonZeroUsize::MIN),
+        ..Launch::default()
+    }
+}
+
 /// `Haul` has the one thread, so that it cannot launch again in the step, whichever of
 /// its functions fails of the second load.
 #[test]
@@ -266,16 +278,44 @@ fn a_transition_that_waits_for_a_thread_is_asked_nothing() {
             haul.auto_concurrency(2);
             declares(&mut haul, fails);
         };
-        let one = Launch {
-            threads: Some(NonZeroUsize::MIN),
-            ..Launch::default()
-        };
         let mut net = depot(&ManualTime::new(NINE), &[1, 2], haul, |_, _| {});
         let weigh = net.transition_named("Weigh").unwrap();
         net.switch_off(weigh).unwrap();
-        assert_eq!(step(&mut net, one), ["Haul"], "{fails:?}");
+        assert_eq!(step(&mut net, one_thread()), ["Haul"], "{fails:?}");
         step_fails(&mut net, &format!("{fails:?}"));
     }
+}
+
+/// The system refuses `Haul` a thread while `Press` has one. `Tow`, which needs one
+/// too, waits as `Haul` does, and `Weigh`, which needs none, launches.
+#[test]
+fn a_transition_whose_thread_the_system_would_refuse_too_is_not_tried() {
+    static REFUSED: AtomicUsize = AtomicUsize::new(0);
+    fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        REFUSED.fetch_add(1, Ordering::SeqCst);
+        Err(std::io::Error::other("no threads here"))
+    }
+    let gate = Gate::new();
+    let presses = |b: &mut NetBuilder, at: Places| {
+        let (bales, cars) = (b.place::<u32>("Bales"), b.place::<u32>("Cars"));
+        b.seed(bales, [1]);
+        b.seed(cars, [1]);
+        let gate = gate.clone();
+        let bale = (TakeArc::new(bales).named("bale"),);
+        b.transition("Press", bale, (), move |_: Lent<u32>| gate.pass());
+        let van = (TakeArc::new(at.vans).named("van"),);
+        b.transition("Haul", van, (), |_: Lent<u32>| {});
+        let car = (TakeArc::new(cars).named("car"),);
+        b.transition("Tow", car, (), |_: Lent<u32>| {});
+    };
+    let mut net = depot(&ManualTime::new(NINE), &[1], presses, |_, _| {});
+    let press = net.transition_named("Press").unwrap();
+    let pressing = net.fire(press).unwrap().expect("named");
+    net.set_thread_starter(no_thread);
+    assert_eq!(step(&mut net, Launch::default()), ["Weigh"]);
+    assert_eq!(REFUSED.load(Ordering::SeqCst), 1);
+    gate.open();
+    net.wait(&[pressing]).unwrap();
 }
 
 /// `Haul` could launch as the step began, can launch still and has a thread: the
@@ -340,13 +380,18 @@ fn a_transition_that_waits_as_the_step_begins_is_no_part_of_it() {
 /// A depot at 9:02, where `Wash`, due at 9:01, waits for the van that `Look`,
 /// reserved, reads, and `Polish`, due at 9:02, can launch.
 fn two_timed(loads: &[u32], fails: Fails) -> Net {
+    with_wash_due(MINUTE, loads, fails)
+}
+
+/// The same with `Wash` due so long `after` 9:00.
+fn with_wash_due(after: Duration, loads: &[u32], fails: Fails) -> Net {
     let hand = ManualTime::new(NINE);
     let mut net = depot(
         &hand,
         loads,
         |b, at| look(b, at, true),
         |b, at| {
-            wash(b, at, fails, Some(Timing::after(MINUTE)));
+            wash(b, at, fails, Some(Timing::after(after)));
             polish(b);
         },
     );
@@ -374,6 +419,68 @@ fn a_timed_transition_that_waits_is_asked_where_one_due_later_can_launch() {
         let mut net = two_timed(&[1, 2], fails);
         step_fails(&mut net, &format!("{fails:?}"));
         assert_eq!(net.counts().launched, 1, "{fails:?}: Weigh");
+    }
+}
+
+/// `Polish` is switched off, so that nothing in the step rests on whether `Wash` is
+/// still firable.
+#[test]
+fn a_timed_transition_that_waits_is_not_asked_where_none_due_later_can_launch() {
+    for fails in EACH {
+        let mut net = two_timed(&[1, 2], fails);
+        let polish = net.transition_named("Polish").unwrap();
+        net.switch_off(polish).unwrap();
+        assert_eq!(step(&mut net, Launch::default()), ["Weigh"], "{fails:?}");
+        step_fails(&mut net, &format!("{fails:?}"));
+    }
+}
+
+/// `Wash` came due at 9:02 as `Polish` did, so it keeps `Polish` off no offer: its
+/// priority is not asked of load 2, and the next step meets it.
+#[test]
+fn a_timed_transition_that_waits_and_came_due_no_earlier_is_not_asked() {
+    let mut net = with_wash_due(2 * MINUTE, &[1, 2], Fails::Priority);
+    assert_eq!(step(&mut net, Launch::default()), ["Weigh", "Polish"]);
+    step_fails(&mut net, "load 2");
+}
+
+/// `Wash`, due at 9:01, needs the one thread, which `Haul` has as the step begins or
+/// takes in this very step. It keeps `Polish`, due at 9:02, off the offer after
+/// `Weigh` has launched too.
+#[test]
+fn a_timed_transition_that_waits_for_a_thread_keeps_one_due_later_off_the_offer_after_a_launch() {
+    for in_the_step in [false, true] {
+        let (hand, gate) = (ManualTime::new(NINE), Gate::new());
+        let haul = |b: &mut NetBuilder, at: Places| {
+            let (arcs, gate) = ((TakeArc::new(at.vans).named("van"),), gate.clone());
+            b.transition("Haul", arcs, (), move |_: Lent<u32>| gate.pass());
+        };
+        let wash_and_polish = |b: &mut NetBuilder, _: Places| {
+            let cars = b.place::<u32>("Cars");
+            b.seed(cars, [1]);
+            let arcs = (TakeArc::new(cars).named("car"),);
+            b.transition("Wash", arcs, (), |_: Lent<u32>| {})
+                .timing(Timing::after(MINUTE));
+            polish(b);
+        };
+        let mut net = depot(&hand, &[1], haul, wash_and_polish);
+        let haul = net.transition_named("Haul").unwrap();
+        let mut running: Vec<Firing> = Vec::new();
+        if !in_the_step {
+            running.extend(net.fire_with(haul, one_thread()).unwrap());
+        }
+        hand.move_on(2 * MINUTE);
+        let launched = net.step_with(one_thread()).unwrap();
+        let names: Vec<String> = launched.iter().map(|each| name_of(&net, each)).collect();
+        let expected: &[&str] = if in_the_step {
+            &["Haul", "Weigh"]
+        } else {
+            &["Weigh"]
+        };
+        assert_eq!(names, expected);
+        gate.open();
+        running.extend(launched);
+        net.wait(&running).unwrap();
     }
 }
 

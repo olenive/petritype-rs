@@ -344,32 +344,35 @@ transition functions finish and launches nothing new. It refuses a
 fire, a step, a run and the launch of a reservation. It does not
 refuse a cancel or a write.
 
-**When the library checks for holds.** A step, or a fire with no
-transition named, checks twice:
+**When holds are up to date.** Holds are applied and released, as set
+out below, by the state of the net at two moments of a step or of a
+fire with no transition named:
 
-- before its first launch;
-- after its last launch.
+- as it makes its first offer, before its first launch;
+- as it ends, after its last launch.
 
 A round of a run does the same as a step here. A step that a limit on
-launches ends checks both times. A step or fire that ends in a
-failure checks only the first time.
+launches ends is no exception. If a step or fire ends in a failure,
+the holds stay as they were at its first offer.
 
-**How holds are applied and released.** Each check applies a hold for
-each firable transition that waits for such a token. The transition
-then holds still:
+The library may work this out in any way that gives the same holds.
+
+**How holds are applied and released.** At each of the two moments, a
+hold is applied for each firable transition that waits for such a
+token. The transition then holds still:
 
 - the nets carried by the tokens of its binding;
 - the nets carried by every token that a filter over all would be
   handed, for each of its arcs that take all.
 
-Each check releases a hold once the transition:
+At each of the two moments, a hold is released once the transition:
 
 - is offered to the selector; or
 - is no longer firable; or
 - waits only for firings that are reserved.
 
-Only a check applies or releases a hold. A fire by name in the net
-around makes no check, so it neither applies nor releases one.
+A hold is applied or released at these moments only. A fire by name
+in the net around neither applies nor releases one.
 
 ### 22. Where a fire, a step and a run fire
 

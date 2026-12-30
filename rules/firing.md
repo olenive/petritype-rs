@@ -43,6 +43,10 @@ cancel begins with these two actions:
 2. It launches the tries that are due in those nets (rule 27). A call
    that cancels a net's firings does not do this (rule 23).
 
+A landing judges once, as it begins, which functions have returned, in
+every net of its tree. A function that returns while the landing goes
+on is landed by the next landing.
+
 A round of a run lands and fails in the same way before it does
 anything else. It launches the tries due in every net of its tree once
 it has taken its input.
@@ -635,7 +639,10 @@ and 9):
 
 It holds what it took until it lands, fails for good or is cancelled.
 If the abandoned function of its last try has not returned, a refusal
-names both: the function, until it returns, and the firing.
+names both: the function, until it returns, and the firing. What a net
+waits for says the same, and gives the function's hold as the state of
+the holder. It is one firing, and is named once. A token that the
+firing took is held by the firing alone.
 
 It differs from a reservation in three ways:
 

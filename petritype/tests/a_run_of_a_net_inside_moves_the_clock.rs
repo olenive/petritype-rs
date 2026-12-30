@@ -11,6 +11,7 @@
 //! Each test's name begins with the letter of its case. The clock reads 09:00
 //! as each begins, and nothing here waits by time.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
@@ -505,6 +506,52 @@ fn a2_a_scope_asks_no_guard_of_the_nets_around() {
     let (_, rung) = local_run(&mut net, 1, Mode::Sequential, until(10));
     assert_eq!(asked.load(Ordering::SeqCst), before);
     assert_eq!((rung, net.now()), (vec![4], at(6)));
+}
+
+/// A net whose token a firing around has taken is around the run's net too.
+#[test]
+fn a4_it_ends_at_what_is_due_in_a_net_that_a_firing_around_has_taken() {
+    for mode in MODES {
+        let (mut b, place) = yard_builder(&[], vec![car(&[3]), car(&[2, 8])]);
+        let tow = b
+            .transition(
+                "Tow",
+                (TakeArc::new(place).named("car"),),
+                (),
+                |_: Lent<Net>| {},
+            )
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        net.fire(tow).unwrap().expect("reserved");
+        // The first car is taken, so the second is the first at rest.
+        let (_, rung) = local_run(&mut net, 1, mode, until(10));
+        assert_eq!((rung, net.now()), (vec![2], at(3)), "{mode:?}");
+    }
+}
+
+/// A car that a closure took out of its scope, and that is an outermost net
+/// later, lends its own engine as any outermost net does.
+#[test]
+fn a1_so_does_a_run_in_a_car_that_was_once_taken_out_of_its_scope() {
+    let mut b = car_builder(&[]);
+    b.subnet_place("Engine", car(&[4, 8]));
+    let mut net = yard(&[], vec![b.build().unwrap()]);
+    let mut taken = None;
+    let swapped = catch_unwind(AssertUnwindSafe(|| {
+        in_car(&mut net, 1, |lent| {
+            taken = Some(std::mem::replace(lent, car(&[])));
+        });
+    }));
+    assert!(swapped.is_err(), "a scope keeps the net it lent");
+    let (lot, place) = yard_builder(&[], vec![]);
+    let mut lot = lot.build().unwrap();
+    lot.put(place, taken.unwrap());
+    let mut car = lot.take(place, 1).pop().unwrap();
+    let engine = car.place_named("Engine").unwrap();
+    car.subnet_scope(engine, |engine| ran(engine, until(10)))
+        .unwrap();
+    assert_eq!(car.now(), at(10));
 }
 
 /// A token that carries two nets, which one scope lends together.

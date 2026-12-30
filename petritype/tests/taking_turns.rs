@@ -10,8 +10,8 @@
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef, ReadArc,
-    Selector, Stepping, TakeArc, TieBreak, TransitionId,
+    Filter, Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef,
+    ReadArc, Selector, Stepping, TakeArc, TieBreak, TransitionId,
 };
 
 use crate::support;
@@ -773,17 +773,18 @@ fn two_jobs(b: &mut NetBuilder) {
     .inline();
 }
 
+/// The net that a fire which leaves the choice to `net` fires in, `None` for `net`.
+fn fires_in(net: &mut Net) -> Option<NetId> {
+    let fired = net
+        .fire(None)
+        .expect("nothing fails")
+        .expect("work is left");
+    fired_in(&fired)
+}
+
 /// A net that is held is passed over, and the turns go on after it.
 #[test]
 fn a_net_that_is_held_keeps_its_place_in_the_turns() {
-    let fires_in = |net: &mut Net| {
-        let fired = net
-            .fire(None)
-            .expect("nothing fails")
-            .expect("work is left");
-        fired_in(&fired)
-    };
-
     // A carried net that is being read.
     let gate = Gate::new();
     let mut b = NetBuilder::new();
@@ -851,4 +852,38 @@ fn a_net_that_is_held_keeps_its_place_in_the_turns() {
     assert_eq!(fires_in(&mut net), Some(id_b), "A is held at its port");
     gate.open();
     assert!(net.wait(&[delivering]).expect("its own")[0].landed());
+}
+
+#[test]
+fn after_a_held_net_the_turns_go_on_with_the_net_after_it() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.stepping(yard, Stepping::TakeTurns);
+    let cars = [(); 3].map(|()| {
+        let mut car = NetBuilder::new();
+        two_jobs(&mut car);
+        car.build().expect("a car")
+    });
+    let [car_1, car_2, car_3] = [cars[0].id(), cars[1].id(), cars[2].id()];
+    b.seed(yard, cars);
+    weighing(&mut b);
+    let held = gate.clone();
+    let second = Filter::function("the_second_car", move |car: &Net| car.id() == car_2);
+    let inspect = b
+        .transition(
+            "Inspect",
+            (ReadArc::new(yard).filter(second).named("car"),),
+            (),
+            move |_: &Net| held.pass(),
+        )
+        .id();
+    let mut net = b.build().expect("a scrapyard");
+    assert_eq!(fires_in(&mut net), None);
+    assert_eq!(fires_in(&mut net), Some(car_1));
+    assert_eq!(fires_in(&mut net), Some(car_2));
+    let inspecting = net.fire(inspect).expect("nothing refused").expect("named");
+    assert_eq!(fires_in(&mut net), Some(car_3), "car 2 is being read");
+    gate.open();
+    assert!(net.wait(&[inspecting]).expect("its own")[0].landed());
 }

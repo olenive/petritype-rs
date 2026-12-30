@@ -1320,27 +1320,41 @@ fn the_check_of_what_a_net_keeps_passes_over_a_timing_that_failed_and_would_answ
     assert_eq!(shop.schedule.asked(), []);
 }
 
-/// `Ship` takes from `Orders`, and `Bill` from `Bills`, by one timing.
+/// A net made by `b` and by two transitions given one `timing`: `Ship`, which takes
+/// from `Orders`, where one stands, and `Bill`, which takes from `Bills`, where
+/// `bills` stand; and the place `Bills`.
+fn given_to_two(
+    mut b: NetBuilder,
+    timing: &Timing,
+    bills: &[u32],
+) -> (Net, [TransitionId; 2], PlaceRef<u32>) {
+    b.exposed();
+    let orders = b.place::<u32>("Orders");
+    let to_send = b.place::<u32>("Bills");
+    b.seed(orders, [1]);
+    b.seed(to_send, bills.iter().copied());
+    let both = [("Ship", orders), ("Bill", to_send)].map(|(name, from)| {
+        let arcs = (TakeArc::new(from).named("token"),);
+        (b.transition(name, arcs, (), |_: Lent<u32>| {}).inline())
+            .timing(timing.clone())
+            .id()
+    });
+    let mut net = b.build().unwrap();
+    net.check_kept_answers(false);
+    (net, both, to_send)
+}
+
+/// When each of `both` is due.
+fn due(net: &Net, both: [TransitionId; 2]) -> [Option<SystemTime>; 2] {
+    both.map(|each| net.transition_status(each).unwrap().due)
+}
+
 #[test]
 fn a_timing_given_to_two_transitions_is_asked_once_for_both() {
     let of_two = |bills: &[u32]| {
         let schedule = Schedule::failing();
-        let mut b = still();
-        b.exposed();
-        let orders = b.place::<u32>("Orders");
-        let to_send = b.place::<u32>("Bills");
-        b.seed(orders, [1]);
-        b.seed(to_send, bills.iter().copied());
-        let timing = schedule.timing();
-        let [ship, bill] = [("Ship", orders), ("Bill", to_send)].map(|(name, from)| {
-            let arcs = (TakeArc::new(from).named("token"),);
-            (b.transition(name, arcs, (), |_: Lent<u32>| {}).inline())
-                .timing(timing.clone())
-                .id()
-        });
-        let mut net = b.build().unwrap();
-        net.check_kept_answers(false);
-        (net, [ship, bill], to_send, schedule)
+        let (net, both, to_send) = given_to_two(still(), &schedule.timing(), bills);
+        (net, both, to_send, schedule)
     };
     for piece in PIECES_OF_WORK {
         let (mut net, both, _, schedule) = of_two(&[1]);
@@ -1371,4 +1385,52 @@ fn a_timing_given_to_two_transitions_is_asked_once_for_both() {
         }
         assert_eq!(schedule.asked(), [nine(), later], "{piece}");
     }
+}
+
+#[test]
+fn a_parameter_that_a_shared_timing_reads_asks_it_once_when_it_is_set() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&asked);
+    let timing = Timing::function(
+        "after the wait",
+        ("wait",),
+        move |start: SystemTime, wait: &Duration| {
+            noted.lock().unwrap().push((start, *wait));
+            start.checked_add(*wait)
+        },
+    );
+    let mut b = still();
+    b.param("wait", secs(60));
+    let (mut net, both, _) = given_to_two(b, &timing, &[1]);
+    assert_eq!(due(&net, both), [Some(nine() + secs(60)); 2]);
+    asked.lock().unwrap().clear();
+    net.set_param("wait", secs(300)).unwrap();
+    assert_eq!(*asked.lock().unwrap(), [(nine(), secs(300))]);
+    assert_eq!(due(&net, both), [Some(nine() + secs(300)); 2]);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+/// `Post`, by a timing of its own, starts between the two.
+#[test]
+fn a_shared_timing_is_asked_again_for_a_later_start() {
+    let schedule = Schedule::failing();
+    schedule.answers_from_now_on();
+    let mut b = still();
+    let letters = b.place::<u32>("Letters");
+    let arcs = (TakeArc::new(letters).named("letter"),);
+    let post = (b.transition("Post", arcs, (), |_: Lent<u32>| {}).inline())
+        .timing(Timing::after(secs(30)))
+        .id();
+    let (mut net, both, to_send) = given_to_two(b, &schedule.timing(), &[]);
+    assert_eq!(schedule.asked(), [nine()]);
+    let later = nine() + secs(60);
+    net.advance_by(secs(60)).unwrap();
+    net.put(letters, 1);
+    let status = net.transition_status(post).unwrap();
+    assert_eq!(status.enabled_since, Some(later));
+    assert_eq!(schedule.asked(), []);
+    net.put(to_send, 1);
+    assert_eq!(schedule.asked(), [later]);
+    let expected = [nine() + TEN_MINUTES, later + TEN_MINUTES];
+    assert_eq!(due(&net, both), expected.map(Some));
 }

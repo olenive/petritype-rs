@@ -334,30 +334,42 @@ cancels nothing.
 
 ### 21. Holding a net still
 
-A token whose net has a firing in flight, at any depth, is in use to
-the arcs that `enabling.md` 8 lists.
+A transition cannot consume a token while a firing is in flight in
+the net that the token carries, or in a net inside it: a transition
+function is running there (`enabling.md` 8).
 
-**When a net is held still.** A step, or a fire with no transition
-named, in the net around can find a firable transition that waits for
-such a token. A round of a run does the same as a step here. The step
-or fire then holds still:
+So that the transition does not wait for ever, the library holds the
+carried net still. A net that is held still lets its running
+transition functions finish and launches nothing new. It refuses a
+fire, a step, a run and the launch of a reservation. It does not
+refuse a cancel or a write.
 
-- the nets carried by the tokens of the transition's binding;
+**When the library checks for holds.** A step, or a fire with no
+transition named, checks twice:
+
+- before its first launch;
+- after its last launch.
+
+A round of a run does the same as a step here. A step that a limit on
+launches ends checks both times. A step or fire that ends in a
+failure checks only the first time.
+
+**How holds are applied and released.** Each check applies a hold for
+each firable transition that waits for such a token. The transition
+then holds still:
+
+- the nets carried by the tokens of its binding;
 - the nets carried by every token that a filter over all would be
-  handed, for each of the transition's arcs that take all.
+  handed, for each of its arcs that take all.
 
-**What it means.** A net that is held still launches nothing new. It
-refuses a fire, a step, a run and the launch of a reservation. It does
-not refuse a cancel or a write.
-
-**When the hold ends.** Only such a step or fire, or a round of a run,
-ends the hold. It ends the hold once it finds that the transition:
+Each check releases a hold once the transition:
 
 - is offered to the selector; or
 - is no longer firable; or
 - waits only for firings that are reserved.
 
-A fire by name in the net around neither begins nor ends a hold.
+Only a check applies or releases a hold. A fire by name in the net
+around makes no check, so it neither applies nor releases one.
 
 ### 22. Where a fire, a step and a run fire
 

@@ -324,6 +324,35 @@ fn the_words_name_a_holder_s_net_as_a_request_does() {
     assert_eq!(held["held_back_by"][0]["holder"]["transition"], "Look");
 }
 
+/// `Grind`, of a higher priority, outranks `Paint`.
+#[test]
+fn what_outranks_a_thing_is_named() {
+    let mut h = H::load(false, |b| {
+        let tools = b.place::<u32>("Tools");
+        let looks = b.place::<u32>("Looks");
+        b.seed(tools, [1]);
+        b.seed(looks, [1]);
+        let arcs = (
+            ReadArc::new(tools).named("tool"),
+            TakeArc::new(looks).named("look"),
+        );
+        b.transition("Look", arcs, (), |_: &u32, _: Lent<u32>| {})
+            .priority(2.0)
+            .waits_for_launch();
+        let tool = (TakeArc::new(tools).named("tool"),);
+        b.transition("Grind", tool, (), |_: Lent<u32>| {})
+            .inline()
+            .priority(1.0);
+        one(b, "Paint").timing(Timing::after(secs(0)));
+    });
+    let params = stop(&h.send("start", json!({"until": at(0)})));
+    without_why(&params);
+    let by =
+        json!([{"kind": "outranked", "outranked_by": {"transition": "Grind", "priority": 1.0}}]);
+    assert_eq!(params["waits_for"][0]["transition"], "Paint");
+    assert_eq!(params["waits_for"][0]["held_back_by"], by);
+}
+
 #[test]
 fn a_run_that_fails_gives_its_error_and_no_reason_of_these() {
     let mut h = H::load(false, |b| {

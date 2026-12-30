@@ -1447,6 +1447,196 @@ fn r28_an_instant_that_is_the_reading_is_reached() {
     }
 }
 
+/// The clock comes to the instant, which its reading, a whole millisecond, does
+/// not show.
+#[test]
+fn an_instant_between_two_milliseconds_is_reached() {
+    for mode in MODES {
+        let mut net = still(|b| timed(b, "Late", 1));
+        let limits = Limits {
+            until: Some(at(0) + Duration::from_micros(500)),
+            ..Limits::default()
+        };
+        let summary = run(&mut net, mode, limits);
+        assert_told(&net, &summary, &[InstantReached], &[]);
+    }
+}
+
+/// `Tune`, in a passive place of the car's: the car itself has nothing to tell
+/// the yard.
+#[test]
+fn what_is_due_in_a_passive_net_deeper_down_is_named() {
+    for mode in MODES {
+        let car = inner(|b| {
+            let radios = b.place_nested::<Net>("Radios");
+            b.stepping(radios, Stepping::Passive);
+            b.seed(radios, [inner(|b| timed(b, "Tune", 6))]);
+        });
+        let mut net = yard(HorizonForRunsInside::default(), [car], |_| {});
+        let summary = run(&mut net, mode, until(10));
+        let named = [said(
+            "fire",
+            "Tune",
+            None,
+            6,
+            &["Cars", "Radios"],
+            &["passive"],
+        )];
+        assert_told(&net, &summary, &[Waits], &named);
+    }
+}
+
+/// `Check` of the yard, between tries, reads the key at a port of its subnet,
+/// where `Turn` would take it. It holds the subnet, so that `Grind` there, which
+/// waits for the tool that `Inspect` reads, is not looked at.
+#[test]
+fn a_token_that_a_firing_around_a_subnet_reads_at_a_port_names_that_firing() {
+    for mode in MODES {
+        let mut net = still(|b| {
+            let shed = inner(|b| {
+                let keys = b.place::<u32>("Keys");
+                b.port(keys);
+                b.seed(keys, [1]);
+                let key = (TakeArc::new(keys).named("key"),);
+                b.transition("Turn", key, (), |_: Lent<u32>| {})
+                    .inline()
+                    .timing(after(0));
+                shared_tool(b, &["Grind"], |_| {});
+            });
+            let shed = b.subnet_place("Shed", shed);
+            let keys = b.port_of::<u32>(shed, "Keys");
+            let checks = b.place::<u32>("Checks");
+            b.seed(checks, [1]);
+            let arcs = (
+                ReadArc::new(keys).named("key"),
+                TakeArc::new(checks).named("x"),
+            );
+            b.transition("Check", arcs, (), |_: &u32, _: Lent<u32>| {
+                Err::<(), _>(std::io::Error::other("declined"))
+            })
+            .inline()
+            .tries(2)
+            .wait_between_tries(after(5));
+        });
+        let shed = net.place_named("Shed").unwrap();
+        net.subnet_scope(shed, |shed| begin(shed, "Inspect"))
+            .unwrap();
+        assert!(begin(&mut net, "Check").is_between_tries());
+        let summary = run(&mut net, mode, until(0));
+        let named = [
+            said("fire", "Turn", None, 0, &["Shed"], &["held_net", "token"]),
+            said("launch", "Inspect", 1, None, &["Shed"], &["held_net"]),
+        ];
+        assert_told(&net, &summary, &[InstantReached, Waits], &named);
+        for by in &summary.waits_for[0].held_back_by {
+            let (HeldBackBy::HeldNet {
+                holder,
+                next_try_at,
+                ..
+            }
+            | HeldBackBy::Token {
+                holder: Some(holder),
+                next_try_at,
+                ..
+            }) = by
+            else {
+                panic!("{by:?}");
+            };
+            assert_eq!(holder.name, "Check");
+            assert_eq!(holder.path.as_deref(), Some(&[][..]));
+            assert_eq!(*next_try_at, Some(at(5)));
+        }
+    }
+}
+
+/// The car holds a box in which `Wash` is in flight, and `Shift` of the car,
+/// abandoned, keeps the box. `Weigh` waits for the car meanwhile and holds it
+/// still, so that `Strip`, due there, is not fired.
+#[test]
+fn a_net_held_still_for_a_transition_says_so() {
+    for mode in MODES {
+        let (gate, source) = (Gate::new(), ManualTime::new(at(0)));
+        let [washing, shifting] = [gate.clone(), gate.clone()];
+        let carton = inner(|b| {
+            let buckets = b.place::<u32>("Buckets");
+            b.seed(buckets, [1]);
+            let bucket = (TakeArc::new(buckets).named("x"),);
+            b.transition("Wash", bucket, (), move |_: Lent<u32>| washing.pass())
+                .real_time_limit(MINUTE * 600);
+        });
+        let car = inner(|b| {
+            timed(b, "Strip", 1);
+            let boxes = b.place_nested::<Net>("Boxes");
+            let shelf = b.place_nested::<Net>("Shelf");
+            b.seed(boxes, [carton]);
+            let taken = (TakeArc::new(boxes).named("box"),);
+            let out = (shelf.named("shelf").passing_on("box"),);
+            b.transition("Shift", taken, out, move |taken: Lent<Net>| {
+                shifting.pass();
+                (taken.pass_on(),) as (PassOn<Net>,)
+            })
+            .real_time_limit(Duration::from_secs(1))
+            .switched_off_when_failed(true);
+        });
+        let mut net = net_of(1.0, &source, |b| {
+            let cars = b.place_nested::<Net>("Cars");
+            b.seed(cars, [car]);
+            let car = (TakeArc::new(cars).named("car"),);
+            b.transition("Weigh", car, (), |_: Lent<Net>| {}).inline();
+        });
+        let returns = Returns::of(&mut net);
+        in_car(&mut net, 1, |car| {
+            let (boxes, first) = token(car, "Boxes", 1);
+            car.nested_scope(boxes, first, |nets| begin(nets[0].1, "Wash"))
+                .unwrap();
+            gate.arrivals(1);
+            begin(car, "Shift");
+            gate.arrivals(2);
+        });
+        net.step().expect("Weigh waits for the car");
+        source.move_on(MINUTE);
+        net.catch_up().unwrap();
+        let summary = patiently("the run", &mut net, move |net| run(net, mode, until(1)));
+        let strip = &names(&net, &summary)[0];
+        let by = &["held_still", "abandoned_function"];
+        assert_eq!(
+            *strip,
+            said("fire", "Strip", None, 1, &["Cars"], by),
+            "{summary:#?}"
+        );
+        gate.open();
+        returns.take(2);
+    }
+}
+
+/// `Tow`, reserved, has taken the car: what is reserved there is named, and
+/// `Grind`, which waits for the tool, is not looked at.
+#[test]
+fn what_is_enabled_in_a_net_whose_token_a_firing_took_is_not_named() {
+    for mode in MODES {
+        let mut net = still(|b| {
+            let cars = b.place_nested::<Net>("Cars");
+            let away = b.place_nested::<Net>("Away");
+            let car = inner(|b| {
+                shared_tool(b, &["Grind"], |_| {});
+            });
+            b.seed(cars, [car]);
+            let car = (TakeArc::new(cars).named("car"),);
+            let out = (away.named("away").passing_on("car"),);
+            b.transition("Tow", car, out, |car: Lent<Net>| (car.pass_on(),))
+                .waits_for_launch();
+        });
+        in_car(&mut net, 1, |car| begin(car, "Inspect"));
+        begin(&mut net, "Tow");
+        let summary = run(&mut net, mode, Limits::default());
+        let named = [
+            said("launch", "Tow", 1, None, &[], &[]),
+            said("launch", "Inspect", 1, None, &["Cars"], &["held_net"]),
+        ];
+        assert_told(&net, &summary, &[Waits], &named);
+    }
+}
+
 // ----- the order of the names -----------------------------------------------
 
 /// Token 1 carries A, which has B inside; token 2 carries C. In one net a timer

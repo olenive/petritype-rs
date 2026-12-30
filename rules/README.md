@@ -1,6 +1,6 @@
 # Rules
 
-These files state how Petritype nets behave, as short numbered rules.
+These files state how Petritype nets behave, as numbered rules.
 Each file numbers its own rules. The text is the same in the Python,
 Rust and TypeScript libraries.
 

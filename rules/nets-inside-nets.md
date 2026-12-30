@@ -366,8 +366,9 @@ then fails immediately, even though it has already launched or
 reserved one or more firings. The usual rules for a failed call apply
 (`firing.md` 2).
 
-The library may determine the holds in any way that produces the same
-holds and the same failures.
+This rule fixes which nets are held and which failure a step gives.
+It does not fix how the library works them out. Any way that gives
+the same holds and the same failures is allowed.
 
 **How holds are applied and released.** At each of the two moments, a
 hold is applied for each firable transition that waits for such a

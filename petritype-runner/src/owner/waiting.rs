@@ -394,7 +394,8 @@ fn around_of<'a>(
 /// the subnet, or of a net above it, cannot see: the first
 /// [`Net::token_held_by`] names there, the oldest launched, as the Python
 /// library names it. It reads the token while its firing is reserved, in
-/// flight or between tries, and else its abandoned function keeps it. Its
+/// flight or between tries, and its abandoned function keeps it where there is
+/// one. Its
 /// path and nested id are `address`, that of the net around.
 fn around_holder(
     (net, windows): (&Net, &[(PlaceId, PlaceId)]),
@@ -406,8 +407,14 @@ fn around_holder(
         .token_held_by(window, token.id)
         .into_iter()
         .find(|holder| holder.net == net.id())?;
+    // One between tries may read it beside the abandoned function of its last
+    // try, which is told first.
+    let its_function = net
+        .abandoned()
+        .iter()
+        .any(|each| each.net == net.id() && each.firing == holder.firing);
     let reads = holder.reserved
-        || holder.between_tries
+        || (holder.between_tries && !its_function)
         || net
             .firings_in_flight()
             .iter()
@@ -526,8 +533,8 @@ pub(super) fn work_nets<'a>(
 /// "Glance" of net "office"`), as the Python runner does: one that reads
 /// the token reads it until it lands, or, between tries, until it lands, fails
 /// for good or is cancelled; an abandoned function was handed it
-/// until it returns, and why the transition waits is why it waits for such
-/// a function. Words not of that form are handed back as they are.
+/// until it returns, its firing reading it too where that is between tries, and
+/// why the transition waits is why it waits for such a function. Words not of that form are handed back as they are.
 fn around_words(
     words: &str,
     token_use: petritype::TokenUse,
@@ -578,6 +585,14 @@ fn around_words(
         petritype::TokenUse::Handed => format!("{}{RETURNED}", &words[why..landed]),
         _ => KEPT_WHY.to_owned(),
     };
+    let (and_reads, and_ended) = match between {
+        true => (
+            ", and the firing, between tries, reads it, until it lands, fails for good or is \
+             cancelled",
+            " and that firing has ended",
+        ),
+        false => ("", ""),
+    };
     let how = match abandoned.kind {
         petritype::FailureKind::TimedOut => "ran out of time",
         petritype::FailureKind::DeadlinePassed => "passed its deadline",
@@ -585,7 +600,7 @@ fn around_words(
     };
     format!(
         "{}the function of {who}, abandoned when its firing {how}, was handed {what}, until it \
-         returns, and {why}{}",
+         returns{and_reads}, and {why}{and_ended}{}",
         &words[..start],
         &words[landed + LANDED.len()..]
     )
@@ -1079,6 +1094,9 @@ mod tests {
         TimedOut,
         /// Its function abandoned at its net-time deadline.
         DeadlinePassed,
+        /// Its function abandoned at its real-time limit, and the firing between
+        /// tries.
+        BetweenTries,
     }
 
     /// `File`, and `Glance`, which takes a ticket of its own, reads a
@@ -1087,14 +1105,15 @@ mod tests {
     /// real time `hand` moves: in the net around `Desk` where
     /// `around`, reading the letter through the port, and else in one net.
     /// `File` takes the letter in `Inbox`, or, where `handed`, its reset
-    /// arc's filter over all would be handed the letter `Glance` reads. The
-    /// net, `Desk` and the place the net has for its port where `around`,
+    /// arc's filter over all would be handed the letter `Glance` reads. `Glance`
+    /// has another try, ten minutes on, where it is to go `between_tries`. The net, `Desk` and the place the net has for its port where `around`,
     /// and what lets `Glance`'s function go.
     fn desk_and_glance(
         around: bool,
         handed: bool,
+        between_tries: bool,
         hand: &petritype::ManualTime,
-    ) -> (Net, Option<(PlaceId, PlaceId)>, Sender<()>) {
+    ) -> (Net, Option<(PlaceId, PlaceId)>, [Sender<()>; 2]) {
         let (go, wait) = held();
         let (started, arrived) = mpsc::channel::<()>();
         let started = Mutex::new(started);
@@ -1138,7 +1157,7 @@ mod tests {
         };
         let tickets = b.place::<()>("Tickets");
         b.seed(tickets, [()]);
-        b.transition(
+        let mut glance = b.transition(
             "Glance",
             (
                 TakeArc::new(tickets).named("ticket"),
@@ -1153,14 +1172,33 @@ mod tests {
                 let _ = started.lock().unwrap().send(());
                 wait();
             },
-        )
-        .real_time_limit(std::time::Duration::from_secs(1))
-        .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(60)));
+        );
+        glance.real_time_limit(std::time::Duration::from_secs(1));
+        if between_tries {
+            let wait = petritype::Timing::after(std::time::Duration::from_secs(600));
+            glance.tries(2).wait_between_tries(wait);
+        } else {
+            let minute = std::time::Duration::from_secs(60);
+            glance.net_time_deadline(petritype::Timing::after(minute));
+        }
+        // While `Stew` is in flight the net waits for no instant of the clock, not
+        // for that of `Glance`'s next try. It ends as the second sender is dropped.
+        let (left, stays) = held();
+        let pots = b.place::<()>("Pots");
+        b.seed(pots, [()]);
+        let pot = (TakeArc::new(pots).named("pot"),);
+        b.transition("Stew", pot, (), move |_: Lent<()>| stays());
         let mut net = b.build().unwrap();
-        let glance = net.transition_named("Glance").unwrap();
+        let named = |name: &str| net.transition_named(name).unwrap();
+        let (glance, stew) = (named("Glance"), named("Stew"));
+        if between_tries {
+            net.fire(stew).unwrap().expect("named");
+        } else {
+            net.switch_off(stew).unwrap();
+        }
         net.fire(glance).unwrap().expect("named");
         arrived.recv().unwrap();
-        (net, seat.map(|seat| (seat, letter.id())), go)
+        (net, seat.map(|seat| (seat, letter.id())), [go, left])
     }
 
     /// The words the runner gives a holder in the net around a subnet are
@@ -1177,19 +1215,22 @@ mod tests {
             (Holds::Cancelled, true),
             (Holds::TimedOut, false),
             (Holds::DeadlinePassed, false),
+            (Holds::BetweenTries, false),
+            (Holds::BetweenTries, true),
         ];
         for (holds, handed) in cases {
             let mut words = Vec::new();
             for around in [true, false] {
                 let hand = petritype::ManualTime::new(std::time::UNIX_EPOCH);
-                let (mut net, seat, go) = desk_and_glance(around, handed, &hand);
+                let between = matches!(holds, Holds::BetweenTries);
+                let (mut net, seat, [go, _stew]) = desk_and_glance(around, handed, between, &hand);
                 let glance = net.transition_named("Glance").unwrap();
                 match holds {
                     Holds::Reads => {}
                     Holds::Cancelled => {
                         net.cancel_in_flight();
                     }
-                    Holds::TimedOut => {
+                    Holds::TimedOut | Holds::BetweenTries => {
                         hand.move_on(std::time::Duration::from_secs(2));
                         net.catch_up().unwrap();
                     }
@@ -1201,12 +1242,12 @@ mod tests {
                 let kind = match holds {
                     Holds::Reads => None,
                     Holds::Cancelled => Some(petritype::FailureKind::Cancelled),
-                    Holds::TimedOut => Some(petritype::FailureKind::TimedOut),
+                    Holds::TimedOut | Holds::BetweenTries => Some(petritype::FailureKind::TimedOut),
                     Holds::DeadlinePassed => Some(petritype::FailureKind::DeadlinePassed),
                 };
                 let abandoned: Vec<_> = net.abandoned().iter().map(|each| each.kind).collect();
                 assert_eq!(abandoned, Vec::from_iter(kind), "{holds:?}");
-                if kind.is_some() {
+                if kind.is_some() && !between {
                     // Its ticket back, so that nothing can launch.
                     net.switch_off(glance).unwrap();
                 }

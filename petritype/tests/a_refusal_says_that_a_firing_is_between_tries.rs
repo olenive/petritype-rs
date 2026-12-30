@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use petritype::control::Value;
 use petritype::{
-    Clock, FiringId, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, QuantityRef, ReadArc,
-    ResetArc, Stepping, SubnetRef, TakeArc, Timing, TokenId, Waiting,
+    Clock, FailureKind, FiringId, HolderState, Lent, ManualTime, Net, NetBuilder, NetError, NetId,
+    PlaceId, QuantityRef, ReadArc, ResetArc, Stepping, SubnetRef, TakeArc, Timing, TokenId,
+    Waiting,
 };
 
 use crate::support;
-use support::gate::Gate;
+use support::gate::{Gate, Returns};
 
 const ENDS: &str = "until it lands, fails for good or is cancelled";
 
@@ -696,4 +697,157 @@ fn a_take_that_waits_for_an_amount_such_a_firing_reads_says_so() {
             assert_eq!(waiting.words, said(&of, "", port));
         }
     }
+}
+
+// ----- a firing between tries whose last try's function runs on ------------------
+
+/// `Look` reads the token at `Dock`, which carries a net whose `Work` is
+/// enabled, or, where `takes`, takes it, and is out of time as its function
+/// runs: abandoned, that runs on until `gate` opens, and the firing is between
+/// tries.
+fn abandoned_look(takes: bool) -> (Net, (PlaceId, TokenId, NetId), Gate, Returns) {
+    let hand = ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+    let mut work = exposed();
+    let jobs = work.place::<u32>("In");
+    work.seed(jobs, [1]);
+    let take = (TakeArc::new(jobs).named("x"),);
+    work.transition("Work", take, (), |_: Lent<u32>| {});
+    let mut b = exposed();
+    b.clock(still().source(hand.clone()));
+    let dock = b.place_nested::<Net>("Dock");
+    b.stepping(dock, Stepping::Passive);
+    b.seed(dock, [work.build().unwrap()]);
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut look = if takes {
+        let take = (TakeArc::new(dock).named("box"),);
+        b.transition("Look", take, (), move |_: Lent<Net>| held.pass())
+    } else {
+        let read = (ReadArc::new(dock).named("box"),);
+        b.transition("Look", read, (), move |_: &Net| held.pass())
+    };
+    look.tries(3)
+        .real_time_limit(Duration::from_secs(1))
+        .wait_between_tries(Timing::after(Duration::from_secs(5)));
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let token = net.tokens(dock.id()).next().unwrap().0;
+    let inside = net.nested(dock.id(), token).unwrap()[0].1.id();
+    fire(&mut net, "Look");
+    gate.arrivals(1);
+    hand.move_on(Duration::from_secs(2));
+    net.catch_up().unwrap();
+    assert_eq!(net.firings_between_tries().len(), 1);
+    assert_eq!(net.abandoned().len(), 1);
+    (net, (dock.id(), token, inside), gate, returns)
+}
+
+/// The token is held by both, and each refusal, and what the net inside waits
+/// for, names both: the function until it returns, and the firing after that
+/// too. It is one firing, and is named once.
+#[test]
+fn a_token_an_abandoned_function_and_its_firing_between_tries_hold_is_told_as_held_by_both() {
+    let (mut net, (dock, token, inside), gate, returns) = abandoned_look(false);
+    let both = |what: &str, of: &str| {
+        format!(
+            "the function of firing 1 of transition \"Look\"{of}, abandoned when its firing ran \
+             out of time, was handed {what}, until it returns, and the firing, between tries, \
+             reads it, {ENDS}"
+        )
+    };
+
+    let removed = net.remove(dock, token).expect_err("it is held");
+    let NetError::BeingRead {
+        between_tries,
+        abandoned,
+        also,
+        ..
+    } = &removed
+    else {
+        panic!("{removed:?}")
+    };
+    assert_eq!(
+        (*between_tries, *abandoned, also.len()),
+        (true, Some(FailureKind::TimedOut), 0)
+    );
+    let why = "a firing that ran out of time, passed its deadline or was cancelled keeps every \
+               token it was handed in use, those put back included, while its function, \
+               abandoned, has not returned. Make the change once the function has returned and \
+               that firing has ended";
+    let named = format!("token {token:?}");
+    assert_eq!(
+        removed.to_string(),
+        format!(
+            "cannot remove a token from place \"Dock\" ({dock:?}): {}, and {why}",
+            both(&named, "")
+        )
+    );
+    // After another reason.
+    assert_eq!(
+        removed.reason_naming(true, (net.id(), None), &mut |_| String::new()),
+        both("token 0", "")
+    );
+
+    let holders = net.net_held_by(inside);
+    assert_eq!(holders.len(), 1);
+    assert_eq!(
+        (holders[0].firing.get(), holders[0].between_tries),
+        (1, true)
+    );
+    assert_eq!(
+        net.holds_net_words(holders[0].firing, inside, "net \"yard\""),
+        Some(both("the token that carries the net", " of net \"yard\""))
+    );
+
+    let asked = net.nested(dock, token).unwrap()[0].1;
+    let Some((Waiting::Held(held), _)) = net.waiting_inside(asked) else {
+        panic!("{:?}", net.waiting_inside(asked));
+    };
+    assert_eq!(held.holder.state, HolderState::Keeps);
+    assert_eq!(
+        held.words,
+        format!(
+            "the net has something enabled and is held by the function of firing 1 of transition \
+             \"Look\" of net \"{:?}\", abandoned when its firing ran out of time, until it \
+             returns, and by the firing, between tries, {ENDS}",
+            net.id()
+        )
+    );
+
+    // Once the function has returned, the firing alone holds it.
+    gate.open();
+    returns.next();
+    net.catch_up().unwrap();
+    assert!(net.abandoned().is_empty());
+    let removed = net.remove(dock, token).expect_err("it is held");
+    assert!(
+        matches!(
+            removed,
+            NetError::BeingRead {
+                between_tries: true,
+                abandoned: None,
+                ..
+            }
+        ),
+        "{removed:?}"
+    );
+    net.cancel_in_flight();
+    net.remove(dock, token).expect("nothing holds it");
+}
+
+/// A token such a firing took is its own: the firing is named, and not the
+/// function that runs on as well.
+#[test]
+fn a_token_such_a_firing_took_is_told_as_held_by_the_firing() {
+    let (net, (_, _, inside), gate, _returns) = abandoned_look(true);
+    let holders = net.net_held_by(inside);
+    assert_eq!(holders.len(), 1);
+    assert_eq!(
+        net.holds_net_words(holders[0].firing, inside, "net \"yard\""),
+        Some(format!(
+            "firing 1 of transition \"Look\" of net \"yard\", between tries, has the token that \
+             carries the net, {ENDS}"
+        ))
+    );
+    gate.open();
 }

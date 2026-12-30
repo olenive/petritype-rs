@@ -617,9 +617,9 @@ impl Net {
             .collect()
     }
 
-    /// Why the function of `firing` of this net was abandoned, where it is
-    /// that function that keeps `held`, a place and a token there, and not
-    /// the firing, which has ended.
+    /// Why the function of `firing` of this net was abandoned, where that
+    /// function keeps `held`, a place and a token there: the firing has ended, or
+    /// is between tries and reads the token too.
     pub(crate) fn abandoned_holding(
         &self,
         held: (PlaceId, TokenId),
@@ -628,15 +628,43 @@ impl Net {
         self.abandoned
             .iter()
             .find(|each| each.net == self.id && each.firing == firing && each.held.contains(&held))
-            .filter(|_| !self.keeps(firing))
+            .map(|each| each.kind)
+    }
+
+    /// Whether the abandoned function of the firing `firing` of this net, which is
+    /// between tries, keeps a token that the firing reads and that carries the net
+    /// `held`, a net inside this one: both hold that net.
+    ///
+    /// Hidden: for the runner crate, as [`holds_net_words`](Net::holds_net_words)
+    /// is.
+    #[doc(hidden)]
+    pub fn holds_net_with_its_function(&self, firing: FiringId, held: NetId) -> bool {
+        self.kept_beside(firing, held).is_some()
+    }
+
+    /// Why the function was abandoned that
+    /// [`holds_net_with_its_function`](Net::holds_net_with_its_function) tells of.
+    pub(crate) fn kept_beside(&self, firing: FiringId, held: NetId) -> Option<crate::FailureKind> {
+        let flight = self
+            .transitions
+            .iter()
+            .find_map(|slot| slot.flight(firing))?;
+        if !flight.is_between_tries() || self.any_carries(&flight.consumed, held) {
+            return None;
+        }
+        self.abandoned
+            .iter()
+            .filter(|each| each.net == self.id && each.firing == firing)
+            .find(|each| self.any_carries(&each.held, held))
             .map(|each| each.kind)
     }
 
     /// How the firing `firing` of this net holds the net `held`, a net
     /// inside this one, in words, `of` naming this net: `firing 1 of
     /// transition "Visit" of net "Street" reads the token that carries the
-    /// net, until it lands`; or what its abandoned function was handed. `None`
-    /// where it does not hold it.
+    /// net, until it lands`; or what its abandoned function was handed, and that
+    /// the firing reads it too where it is between tries. `None` where it does
+    /// not hold it.
     ///
     /// Hidden: for the runner crate, which tells the hold beside the other
     /// reasons of a write into that net; no scope of the library's lends it.
@@ -654,6 +682,13 @@ impl Net {
         let who = |transition: TransitionId| {
             crate::error::firing_of(firing, &self.transition_name(transition))
         };
+        let handed = |who: &str, kind, what: &str, between_tries: bool| {
+            format!(
+                "the function of {who} of {of}, abandoned when its firing {}, was handed {what}, {}",
+                crate::error::abandoned_how(kind),
+                crate::error::kept_until(between_tries)
+            )
+        };
         for (index, slot) in self.transitions.iter().enumerate() {
             let Some(flight) = slot.flight(firing) else {
                 continue;
@@ -663,6 +698,9 @@ impl Net {
                 None => ("reads", carried(&flight.reading)?),
             };
             let who = who(TransitionId::of(self.family(), index));
+            if let Some(kind) = self.kept_beside(firing, held) {
+                return Some(handed(&who, kind, what, true));
+            }
             let (stage, until) = crate::error::reads_until(flight.is_between_tries());
             return Some(format!("{who} of {of}{stage} {does} {what}, {until}"));
         }
@@ -670,13 +708,8 @@ impl Net {
             .iter()
             .filter(|each| each.net == self.id && each.firing == firing)
             .find_map(|each| {
-                Some(format!(
-                    "the function of {} of {of}, abandoned when its firing {}, was handed {}, \
-                     until it returns",
-                    who(each.transition),
-                    crate::error::abandoned_how(each.kind),
-                    carried(&each.held)?
-                ))
+                let what = carried(&each.held)?;
+                Some(handed(&who(each.transition), each.kind, what, false))
             })
     }
 

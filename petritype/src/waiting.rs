@@ -343,7 +343,8 @@ pub struct WaitingHolder {
 pub enum HolderState {
     /// The firing reads it, until it lands.
     Reads,
-    /// The firing's function, abandoned, was handed it, until it returns; or
+    /// The firing's function, abandoned, was handed it, until it returns, the
+    /// firing over, or between tries and reading it too; or
     /// a [`Loan`](crate::Loan) of it that its async function was handed is not
     /// yet dropped, the firing over.
     Keeps,
@@ -1473,8 +1474,14 @@ impl Net {
         let flight = slot.flight(firing);
         let took = held == HeldAs::AtPort
             || flight.is_some_and(|flight| side.any_carries(&flight.consumed, net));
+        // Both the function of its last try and the firing, between tries, hold it.
+        let beside = match held {
+            HeldAs::ByToken => side.kept_beside(firing, net),
+            _ => None,
+        };
         let state = match flight {
             None => HolderState::Keeps,
+            Some(_) if beside.is_some() => HolderState::Keeps,
             Some(_) if !took => HolderState::Reads,
             Some(flight) => flight.under_way().into(),
         };
@@ -1483,17 +1490,21 @@ impl Net {
             crate::error::firing_of(firing, &slot.name),
             side.display_name()
         );
-        let who = match flight {
-            Some(flight) => format!("{whose}, {}", flight.under_way().until()),
-            None => {
-                let kept = side
-                    .abandoned
-                    .iter()
-                    .find(|each| each.net == side.id && each.firing == firing)?;
-                format!(
-                    "the function of {whose}, abandoned when its firing {}, until it returns",
-                    crate::error::abandoned_how(kept.kind)
-                )
+        let kept = |kind| {
+            let how = crate::error::abandoned_how(kind);
+            format!("the function of {whose}, abandoned when its firing {how}, until it returns")
+        };
+        let who = match (flight, beside) {
+            (Some(flight), Some(kind)) => format!(
+                "{}, and by the firing, between tries, {}",
+                kept(kind),
+                flight.under_way().until()
+            ),
+            (Some(flight), None) => format!("{whose}, {}", flight.under_way().until()),
+            (None, _) => {
+                let mut abandoned = side.abandoned.iter();
+                let each = abandoned.find(|each| each.net == side.id && each.firing == firing)?;
+                kept(each.kind)
             }
         };
         Some(NetHolder {
@@ -1641,7 +1652,7 @@ impl Net {
                     .is_some_and(|found| found.abandoned.is_some());
                 let between_tries = found.as_ref().is_some_and(|found| found.between_tries);
                 let why = match (takes, keeps) {
-                    (true, true) => crate::error::ABANDONED_TOKEN_WHY.to_owned(),
+                    (true, true) => crate::error::abandoned_token_why(between_tries),
                     _ => crate::error::waits_for_a_read(takes, keeps, between_tries),
                 };
                 let of_a_loan = found.as_ref().is_some_and(|found| found.loan);
@@ -1957,8 +1968,8 @@ impl Net {
                     .filter(|flight| flight.reading.contains(&wanted))
                     .map(move |flight| (flight.reserved_at, flight.id, index, None))
             });
-        // A firing still kept, whose try's function was abandoned, is met
-        // first as the firing that reads, launched no later.
+        // A firing between tries, whose last try's function was abandoned, is met
+        // first as the firing that reads, launched no later: both keep the token.
         let keeping = self
             .abandoned
             .iter()
@@ -1971,6 +1982,7 @@ impl Net {
             .chain(keeping)
             .min_by_key(|&(launched_at, firing, ..)| (launched_at, firing.0));
         let (launched_at, firing, index, abandoned) = first?;
+        let abandoned = abandoned.or_else(|| self.abandoned_holding(wanted, firing));
         Some((launched_at, self.as_holder(firing, index, abandoned, false)))
     }
 
@@ -2201,7 +2213,8 @@ impl TokenHolder {
                 let how = crate::error::abandoned_how(kind);
                 format!(
                     "the function of {firing}{of}, abandoned when its firing {how}, was handed \
-                     {what}, until it returns"
+                     {what}, {}",
+                    crate::error::kept_until(self.between_tries)
                 )
             }
             None => {

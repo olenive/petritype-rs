@@ -163,12 +163,25 @@ impl Loaded {
             .iter()
             .map(|holder| self.holder_words(holder))
             .collect();
+        // A firing between tries and the abandoned function of its last try both
+        // hold it.
+        let with_function: Vec<bool> = holders
+            .iter()
+            .map(|holder| {
+                let of = self.in_the_tree(holder.net);
+                of.is_some_and(|net| {
+                    net.holds_net_with_its_function(holder.firing, found.nested_id)
+                })
+            })
+            .collect();
+        let beside = with_function.iter().filter(|with| **with).count();
         let flying = named.iter().filter(|(_, flying)| *flying).count();
-        let returning = named.len() - flying;
+        let returning = named.len() - flying + beside;
         // One between tries may end by failing for good or by a cancel.
         let between = (holders.iter().zip(&named))
             .any(|(holder, (_, flying))| holder.between_tries && *flying);
         let when = match (at_ports.len(), flying, returning) {
+            (0, 1, 1) if named.len() == 1 => "the function has returned and that firing has ended",
             (0, 1, 0) if between => "that firing has ended",
             (0, 1, 0) => "that firing has landed",
             (0, _, 0) if between => "those firings have ended",
@@ -186,9 +199,24 @@ impl Loaded {
             (_, _, 0) => "each firing that holds it has ended",
             _ => "each firing that holds it has ended and each abandoned function has returned",
         };
-        let verb = if named.len() == 1 { "holds" } else { "hold" };
-        let names: Vec<String> = named.into_iter().map(|(words, _)| words).collect();
+        let names: Vec<String> = named
+            .into_iter()
+            .zip(&with_function)
+            .map(|((words, _), with)| match with {
+                true => format!("{words} and its abandoned function"),
+                false => words,
+            })
+            .collect();
+        let verb = if names.len() + beside == 1 {
+            "holds"
+        } else {
+            "hold"
+        };
         let until = match names.len() {
+            1 if beside == 1 => {
+                ", the function until it returns, and the firing until it lands, fails for good \
+                 or is cancelled"
+            }
             1 if between => ", until it lands, fails for good or is cancelled",
             _ => "",
         };

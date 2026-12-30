@@ -4322,8 +4322,9 @@ pub enum NetError {
         /// That firing, in its net; `None` where `reader` is.
         firing: Option<FiringId>,
         /// Why that firing's function was abandoned, where its abandoned
-        /// function keeps the token, until it returns; `None` for a firing
-        /// that reads it, until it lands.
+        /// function keeps the token, until it returns: its firing is over, or
+        /// is `between_tries` and reads the token too. `None` for a firing that
+        /// reads it with no such function.
         abandoned: Option<crate::event::FailureKind>,
         /// Whether a [`Loan`](crate::Loan) that firing's async function was handed
         /// keeps the token, the firing over, until it is dropped
@@ -4372,8 +4373,9 @@ pub enum NetError {
         /// That firing, in its net; `None` where `reader` is.
         firing: Option<FiringId>,
         /// Why that firing's function was abandoned, where its abandoned
-        /// function keeps the token, until it returns; `None` for a firing
-        /// that reads it, until it lands.
+        /// function keeps the token, until it returns: its firing is over, or
+        /// is `between_tries` and reads the token too. `None` for a firing that
+        /// reads it with no such function.
         abandoned: Option<crate::event::FailureKind>,
         /// Whether a [`Loan`](crate::Loan) that firing's async function was handed
         /// keeps the token, the firing over, until it is dropped
@@ -9055,12 +9057,32 @@ pub(crate) fn reads_until(between_tries: bool) -> (&'static str, &'static str) {
 /// function that `keeps` the token, lets it go.
 pub(crate) fn waits_for_a_read(takes: bool, keeps: bool, between_tries: bool) -> String {
     let why = if takes { TAKER_WHY } else { HANDED_WHY };
-    let once = match (keeps, between_tries) {
-        (true, _) => "the function has returned",
+    let once = once_let_go(keeps, between_tries);
+    format!("{why}. Fire it again once {once}")
+}
+
+/// What has happened once a firing lets go of a token it reads, or that its
+/// abandoned function `keeps`: one `between_tries` whose last try's function is
+/// abandoned reads it after that has returned too.
+fn once_let_go(keeps: bool, between_tries: bool) -> &'static str {
+    match (keeps, between_tries) {
+        (true, true) => "the function has returned and that firing has ended",
+        (true, false) => "the function has returned",
         (false, true) => "that firing has ended",
         (false, false) => "that firing has landed",
-    };
-    format!("{why}. Fire it again once {once}")
+    }
+}
+
+/// Until when the abandoned function of a firing keeps a token it was handed,
+/// and, where that firing is `between_tries`, that the firing reads it too.
+pub(crate) fn kept_until(between_tries: bool) -> String {
+    match between_tries {
+        true => format!(
+            "until it returns, and the firing, between tries, reads it, {}",
+            UnderWay::BetweenTries.until()
+        ),
+        false => "until it returns".to_owned(),
+    }
 }
 
 /// Why a transition waits for a token a firing reads and it would take.
@@ -9072,12 +9094,16 @@ const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one bei
 pub(crate) const HANDED_WHY: &str =
     "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
-/// Why a firing that would take a token an abandoned function keeps waits.
-pub(crate) const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its deadline or \
-                                              was cancelled keeps every token it was handed in \
-                                              use, those put back included, while its function, \
-                                              abandoned, has not returned. Make the change once \
-                                              the function has returned";
+/// Why a firing that would take a token an abandoned function keeps waits, and
+/// when the change can be made, its firing `between_tries` or over.
+pub(crate) fn abandoned_token_why(between_tries: bool) -> String {
+    format!(
+        "a firing that ran out of time, passed its deadline or was cancelled keeps every token \
+         it was handed in use, those put back included, while its function, abandoned, has not \
+         returned. Make the change once {}",
+        once_let_go(true, between_tries)
+    )
+}
 
 /// How a firing whose function was abandoned for `kind` ended: `ran out of
 /// time`, `passed its deadline`, `was cancelled`.
@@ -10140,7 +10166,7 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
                             abandoned_how(*kind)
                         )),
                         token,
-                        Piece::text(", until it returns"),
+                        Piece::text(format!(", {}", kept_until(*between_tries))),
                     ]);
                     pieces
                 }
@@ -10598,7 +10624,11 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
                 abandoned_how(*kind)
             )),
             Piece::ids(format!("{token:?}"), token.to_string()),
-            Piece::text(format!(", until it returns, and {ABANDONED_TOKEN_WHY}")),
+            Piece::text(format!(
+                ", {}, and {}",
+                kept_until(*between_tries),
+                abandoned_token_why(*between_tries)
+            )),
         ]);
         return pieces;
     }
@@ -10645,7 +10675,7 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
         "a token its filter would be handed"
     };
     let why = match (*takes, abandoned) {
-        (true, Some(_)) => ABANDONED_TOKEN_WHY.to_owned(),
+        (true, Some(_)) => abandoned_token_why(*between_tries),
         (takes, abandoned) => waits_for_a_read(takes, abandoned.is_some(), *between_tries),
     };
     let mut pieces = vec![Piece::text(format!(
@@ -10678,8 +10708,9 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     }
     pieces.push(Piece::text(match abandoned {
         Some(kind) => format!(
-            ", abandoned when its firing {}, was handed {what}, until it returns, and {why}",
-            abandoned_how(*kind)
+            ", abandoned when its firing {}, was handed {what}, {}, and {why}",
+            abandoned_how(*kind),
+            kept_until(*between_tries)
         ),
         None => match reads_until(*between_tries) {
             ("", until) => format!("{after_way} reads {what}, {until}, and {why}"),

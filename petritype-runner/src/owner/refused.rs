@@ -149,7 +149,7 @@ impl Loaded {
     }
 
     /// The net `id` of the loaded net's tree, whoever holds it.
-    fn in_the_tree(&self, id: NetId) -> Option<&Net> {
+    pub(super) fn in_the_tree(&self, id: NetId) -> Option<&Net> {
         if id == self.net.id() {
             return Some(&self.net);
         }

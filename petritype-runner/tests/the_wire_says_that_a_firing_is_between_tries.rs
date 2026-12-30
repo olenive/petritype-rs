@@ -2,13 +2,13 @@
 //! §6.3; `rules/firing.md` 26): the `holder` of a `waiting` is of `state`
 //! `between_tries`, and a request refused for such a firing says in its
 //! `message` that it is between tries, and until when it holds what it took.
-//! The clocks stand still, and only the function of `Stew` is on a thread, at
-//! a gate.
+//! The clocks stand still, and the functions on a thread, those of `Stew` and of
+//! one `Look`, are at a gate.
 
 use std::time::Duration;
 
 use petritype::control::Control;
-use petritype::{Clock, Lent, Net, NetBuilder, ReadArc, TakeArc, Timing};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::{Request, Waiting, WaitingHolderState};
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -250,4 +250,87 @@ fn a_net_whose_token_firings_between_tries_read() {
              reads the token that carries the net, {ENDS}"
         )
     );
+}
+
+/// `Look`'s try is out of time and its function, abandoned, runs on: an inject
+/// into the net that the token it reads carries is refused for both, the
+/// function and the firing between tries, which is one firing. With another
+/// firing before it, `Glance`, which reads the token too, it is named after it.
+#[test]
+fn a_net_that_a_firing_between_tries_and_its_abandoned_function_hold() {
+    for beside in [false, true] {
+        let gate = Gate::new();
+        let hand = ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+        let (held, source) = (gate.clone(), hand.clone());
+        let mut owner = loaded(move || {
+            let mut work = exposed();
+            let port = work.place::<u32>("In");
+            work.serializable(port);
+            let mut b = exposed();
+            let still = Clock::simulated(std::time::SystemTime::UNIX_EPOCH);
+            b.clock(still.source(source.clone()));
+            let dock = b.place_nested::<Net>("Dock");
+            b.seed(dock, [work.build().unwrap()]);
+            let read = (ReadArc::new(dock).named("x"),);
+            b.transition("Glance", read, (), |_: &Net| {
+                Err::<(), _>(std::io::Error::other("declined"))
+            })
+            .inline()
+            .tries(2)
+            .wait_between_tries(minute());
+            let held = held.clone();
+            let read = (ReadArc::new(dock).named("x"),);
+            b.transition("Look", read, (), move |_: &Net| held.pass())
+                .real_time_limit(Duration::from_secs(1))
+                .tries(2)
+                .wait_between_tries(minute());
+            b.build().unwrap()
+        });
+        let state = answer(&mut owner, "get_state", json!({}));
+        let inside = &state["marking"]["places"]["Dock"]["tokens"][0]["nets"][0]["nested_id"];
+        let inside = inside.as_str().unwrap();
+        if beside {
+            answer(&mut owner, "fire", json!({"transition": "Glance"}));
+        }
+        answer(&mut owner, "fire", json!({"transition": "Look"}));
+        gate.arrivals(1);
+        hand.move_on(Duration::from_secs(2));
+        owner.handle(Input::Tick);
+        let inject = json!({"nested_id": inside, "place": "In", "token": 1});
+        let refused = answer(&mut owner, "inject", inject);
+        assert_eq!(refused["code"], "held_by_firing");
+        let start = format!("an inject into the net with nested_id {inside} is refused: ");
+        let told = if beside {
+            format!(
+                "firing 1 of \"Glance\", between tries, holds it, {ENDS}; the change can be made \
+                 once that firing has ended; also, the function of firing 2 of transition \
+                 \"Look\" of net \"harbour\", abandoned when its firing ran out of time, was \
+                 handed the token that carries the net, until it returns, and the firing, between \
+                 tries, reads it, {ENDS}"
+            )
+        } else {
+            format!(
+                "firing 1 of \"Look\", between tries, and its abandoned function hold it, the \
+                 function until it returns, and the firing {ENDS}; the change can be made once \
+                 the function has returned and that firing has ended"
+            )
+        };
+        assert_eq!(refused["message"], format!("{start}{told}"));
+        // A request that names every holder at once.
+        let launch = json!({"nested_id": inside, "transition": "Work"});
+        let refused = answer(&mut owner, "launch", launch);
+        assert_eq!(refused["code"], "held_by_firing");
+        if beside {
+            let said = refused["message"].as_str().unwrap();
+            assert!(
+                said.ends_with(
+                    "firing 1 of \"Glance\", between tries, and firing 2 of \"Look\", between \
+                     tries, and its abandoned function hold it; the change can be made once each \
+                     firing that holds it has ended and each abandoned function has returned"
+                ),
+                "{said}"
+            );
+        }
+        gate.open();
+    }
 }

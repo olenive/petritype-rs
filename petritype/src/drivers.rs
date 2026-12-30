@@ -601,9 +601,8 @@ pub struct RunSummary {
     /// True: there was nothing left to fire when the call returned, and
     /// nothing that it waited for: [`EndReason::AtRest`] is among the
     /// [`reasons`](RunSummary::reasons). The net
-    /// is quiescent and nothing is in flight or reserved, inner nets
-    /// included ([`Net::is_quiescent_deep`]); a firing reserved, waiting
-    /// for its launch, makes it false, which
+    /// is quiescent, inner nets included ([`Net::is_quiescent_deep`]); a
+    /// firing reserved, waiting for its launch, makes it false, which
     /// [`waiting`](RunSummary::waiting) says.
     ///
     /// False: a limit or, for [`run_indefinitely`], the signal's stop ended the

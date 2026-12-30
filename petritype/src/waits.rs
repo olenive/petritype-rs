@@ -180,6 +180,10 @@ impl Net {
         if !self.kept.any_timed() {
             return;
         }
+        let each_work = match noting {
+            Noting::Alone(_) => self.kept.asked_each_work(),
+            _ => Vec::new(),
+        };
         let pending = {
             let mut waits = self.kept.waits();
             if matches!(noting, Noting::Reading | Noting::Alone(_))
@@ -196,9 +200,7 @@ impl Net {
                 .partition(|&(index, changed)| match noting {
                     Noting::Reading | Noting::Check => false,
                     Noting::Change => !changed,
-                    Noting::Alone(alone) => {
-                        index != alone && self.transitions[index].external.is_some()
-                    }
+                    Noting::Alone(alone) => index != alone && each_work.contains(&index),
                 });
             waits.pending = left;
             noted
@@ -408,7 +410,7 @@ impl Net {
             let noted = self.kept.waits().each[index].is_some();
             let enabled = catch_unwind(AssertUnwindSafe(|| self.bindings_now(index)))
                 .is_ok_and(|answer| answer.enabled());
-            if noted != enabled && self.transitions[index].external.is_none() {
+            if noted != enabled && !self.kept.asked_each_work().contains(&index) {
                 panic!(
                     "the net {:?} noted its timed transition {:?} {} enabled, and it is {}",
                     self.id,

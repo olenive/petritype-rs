@@ -36,8 +36,9 @@ pub(crate) struct Summary {
     /// go. A net whose choice cannot be made counts.
     pub(crate) can_launch: bool,
     /// Whether a transition is enabled or in flight here, or in a net a
-    /// deep step enters: the opposite of
-    /// [`is_quiescent_deep`](Net::is_quiescent_deep).
+    /// deep step enters: what a walk of the nets that may launch passes over
+    /// a net by. [`is_quiescent_deep`](Net::is_quiescent_deep) asks more
+    /// ([`Net::quiescence`]).
     pub(crate) busy: bool,
     /// Whether a firing is in flight here, or in a net at rest inside, at
     /// any depth: what makes a token that carries this net busy.
@@ -67,6 +68,11 @@ pub(crate) struct Summary {
     /// Each function abandoned here or inside, at rest or taken, in walk
     /// order, with the way to its net.
     pub(crate) abandoned: Vec<StillRunning>,
+    /// The watch of each function that this net, or one inside, at rest or
+    /// taken, took on from inside a net it replaced
+    /// ([`continue_abandoned`](Net::continue_abandoned)), listed nowhere: one
+    /// that has returned leaves with nothing told.
+    pub(crate) taken_on: Vec<Arc<FunctionWatch>>,
     /// Each try here or inside, at rest or taken, that has ended and keeps
     /// tokens in use until a call that lands finds them let go: by its
     /// thread, or by the last loan its function was handed.
@@ -248,6 +254,7 @@ impl Summary {
             && !self.in_flight_within
             && self.on_threads.is_empty()
             && self.abandoned.is_empty()
+            && self.taken_on.is_empty()
             && self.keeping.is_empty()
     }
 
@@ -596,6 +603,11 @@ impl Net {
                 waited_for: each.waited_for,
                 kind: each.kind,
             }));
+        let taken_on = self.elsewhere.iter().map(|each| &each.watch);
+        summary.taken_on = taken_on
+            .filter(|watch| !watch.released())
+            .cloned()
+            .collect();
         let threads = self.unreleased.iter().map(|each| &each.watch);
         let loans = self.loaned.iter().map(|each| &each.watch);
         summary.keeping = threads
@@ -633,6 +645,7 @@ impl Net {
             }
             summary.on_threads.extend(inner.on_threads.iter().cloned());
             summary.keeping.extend(inner.keeping.iter().cloned());
+            summary.taken_on.extend(inner.taken_on.iter().cloned());
             summary.abandoned.extend(inner.abandoned.iter().map(|each| {
                 StillRunning {
                     path: std::iter::once(inside.step.clone())
@@ -678,6 +691,7 @@ impl Net {
         };
         // Once every answer it reads has been worked out.
         readiness.external |= self.kept.waits().any_failed();
+        readiness.external |= self.kept.any_of_this_work();
         readiness.until = self.earliest_recheck().map(|(until, _)| until);
         // A timed transition not yet due waits for the clock, and the
         // readiness holds until it is due.

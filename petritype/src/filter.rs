@@ -16,6 +16,38 @@
 //! token none of whose nets has a firing in flight, for an arc whose
 //! transition waits for the work inside to end.
 //!
+//! A token of a place that holds nets has, beside the keys its place
+//! declares, the key `quiescent`, which is the library's: true when every net
+//! the token carries is quiescent, with no transition enabled and no firing
+//! under way at any depth ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)),
+//! and so for a token that carries none. In a [passive](crate::Stepping::Passive)
+//! place, the token's own or one deeper down, an enabled transition does not
+//! count. A standard filter reads the key as any key that is true or false. So
+//! an arc can take a token once the work inside it is done:
+//!
+//! ```
+//! use petritype::{Filter, Lent, Net, NetBuilder, TakeArc};
+//!
+//! let mut b = NetBuilder::new();
+//! let cars = b.place_nested::<Net>("Cars");
+//! b.transition(
+//!     "Crush",
+//!     (TakeArc::new(cars).filter(Filter::equal("quiescent", true)).named("car"),),
+//!     (),
+//!     |_car: Lent<Net>| (),
+//! );
+//! b.build()?;
+//! # Ok::<(), petritype::BuildError>(())
+//! ```
+//!
+//! The library works the key out as a filter, a query or a reader of the
+//! net's state comes to the token. A state shows it at a place only where an
+//! arc of the net filters on it ([`PlaceInfo::keys`](crate::PlaceInfo::keys)).
+//! Where a guard, a filter or a binding function fails in a net the token
+//! carries, the key is false, and the status of the transition whose filter
+//! refused the token names the failure
+//! ([`TransitionStatus::failure_inside`](crate::TransitionStatus::failure_inside)).
+//!
 //! [`all_of`](Filter::all_of) joins several filters, all of which must
 //! accept. A **designer's filter** is a named function handed one token,
 //! [`Filter::function`]; a **filter over all** the tokens of an arc whose
@@ -78,6 +110,7 @@ use crate::keys::{KeyKind, KeyValue, Keys, compare_whole};
 use crate::nested::NestedVtable;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceMeta;
+use crate::quiescent::QUIESCENT;
 
 // ----- the standard filters' parts ---------------------------------------------
 
@@ -710,7 +743,7 @@ impl Filter {
                 ..
             } = filter
                 && holds_none(name)
-                && let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(key))
+                && let Some(info) = meta.key_info(key)
             {
                 found.push(FilterRefusal::ParameterHoldsNone {
                     place: meta.name.clone(),
@@ -820,17 +853,20 @@ impl Filter {
         refused
     }
 
-    /// Whether this filter is asked of a place at all in a query: the place
-    /// declares every key a standard filter in it names, and holds the type
-    /// of token every designer's filter in it is asked of. A place that
-    /// does not contributes nothing.
+    /// Whether this filter reads the key `quiescent` that the library gives
+    /// the tokens of the place `meta` describes.
+    pub(crate) fn reads_quiescent(&self, meta: &PlaceMeta) -> bool {
+        let mut keys = self.keys().into_iter();
+        keys.any(|key| meta.gives_quiescent(key))
+    }
+
+    /// Whether this filter is asked of a place at all in a query: the
+    /// tokens of the place have every key a standard filter in it names, and
+    /// are of the type every designer's filter in it is asked of. A place that
+    /// does not take part contributes nothing.
     pub(crate) fn takes_part(&self, meta: &PlaceMeta) -> bool {
-        let declares = |key: &str| {
-            meta.keys
-                .as_ref()
-                .is_some_and(|keys| keys.info(key).is_some())
-        };
-        self.keys().into_iter().all(declares)
+        let has = |key: &str| meta.key_info(key).is_some();
+        self.keys().into_iter().all(has)
             && self
                 .functions()
                 .into_iter()
@@ -898,7 +934,7 @@ impl Filter {
                 if key.is_empty() {
                     return Ok(());
                 }
-                let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(key)) else {
+                let Some(info) = meta.key_info(key) else {
                     return Err(FilterRefusal::KeyNotDeclared {
                         place: place(),
                         key: key.to_owned(),
@@ -990,10 +1026,11 @@ impl Filter {
     }
 
     /// The filter with every parameter read from `params`: the form it is
-    /// asked of tokens in.
-    pub(crate) fn resolve_in<'f>(&'f self, params: &[ParamSlot]) -> Resolved<'f> {
+    /// asked in of the tokens of a place that carry nets where `nested`, and
+    /// whose key `quiescent` is then the library's.
+    pub(crate) fn resolve_in<'f>(&'f self, params: &[ParamSlot], nested: bool) -> Resolved<'f> {
         Resolved {
-            node: Node::of(self, params),
+            node: Node::of(self, params, nested),
             asks_inside: self.asks_inside(),
         }
     }
@@ -1001,9 +1038,13 @@ impl Filter {
 
 /// [`Filter::resolve_in`] for an arc that may have no filter, which
 /// accepts every token.
-pub(crate) fn resolve<'f>(filter: Option<&'f Filter>, params: &[ParamSlot]) -> Resolved<'f> {
+pub(crate) fn resolve<'f>(
+    filter: Option<&'f Filter>,
+    params: &[ParamSlot],
+    nested: bool,
+) -> Resolved<'f> {
     match filter {
-        Some(filter) => filter.resolve_in(params),
+        Some(filter) => filter.resolve_in(params, nested),
         None => Resolved {
             node: None,
             asks_inside: false,
@@ -1276,6 +1317,13 @@ enum Node<'f> {
     AllOf(Vec<Node<'f>>),
     Absent(&'f str),
     Present(&'f str),
+    /// A part that names the key `quiescent` the library gives a token that
+    /// carries nets: whether it accepts one that is quiescent, and one that is
+    /// not.
+    Quiescent {
+        quiescent: bool,
+        not: bool,
+    },
     Function(&'f FilterFunction),
     /// Asked of all the tokens at once ([`Resolved::over_all`]), never of
     /// one.
@@ -1291,7 +1339,34 @@ enum Node<'f> {
 
 impl<'f> Node<'f> {
     /// `None` where it asks nothing of the token's keys and value.
-    fn of(filter: &'f Filter, params: &[ParamSlot]) -> Option<Node<'f>> {
+    fn of(filter: &'f Filter, params: &[ParamSlot], nested: bool) -> Option<Node<'f>> {
+        let node = Node::of_keys(filter, params, nested)?;
+        let key = match node {
+            Node::Compare { key, .. } | Node::OneOf { key, .. } => key,
+            Node::Absent(key) | Node::Present(key) => key,
+            _ => return Some(node),
+        };
+        if !nested || key != QUIESCENT {
+            return Some(node);
+        }
+        // The key has two values, so what the part says of each is all it
+        // says.
+        let says = |value: bool| {
+            let keys = [(QUIESCENT, KeyValue::Bool(value))].into_iter().collect();
+            let mut asked = Asked {
+                function: &mut |_| false,
+                quiescent: &mut |_| false,
+            };
+            node.accepts(&keys, &mut asked)
+        };
+        Some(Node::Quiescent {
+            quiescent: says(true),
+            not: says(false),
+        })
+    }
+
+    /// [`of`](Node::of), each key read as one that the place declares.
+    fn of_keys(filter: &'f Filter, params: &[ParamSlot], nested: bool) -> Option<Node<'f>> {
         Some(match filter {
             Filter::Compare {
                 key,
@@ -1311,7 +1386,7 @@ impl<'f> Node<'f> {
             Filter::AllOf { filters } => Node::AllOf(
                 filters
                     .iter()
-                    .filter_map(|filter| Node::of(filter, params))
+                    .filter_map(|filter| Node::of(filter, params, nested))
                     .collect(),
             ),
             Filter::Absent { key } => Node::Absent(key),
@@ -1323,8 +1398,8 @@ impl<'f> Node<'f> {
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
-    /// designer's filter.
-    fn accepts(&self, keys: &Keys, ask: &mut dyn FnMut(&FilterFunction) -> bool) -> bool {
+    /// designer's filter and for its key `quiescent`.
+    fn accepts(&self, keys: &Keys, ask: &mut Asked<'_>) -> bool {
         match self {
             Node::Compare {
                 key,
@@ -1343,7 +1418,10 @@ impl<'f> Node<'f> {
             Node::AllOf(nodes) => nodes.iter().all(|node| node.accepts(keys, ask)),
             Node::Absent(key) => keys.get(key).is_none(),
             Node::Present(key) => keys.get(key).is_some(),
-            Node::Function(function) => ask(function),
+            // Where both answers are the same, the key is not worked out.
+            Node::Quiescent { quiescent, not } if quiescent == not => *not,
+            Node::Quiescent { quiescent, .. } => (ask.quiescent)(*quiescent),
+            Node::Function(function) => (ask.function)(function),
             Node::OverAll => false,
             Node::Pin { key, value } => value
                 .as_ref()
@@ -1385,6 +1463,14 @@ impl<'f> Node<'f> {
     }
 }
 
+/// What a filter asks beside a token's kept keys.
+pub(crate) struct Asked<'a> {
+    /// Whether a designer's filter accepts the token.
+    pub(crate) function: &'a mut dyn FnMut(&FilterFunction) -> bool,
+    /// Whether the token's key `quiescent` has this value.
+    pub(crate) quiescent: &'a mut dyn FnMut(bool) -> bool,
+}
+
 /// How a key compares with a value: by value within a kind, and a whole
 /// number with a fraction as numbers; `None` across any other two kinds,
 /// which are never equal and have no order between them.
@@ -1403,27 +1489,24 @@ impl<'f> Resolved<'f> {
         self.node.is_none() && !self.asks_inside
     }
 
-    /// Whether a token with these keys and this value, at a place that holds
-    /// nets where `nested` is given, passes, each designer's filter asked.
-    pub(crate) fn accepts(
-        &self,
-        keys: &Keys,
-        value: &dyn Any,
-        nested: Option<NestedVtable>,
-    ) -> bool {
-        self.accepts_by(keys, &mut |function| function.accepts(value))
-            && !(self.asks_inside && in_flight_inside(nested, value))
+    /// Whether a token with these keys and this value, of the place `meta`
+    /// describes, passes, each designer's filter asked and its key
+    /// `quiescent` worked out where the filter comes to it.
+    pub(crate) fn accepts(&self, keys: &Keys, value: &dyn Any, meta: &PlaceMeta) -> bool {
+        let mut asked = Asked {
+            function: &mut |function| function.accepts(value),
+            quiescent: &mut |wanted| crate::quiescent::all_quiescent(meta, value) == wanted,
+        };
+        self.accepts_by(keys, &mut asked)
+            && !(self.asks_inside && in_flight_inside(meta.nested, value))
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
-    /// designer's filter, in the order an arc asks them, none asked once one
-    /// part refuses: but for whether its nets have a firing in flight, which
-    /// is asked last ([`asks_inside`](Resolved::asks_inside)).
-    pub(crate) fn accepts_by(
-        &self,
-        keys: &Keys,
-        ask: &mut dyn FnMut(&FilterFunction) -> bool,
-    ) -> bool {
+    /// designer's filter and for its key `quiescent`, in the order an arc asks
+    /// them, nothing asked once one part refuses: but for whether its nets
+    /// have a firing in flight, which is asked last
+    /// ([`asks_inside`](Resolved::asks_inside)).
+    pub(crate) fn accepts_by(&self, keys: &Keys, ask: &mut Asked<'_>) -> bool {
         self.node
             .as_ref()
             .is_none_or(|node| node.accepts(keys, ask))
@@ -1490,8 +1573,13 @@ mod tests {
         pairs.iter().cloned().collect()
     }
 
+    /// A place whose tokens carry no nets.
+    fn barn() -> PlaceMeta {
+        PlaceMeta::new("Barn".to_owned(), "()", TypeId::of::<()>())
+    }
+
     fn accepts(filter: &Filter, keys: &Keys) -> bool {
-        filter.resolve_in(&[]).accepts(keys, &(), None)
+        filter.resolve_in(&[], false).accepts(keys, &(), &barn())
     }
 
     /// The six comparisons, a whole number standing for a number with a
@@ -1592,10 +1680,10 @@ mod tests {
     fn a_designer_s_filter_is_handed_the_token() {
         let even = Filter::function("even", |n: &u32| n.is_multiple_of(2));
         let none = Keys::default();
-        assert!(even.resolve_in(&[]).accepts(&none, &4_u32, None));
-        assert!(!even.resolve_in(&[]).accepts(&none, &3_u32, None));
+        assert!(even.resolve_in(&[], false).accepts(&none, &4_u32, &barn()));
+        assert!(!even.resolve_in(&[], false).accepts(&none, &3_u32, &barn()));
         assert!(
-            !even.resolve_in(&[]).accepts(&none, &"four", None),
+            !even.resolve_in(&[], false).accepts(&none, &"four", &barn()),
             "a token of another type is not accepted"
         );
         assert_eq!(even.name(), "even");

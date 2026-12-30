@@ -321,6 +321,7 @@ impl Net {
             unreleased: Vec::new(),
             loaned: Vec::new(),
             elsewhere: Vec::new(),
+            copied_under_way: false,
             around: None,
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),

@@ -257,8 +257,8 @@ fn a_step_and_a_run_reserve_and_a_finite_run_says_it_waits_for_a_launch() {
             && launch.firing == reserved[0].id() && launch.path.is_empty()
     ));
     assert!(
-        net.is_quiescent_deep(),
-        "a net with only reservations is at rest"
+        !net.is_quiescent_deep(),
+        "a reserved firing is under way, though nothing is enabled"
     );
 
     for mode in [Mode::Sequential, Mode::Concurrent] {
@@ -1099,7 +1099,8 @@ fn a_net_with_only_reservations_is_at_rest_and_travels_with_its_token() {
         "the reservation travelled"
     );
     assert_eq!(net.count(yard.id()), 1);
-    assert!(net.is_quiescent_deep());
+    assert!(net.enabled().is_empty() && net.in_flight().is_empty());
+    assert!(!net.is_quiescent_deep(), "the reservation is under way");
 }
 
 /// A duplicate copies a reserved firing as a firing in flight is copied:

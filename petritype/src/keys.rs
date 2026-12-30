@@ -337,6 +337,13 @@ impl Keys {
         self.entries.iter().map(|(name, _)| *name)
     }
 
+    /// These and the key `quiescent`, whose value is `quiescent`.
+    pub(crate) fn with_quiescent(mut self, quiescent: bool) -> Keys {
+        let value = KeyValue::Bool(quiescent);
+        self.entries.push((crate::quiescent::QUIESCENT, value));
+        self
+    }
+
     /// How many keys there are.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -659,7 +666,12 @@ impl Net {
     /// it landed, and again when it was [replaced](Net::replace) or a net it
     /// carries changed. No key function is asked.
     ///
-    /// `None` if the place declares no keys
+    /// Where an arc of this net filters on the library's key `quiescent` of
+    /// the place's tokens ([`filter`](crate::filter)), it is the last of them,
+    /// worked out now. At any other place that holds nets a
+    /// [`query`](Net::query) reads it.
+    ///
+    /// `None` if the place has no such keys
     /// ([`NetBuilder::key`](crate::NetBuilder::key)), or does not exist,
     /// or holds no such token.
     ///
@@ -680,6 +692,7 @@ impl Net {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     pub fn keys(&self, place: PlaceId, token: TokenId) -> Option<Keys> {
+        let _work = self.begin_need_for_quiescent(None);
         keys_in(&self.places, place, token)
     }
 
@@ -728,6 +741,7 @@ impl Net {
     /// Nothing is read in any of these cases.
     pub fn query(&self, query: &Query) -> Result<Vec<Match>, NetError> {
         check_query(&self.places, &self.params, query)?;
+        let _work = self.begin_need_for_quiescent(query.filter.as_ref());
         Ok(self.query_indexed(query))
     }
 
@@ -761,6 +775,7 @@ impl Net {
     /// As for [`query`](Net::query).
     pub fn query_ids(&self, query: &Query) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
         check_query(&self.places, &self.params, query)?;
+        let _work = self.begin_need_for_quiescent(query.filter.as_ref());
         Ok(self.query_ids_indexed(query))
     }
 
@@ -787,6 +802,7 @@ impl Net {
     /// the first bird lives in the first habitat. Read from the index; a
     /// place in `places` that this net does not have contributes nothing.
     pub fn distinct_values(&self, key: &str, places: Option<&[PlaceId]>) -> Vec<KeyValue> {
+        let _work = (key == crate::quiescent::QUIESCENT).then(|| self.begin_need());
         self.distinct_indexed(key, places)
     }
 
@@ -807,7 +823,16 @@ impl Net {
     /// refused filter is refused, never answered with a no.
     pub fn matches(&self, query: &Query, place: PlaceId, token: TokenId) -> Result<bool, NetError> {
         check_query(&self.places, &self.params, query)?;
+        let _work = self.begin_need_for_quiescent(query.filter.as_ref());
         Ok(matches_in(&self.places, &self.params, query, place, token))
+    }
+
+    /// The piece of work in which the tokens' key `quiescent` is read, where
+    /// `filter` names it or the state of a place shows it
+    /// ([`begin_need`](Net::begin_need)); `None` where it is not read.
+    fn begin_need_for_quiescent(&self, filter: Option<&Filter>) -> Option<crate::clock::Work> {
+        let named = |filter: &Filter| filter.keys().contains(&crate::quiescent::QUIESCENT);
+        (filter.is_some_and(named) || self.kept.reads_quiescent()).then(|| self.begin_need())
     }
 
     /// The token an arc with this filter would choose from `place` now:
@@ -854,6 +879,7 @@ impl Net {
             .refusal(false)
             .and_then(|()| filter.refusal_on(&slot.meta, &self.params))
             .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
+        let _work = self.begin_need_for_quiescent(Some(filter));
         Ok(
             crate::index::first_match(&self.places, &self.params, &self.index, place, filter)
                 .map(|(_, token)| token),
@@ -873,10 +899,31 @@ pub(crate) fn keys_in(
     place: PlaceId,
     token: TokenId,
 ) -> Option<Keys> {
+    let own = &places.get(place.0 as usize)?.borrow().meta;
     let slot = crate::net::slot_of(places, place)?;
-    slot.meta.keys.as_ref()?;
+    if slot.meta.keys.is_none() && own.shows_quiescent.is_none() {
+        return None;
+    }
     let index = slot.position(token)?;
-    Some(keys_at(slot, index))
+    Some(shown_keys(own, slot, index))
+}
+
+/// The keys of the token at `at` of `slot`, the slot that holds the tokens of
+/// the place `own` describes, as a state shows them: its place's own
+/// ([`keys_at`]), and `quiescent` where an arc of the net filters on it.
+///
+/// # Panics
+///
+/// If `at` is past the end, as indexing is.
+pub(crate) fn shown_keys(own: &crate::place::PlaceMeta, slot: &PlaceSlot, at: usize) -> Keys {
+    let keys = keys_at(slot, at);
+    if own.shows_quiescent.is_none() {
+        return keys;
+    }
+    keys.with_quiescent(crate::quiescent::all_quiescent(
+        &slot.meta,
+        &*slot.tokens[at].1,
+    ))
 }
 
 /// The keys of the token at `at` of `slot`, as its place keeps them beside
@@ -1001,8 +1048,10 @@ pub(crate) fn query_scan(
     query: &Query,
 ) -> Result<Vec<Match>, NetError> {
     let mut found = Vec::new();
-    scan(places, params, query, |slot, place, token, value, keys| {
-        found.push(match_of(slot, place, token, value, keys, label_limit));
+    scan(places, params, query, |slot, place, at| {
+        let (token, value) = &slot.tokens[at];
+        let keys = shown_keys(&places[place.0 as usize].borrow().meta, slot, at);
+        found.push(match_of(slot, place, *token, &**value, keys, label_limit));
     })?;
     Ok(found)
 }
@@ -1014,22 +1063,22 @@ pub(crate) fn query_ids_scan(
     query: &Query,
 ) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
     let mut found = Vec::new();
-    scan(places, params, query, |_, place, token, _, _| {
-        found.push((place, token));
+    scan(places, params, query, |slot, place, at| {
+        found.push((place, slot.tokens[at].0));
     })?;
     Ok(found)
 }
 
-/// Calls `found` with each token a query keeps, in place order then token
-/// order, by reading every place it covers.
+/// Calls `found` with each token a query keeps, as the slot that holds it,
+/// the place asked about and where it stands in the slot, in place order then
+/// token order, by reading every place it covers.
 fn scan(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
     query: &Query,
-    mut found: impl FnMut(&PlaceSlot, PlaceId, TokenId, &dyn Any, Keys),
+    mut found: impl FnMut(&PlaceSlot, PlaceId, usize),
 ) -> Result<(), NetError> {
     check_query(places, params, query)?;
-    let resolved = resolve(query.filter.as_ref(), params);
     for (index, slot) in places.iter().enumerate() {
         let place = PlaceId(index as u32);
         let meta = &slot.borrow().meta;
@@ -1045,10 +1094,10 @@ fn scan(
         let Some(slot) = crate::net::slot_of(places, place) else {
             continue;
         };
-        for (at, (token, value)) in slot.tokens.iter().enumerate() {
-            let keys = keys_at(slot, at);
-            if resolved.accepts(&keys, &**value, None) {
-                found(slot, place, *token, &**value, keys);
+        let resolved = resolve(query.filter.as_ref(), params, meta.nested.is_some());
+        for (at, (_, value)) in slot.tokens.iter().enumerate() {
+            if resolved.accepts(&keys_at(slot, at), &**value, &slot.meta) {
+                found(slot, place, at);
             }
         }
     }
@@ -1071,6 +1120,19 @@ pub(crate) fn distinct_scan(
         let Some(slot) = crate::net::slot_of(places, place) else {
             continue;
         };
+        if slot.meta.gives_quiescent(key) {
+            for (_, value) in slot.tokens.iter() {
+                // It has two values, and once both are listed no more is asked.
+                if seen.contains(&true.into()) && seen.contains(&false.into()) {
+                    break;
+                }
+                let value = crate::quiescent::all_quiescent(&slot.meta, &**value).into();
+                if !seen.contains(&value) {
+                    seen.push(value);
+                }
+            }
+            continue;
+        }
         let Some(keys) = &slot.meta.keys else {
             continue;
         };
@@ -1134,7 +1196,8 @@ pub(crate) fn matches_in(
         // A place without keys, or a token that rests without them.
         (_, None, _) => Keys::default(),
     };
-    filter.resolve_in(params).accepts(&keys, value, None)
+    let resolved = filter.resolve_in(params, meta.nested.is_some());
+    resolved.accepts(&keys, value, &slot.meta)
 }
 
 #[cfg(test)]

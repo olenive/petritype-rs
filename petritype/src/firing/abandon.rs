@@ -1770,6 +1770,7 @@ impl Net {
             .extend(before.elsewhere.iter().cloned().chain(deeper));
         self.elsewhere.retain(|other| !other.watch.released());
         self.kept.forget_summary();
+        self.observation.quiescence_untold();
         if self.wake.is_some() {
             self.spread_wake();
         }

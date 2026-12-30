@@ -422,7 +422,8 @@ pub(crate) fn first_match(
     place: PlaceId,
     filter: &Filter,
 ) -> Option<(usize, TokenId)> {
-    first_resolved(places, index, place, &filter.resolve_in(params))
+    let nested = places.get(place.0 as usize)?.meta.nested.is_some();
+    first_resolved(places, index, place, &filter.resolve_in(params, nested))
 }
 
 /// [`first_match`] for a filter already resolved against the net's
@@ -521,7 +522,7 @@ pub(crate) fn all_resolved<'a>(
     }
     let accepts = move |at: usize| {
         let value: &dyn std::any::Any = &*slot.tokens[at].1;
-        resolved.accepts(&keys_at(slot, at), value, slot.meta.nested)
+        resolved.accepts(&keys_at(slot, at), value, &slot.meta)
     };
     let equalities = resolved.equalities();
     if equalities.is_empty() || slot.meta.keys.is_none() {
@@ -605,7 +606,7 @@ pub(crate) fn first_match_scan(
     filter: &Filter,
 ) -> Option<(usize, TokenId)> {
     let slot = slot_of(places, place)?;
-    let resolved = filter.resolve_in(params);
+    let resolved = filter.resolve_in(params, slot.meta.nested.is_some());
     let fresh = |value: &dyn Any| {
         slot.meta
             .keys
@@ -614,7 +615,7 @@ pub(crate) fn first_match_scan(
     };
     slot.tokens
         .iter()
-        .position(|(_, value)| resolved.accepts(&fresh(&**value), &**value, slot.meta.nested))
+        .position(|(_, value)| resolved.accepts(&fresh(&**value), &**value, &slot.meta))
         .map(|at| (at, slot.tokens[at].0))
 }
 
@@ -691,7 +692,7 @@ impl Net {
         let mut found = Vec::new();
         self.visit_matches(query, |slot, place, at| {
             let (token, value) = &slot.tokens[at];
-            let keys = keys_at(slot, at);
+            let keys = crate::keys::shown_keys(&self.places[place.0 as usize].meta, slot, at);
             found.push(match_of(
                 slot,
                 place,
@@ -720,7 +721,6 @@ impl Net {
     /// and where the token stands in the slot. A place the filter does not
     /// take part in ([`Filter::takes_part`]) contributes nothing.
     fn visit_matches(&self, query: &Query, mut found: impl FnMut(&PlaceSlot, PlaceId, usize)) {
-        let resolved = resolve(query.filter.as_ref(), &self.params);
         for (position, own) in self.places.iter().enumerate() {
             let place = PlaceId(position as u32);
             if !query.covers(place, &own.meta.name)
@@ -735,6 +735,8 @@ impl Net {
             let Some(slot) = slot_of(&self.places, place) else {
                 continue;
             };
+            let nested = own.meta.nested.is_some();
+            let resolved = resolve(query.filter.as_ref(), &self.params, nested);
             for (at, _) in all_resolved(&self.places, &self.index, place, &resolved) {
                 found(slot, place, at);
             }
@@ -745,6 +747,10 @@ impl Net {
     /// the places asked about, ordered by place and then by where it stands
     /// in its place.
     pub(crate) fn distinct_indexed(&self, key: &str, only: Option<&[PlaceId]>) -> Vec<KeyValue> {
+        // No index holds the key the library works out as it is read.
+        if key == crate::quiescent::QUIESCENT {
+            return crate::keys::distinct_scan(&self.places, key, only);
+        }
         // A token whose keys are to be worked out again is in no posting:
         // each place is read.
         let unindexed = (0..self.places.len()).any(|at| {

@@ -653,6 +653,12 @@ fn pin(
         } else if !kind.gives_one() {
             return Err(GuardRefusal::NotOneToken { arc: arc_name() });
         }
+        if meta.gives_quiescent(&side.key) {
+            return Err(GuardRefusal::KeyOfFiltersAlone {
+                place: meta.name.clone(),
+                key: side.key.clone(),
+            });
+        }
         let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(&side.key)) else {
             return Err(GuardRefusal::KeyNotDeclared {
                 arc: arc_name(),

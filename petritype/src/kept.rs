@@ -131,8 +131,10 @@ pub(crate) struct Answer {
     pub(crate) until: Option<SystemTime>,
     /// For a transition that reads external state, the piece of work it
     /// was worked out in, the only one it holds for
-    /// ([`Work`](crate::clock::Work)); and for one whose search for
-    /// bindings failed, whatever it declares ([`Answer::failed`]).
+    /// ([`Work`](crate::clock::Work)); for one whose filter read a key
+    /// `quiescent` that holds for a piece of work alone
+    /// ([`Notes::of_this_work`]); and for one whose search for bindings
+    /// failed, whatever it declares ([`Answer::failed`]).
     pub(crate) work: Option<u64>,
     /// What its designer's functions failed with as parts of it were
     /// worked out in the piece of work under way ([`Raised`]), `None`
@@ -370,6 +372,13 @@ pub(crate) struct Kept {
     /// tokens as it landed since the net around last lifted it: what the
     /// readers of a window on them in the net around are told.
     level_ports: Vec<PlaceId>,
+    /// Each arc whose filter reads the key `quiescent` of the tokens of its
+    /// place, as the place and the transition: whose answers a change of the
+    /// key marks that no other change tells ([`Net::quiescence_changed`]).
+    on_quiescent: Vec<(PlaceId, TransitionId)>,
+    /// The ports of this net at which the key changed so since the net
+    /// around last lifted it.
+    quiescent_ports: Vec<PlaceId>,
     /// Whether every choice and reading checks what is kept against answers
     /// worked out afresh ([`Net::check_kept_answers`]).
     pub(crate) check: bool,
@@ -605,6 +614,8 @@ impl Kept {
             changed_at_ports: (0, Vec::new()),
             ports: Vec::new(),
             level_ports: Vec::new(),
+            on_quiescent: on_quiescent(places, transitions),
+            quiescent_ports: Vec::new(),
             check: cfg!(feature = "check-kept-answers"),
             external: transitions
                 .iter()
@@ -897,6 +908,97 @@ impl Kept {
         }
         self.forget_summary();
     }
+
+    /// Marks the answers of the transitions with an arc on `place` whose
+    /// filter reads the key `quiescent`, and the summary, which sums up what
+    /// the nets there hold.
+    pub(crate) fn mark_quiescent(&mut self, place: PlaceId) {
+        let Kept {
+            answers,
+            on_quiescent,
+            timed,
+            waits,
+            ..
+        } = self;
+        let answers = answers.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let waits = waits.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for &(_, transition) in on_quiescent.iter().filter(|(on, _)| *on == place) {
+            answers[transition.0 as usize] = None;
+            Kept::pend(timed, waits, transition.0 as usize);
+        }
+        self.forget_summary();
+    }
+
+    /// Notes the port `place` for the net around, which marks the
+    /// transitions of its own whose filter reads the key `quiescent` there
+    /// when it next lifts this net.
+    pub(crate) fn note_quiescent_port(&mut self, place: PlaceId) {
+        if !self.quiescent_ports.contains(&place) {
+            self.quiescent_ports.push(place);
+        }
+    }
+
+    /// Whether the filter of an arc of this net reads the key `quiescent`.
+    pub(crate) fn reads_quiescent(&self) -> bool {
+        !self.on_quiescent.is_empty()
+    }
+
+    /// Whether the filter of an arc of this net on `place` reads the key
+    /// `quiescent`.
+    pub(crate) fn reads_quiescent_at(&self, place: PlaceId) -> bool {
+        self.on_quiescent.iter().any(|(on, _)| *on == place)
+    }
+
+    /// Whether the answer kept of the transition at `index` holds for one
+    /// piece of work alone.
+    fn is_of_one_work(&self, index: usize) -> bool {
+        self.lock()[index]
+            .as_ref()
+            .is_some_and(|answer| answer.work.is_some())
+    }
+
+    /// Whether the answer kept of any transition whose filter reads the key
+    /// `quiescent` holds for one piece of work alone.
+    pub(crate) fn any_of_this_work(&self) -> bool {
+        let mut readers = self.on_quiescent.iter();
+        readers.any(|(_, transition)| self.is_of_one_work(transition.0 as usize))
+    }
+
+    /// The transitions, by index, asked again in each piece of work: each
+    /// that reads external state, and each whose filter read a key `quiescent`
+    /// that holds for one alone.
+    pub(crate) fn asked_each_work(&self) -> Vec<usize> {
+        let readers = self.on_quiescent.iter();
+        let readers = readers.map(|(_, transition)| transition.0 as usize);
+        let of_a_key = readers.filter(|&index| self.is_of_one_work(index));
+        self.external.iter().copied().chain(of_a_key).collect()
+    }
+}
+
+/// What a designer's function panicked with, a binding function's mark taken
+/// off its payload.
+pub(crate) fn panicked(payload: Box<dyn std::any::Any + Send>) -> crate::error::Panicked {
+    crate::error::Panicked::from_payload(crate::binding_function::unmarked(payload).0)
+}
+
+/// The arcs of `transitions` whose filter reads the key `quiescent` of the
+/// tokens of their place, each as its place and its transition.
+fn on_quiescent(
+    places: &[crate::place::PlaceSlot],
+    transitions: &[TransitionSlot],
+) -> Vec<(PlaceId, TransitionId)> {
+    let mut found = Vec::new();
+    for (index, slot) in transitions.iter().enumerate() {
+        for ((place, _), filter) in slot.inputs.iter().zip(&slot.filters) {
+            let meta = &places[place.0 as usize].meta;
+            let reads = |filter: &crate::filter::Filter| filter.reads_quiescent(meta);
+            let each = (*place, TransitionId::new(index as u32));
+            if filter.as_ref().is_some_and(reads) && !found.contains(&each) {
+                found.push(each);
+            }
+        }
+    }
+    found
 }
 
 /// The places whose level a transition's binding function is handed: those
@@ -1035,6 +1137,7 @@ impl Net {
         };
         let ports = subnet.net.kept.take_ports();
         let level_ports = subnet.net.kept.take_level_ports();
+        let quiescent_ports = std::mem::take(&mut subnet.net.kept.quiescent_ports);
         for token in std::mem::take(&mut subnet.net.kept.changed_at_ports.1) {
             self.kept.shared_answers.forget(Some(place), token);
         }
@@ -1058,6 +1161,11 @@ impl Net {
         for port in level_ports {
             for window in windows(&self.places, port) {
                 self.kept.mark_levels(window);
+            }
+        }
+        for port in quiescent_ports {
+            for window in windows(&self.places, port) {
+                self.kept.mark_quiescent(window);
             }
         }
     }
@@ -1154,7 +1262,9 @@ impl Net {
                     let notes = answers[index].take().and_then(|failed| failed.notes);
                     (
                         None,
-                        notes.filter(|_| self.transitions[index].external.is_none()),
+                        notes.filter(|notes| {
+                            self.transitions[index].external.is_none() && !notes.of_this_work
+                        }),
                     )
                 }
                 Some(answer) if self.holds(answer) => {
@@ -1215,6 +1325,14 @@ impl Net {
             }
         };
         let failed = self.complete(index, &mut answer, part).err();
+        // A key `quiescent` its filter read may hold for this piece of work
+        // alone, and the answer then does too.
+        if answer.work.is_none()
+            && let Some(notes) = &answer.notes
+            && notes.of_this_work
+        {
+            answer.work = Some(self.clock.work());
+        }
         if answer.until.is_some() {
             // The readiness's earliest time may be this answer's.
             *self
@@ -1773,19 +1891,24 @@ impl Net {
         }
     }
 
-    /// Notes again whether each timed transition that reads external state
-    /// is enabled, at the next reading: in a new piece of work it is asked
+    /// Notes again whether each timed transition that reads external state,
+    /// itself or by a key `quiescent`, is enabled, at the next reading: in a new piece of work it is asked
     /// again, and may answer otherwise. Its answer is not marked: it holds
     /// for the piece of work it was asked in alone ([`Answer::work`]). The
     /// change of an event, which does not reach it, notes it not, so that a
     /// call asks it only where it reads it.
     pub(crate) fn pend_external(&self) {
-        if !self.kept.external.is_empty() && self.kept.any_timed() {
-            let mut waits = self.kept.waits();
-            for &index in &self.kept.external {
-                if self.kept.is_timed(index) && !waits.pending.iter().any(|(at, _)| *at == index) {
-                    waits.pending.push((index, false));
-                }
+        if !self.kept.any_timed() {
+            return;
+        }
+        let again = self.kept.asked_each_work();
+        if again.is_empty() {
+            return;
+        }
+        let mut waits = self.kept.waits();
+        for index in again {
+            if self.kept.is_timed(index) && !waits.pending.iter().any(|(at, _)| *at == index) {
+                waits.pending.push((index, false));
             }
         }
     }
@@ -1890,6 +2013,7 @@ impl Net {
         // each time; and what failed is asked again in the next, as are
         // bindings whose search failed outside any piece of work.
         if self.transitions[index].external.is_some()
+            || answer.work.is_some()
             || answer.raised.is_some()
             || answer.bindings_unknown()
         {

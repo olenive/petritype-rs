@@ -92,7 +92,7 @@ use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
 use crate::deep::Busy;
 use crate::filter::{
-    Filter, FilterFunction, FilterOverAll, FunctionId, Resolved, in_flight_inside, resolve,
+    Asked, Filter, FilterFunction, FilterOverAll, FunctionId, Resolved, in_flight_inside, resolve,
 };
 use crate::filter_answers::{Asking, FilterAnswers};
 use crate::guard::AskedInput;
@@ -103,6 +103,7 @@ use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::quantity_place::AnyAmount;
+use crate::quiescent::{Quiescence, of_token};
 use crate::sealed::{Answered, BindingInput, GuardInput};
 use crate::shared_answers::{Given, GivenPart, Part};
 use crate::transition::{Batch, TransitionSlot};
@@ -224,6 +225,15 @@ pub(crate) struct Notes {
     /// refused for a firing in flight in a net the token carries alone
     /// ([`Filter::nothing_in_flight_inside`]).
     inside: Vec<Option<usize>>,
+    /// Per input arc, the first position in its place of a token its filter
+    /// refused for its key `quiescent`, false because a designer's function
+    /// failed in one of the nets the token carries.
+    not_judged: Vec<Option<usize>>,
+    /// Whether a filter read a key `quiescent` that holds for the piece of
+    /// work under way alone
+    /// ([`Quiescence::of_this_work`](crate::quiescent::Quiescence)): then so
+    /// do these.
+    pub(crate) of_this_work: bool,
     /// Where one designer's filter stands twice among those of the arcs on
     /// one place ([`TransitionSlot::repeats_a_filter`]), what each said, by
     /// its place and the token's position there.
@@ -300,6 +310,25 @@ pub(crate) fn moves_nothing<'c>(
         .as_deref()
         .is_some_and(Amounts::leaves_any);
     !takes_a_token && !left && transition.outputs.is_empty() && amounts.moves_nothing(places)
+}
+
+/// Notes in `noted`, per input arc, that the token at `at` was refused by the
+/// arc at `arc`, if none before it was.
+fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
+    if noted.len() <= arc {
+        noted.resize(arc + 1, None);
+    }
+    let first = noted[arc].get_or_insert(at);
+    *first = at.min(*first);
+}
+
+/// The first token that the filter of an input arc refused, as the searches
+/// `notes` keep asked it, for its key `quiescent`, false because a designer's
+/// function failed in a net the token carries: the arc, the first in the order
+/// declared, and the token's position in the arc's place.
+pub(crate) fn refused_not_judged(notes: &Notes) -> Option<(usize, usize)> {
+    let each = notes.not_judged.iter().enumerate();
+    each.filter_map(|(arc, at)| Some((arc, (*at)?))).next()
 }
 
 /// The position of the token whose work inside the input arc at `arc` of
@@ -903,13 +932,21 @@ impl<'s> Search<'s> {
         self.never_fits.set(!fits(alone) && !fits(fewest));
     }
 
+    /// Whether the tokens of `place` carry nets.
+    fn holds_nets(&self, place: PlaceId) -> bool {
+        self.places[place.0 as usize].meta.nested.is_some()
+    }
+
     /// The filter of the arc at `arc`, its parameters read, never pinned.
     fn plain(&self, arc: usize) -> &Resolved<'s> {
         &self.plain.get_or_init(|| {
             self.transition
                 .filters
                 .iter()
-                .map(|filter| resolve(filter.as_ref(), self.params))
+                .zip(&self.transition.inputs)
+                .map(|(filter, (place, _))| {
+                    resolve(filter.as_ref(), self.params, self.holds_nets(*place))
+                })
                 .collect()
         })[arc]
     }
@@ -929,20 +966,33 @@ impl<'s> Search<'s> {
             return kept;
         }
         let plain = self.plain(arc);
-        let accepted = plain.accepts_by(&keys_at(slot, at), &mut |function| {
-            self.accepted_by(function, arc, slot, at)
-        });
+        // Worked out once, however many parts of the filter read it.
+        let mut read: Option<Quiescence> = None;
+        let mut not_judged = false;
+        let accepted = plain.accepts_by(
+            &keys_at(slot, at),
+            &mut Asked {
+                function: &mut |function| self.accepted_by(function, arc, slot, at),
+                quiescent: &mut |wanted| {
+                    let place = self.transition.inputs[arc].0;
+                    let read = read.get_or_insert_with(|| of_token(slot, at, place));
+                    let accepts = read.quiescent == wanted;
+                    not_judged = !accepts && read.failure.is_some();
+                    accepts
+                },
+            },
+        );
         let busy = accepted
             && plain.asks_inside()
             && in_flight_inside(slot.meta.nested, &*slot.tokens[at].1);
         let kept = accepted && !busy;
         let mut notes = self.notes.borrow_mut();
+        notes.of_this_work |= read.is_some_and(|read| read.of_this_work);
         if busy {
-            if notes.inside.len() <= arc {
-                notes.inside.resize(arc + 1, None);
-            }
-            let first = notes.inside[arc].get_or_insert(at);
-            *first = at.min(*first);
+            note_first(&mut notes.inside, arc, at);
+        }
+        if not_judged {
+            note_first(&mut notes.not_judged, arc, at);
         }
         if notes.filtered.len() <= arc {
             notes
@@ -1586,7 +1636,7 @@ impl<'s> Search<'s> {
             Count::One => 1,
             Count::Number(n) => n as usize,
         };
-        let mut resolved = resolve(filter, self.params);
+        let mut resolved = resolve(filter, self.params, self.holds_nets(place));
         // The later arc of a `same_key` equals the earlier arc's value.
         for pin in transition.pins.iter().filter(|pin| pin.arc == arc) {
             let Some(Some(Chosen::One(at, _))) = chosen.get(pin.from) else {

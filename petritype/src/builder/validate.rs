@@ -17,6 +17,7 @@ use crate::nested::forget_inner_events;
 use crate::net::Net;
 use crate::place::{ErasedToken, PlaceSlot, Window};
 use crate::priority::PriorityInfo;
+use crate::quiescent::QUIESCENT_KEY;
 use crate::transition::{Amount, ArgSource, Batch, OutputRule, TransitionSlot};
 
 use super::faults::{At, Faults, OfNet, OfPlace, OfTransition, Part};
@@ -1737,6 +1738,13 @@ impl NetBuilder {
             })
             .collect();
         let kept = crate::kept::Kept::new(&self.places, &self.transitions, &params);
+        for (index, slot) in self.places.iter_mut().enumerate() {
+            let shown = kept.reads_quiescent_at(PlaceId(index as u32));
+            slot.meta.shows_quiescent = shown.then(|| {
+                let own = slot.meta.keys.iter().flat_map(|keys| &keys.declared);
+                own.copied().chain([QUIESCENT_KEY]).collect()
+            });
+        }
         let mut net = Net {
             holds_nets,
             waits_for_nets,
@@ -1750,6 +1758,7 @@ impl NetBuilder {
             unreleased: Vec::new(),
             loaned: Vec::new(),
             elsewhere: Vec::new(),
+            copied_under_way: false,
             around: None,
             stand_in: false,
             places: self.places,

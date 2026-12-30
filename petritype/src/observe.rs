@@ -283,6 +283,9 @@ pub(crate) struct Observation {
     /// Whether tokens kept in use here, or in a net inside, came free since
     /// the net around last lifted, which no event tells.
     freed: bool,
+    /// Whether this net, or one inside, may have come to be quiescent, or no
+    /// longer to be, since the net around last lifted, which no event tells.
+    quiescence: bool,
     /// The nets around that were told of this net, one entry each: most
     /// nets have one at most.
     told: Vec<Told>,
@@ -306,6 +309,9 @@ pub(crate) struct Lifted {
     /// Whether a token kept in use came free there with nothing told: no
     /// change to count, but what can launch may be otherwise.
     freed: bool,
+    /// Whether a net there may have come to be quiescent, or no longer to be,
+    /// with nothing told and no token changed ([`Net::quiescence_changed`]).
+    quiescence: bool,
     events: Vec<(Logged, bool)>,
     due: crate::one_call::Noted,
 }
@@ -314,6 +320,12 @@ impl Lifted {
     /// Whether the net inside changed at all, a token come free included.
     pub(crate) fn changed(&self) -> bool {
         self.count > 0 || self.freed
+    }
+
+    /// Whether the net inside may have come to be quiescent, or no longer to
+    /// be, with nothing told.
+    pub(crate) fn quiescence_changed(&self) -> bool {
+        self.quiescence
     }
 
     /// The keys left to work out, taken.
@@ -326,6 +338,7 @@ impl Lifted {
     pub(crate) fn wrap_in(&mut self, inner: Lifted, level: &Level, mut tell: impl FnMut(&Event)) {
         self.count += inner.count;
         self.freed |= inner.freed;
+        self.quiescence |= inner.quiescence;
         for ((event, said), told) in inner.events {
             let event = level.wrap(event);
             tell(&event);
@@ -619,6 +632,12 @@ impl Observation {
     /// Notes that tokens kept in use in this net came free, told by no event.
     pub(crate) fn freed_untold(&mut self) {
         self.freed = true;
+    }
+
+    /// Notes that this net may have come to be quiescent, or no longer to be,
+    /// told by no event.
+    pub(crate) fn quiescence_untold(&mut self) {
+        self.quiescence = true;
     }
 
     /// Whether this net's own events wait to be told until they are lifted.
@@ -1135,6 +1154,7 @@ impl Net {
         Lifted {
             count: std::mem::take(&mut self.observation.unlifted),
             freed: std::mem::take(&mut self.observation.freed),
+            quiescence: std::mem::take(&mut self.observation.quiescence),
             events: std::mem::take(&mut self.observation.pending),
             due: self.keys_due.take(),
         }
@@ -1150,6 +1170,7 @@ impl Net {
     /// [`keeping_panics`](Net::keeping_panics) runs.
     pub(crate) fn lift_in(&mut self, mut lifted: Lifted, level: &Level) {
         self.observation.freed |= lifted.freed;
+        self.observation.quiescence |= lifted.quiescence;
         self.count_lifted(&mut lifted, level);
         let mut first = None;
         for ((event, said), told) in lifted.events {
@@ -1210,6 +1231,7 @@ impl Net {
         observation.pending.clear();
         observation.unlifted = 0;
         observation.freed = false;
+        observation.quiescence = false;
     }
 
     /// Tells the nets around, which lend this net what they observe it

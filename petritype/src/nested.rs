@@ -491,8 +491,9 @@ pub(crate) enum DeepStep {
 /// [`NetBuilder::stepping`](crate::NetBuilder::stepping), changed with
 /// [`Net::set_stepping`], read with [`Net::stepping`] and
 /// [`PlaceInfo::stepping`](crate::PlaceInfo::stepping). A save keeps it, a load
-/// sets it and a duplicate copies it. [`Net::is_quiescent_deep`] depends only on
-/// which places are passive. The sequential driver
+/// sets it and a duplicate copies it. Whether a net is quiescent
+/// ([`Net::is_quiescent_deep`]) depends only on which places are passive. The
+/// sequential driver
 /// ([`drivers`](crate::drivers)) and the protocol runner step in the same
 /// order. In a round of the concurrent driver the nets of a band launch
 /// together, at any depth, a net's own turn being a whole maximal step, and
@@ -557,10 +558,11 @@ pub enum Stepping {
     /// guards that wait on what is inside the token their arc hands them, as
     /// the `transit` example's city waits on where each vehicle's doors are.
     OuterFirst,
-    /// A deep step and a run never enter this place, and its nets do not
-    /// count against [`Net::is_quiescent_deep`]: only the program fires
-    /// them, through [`Net::nested_scope`]. What they do is reported in the
-    /// outer log as for any reach inside.
+    /// A deep step and a run never enter this place: only the program fires
+    /// its nets, through [`Net::nested_scope`]. So an enabled transition in
+    /// them keeps no net around from being quiescent
+    /// ([`Net::is_quiescent_deep`]), and a firing under way in them does. What
+    /// they do is reported in the outer log as for any reach inside.
     Passive,
 }
 
@@ -1140,6 +1142,11 @@ impl Net {
         if lifted.iter().any(|(_, _, lifted)| lifted.changed()) {
             self.touch(place);
             self.keys_changed(place, token);
+        } else if lifted
+            .iter()
+            .any(|(_, _, lifted)| lifted.quiescence_changed())
+        {
+            self.quiescence_changed(place);
         }
         self.record_through(window, token, &lifted);
         self.lift_all(place, token, lifted);
@@ -1815,8 +1822,13 @@ impl Net {
                 name: slot.meta.name.clone(),
             });
         }
+        let driven = slot.meta.stepping == Stepping::Passive;
         slot.meta.stepping = stepping;
         self.kept.forget_summary();
+        // An enabled transition in the nets there counts, or counts no more.
+        if driven != (stepping == Stepping::Passive) {
+            self.quiescence_changed(place);
+        }
         Ok(())
     }
 
@@ -1826,20 +1838,6 @@ impl Net {
     pub fn stepping(&self, place: PlaceId) -> Option<Stepping> {
         let meta = &self.places.get(place.0 as usize)?.meta;
         meta.holds_nets().then_some(meta.stepping)
-    }
-
-    /// Whether nothing can happen here or below: nothing enabled and nothing
-    /// in flight in this net, and every inner net of every token in a
-    /// nested place, and the subnet of every subnet place, that is not
-    /// [passive](Stepping::Passive) quiescent in the same deep sense.
-    ///
-    /// [`enabled`](Net::enabled) stays about this net alone. A passive
-    /// place's inner nets are left out because nothing but the program
-    /// will ever step them. The other three rules decide only the order of
-    /// the firings, so they count alike here.
-    pub fn is_quiescent_deep(&self) -> bool {
-        let _work = self.begin_need();
-        !self.readiness().busy
     }
 
     /// The first value `find` gives of this net, or of a net at rest in a

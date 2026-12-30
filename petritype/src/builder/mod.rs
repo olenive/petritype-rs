@@ -1132,6 +1132,9 @@ impl NetBuilder {
     ///
     /// # Errors
     ///
+    /// [`BuildError::ReservedKeyName`] from [`build`](NetBuilder::build) for a
+    /// key named `quiescent` at a place that holds nets, whose tokens have the
+    /// library's own key of that name ([`filter`](crate::filter));
     /// [`BuildError::DuplicateKeyName`] from [`build`](NetBuilder::build) if
     /// the place already has a key of this name; the first stands until
     /// then. [`BuildError::EmptyName`] if `name` is the empty string; such a
@@ -1162,6 +1165,15 @@ impl NetBuilder {
         if name.is_empty() {
             let what = Named::Key { place };
             self.faults.add(at, empty_name(what));
+            return;
+        }
+        if meta.gives_quiescent(name) {
+            let problem = BuildError::ReservedKeyName {
+                place,
+                name: name.to_owned(),
+                also: Box::default(),
+            };
+            self.faults.add(at, problem);
             return;
         }
         let keys = meta.keys.get_or_insert_default();

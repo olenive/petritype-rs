@@ -261,12 +261,20 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
         .nested
         .expect("every place was just checked for a cloner or a duplicate")
         .duplicate;
+    let nested = slot.meta.nested;
     slot.tokens
         .iter()
         .enumerate()
         .map(|(at, (token, value))| {
             duplicate(&**value)
-                .map(|copy| (*token, copy, slot.keys_at(at).cloned()))
+                .map(|mut copy| {
+                    if let (Some(nested), Some(value)) =
+                        (nested, crate::place::exclusive(&mut copy))
+                    {
+                        note_under_way(nested, value, &*slot.tokens[at].1);
+                    }
+                    (*token, copy, slot.keys_at(at).cloned())
+                })
                 .map_err(|source| NetError::CannotDuplicate {
                     place,
                     name: name.to_owned(),
@@ -276,6 +284,21 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
                 })
         })
         .collect()
+}
+
+/// Notes on each net of `copy`, a copy of `token`, whether the net it is a
+/// copy of has a firing under way, which a copy does not carry
+/// ([`Net::copied_under_way`]).
+#[cfg(feature = "serde")]
+fn note_under_way(
+    nested: crate::nested::NestedVtable,
+    copy: &mut (dyn std::any::Any + Send + Sync),
+    token: &(dyn std::any::Any + Send + Sync),
+) {
+    let copied = (nested.nets_mut)(copy).into_iter();
+    for ((_, copy), (_, net)) in copied.zip((nested.nets)(token)) {
+        copy.copied_under_way = net.is_under_way();
+    }
 }
 
 /// Whether a place without a cloner can still be copied, by duplicating its

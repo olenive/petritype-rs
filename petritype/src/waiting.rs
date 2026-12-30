@@ -293,6 +293,52 @@ pub struct WorkInside {
     pub holder: WaitingHolder,
 }
 
+/// Why the filter of an arc refused a token that carries nets for its key
+/// `quiescent`: a guard, a filter or a binding function failed as the
+/// transitions in those nets were judged, so the key is false
+/// ([`TransitionStatus::failure_inside`](crate::TransitionStatus::failure_inside)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FailureInside {
+    /// The token refused.
+    pub token: WaitingToken,
+    /// The way down, from the net of the transition that lacks a binding, to
+    /// the net in which the function failed: its first step is the token's.
+    pub path: Vec<PathStep>,
+    /// The net in which the function failed.
+    pub net: NetId,
+    /// The transition of that net that could not be judged.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// What the function failed with.
+    pub error: crate::Panicked,
+}
+
+/// The place called `place`, or the port of that name of the subnet place
+/// `subnet`, in a message.
+fn said_at(place: &str, subnet: Option<&str>) -> String {
+    match subnet {
+        Some(subnet) => format!("port {place:?} of subnet place {subnet:?}"),
+        None => format!("place {place:?}"),
+    }
+}
+
+impl std::fmt::Display for FailureInside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "key {:?} of token {} at {} is false because transition {:?} in its net could not be \
+             judged: {}",
+            crate::quiescent::QUIESCENT,
+            self.token.id,
+            said_at(&self.token.name, self.token.subnet.as_deref()),
+            self.name,
+            self.error,
+        )
+    }
+}
+
 /// The amount a transition that waits for a read to end would take, at a
 /// place of the net its path leads to. Hidden: its name is not settled.
 #[doc(hidden)]
@@ -2145,6 +2191,34 @@ impl Net {
         })
     }
 
+    /// Why the first token that the filter of an arc of the transition at
+    /// `index` refused for its key `quiescent` has that key false, where a
+    /// designer's function failed in a net it carries. `None` for a transition
+    /// with a binding, or that a place's limit alone holds back. Read from the
+    /// notes of its answer, and what failed fails again with nothing asked in
+    /// the piece of work under way.
+    pub(crate) fn failure_inside(&self, index: usize) -> Option<FailureInside> {
+        if !self.kept.reads_quiescent() || self.kept_enabled(index) {
+            return None;
+        }
+        let refused = |notes: &std::cell::RefCell<crate::search::Notes>| {
+            crate::search::refused_not_judged(&notes.borrow())
+        };
+        let (arc, at) = self.with_notes(index, refused)?;
+        let (place, _) = self.transitions[index].inputs[arc];
+        let holder = crate::net::slot_of(&self.places, place)?;
+        let (token, _) = holder.tokens.get(at)?;
+        let failure = crate::quiescent::of_token(holder, at, place).failure?;
+        Some(FailureInside {
+            token: self.waiting_token(place, *token),
+            path: self.way_by_ports(failure.path),
+            net: failure.net,
+            transition: failure.transition,
+            name: failure.name,
+            error: failure.error,
+        })
+    }
+
     /// The token `id` of this net's `place`, as a [`Waiting`] names it.
     fn waiting_token(&self, place: PlaceId, id: TokenId) -> WaitingToken {
         let subnet = self
@@ -2167,14 +2241,8 @@ impl Net {
             .places
             .get(place.0 as usize)
             .and_then(|slot| slot.meta.window);
-        match window {
-            Some(window) => format!(
-                "port {:?} of subnet place {:?}",
-                self.place_name(place),
-                self.place_name(window.subnet)
-            ),
-            None => format!("place {:?}", self.place_name(place)),
-        }
+        let subnet = window.map(|window| self.place_name(window.subnet));
+        said_at(&self.place_name(place), subnet.as_deref())
     }
 
     /// `way`, down from this net, with a first step through the place this

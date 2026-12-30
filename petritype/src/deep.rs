@@ -867,6 +867,9 @@ impl Net {
         nested_id: NetId,
         mut lifted: Lifted,
     ) -> Option<Panic> {
+        if !lifted.changed() && lifted.quiescence_changed() {
+            self.quiescence_changed(place);
+        }
         if lifted.changed() {
             // A guard, a filter or a key may read the token's nets.
             self.touch(place);

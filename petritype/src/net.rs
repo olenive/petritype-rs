@@ -179,6 +179,10 @@ pub struct Net {
     /// it from launching ([`continue_abandoned`](Net::continue_abandoned)).
     /// Never saved, duplicated or copied.
     pub(crate) elsewhere: Vec<crate::firing::Elsewhere>,
+    /// In a [`Snapshot`](crate::Snapshot), for a net a token carries: whether
+    /// the net this is a copy of had a firing under way, which the copy does
+    /// not carry, so that the token's key `quiescent` says what it said.
+    pub(crate) copied_under_way: bool,
     /// The functions abandoned in the nets around this one, while a scope
     /// has lent it: a [`Weak`](std::sync::Weak) to what the scope keeps,
     /// which lapses when it ends, as [`shield`](Net::shield) does. Never
@@ -325,7 +329,9 @@ pub struct PlaceInfo<'a> {
     pub stepping: Option<Stepping>,
     /// The keys the place derives from each of its tokens, each with its
     /// kind ([`KeyInfo`]), in the order
-    /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; empty for
+    /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; and last the
+    /// library's own `quiescent` ([`filter`](crate::filter)), for a place that
+    /// holds nets where an arc of this net filters on it. Empty for
     /// a place without keys. What a viewer lists in a filter bar, before any
     /// token is there to ask. Borrowed from the net, so that `PlaceInfo`
     /// stays `Copy`.
@@ -2280,11 +2286,11 @@ pub(crate) fn places_of<'a>(
             serializable: false,
             nested: slot.meta.nested.is_some(),
             stepping: slot.meta.holds_nets().then_some(slot.meta.stepping),
-            keys: slot
-                .meta
-                .keys
-                .as_ref()
-                .map_or(&[], |keys| &keys.declared[..]),
+            keys: match (&slot.meta.shows_quiescent, &slot.meta.keys) {
+                (Some(shown), _) => shown,
+                (None, Some(keys)) => &keys.declared,
+                (None, None) => &[],
+            },
             style: slot.meta.place_style,
             subnet: slot.meta.subnet,
             port: slot.meta.port,

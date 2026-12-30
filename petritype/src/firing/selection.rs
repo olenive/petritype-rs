@@ -159,6 +159,13 @@ pub struct TransitionStatus {
     /// `None` where another part of the filter is a designer's and the search
     /// for a binding did not come to the arc.
     pub waiting_for_work_inside: Option<crate::WorkInside>,
+    /// Where it has no binding, the failure that makes the key `quiescent`
+    /// false of the first token that the filter of an arc of it refused for
+    /// that: a guard, a filter or a binding function that failed as the nets
+    /// the token carries were judged
+    /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
+    /// where something else also keeps those nets from being quiescent.
+    pub failure_inside: Option<crate::FailureInside>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
     /// tokens in use; `None` for a transition with no binding, and for one
@@ -221,6 +228,7 @@ impl TransitionStatus {
             waiting_for_free_token: false,
             held_back: None,
             waiting_for_work_inside: None,
+            failure_inside: None,
             priority: None,
             firable: false,
             outranked_by: None,
@@ -241,7 +249,11 @@ impl TransitionStatus {
 type Described = (
     bool,
     u32,
-    (Option<NotEnabledReason>, Option<crate::WorkInside>),
+    (
+        Option<NotEnabledReason>,
+        Option<crate::WorkInside>,
+        Option<crate::FailureInside>,
+    ),
     Option<bool>,
 );
 
@@ -658,9 +670,7 @@ impl Net {
             .enumerate()
             .map(
                 |(index, ((_, priority, priority_failed, timing_failed), described))| {
-                    let (Some((enabled, enabling_degree, (held_back, work), stopped)), wait) =
-                        described
-                    else {
+                    let (Some((enabled, enabling_degree, why, stopped)), wait) = described else {
                         return TransitionStatus::failed_enabling(self.binding_failed(index));
                     };
                     // By the priority it is told, so that a timed transition not
@@ -674,8 +684,9 @@ impl Net {
                         enabled,
                         enabling_degree,
                         waiting_for_free_token: enabled && enabling_degree == 0,
-                        held_back,
-                        waiting_for_work_inside: work,
+                        held_back: why.0,
+                        waiting_for_work_inside: why.1,
+                        failure_inside: why.2,
                         priority,
                         firable: ranking.is_firable(index),
                         outranked_by: outranker.filter(|_| outranked),
@@ -734,8 +745,7 @@ impl Net {
         let _work = self.begin_need();
         let now = self.timed_now();
         let (ranked, priority, priority_failed, timing_failed) = self.stands(index, now, true);
-        let Some((enabled, enabling_degree, (held_back, work), stopped)) = self.described(index)
-        else {
+        let Some((enabled, enabling_degree, why, stopped)) = self.described(index) else {
             // Noted as any reading notes it, though no wait is told.
             self.wait_alone(index);
             return Some(TransitionStatus::failed_enabling(
@@ -766,8 +776,9 @@ impl Net {
             enabled,
             enabling_degree,
             waiting_for_free_token: enabled && enabling_degree == 0,
-            held_back,
-            waiting_for_work_inside: work,
+            held_back: why.0,
+            waiting_for_work_inside: why.1,
+            failure_inside: why.2,
             priority,
             firable,
             outranked_by,
@@ -864,14 +875,19 @@ impl Net {
             let enabled = self.kept_enabled(index);
             let (degree, stopped) = self.kept_degree(index);
             let why = if enabled {
-                (None, None)
+                (None, None, None)
             } else {
                 let held_back = self
                     .answer(index, Part::HeldBack, |answer| {
                         answer.held_back.clone().flatten().map(|reason| *reason)
                     })
                     .expect("what holds it back asks no priority");
-                (held_back, self.work_inside(index).map(|(work, _)| work))
+                let failure = match held_back {
+                    None => self.failure_inside(index),
+                    Some(_) => None,
+                };
+                let work = self.work_inside(index).map(|(work, _)| work);
+                (held_back, work, failure)
             };
             (enabled, degree, why, stopped)
         }))
@@ -1614,14 +1630,22 @@ impl Net {
                 answer.held_back.clone().flatten().map(|reason| *reason)
             })
             .expect("what holds it back asks no priority")
-            .or_else(|| {
-                let (work, why) = self.work_inside(transition.0 as usize)?;
-                Some(NotEnabledReason::WorkInside {
-                    work: Box::new(work),
-                    why: why.into(),
-                })
+            .unwrap_or_else(|| {
+                let work = self.work_inside(transition.0 as usize);
+                let reason = work.map_or(NotEnabledReason::NoBinding, |(work, why)| {
+                    NotEnabledReason::WorkInside {
+                        work: Box::new(work),
+                        why: why.into(),
+                    }
+                });
+                match self.failure_inside(transition.0 as usize) {
+                    None => reason,
+                    Some(failure) => NotEnabledReason::FailureInside {
+                        reason: Box::new(reason),
+                        failure: Box::new(failure),
+                    },
+                }
             })
-            .unwrap_or(NotEnabledReason::NoBinding)
         };
         NetError::NotEnabled {
             transition,

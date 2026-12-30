@@ -176,6 +176,11 @@ pub(crate) struct PlaceMeta {
     /// Unlike the entries above it holds closures, in an `Arc`, so cloning
     /// the metadata shares it.
     pub(crate) keys: Option<std::sync::Arc<KeysVtable>>,
+    /// The keys a state of the net lists for the place, those it declares and
+    /// then `quiescent`, where the filter of an arc of the net on the place
+    /// reads that key; `None` for any other place, whose state lists those it
+    /// declares.
+    pub(crate) shows_quiescent: Option<Arc<[crate::KeyInfo]>>,
     /// The function declared with
     /// [`NetBuilder::style`](crate::NetBuilder::style) (or
     /// [`styled`](crate::NetBuilder::styled)) that gives each token its
@@ -238,6 +243,7 @@ impl PlaceMeta {
             nested: None,
             stepping: Stepping::InnerFirst,
             keys: None,
+            shows_quiescent: None,
             style: None,
             place_style: None,
             subnet: false,

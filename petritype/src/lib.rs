@@ -417,7 +417,10 @@
 //!   default, take turns, outer first, or passive, which leaves a place's
 //!   inner nets to the program); it is in flight like any other, and
 //!   [`Net::wait`] waits for it. [`Net::is_quiescent_deep`] asks
-//!   whether anything can happen at any depth. [`Net::nested_scope`] is the
+//!   whether the net is quiescent, with no transition enabled and no firing
+//!   under way at any depth, and a token's key `quiescent` says it of the nets
+//!   the token carries, for the filter of an arc and a query
+//!   ([`filter`]). [`Net::nested_scope`] is the
 //!   reach inside for a caller that is not a transition function; a net
 //!   inside is held still while a firable transition of the net around
 //!   waits for the token that carries it ([`NetHeld`]). What an inner net
@@ -630,6 +633,7 @@ mod placement;
 pub mod priority;
 mod quantity;
 mod quantity_place;
+mod quiescent;
 mod reach;
 #[cfg(feature = "serde")]
 mod read_back;
@@ -772,8 +776,8 @@ pub use transition_fn::{
 #[doc(hidden)]
 pub use waiting::WaitingAmount;
 pub use waiting::{
-    ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, SwitchWaiting,
-    ThreadWaiting, Waiting, WaitingHolder, WaitingToken, WorkInside,
+    ClockWaiting, FailureInside, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting,
+    SwitchWaiting, ThreadWaiting, Waiting, WaitingHolder, WaitingToken, WorkInside,
 };
 pub use why_ended::{EndReason, HeldBackBy, NotFiredHere, WaitedFor, WaitedForKind};
 

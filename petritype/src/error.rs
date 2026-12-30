@@ -1150,6 +1150,25 @@ pub enum BuildError {
         /// [the faults of a net](BuildError#the-faults-of-a-net).
         also: Box<Vec<BuildError>>,
     },
+    /// A place that holds nets declares, with
+    /// [`key`](crate::NetBuilder::key), a key named `quiescent`: the library
+    /// gives each token of such a place a key of that name, which says whether
+    /// the nets it carries are [quiescent](crate::Net::is_quiescent_deep). A
+    /// place that holds no nets may declare one.
+    #[error(
+        "place {place:?} declares a key {name:?}, a name that the library keeps at a place that \
+         holds nets; give the key another name{}",
+        told_also(self)
+    )]
+    ReservedKeyName {
+        /// The place the key was declared on.
+        place: String,
+        /// The key's name.
+        name: String,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
+    },
     /// A transition asks for a parameter by a name
     /// ([`Param::<T>::named`](crate::Param::named)) that the net was not
     /// given with [`NetBuilder::param`](crate::NetBuilder::param).
@@ -1946,6 +1965,19 @@ pub enum GuardRefusal {
         /// The arc.
         arc: String,
         /// Its place.
+        place: String,
+        /// The key.
+        key: String,
+    },
+    /// `same_key` names the key `quiescent` of a place that holds nets, which
+    /// changes with no token changed: only the filter of an arc and a query
+    /// read it.
+    #[error(
+        "guard \"same_key\" pairs by key {key:?} of place {place:?}, which only the filter of an \
+         arc or a query reads"
+    )]
+    KeyOfFiltersAlone {
+        /// The place.
         place: String,
         /// The key.
         key: String,
@@ -5416,6 +5448,17 @@ pub enum NotEnabledReason {
         /// The sentence that says so.
         why: Box<str>,
     },
+    /// It has no binding, and the filter of an arc of it refused a token whose
+    /// key `quiescent` is false because a designer's function failed in a net
+    /// the token carries.
+    FailureInside {
+        /// Why it is not enabled, as it would be told were the key false for
+        /// any other cause: [`NoBinding`](NotEnabledReason::NoBinding), or that
+        /// it waits for the work inside a token to end.
+        reason: Box<NotEnabledReason>,
+        /// The failure.
+        failure: Box<crate::FailureInside>,
+    },
     /// Its [binding function](crate::binding_function) answered more tokens
     /// for an arc than the arc's own
     /// [`at_most`](crate::ResetArc::at_most), which no change of the places
@@ -5659,6 +5702,9 @@ impl std::fmt::Display for NotEnabledReason {
                     .try_for_each(|reason| write!(f, "; also, {reason}"))
             }
             NotEnabledReason::WorkInside { why, .. } => f.write_str(why),
+            NotEnabledReason::FailureInside { reason, failure } => {
+                write!(f, "{reason}; {failure}")
+            }
             NotEnabledReason::NoRoomForAmount { why, .. }
             | NotEnabledReason::AmountAtMost { why, .. }
             | NotEnabledReason::AmountOwnRead { why, .. }
@@ -9319,6 +9365,7 @@ macro_rules! also_of {
             BuildError::InFlight { also, .. } => Some(also),
             BuildError::NotNested { also, .. } => Some(also),
             BuildError::DuplicateKeyName { also, .. } => Some(also),
+            BuildError::ReservedKeyName { also, .. } => Some(also),
             BuildError::MissingParam { also, .. } => Some(also),
             BuildError::ParamTypeMismatch { also, .. } => Some(also),
             #[cfg(feature = "serde")]

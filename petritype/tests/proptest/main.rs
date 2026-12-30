@@ -11,6 +11,7 @@ mod common;
 mod lifecycle;
 mod nested;
 mod quantities;
+mod quiescent;
 #[cfg(feature = "serde")]
 mod refused_loads;
 mod refused_writes;

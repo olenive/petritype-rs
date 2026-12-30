@@ -522,7 +522,10 @@ pub struct Limits {
     /// It launches a try due in a passive place's net on the way, as any
     /// other, and fails a firing between tries there at its deadline; but
     /// what it cannot bring about it cannot advance past
-    /// ([`Net::advance`]), and it ends there. On a clock that moves, at
+    /// ([`Net::advance`]), and it ends there. Nor does it advance the clock
+    /// while a firing is in flight that it could not land, in a net whose
+    /// token an abandoned function keeps, or a loan the program has not
+    /// dropped: it ends where the clock stands. On a clock that moves, at
     /// rest before `until` it sleeps until the next thing due, rechecks and
     /// the tries and deadlines of firings between tries in a passive
     /// place's nets included, or `until`, not ending sooner for want of
@@ -1601,7 +1604,8 @@ fn end_at_until(
 /// true to go on. On a clock that stands still, given
 /// [`Limits::until`], it advances the clock to the next thing due at or
 /// before it and goes on, or to `until` itself and ends; an advance
-/// refused, for something due that has not happened, ends it there. In a net
+/// refused, for something due that has not happened, ends it there, and so
+/// does a firing still in flight in the tree (`firing.md` 4). In a net
 /// inside another it moves the clock no further than the nets around allow
 /// ([`Net::go_on_inside`]). On a
 /// clock that moves, while a timed transition, or a try or the deadline of
@@ -1632,6 +1636,10 @@ fn go_on_at_rest(
                     return true;
                 }
             }
+            // A firing the run could not land, in a net that an abandoned
+            // function or a loan the program has not dropped keeps, holds the
+            // clock where it is.
+            Some(_) if net.summary().flights > 0 => {}
             Some(until) => match net.next_due() {
                 Some(due) if due <= until => {
                     if net.advance().is_ok() {

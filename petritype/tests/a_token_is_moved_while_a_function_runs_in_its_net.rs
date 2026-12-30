@@ -2011,6 +2011,112 @@ fn a_run_that_ends_while_a_loan_kept_holds_work_in_flight_is_not_at_rest() {
     }
 }
 
+/// The hall of `keeps_its_loan` on a clock that stands still, beside what
+/// `declare` adds, inside a town where `inside` says so: `Load` is in flight
+/// in the player's net, and the program keeps the loan of the player.
+fn kept_on_a_still_clock(
+    gate: &Gate,
+    inside: bool,
+    declare: impl FnOnce(&mut NetBuilder),
+) -> (Net, Loan<Net>, Returns, Pool) {
+    let (keep, kept) = channel();
+    let mut net = hall(vec![player(gate)], |b, places| {
+        b.clock(Clock::simulated(nine()));
+        keeps_its_loan(b, (places.waiting, places.lobby), keep);
+        declare(b);
+    });
+    if inside {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::simulated(nine()));
+        b.subnet_place("Hall", net);
+        net = b.build().unwrap();
+    }
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    let returns = Returns::of(&mut net);
+    in_the_hall(&mut net, inside, |hall| {
+        load(hall, &["Waiting"]);
+        fire(hall, "Assign");
+    });
+    returns.next();
+    net.catch_up().unwrap();
+    (net, kept.recv().unwrap(), returns, pool)
+}
+
+fn in_the_hall<R>(net: &mut Net, inside: bool, act: impl FnOnce(&mut Net) -> R) -> R {
+    match inside {
+        true => net.subnet_scope(place(net, "Hall"), act).unwrap(),
+        false => act(net),
+    }
+}
+
+/// A run until an instant moves a clock that stands still only while nothing
+/// is in flight anywhere in its tree, a net that a kept loan holds included
+/// (`rules/firing.md` 4, `rules/time.md` 26): it ends where the clock stands,
+/// and names what keeps the firing in flight. A run with no instant ends so
+/// too. Once the loan is dropped, a run goes on to its instant.
+#[test]
+fn a_run_moves_no_clock_while_a_loan_kept_holds_work_in_flight() {
+    for mode in MODES {
+        for inside in [false, true] {
+            let gate = Gate::new();
+            let (mut net, loan, returns, _pool) = kept_on_a_still_clock(&gate, inside, |_| {});
+            let run = |net: &mut Net, until| {
+                in_the_hall(net, inside, |hall| {
+                    let limits = Limits {
+                        until,
+                        ..Limits::default()
+                    };
+                    drivers::run(hall, mode, limits).unwrap()
+                })
+            };
+            for until in [Some(nine() + MINUTE), None] {
+                let summary = run(&mut net, until);
+                let (_, _, at, holder, _) = held_by(&summary);
+                assert_eq!((at, holder), ("Waiting", "Assign"));
+                assert_eq!(net.now(), nine(), "{mode:?}, inside: {inside}, {until:?}");
+            }
+            gate.open();
+            returns.next();
+            drop(loan);
+            let summary = run(&mut net, Some(nine() + MINUTE));
+            assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
+            assert_eq!(net.now(), nine() + MINUTE, "{mode:?}, inside: {inside}");
+        }
+    }
+}
+
+/// Nor does it move the clock to what is due on its way.
+#[test]
+fn a_run_comes_to_nothing_due_while_a_loan_kept_holds_work_in_flight() {
+    for mode in MODES {
+        for inside in [false, true] {
+            let gate = Gate::new();
+            let (mut net, loan, returns, _pool) = kept_on_a_still_clock(&gate, inside, |b| {
+                b.transition("Ring", (), (), || {})
+                    .inline()
+                    .timing(Timing::every(secs(40)));
+            });
+            for until in [Some(nine() + MINUTE), None] {
+                let limits = Limits {
+                    until,
+                    ..Limits::default()
+                };
+                let summary = in_the_hall(&mut net, inside, |hall| {
+                    drivers::run(hall, mode, limits).unwrap()
+                });
+                assert_eq!((summary.counts.landed, net.now()), (0, nine()), "{mode:?}");
+                let (_, _, at, holder, _) = held_by(&summary);
+                assert_eq!((at, holder), ("Waiting", "Assign"));
+            }
+            gate.open();
+            returns.next();
+            drop(loan);
+        }
+    }
+}
+
 /// So too where the function that moved the player is abandoned, and the run
 /// ends without waiting for its return.
 #[test]

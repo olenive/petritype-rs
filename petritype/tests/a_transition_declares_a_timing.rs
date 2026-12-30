@@ -1247,21 +1247,27 @@ fn a_net_inside_whose_timing_failed_is_asked_again_in_a_new_piece_of_work() {
     }
 }
 
+/// Each tree numbers its own pieces of work, so the timing fails in the first of the
+/// depot's, or in a later one.
 #[test]
 fn a_net_taken_out_of_its_tree_after_its_timing_failed_is_asked_again() {
-    let mut depot = Depot::failing();
-    met_the_failure(
-        piece_of_work(&mut depot.net, depot.ship, "a fire"),
-        "a fire",
-    );
-    let mut van = depot.net.take(depot.vans, 1).pop().expect("the van");
-    depot.schedule.asked();
-    depot.schedule.answers_from_now_on();
-    van.advance_by(secs(60)).unwrap();
-    assert_eq!(van.step().unwrap(), []);
-    assert_eq!(depot.schedule.asked(), [nine()], "the start it had");
-    let status = van.transition_status(depot.ship).unwrap();
-    assert_eq!(status.due, Some(nine() + TEN_MINUTES));
+    for pieces in 1..=4 {
+        let mut depot = Depot::failing();
+        for _ in 0..pieces {
+            met_the_failure(
+                piece_of_work(&mut depot.net, depot.ship, "a fire"),
+                "a fire",
+            );
+        }
+        let mut van = depot.net.take(depot.vans, 1).pop().expect("the van");
+        depot.schedule.asked();
+        depot.schedule.answers_from_now_on();
+        van.advance_by(secs(60)).unwrap();
+        assert_eq!(van.step().unwrap(), []);
+        assert_eq!(depot.schedule.asked(), [nine()], "the start it had");
+        let status = van.transition_status(depot.ship).unwrap();
+        assert_eq!(status.due, Some(nine() + TEN_MINUTES), "{pieces}");
+    }
 }
 
 #[test]

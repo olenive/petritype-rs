@@ -180,6 +180,14 @@ fn a_cabin_with_fewer_than_no_seats_seats_nobody() {
     assert_eq!(cabin.enabled(), [named("Stand")]);
 }
 
+/// The gate that `Remove radio` waits at is the yard's: a car built by its
+/// template stands at none, and its radio comes out at once.
+#[test]
+fn a_car_built_by_its_template_stands_at_no_gate() {
+    let car = built(&nets::scrapyard::templates(), "Car", json!({}));
+    assert!(fired(car, json!({"Radio": ["radio"]}), "Remove radio", "Radio").is_empty());
+}
+
 /// The templates that the places of each net with nets inside it know
 /// (`dev-docs/EXAMPLE_COVERAGE.md`, 1.10). The last four hold a net stamped
 /// with the name of a template that they do not register. `levels` is not
@@ -203,6 +211,7 @@ fn a_net_registers_the_templates_its_twins_register() {
             &["Exposed Post", "Post"],
         ),
         (nets::kiln::kiln(&none), &["crate"]),
+        (nets::scrapyard::scrapyard(&none), &["Car"]),
         (nets::groups::groups(&none), &[]),
         (nets::workshop::workshop(&none, &steps), &[]),
         (nets::cellar::cellar(&none), &[]),

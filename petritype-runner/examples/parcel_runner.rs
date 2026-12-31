@@ -46,9 +46,10 @@
 //! pallet by a binding function), `crew` (whose search for a binding goes
 //! back over two arcs on one place and past a guard's refusal), `bakery`
 //! (whose transitions are timed, and whose buns proof until a bell lets
-//! them go) and `kiln` (whose pots are loaded, fired, shelved and packed
-//! within their places' limits). This file is the whole of what an author
-//! writes besides them.
+//! them go), `kiln` (whose pots are loaded, fired, shelved and packed
+//! within their places' limits) and `scrapyard` (whose car, a net, is crushed
+//! once its key `quiescent` says that nothing is left to do in it). This file
+//! is the whole of what an author writes besides them.
 
 use std::process::ExitCode;
 

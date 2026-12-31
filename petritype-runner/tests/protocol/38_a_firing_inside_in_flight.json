@@ -1,0 +1,2170 @@
+{
+ "net": "scrapyard",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "scrapyard",
+     "threads": 4,
+     "clock": {
+      "kind": "simulated",
+      "start": "2026-12-31T08:00:00.000Z"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "2",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "scrapyard",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Cars",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "autonomous": true,
+         "keys": [
+          {
+           "name": "quiescent",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Keys",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Crush",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open the gate",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "car",
+         "place": "Cars",
+         "transition": "Crush",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "quiescent",
+          "value": true
+         }
+        },
+        {
+         "name": "key",
+         "place": "Keys",
+         "transition": "Open the gate",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Crush": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Open the gate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Cars": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>",
+           "keys": {
+            "quiescent": false
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:car_2>",
+             "path": [
+              {
+               "place": "Cars",
+               "token": "<id:car>",
+               "net": ""
+              }
+             ],
+             "template": "Car",
+             "marking_stamp": "<stamp>",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Keys": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {}
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Remove radio",
+        "launched_at": "2026-12-31T08:00:00.000Z",
+        "tokens": [
+         {
+          "arc": "radio",
+          "place": "Radio",
+          "id": "<id:car_radio>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Remove radio": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "3",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Remove radio",
+        "path": [
+         {
+          "place": "Cars",
+          "token": "<id:car>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:car_2>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Cars",
+       "token": "<id:car>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Radio",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Oil",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Remove radio",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Drain oil",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "radio",
+         "place": "Radio",
+         "transition": "Remove radio",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "oil",
+         "place": "Oil",
+         "transition": "Drain oil",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Remove radio": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [
+         {
+          "firing": 1,
+          "launched_at": "2026-12-31T08:00:00.000Z",
+          "tokens": [
+           {
+            "arc": "radio",
+            "place": "Radio",
+            "does": "take",
+            "id": "<id:car_radio>",
+            "label": "<label>"
+           }
+          ]
+         }
+        ],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Drain oil": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Radio": {
+         "count": 0,
+         "tokens": []
+        },
+        "Oil": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car_oil>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "template": "Car"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {}
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "reserved",
+       "params": {
+        "firing": 2,
+        "transition": "Drain oil",
+        "reserved_at": "2026-12-31T08:00:00.000Z",
+        "tokens": [
+         {
+          "arc": "oil",
+          "place": "Oil",
+          "id": "<id:car_oil>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Drain oil": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 2,
+        "transition": "Drain oil",
+        "path": [
+         {
+          "place": "Cars",
+          "token": "<id:car>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:car_2>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "scrapyard",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Cars",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "autonomous": true,
+         "keys": [
+          {
+           "name": "quiescent",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Keys",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Crush",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open the gate",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "car",
+         "place": "Cars",
+         "transition": "Crush",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "quiescent",
+          "value": true
+         }
+        },
+        {
+         "name": "key",
+         "place": "Keys",
+         "transition": "Open the gate",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Crush": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Open the gate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Cars": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>",
+           "keys": {
+            "quiescent": false
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:car_2>",
+             "path": [
+              {
+               "place": "Cars",
+               "token": "<id:car>",
+               "net": ""
+              }
+             ],
+             "template": "Car",
+             "marking_stamp": "<stamp>",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Keys": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Drain oil",
+       "path": [
+        {
+         "place": "Cars",
+         "token": "<id:car>",
+         "net": ""
+        }
+       ],
+       "nested_id": "<id:car_2>"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "firing": 2,
+     "path": [
+      {
+       "place": "Cars",
+       "token": "<id:car>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
+        "transition": "Drain oil",
+        "launched_at": "2026-12-31T08:00:00.000Z",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         2
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Drain oil",
+        "path": [
+         {
+          "place": "Cars",
+          "token": "<id:car>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:car_2>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>"
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Drain oil",
+        "produced": [],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "8",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "scrapyard",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Cars",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "autonomous": true,
+         "keys": [
+          {
+           "name": "quiescent",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Keys",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Crush",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open the gate",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "car",
+         "place": "Cars",
+         "transition": "Crush",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "quiescent",
+          "value": true
+         }
+        },
+        {
+         "name": "key",
+         "place": "Keys",
+         "transition": "Open the gate",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Crush": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Open the gate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Cars": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>",
+           "keys": {
+            "quiescent": false
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:car_2>",
+             "path": [
+              {
+               "place": "Cars",
+               "token": "<id:car>",
+               "net": ""
+              }
+             ],
+             "template": "Car",
+             "marking_stamp": "<stamp>",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Keys": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Crush"
+    }
+   },
+   "expect": [
+    {
+     "id": "9",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "path": [
+      {
+       "place": "Cars",
+       "token": "<id:car>",
+       "net": ""
+      }
+     ],
+     "place": "Oil",
+     "token": "more oil"
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Oil",
+        "id": "<id:car_more_oil>",
+        "label": "<label>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Drain oil": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:car_more_oil>",
+      "marking_stamp": "<stamp>",
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {}
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "reserved",
+       "params": {
+        "firing": 3,
+        "transition": "Drain oil",
+        "reserved_at": "2026-12-31T08:00:00.000Z",
+        "tokens": [
+         {
+          "arc": "oil",
+          "place": "Oil",
+          "id": "<id:car_more_oil>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Drain oil": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 3,
+        "transition": "Drain oil",
+        "path": [
+         {
+          "place": "Cars",
+          "token": "<id:car>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:car_2>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Keys",
+     "token": "key"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Keys",
+      "id": "<id:key>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open the gate": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:key>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Open the gate"
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Open the gate",
+      "launched_at": "2026-12-31T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "key",
+        "place": "Keys",
+        "id": "<id:key>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Open the gate",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open the gate": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Open the gate",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Remove radio",
+        "produced": [],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "scrapyard",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Cars",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "autonomous": true,
+         "keys": [
+          {
+           "name": "quiescent",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Keys",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Crush",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open the gate",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "car",
+         "place": "Cars",
+         "transition": "Crush",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "quiescent",
+          "value": true
+         }
+        },
+        {
+         "name": "key",
+         "place": "Keys",
+         "transition": "Open the gate",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Crush": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Open the gate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Cars": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>",
+           "keys": {
+            "quiescent": false
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:car_2>",
+             "path": [
+              {
+               "place": "Cars",
+               "token": "<id:car>",
+               "net": ""
+              }
+             ],
+             "template": "Car",
+             "marking_stamp": "<stamp>",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Keys": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
+       },
+       "last_landed": "Open the gate",
+       "last_progress_at": "2026-12-31T08:00:00.000Z"
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 3,
+       "transition": "Drain oil",
+       "path": [
+        {
+         "place": "Cars",
+         "token": "<id:car>",
+         "net": ""
+        }
+       ],
+       "nested_id": "<id:car_2>"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "firing": 3,
+     "path": [
+      {
+       "place": "Cars",
+       "token": "<id:car>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 3,
+        "transition": "Drain oil",
+        "launched_at": "2026-12-31T08:00:00.000Z",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Drain oil",
+        "path": [
+         {
+          "place": "Cars",
+          "token": "<id:car>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:car_2>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>"
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 3,
+        "transition": "Drain oil",
+        "produced": [],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Crush": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "16",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "scrapyard",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-31T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Cars",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "autonomous": true,
+         "keys": [
+          {
+           "name": "quiescent",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Keys",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Crush",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open the gate",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "car",
+         "place": "Cars",
+         "transition": "Crush",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "quiescent",
+          "value": true
+         }
+        },
+        {
+         "name": "key",
+         "place": "Keys",
+         "transition": "Open the gate",
+         "direction": "in",
+         "does": "take"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Crush": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Open the gate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Cars": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>",
+           "keys": {
+            "quiescent": true
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:car_2>",
+             "path": [
+              {
+               "place": "Cars",
+               "token": "<id:car>",
+               "net": ""
+              }
+             ],
+             "template": "Car",
+             "marking_stamp": "<stamp>",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Keys": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
+       },
+       "last_landed": "Open the gate",
+       "last_progress_at": "2026-12-31T08:00:00.000Z"
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {}
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Crush",
+      "launched_at": "2026-12-31T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "car",
+        "place": "Cars",
+        "id": "<id:car>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Cars",
+        "token": "<id:car>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:car_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 2,
+          "transition": "Crush"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Crush",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Crush": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Crush",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "shutdown"
+   },
+   "expect": [
+    {
+     "id": "18",
+     "result": {
+      "status": "ok"
+     }
+    }
+   ]
+  }
+ ]
+}

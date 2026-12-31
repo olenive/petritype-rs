@@ -25,9 +25,12 @@
 //!   owner's wake and fed back, or, once the earliest limit is up, a tick
 //!   lets the owner fail the firing, and a run that asks for a tick gets
 //!   one, so the lines of the whole firing belong to the exchange that
-//!   caused it. An abandoned function's return comes after what the request
-//!   that ended its firing caused: an exchange whose lines are fewer than
-//!   it expects awaits it (PROTOCOL.md §11).
+//!   caused it. The one exception is a firing that the lines expected so far
+//!   leave in flight, whose function a later request lets go: it is awaited
+//!   only while the exchange still lacks lines it expects, and its landing
+//!   belongs to the exchange that expects it. An abandoned function's return
+//!   comes after what the request that ended its firing caused: an exchange
+//!   whose lines are fewer than it expects awaits it (PROTOCOL.md §11).
 //! - Masks may stand for any value in any position: `"<label>"`, `"<time>"`
 //!   and `"<id>"` match any string, `"<ms>"` and `"<stamp>"` any number (a
 //!   boolean is not a number), `"<any>"` any value at all. `"<id:NAME>"`
@@ -59,8 +62,8 @@
 //! conformance nets `parcel-distribution`, `transit`, `wildlife`, `shop`,
 //! `traffic-light`, `turns`, `levels`, `groups`, `workshop`,
 //! `cellar`, `harbour`, `odd-names`, `couriers`, `roll-call`, `trays`,
-//! `post-office`, `ballroom`, `kitchen`, `depot`, `crew`, `bakery` and `kiln`; they are copied
-//! again whenever Python records them. `the_shared_transcripts_hold` replays the Python
+//! `post-office`, `ballroom`, `kitchen`, `depot`, `crew`, `bakery`, `kiln` and
+//! `scrapyard`; they are copied again whenever Python records them. `the_shared_transcripts_hold` replays the Python
 //! repository's own set from a sibling checkout too.
 //! Each transcript is replayed against a runner carrying its net alone
 //! (§11), so that it may pin `describe` in full; one over any other net is a
@@ -69,13 +72,13 @@
 //! the same rules: a host replaying the shared set against this binary gets
 //! the same answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
@@ -96,6 +99,7 @@ mod gate;
 struct Replayer {
     owner: Owner,
     returns: Receiver<()>,
+    patience: Duration,
 }
 
 /// How long past the earliest real-time limit the owner is ticked to fail
@@ -104,8 +108,10 @@ struct Replayer {
 /// the tick.
 const GRACE: Duration = Duration::from_millis(20);
 
-/// How long a replay waits for an abandoned function to return.
-const RETURN_WAIT: Duration = Duration::from_secs(10);
+/// How long a replay waits for a function's return, or a line from a process,
+/// before it gives up: longer than any real-time limit here, so that only a line
+/// that never comes ends the wait.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 impl Replayer {
     fn new(mut owner: Owner) -> Replayer {
@@ -113,16 +119,31 @@ impl Replayer {
         owner.wake_on_return(move || {
             let _ = tell.send(());
         });
-        Replayer { owner, returns }
+        Replayer {
+            owner,
+            returns,
+            patience: PATIENCE,
+        }
     }
 
-    /// Every line one input causes, and those of what follows while a
-    /// firing of the loaded net is in flight: each transition function's
-    /// return as it is told, the earliest limit when its time comes first,
-    /// and the ticks a running net asks for.
-    fn run(&mut self, input: Input) -> Vec<Value> {
+    /// Every line of one exchange, `expected` told ahead: those its request
+    /// causes, and those of what follows while a firing of the loaded net is in
+    /// flight, each transition function's return as it is told, the earliest
+    /// limit when its time comes first, and the ticks a running net asks for.
+    /// Where the transcript leaves a firing in flight, that goes on only while
+    /// lines are lacking. While they are, and a function the engine abandoned
+    /// still runs, its return follows too (PROTOCOL.md §11).
+    ///
+    /// A return that does not come within this replayer's patience ends the
+    /// exchange, short of the lines it lacks.
+    ///
+    /// # Panics
+    ///
+    /// Where every line came and such a function still runs: no line tells
+    /// of it.
+    fn exchange(&mut self, request: Request, expected: &Expected) -> Vec<Value> {
         let mut lines = Vec::new();
-        let mut next = Some(input);
+        let mut next = Some(Input::Request(request));
         while let Some(input) = next.take() {
             for outgoing in self.owner.handle(input) {
                 if let Outgoing::Line(line) = outgoing {
@@ -132,29 +153,71 @@ impl Replayer {
             }
             if self.owner.wants_tick() {
                 next = Some(Input::Tick);
-            } else if let Some(left) = self.owner.wake_in() {
-                next = Some(match self.returns.recv_timeout(left + GRACE) {
-                    Ok(()) => Input::Returned,
-                    Err(_) => Input::Tick,
-                });
+                continue;
             }
+            let lacking = lines.len() < expected.lines.len();
+            if !lacking && expected.leaves_in_flight {
+                break;
+            }
+            let limit = self.owner.wake_in().map(|left| left + GRACE);
+            if limit.is_none() && !(lacking && self.owner.functions_running()) {
+                break;
+            }
+            let wait = limit.map_or(self.patience, |limit| limit.min(self.patience));
+            next = match self.returns.recv_timeout(wait) {
+                Ok(()) => Some(Input::Returned),
+                Err(_) if limit == Some(wait) => Some(Input::Tick),
+                Err(_) => {
+                    assert!(lacking, "every line came, and a function still runs");
+                    None
+                }
+            };
         }
         lines
     }
+}
 
-    /// The lines of one request, and, while they are fewer than `expected`
-    /// and a function the engine abandoned still runs, those of its return
-    /// (PROTOCOL.md §11).
-    fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
-        let mut lines = self.run(Input::Request(request));
-        while lines.len() < expected && self.owner.functions_running() {
-            match self.returns.recv_timeout(RETURN_WAIT) {
-                Ok(()) => lines.extend(self.run(Input::Returned)),
-                Err(_) => break,
+/// What a transcript expects of one exchange.
+struct Expected<'t> {
+    lines: &'t [Value],
+    /// Whether a firing is in flight once these lines have come, by them and
+    /// those before them.
+    leaves_in_flight: bool,
+}
+
+/// Firings in flight, each by the nested id of its net, as a transcript writes
+/// it and none for the loaded net, and its number.
+type InFlight = BTreeSet<(Option<String>, u64)>;
+
+/// The firings in flight after `lines`, those of `before` in flight ahead of
+/// them: a try launched waits for its end, and a try that failed waits between
+/// tries, its next piece told when that try comes due. A `load` or a `reset` ends
+/// them all.
+fn in_flight(lines: &[Value], before: InFlight) -> InFlight {
+    let mut flying = before;
+    for line in lines {
+        let (event, net) = if line["method"] == "nested" {
+            let net = line["params"]["nested_id"].as_str();
+            (&line["params"]["event"], net.map(str::to_owned))
+        } else {
+            (line, None)
+        };
+        let firing = || {
+            let firing = event["params"]["firing"].as_u64();
+            (net.clone(), firing.expect("a firing's number"))
+        };
+        match event["method"].as_str() {
+            Some("launched" | "try_launched") => {
+                flying.insert(firing());
             }
+            Some("landed" | "failed" | "try_failed") => {
+                flying.remove(&firing());
+            }
+            Some("reloaded") => flying.clear(),
+            _ => {}
         }
-        lines
     }
+    flying
 }
 
 /// What `<id:NAME>` masks have bound so far in one transcript.
@@ -275,6 +338,7 @@ fn conformance_registry(
         "crew" => nets::crew_registry(),
         "bakery" => nets::bakery_registry(),
         "kiln" => nets::kiln_registry(),
+        "scrapyard" => nets::scrapyard_registry(),
         _ => return None,
     })
 }
@@ -346,26 +410,34 @@ fn replay_carrying(
         Duration::from_secs(30),
     );
     owner.set_spawner(pool.spawner());
-    let mut replayer = Replayer::new(owner);
-    compare(&transcript, |request, expected| {
+    replay_through(&mut Replayer::new(owner), &transcript)
+}
+
+/// [`compare`], through `replayer`.
+fn replay_through(replayer: &mut Replayer, transcript: &Transcript) -> Vec<Mismatch> {
+    compare(transcript, |request, expected| {
         replayer.exchange(request, expected)
     })
 }
 
 /// Sends each exchange's request through `deliver`, which returns every
-/// line it causes and is told how many lines the exchange expects,
+/// line it causes and is told what the exchange expects,
 /// and returns every mismatch: the first line that differs in each
-/// exchange, or the line count. An exchange that goes wrong binds nothing,
-/// and the replay goes on to the next, so that one difference does not
-/// hide the rest.
+/// exchange, the first that never came, or the line count; and a firing in
+/// flight as the transcript ends, whose lines none would compare. An exchange
+/// that goes wrong binds nothing, and the replay goes on to the next, so that one
+/// difference does not hide the rest.
 fn compare(
     transcript: &Transcript,
-    mut deliver: impl FnMut(Request, usize) -> Vec<Value>,
+    mut deliver: impl FnMut(Request, &Expected) -> Vec<Value>,
 ) -> Vec<Mismatch> {
     let file = &transcript.file;
     let mut bindings = Bindings::new();
     let mut mismatches = Vec::new();
+    let mut flying = InFlight::new();
     for (index, exchange) in transcript.exchanges.iter().enumerate() {
+        let expected = exchange["expect"].as_array().expect("expect");
+        flying = in_flight(expected, flying);
         let send = &exchange["send"];
         let method = send["method"].as_str().expect("a method").to_owned();
         let where_ = format!("{file}, exchange {index} ({method})");
@@ -382,8 +454,18 @@ fn compare(
             method,
             params,
         };
-        let expected = exchange["expect"].as_array().expect("expect").clone();
-        let actual = deliver(request, expected.len());
+        let leaves_in_flight = !flying.is_empty();
+        let actual = deliver(
+            request,
+            &Expected {
+                lines: expected,
+                leaves_in_flight,
+            },
+        );
+        let came = || {
+            let came: Vec<String> = actual.iter().map(Value::to_string).collect();
+            came.join("\n  ")
+        };
         let mut trial = bindings.clone();
         let differs = expected
             .iter()
@@ -394,16 +476,19 @@ fn compare(
                 "{where_}, line {line}:\n  expected {}\n  actual   {}",
                 expected[line], actual[line]
             ))
+        } else if let Some(lacks) = expected.get(actual.len()) {
+            Some(format!(
+                "{where_}, line {} never came:\n  expected {lacks}\nthe lines that came, of {}:\n  {}",
+                actual.len(),
+                expected.len(),
+                came()
+            ))
         } else if expected.len() != actual.len() {
             Some(format!(
                 "{where_}: expected {} lines, got {}:\n  {}",
                 expected.len(),
                 actual.len(),
-                actual
-                    .iter()
-                    .map(Value::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n  ")
+                came()
             ))
         } else {
             None
@@ -412,6 +497,10 @@ fn compare(
             Some(message) => mismatches.push(Mismatch { message }),
             None => bindings = trial,
         }
+    }
+    if !flying.is_empty() {
+        let message = format!("{file} ends with a firing in flight: {flying:?}");
+        mismatches.push(Mismatch { message });
     }
     mismatches
 }
@@ -589,6 +678,160 @@ fn the_failures_transcript_holds_however_late_a_transition_function_begins() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
+const SCRAPYARD: &str = "38_a_firing_inside_in_flight.json";
+
+fn transcript(file: &str) -> Transcript {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/protocol")
+        .join(file);
+    Transcript::read(&path).unwrap_or_else(|mismatch| panic!("{}", mismatch.message))
+}
+
+/// The lines that exchange `at` of `transcript` expects.
+fn expect_of(transcript: &mut Transcript, at: usize) -> &mut Vec<Value> {
+    let lines = transcript.exchanges[at]["expect"].as_array_mut();
+    lines.expect("expect")
+}
+
+/// What a replay of `transcript` finds, waiting `patience` for a return, each
+/// message alone. Where it leaves the scrapyard's gate shut, the gate is opened
+/// after, so that the function that waits there ends with the test.
+fn found_in(transcript: &Transcript, patience: Duration) -> Vec<String> {
+    let steps = nets::executor::Steps::default();
+    let registry = conformance_registry(&transcript.net, &steps).expect("a conformance net");
+    let owner = Owner::new(registry, Default::default(), Duration::from_secs(30));
+    let mut replayer = Replayer::new(owner);
+    replayer.patience = patience;
+    let found = replay_through(&mut replayer, transcript);
+    if transcript.net == "scrapyard" {
+        for (method, params) in [
+            ("inject", json!({"place": "Keys", "token": "key"})),
+            ("fire", json!({"transition": "Open the gate"})),
+        ] {
+            let _ = replayer.owner.handle(Input::Request(Request {
+                id: "gate".to_owned(),
+                method: method.to_owned(),
+                params,
+            }));
+        }
+    }
+    found.into_iter().map(|mismatch| mismatch.message).collect()
+}
+
+/// Each net counts its firings from 1, a firing between tries is not in flight,
+/// and a load or a reset ends every one.
+#[test]
+fn which_firings_a_transcripts_lines_leave_in_flight() {
+    let told = |method: &str, firing: u64| json!({"method": method, "params": {"firing": firing, "transition": "T"}});
+    let inside = |event: Value| json!({"method": "nested", "params": {"nested_id": "<id:car>", "event": event}});
+    let none = InFlight::new;
+    let in_the_car = InFlight::from([(Some("<id:car>".to_owned()), 1)]);
+    let one = in_flight(
+        &[
+            told("launched", 1),
+            inside(told("launched", 1)),
+            told("landed", 1),
+            json!({"id": "2", "result": {}}),
+        ],
+        none(),
+    );
+    assert_eq!(one, in_the_car);
+    let two = in_flight(&[told("launched", 2)], one.clone());
+    assert_eq!(
+        two,
+        InFlight::from([(None, 2), (Some("<id:car>".to_owned()), 1)])
+    );
+    assert_eq!(in_flight(&[inside(told("failed", 1))], one.clone()), none());
+    assert_eq!(
+        in_flight(&[inside(told("try_failed", 1))], one.clone()),
+        none()
+    );
+    assert_eq!(in_flight(&[inside(told("try_launched", 1))], none()), one);
+    assert_eq!(in_flight(&[told("reserved", 3)], none()), none());
+    let reloaded = json!({"method": "reloaded", "params": {"generation": 2}});
+    assert_eq!(in_flight(&[reloaded], one), none());
+}
+
+/// The transcript stops while `Remove radio` waits at the gate, and expects it to
+/// land.
+#[test]
+fn a_replay_that_expects_a_line_that_never_comes_fails_and_says_which() {
+    let mut cut = transcript(SCRAPYARD);
+    let landing = expect_of(&mut cut, 12)
+        .iter()
+        .find(|line| line["params"]["event"]["params"]["transition"] == "Remove radio")
+        .expect("it lands there")
+        .clone();
+    cut.exchanges.truncate(3);
+    expect_of(&mut cut, 2).push(landing);
+    let found = found_in(&cut, Duration::ZERO);
+    let [message] = &found[..] else {
+        panic!("{found:?}");
+    };
+    let named = format!("{SCRAPYARD}, exchange 2 (fire), line 4 never came");
+    assert!(message.starts_with(&named), "{message}");
+    assert!(message.contains(r#""Remove radio""#), "{message}");
+}
+
+/// Cut short after the answer to its `start`, `10_turns` leaves no firing in
+/// flight, so the replay follows the run to its end. In `38`, the lines that a
+/// request causes at once are all compared though a firing is left in flight. And
+/// a transcript may not end with a firing in flight.
+#[test]
+fn a_replay_finds_the_lines_that_a_transcript_does_not_expect() {
+    let mut turns = transcript("10_turns.json");
+    let started = |exchange: &Value| exchange["send"]["method"] == "start";
+    let at = turns.exchanges.iter().position(started).expect("a start");
+    turns.exchanges.truncate(at + 1);
+    let lines = expect_of(&mut turns, at);
+    let all = lines.len();
+    let answer = lines.iter().position(|line| line.get("id").is_some());
+    let kept = answer.expect("an answer") + 1;
+    lines.truncate(kept);
+    assert!(kept < all && in_flight(lines, InFlight::new()).is_empty());
+    let found = found_in(&turns, PATIENCE);
+    let says = format!("exchange {at} (start): expected {kept} lines, got {all}:");
+    assert!(found.len() == 1 && found[0].contains(&says), "{found:?}");
+
+    let ends = format!("{SCRAPYARD} ends with a firing in flight");
+    let mut cut = transcript(SCRAPYARD);
+    cut.exchanges.truncate(3);
+    let found = found_in(&cut, PATIENCE);
+    assert!(found.len() == 1 && found[0].starts_with(&ends), "{found:?}");
+    expect_of(&mut cut, 2).pop();
+    let found = found_in(&cut, PATIENCE);
+    let says = "exchange 2 (fire): expected 3 lines, got 4:";
+    assert!(found.len() == 2 && found[0].contains(says), "{found:?}");
+}
+
+/// A process that wrote those lines and writes no more.
+#[test]
+fn a_reader_over_pipes_leaves_in_flight_what_the_lines_it_expects_do() {
+    let mut scrapyard = transcript(SCRAPYARD);
+    let launched = std::mem::take(expect_of(&mut scrapyard, 2));
+    let opened = std::mem::take(expect_of(&mut scrapyard, 12));
+    let read = |written: &[Value], id: &str, expected: &[Value]| {
+        let (write, lines) = mpsc::channel();
+        for line in written {
+            write.send(line.to_string()).expect("it is read here");
+        }
+        let patience = Duration::ZERO;
+        Written { lines, patience }.exchange(id, expected)
+    };
+    let both = [&launched[..], &opened[..]].concat();
+    assert_eq!(read(&both, "3", &launched), launched);
+    // One line short, and with the landing that the function's return causes.
+    assert_eq!(read(&opened[..4], "13", &opened), opened[..4]);
+    assert_eq!(read(&opened, "13", &opened), opened);
+    // A firing that no line expected is followed to its end.
+    let more =
+        |method: &str| json!({"method": method, "params": {"firing": 9, "transition": "Crush"}});
+    let unexpected = [&launched[..], &[more("launched"), more("landed")]].concat();
+    let ahead = [&[more("launched")], &launched[..], &[more("landed")]].concat();
+    assert_eq!(read(&ahead, "3", &launched), ahead);
+    assert_eq!(read(&unexpected, "3", &launched), launched);
+}
+
 /// Where the shared transcripts are: `PETRITYPE_PROTOCOL_TRANSCRIPTS`, or the
 /// Python repository checked out beside this one.
 fn shared_dir() -> PathBuf {
@@ -635,7 +878,49 @@ fn the_shared_transcripts_hold() {
 struct Pipes {
     child: Child,
     stdin: Option<ChildStdin>,
+    written: Written,
+}
+
+/// What a process writes, a line at a time, and how long the next is waited for.
+struct Written {
     lines: Receiver<String>,
+    patience: Duration,
+}
+
+impl Written {
+    /// The next line that is no `heartbeat`, or `None` where none came.
+    fn next(&self) -> Result<Value, RecvTimeoutError> {
+        loop {
+            let text = self.lines.recv_timeout(self.patience)?;
+            let value: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("stdout carried a non-JSON line {text:?}: {e}"));
+            if value["method"] != "heartbeat" {
+                return Ok(value);
+            }
+        }
+    }
+
+    /// The lines of the request `id`: every line up to its response, and after it,
+    /// while fewer than `expected` have come or they leave more firings in flight
+    /// than those do, what follows, as the landings of functions follow a `fire`
+    /// answered at launch and the firings of a running net the answer to
+    /// `start`. A line that never comes ends the wait.
+    fn exchange(&self, id: &str, expected: &[Value]) -> Vec<Value> {
+        let leaves = in_flight(expected, InFlight::new()).len();
+        let mut lines: Vec<Value> = Vec::new();
+        let mut answered = false;
+        while !answered
+            || lines.len() < expected.len()
+            || in_flight(&lines, InFlight::new()).len() > leaves
+        {
+            let Ok(line) = self.next() else {
+                break;
+            };
+            answered |= line.get("method").is_none() && line["id"] == id;
+            lines.push(line);
+        }
+        lines
+    }
 }
 
 impl Pipes {
@@ -663,69 +948,42 @@ impl Pipes {
         Pipes {
             child,
             stdin,
-            lines,
+            written: Written {
+                lines,
+                patience: PATIENCE,
+            },
         }
     }
 
-    /// Sends `request` and gathers the lines it causes: every line up to its
-    /// response, and after it, while fewer than `expected` lines have come
-    /// or the last is a `launched` whose landing is still to come, what
-    /// follows, as the landings of functions follow a `fire` answered at
-    /// launch and the firings of a running net the answer to `start`. Each
-    /// line is waited for as long as a loaded machine may need, so that
-    /// only a line that never comes ends the wait.
-    fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
+    /// Sends `request` and gathers the lines it causes ([`Written::exchange`]).
+    fn exchange(&mut self, request: Request, expected: &[Value]) -> Vec<Value> {
         let line = json!({"id": request.id, "method": request.method, "params": request.params});
         let stdin = self.stdin.as_mut().expect("stdin is open");
         writeln!(stdin, "{line}").unwrap();
         stdin.flush().unwrap();
-        let mut lines: Vec<Value> = Vec::new();
-        let mut answered = false;
-        loop {
-            let half_told = lines.last().is_some_and(|line: &Value| {
-                line["method"] == "launched"
-                    || (line["method"] == "nested"
-                        && line["params"]["event"]["method"] == "launched")
-            });
-            if answered && !half_told && lines.len() >= expected {
-                break;
-            }
-            let wait = Duration::from_secs(30);
-            let Ok(text) = self.lines.recv_timeout(wait) else {
-                break;
-            };
-            let value: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|e| panic!("stdout carried a non-JSON line {text:?}: {e}"));
-            if value["method"] == "heartbeat" {
-                continue;
-            }
-            answered |= value.get("method").is_none() && value["id"] == request.id.as_str();
-            lines.push(value);
-        }
-        lines
+        self.written.exchange(&request.id, expected)
     }
 
     /// Closes stdin, which ends the process, and waits for it to exit:
-    /// for its output to close, as long as a line is waited for, and then
+    /// for its output to close, each line waited for as in an exchange, and then
     /// for its status. A process that kept its output open fails the test
-    /// rather than hang it.
-    fn finish(mut self) {
+    /// rather than hang it. The lines that no exchange read.
+    fn finish(mut self) -> Vec<Value> {
         drop(self.stdin.take());
-        let wait = Duration::from_secs(30);
-        let deadline = Instant::now() + wait;
+        let mut left = Vec::new();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(_) => {}
+            match self.written.next() {
+                Ok(line) => left.push(line),
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
                     let _ = self.child.kill();
-                    panic!("the process kept its output open {wait:?} after its input closed");
+                    panic!("the process kept its output open after its input closed");
                 }
             }
         }
         let status = self.child.wait().unwrap();
         assert!(status.success(), "exit {status:?}");
+        left
     }
 }
 
@@ -752,12 +1010,16 @@ fn the_shared_transcripts_hold_over_real_pipes() {
         let mut pipes = Pipes::spawn(&binary, &transcript.net);
         mismatches.extend(
             compare(&transcript, |request, expected| {
-                pipes.exchange(request, expected)
+                pipes.exchange(request, expected.lines)
             })
             .into_iter()
             .map(|m| m.message),
         );
-        pipes.finish();
+        let left = pipes.finish();
+        if !left.is_empty() {
+            let file = &transcript.file;
+            mismatches.push(format!("{file}: lines after the last exchange: {left:?}"));
+        }
         replayed.push(transcript.file);
     }
     assert!(

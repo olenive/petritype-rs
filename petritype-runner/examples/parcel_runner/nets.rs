@@ -8,7 +8,7 @@
 //! included from its `net.rs` under `petritype/examples` as it is:
 //! `parcel-distribution`, `transit` (§12), `wildlife` (§13), `shop` and
 //! `traffic-light` (§5.1), and `levels` (§12.7). The rest are written here,
-//! from `turns` (§12.3) to `kiln`. Each is carried alone by its own
+//! from `turns` (§12.3) to `scrapyard`. Each is carried alone by its own
 //! registry ([`levels_registry`] and the rest) for the transcripts over it
 //! and by the example binary with the rest.
 
@@ -3228,6 +3228,160 @@ pub mod kiln {
     }
 }
 
+/// The `scrapyard` conformance net of PROTOCOL.md §11: a car, which is a net
+/// that a token carries, is stripped before the yard crushes it, so that a
+/// transcript shows requests answered while a transition function inside the car
+/// still runs, and the key `quiescent` of the car, which `Crush` waits for. The
+/// Python twin is `tests/protocol_nets/scrapyard.py`.
+pub mod scrapyard {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use petritype::{Filter, Lent, Net, NetBuilder, Params, TakeArc, Templates};
+    use petritype_runner::LoadError;
+
+    /// How long `Remove radio`'s transition function waits at the gate before it
+    /// gives up, in real time, so that a replay that never opens it fails and
+    /// does not hang.
+    pub const HELD_AT_MOST: Duration = Duration::from_secs(30);
+
+    /// Why a firing of `Remove radio` failed: the gate stayed shut.
+    #[derive(Debug)]
+    pub struct NobodyOpenedTheGate;
+
+    impl std::fmt::Display for NobodyOpenedTheGate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("nobody opened the gate")
+        }
+    }
+
+    impl std::error::Error for NobodyOpenedTheGate {}
+
+    /// The yard's gate, shut at first and then open for good: one for each
+    /// build.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Gate {
+        fn open(&self) {
+            let (open, opened) = &*self.0;
+            *open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            opened.notify_all();
+        }
+
+        /// Waits at most `at_most` for the gate to open; whether it is open.
+        fn wait(&self, at_most: Duration) -> bool {
+            let (open, opened) = &*self.0;
+            let open = open.lock().unwrap_or_else(PoisonError::into_inner);
+            let (open, _) = opened
+                .wait_timeout_while(open, at_most, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner);
+            *open
+        }
+    }
+
+    /// The template `Car`: `Radio`, holding `"radio"`, and `Oil`, a port, holding
+    /// `"oil"`, both of strings and serializable. `Remove radio` takes the radio,
+    /// and its transition function waits at `gate` where one is given. `Drain
+    /// oil` takes the oil and waits for its launch. Both run on a thread, and
+    /// neither has an output.
+    fn car(gate: Option<Gate>) -> Result<Net, petritype::BuildError> {
+        let mut b = NetBuilder::new();
+        let radio = b.place::<String>("Radio");
+        let oil = b.place::<String>("Oil");
+        for (place, token) in [(radio, "radio"), (oil, "oil")] {
+            b.serializable(place);
+            b.seed(place, [token.to_owned()]);
+        }
+        b.port(oil);
+        b.transition(
+            "Remove radio",
+            (TakeArc::new(radio).named("radio"),),
+            (),
+            move |_: Lent<String>| match &gate {
+                Some(gate) if !gate.wait(HELD_AT_MOST) => Err(NobodyOpenedTheGate),
+                _ => Ok(()),
+            },
+        );
+        b.transition(
+            "Drain oil",
+            (TakeArc::new(oil).named("oil"),),
+            (),
+            |_: Lent<String>| {},
+        )
+        .waits_for_launch();
+        b.build()
+    }
+
+    /// `Car`, under its name, whose car stands at `gate` where one is given.
+    fn cars(gate: Option<Gate>) -> Templates {
+        let mut templates = Templates::new();
+        templates.register("Car", move |_: &Params| car(gate.clone()));
+        templates
+    }
+
+    /// `Car`, under its name, which builds a car's net and stamps it. A car
+    /// built by it stands at no gate, and its radio comes out at once.
+    pub fn templates() -> Templates {
+        cars(None)
+    }
+
+    /// The net as loaded: `Cars`, a place of nets, one car, and `Keys`, a port of
+    /// strings, empty; both serializable. `Crush` takes a car by a filter on its
+    /// key `quiescent`, and `Open the gate` takes a key and lets the function of
+    /// `Remove radio` return, so that a request decides when it does and no time
+    /// does. Both are inline, and neither has an output. The yard is declared
+    /// exposed, so that a transcript can put more oil into the car; a car is
+    /// encapsulated.
+    pub fn scrapyard(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        let gate = Gate::default();
+        let first = cars(Some(gate.clone()))
+            .build("Car", &Params::new())
+            .map_err(|error| LoadError::Other(error.to_string()))?;
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.templates(&templates());
+        let cars = b.place_nested::<Net>("Cars");
+        let keys = b.place::<String>("Keys");
+        b.serializable(cars);
+        b.serializable(keys);
+        b.port(keys);
+        b.seed(cars, [first]);
+        let quiescent = Filter::equal("quiescent", true);
+        b.transition(
+            "Crush",
+            (TakeArc::new(cars).filter(quiescent).named("car"),),
+            (),
+            |_: Lent<Net>| {},
+        )
+        .inline();
+        b.transition(
+            "Open the gate",
+            (TakeArc::new(keys).named("key"),),
+            (),
+            move |_: Lent<String>| gate.open(),
+        )
+        .inline();
+        Ok(b.build()?)
+    }
+}
+
+/// The `scrapyard` entry, named and described as its Python twin is.
+fn scrapyard_entry() -> NetEntry {
+    NetEntry::new("scrapyard", scrapyard::scrapyard)
+        .description("A car is stripped of its radio and its oil, and then crushed")
+        .hosting(Hosting::Manual)
+}
+
+/// The `scrapyard` net alone, for the transcripts over it (PROTOCOL.md §11).
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
+pub fn scrapyard_registry() -> Vec<NetEntry> {
+    vec![scrapyard_entry()]
+}
+
 /// The `kiln` entry, named and described as its Python twin is.
 fn kiln_entry() -> NetEntry {
     NetEntry::new("kiln", kiln::kiln)
@@ -3450,5 +3604,6 @@ pub fn registry(steps: &executor::Steps) -> Vec<NetEntry> {
         crew_entry(),
         bakery_entry(),
         kiln_entry(),
+        scrapyard_entry(),
     ]
 }

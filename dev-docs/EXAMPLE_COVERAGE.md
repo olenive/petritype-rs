@@ -19,7 +19,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 ## How to read the matrix
 
 - **Conformance column:**
-  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 36, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
+  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 38, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
   - "Py" or "Rs" after a net's name marks a net that exists in one library only.
 - **Viewer column:**
   - A plain name is a viewer example.
@@ -72,7 +72,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A token changed: taken, and a new one put back in its place | cellar [13], couriers [16], wildlife [06] | hike, wildlife | hike, wildlife | |
 | Nothing produced (an empty list or `None`) | shop [07], parcel-distribution [04] | shop, empty-list | shop, parcel-distribution | |
 | Output into a subnet place's port | levels [09], groups [11], harbour [14], odd-names [15] | levels | levels | levels-v, *levels* |
-| Transition with no outputs (a sink) | cellar [13], harbour [14], trays [18], post-office [19], wildlife [06], transit [05] | wildlife, transit | wildlife, transit, slow-office | |
+| Transition with no outputs (a sink) | cellar [13], harbour [14], trays [18], post-office [19], wildlife [06], transit [05], scrapyard [38] | wildlife, transit | wildlife, transit, slow-office | |
 | Transition with no inputs (a source) | | traffic-monitor | | |
 
 ### 1.3 Filters (on an arc unless the row says otherwise)
@@ -92,6 +92,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Comparison with a net parameter | depot [23], wildlife [06] | wildlife | wildlife | *depot*, ~wildlife |
 | Designer's filter of one token | depot [23], levels [09] (in the level) | hike, levels | hike, levels | hike-v, *depot* |
 | Designer's filter over all | depot [23] | | | *depot* |
+| Filter on `quiescent`, the key of a net a token carries: false while work is left in it, while a function of it runs and while a reservation stands there | scrapyard [38] (`Crush`) | | | |
 | Standard filter in a query over the wire | wildlife [06], depot [23] | | | ~wildlife, *depot* |
 | Query that compares with a net parameter, over the wire | wildlife [06], depot [23] | | | |
 | A filter's form refused over the wire (value missing, both value and parameter, equality on a real key, over all, `equal_to_input`) | wildlife [06], depot [23], couriers [16] | | | |
@@ -227,14 +228,14 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
-| A token that carries a net | turns [10], harbour [14], roll-call [17], trays [18], post-office [19], transit [05] | transit | transit, two-branch (`Yard`), slow-office | *transit*, *harbour*, *trays*, *post-office*, ~transit |
+| A token that carries a net | turns [10], harbour [14], roll-call [17], trays [18], post-office [19], transit [05], scrapyard [38] | transit | transit, two-branch (`Yard`), slow-office | *transit*, *harbour*, *trays*, *post-office*, ~transit |
 | A token of the designer's type with a net in it | transit [05] | transit | transit | |
-| Templates registered by name | turns, levels, harbour, roll-call, trays, post-office, transit, kiln | transit, levels | transit, levels | |
+| Templates registered by name | turns, levels, harbour, roll-call, trays, post-office, transit, kiln, scrapyard | transit, levels | transit, levels | |
 | Net stamped with a template name, not registered | groups, workshop, cellar, odd-names | | | |
 | One template, instances with different parameters | levels [09] | levels | levels | |
 | A net instance injected as JSON (its template's saved form) | transit [05], post-office [36] | | | |
 | Save and restore in mid-run | | | levels, transit | |
-| Nested ids and paths over the wire | transit [05], levels [09], workshop [12], cellar [13], harbour [14], odd-names [15], post-office [19] | levels, transit (paths in the log) | levels, transit | *transit*, *levels*, *harbour* |
+| Nested ids and paths over the wire | transit [05], levels [09], workshop [12], cellar [13], harbour [14], odd-names [15], post-office [19], scrapyard [38] | levels, transit (paths in the log) | levels, transit | *transit*, *levels*, *harbour* |
 | A transition function writes or takes at a carried net's ports | trays [18], post-office [19], transit [05] | transit | transit | *trays*, *post-office* |
 | A transition function writing a carried net's private place fails | post-office [19] | | | *post-office* |
 | A transition function moves a token its firing took into a carried net's port | trays [18], post-office [19], transit [05] | transit | transit | |
@@ -268,16 +269,16 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
-| `describe` | all but [02]–[04], [21], [26], [27], [29], [31] | | | remote |
+| `describe` | all but [02]–[04], [21], [26], [27], [29], [31], [33]–[38] | | | remote |
 | `load`, with factory parameters | slow-function Py, slow-office Rs (process tests only) | | | remote |
 | `get_state` and `get_place_tokens` (paged) | parcel-distribution [01, 02, 04], wildlife [06], and most others | | | all remote tests |
 | `get_token` | [02], [04]–[09], [13], [15], [22], [24], [30], [36] | | | |
 | `start` and `execution_stopped` | parcel-distribution [04], levels [09], turns [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
 | `stop` | shop [07], workshop [12] | | | test-server |
 | `reset`, `reloaded` | [03], [05], [09]–[12], [14], [19], [31] | | | remote |
-| `shutdown` | parcel-distribution [03] | | | |
+| `shutdown` | parcel-distribution [03], scrapyard [38] | | | |
 | `fire` with no name, answered at its end (`wait`) | every net with a firing | | | |
-| `fire` with no name, its landing told after the answer | parcel-distribution [02] | | | |
+| `fire` with no name, its landing told after the answer | parcel-distribution [02]; in the exchange of a later request, scrapyard [38] (`Remove radio`) | | | |
 | `fire` naming a transition | parcel-distribution [02]; refused in [02], roll-call [17] | | | |
 | `step`: a maximal step of several firings; with `wait`, an inline transition function beside one on a thread; a reservation beside a launch | roll-call [17]; traffic-light [08] (a reservation) | | | |
 | `load` with `threads`; `threads` and `waiting_for_thread` in the state and in `enabled` | every load states 4; the state in [02] | | | |
@@ -290,13 +291,13 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A firing reserved in the state; a token's `held_by` with `reserved` | traffic-light [08], cellar [13] | | | |
 | A held net read at once, and who holds it; `held_by_firing` | post-office [19] | | | |
 | A token held from the other side of a port | cellar [13] | | | |
-| A firing in flight in the state; the heartbeat | none: each runtime's own tests (no recording's state has a firing in flight; a reservation is at rest) | | | |
-| `reserved`; a `fire`, `step` or `press` answer listing `reserved` | [08], [13], [14], [19] | | | |
+| A firing in flight in the state; requests answered while a transition function runs | scrapyard [38] (`Remove radio`, in the car) | | | |
+| `reserved`; a `fire`, `step` or `press` answer listing `reserved` | [08], [13], [14], [19], [38] | | | |
 | `launch` by transition; `launched` with no tokens, and with `launch_value` for a value | [08] (with a value), [13], [19], [28] (also by firing id) | | | |
 | `cancel` by firing id; its answer, the firing with its end | kiln [28] | | | |
-| `launch` by `nested_id` | harbour [14] | | | |
-| `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[32] | | | test-server |
-| `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] (path), post-office [19, 36] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
+| `launch` by `nested_id`; by path | harbour [14]; scrapyard [38] | | | |
+| `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[32], [38] | | | test-server |
+| `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] and scrapyard [38] (path), post-office [19, 36] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
 | `switch_on`, `switch_off`, `switched` | [02], [03], [05], [08], [12], [15], [28] (also by a switch control) | | | |
 | `set_param`, `param_changed` | [05], [06], [23], [25], [26] | | | |
 | `press`, answered at launch; one that reserves; a launch control; refused when it cannot launch | traffic-light [08]; kiln [28] (a launch control refused `not_enabled`, a cancel control) | | | *traffic-light* |
@@ -306,7 +307,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `mutated` (a replacement; no firing sends it) | kiln [28] (a control's replace) | | | |
 | `removed` | transit [05], trays [18], kiln [28] | | | |
 | `hidden` | wildlife [06], cellar [13] | | | |
-| `nested` (inner events) | [05], [09], [10], [12], [14], [15], [17]–[19], [28] | | | *transit*, *levels* |
+| `nested` (inner events) | [05], [09], [10], [12], [14], [15], [17]–[19], [28], [38] | | | *transit*, *levels* |
 | `idle` | shop [07], workshop [12] | | | |
 | `enabled` telling only the degrees that changed | all with a firing; a degree above 1 in [17] | | | |
 | `heartbeat` | | | | *slow-function* |
@@ -345,7 +346,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | The real clock read from a source of its own (`ManualTime`), which a transition function moves past its firing's real-time limit | workshop [12] (`Dry`) | | | |
 | A recheck of external state due on the clock, not while its transition is switched off | bakery [35] (`Look`) | | | |
 | A clock that moves, `set_clock_rate`, a run woken when something is due | none: each runtime's own tests | | | bakery (a clock rate control; Activate sleeps until due) |
-| A deadline reached while a transition function is held open across requests; its abandonment and its return | none: each runtime's own tests, since a replay follows each firing to its landing before the next request | | | |
+| A deadline reached while a transition function is held open across requests; its abandonment and its return | none: each runtime's own tests | | | |
 
 ### 1.15 Planned in later stages, not built, no example yet
 
@@ -353,8 +354,6 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **Stage 4, places:** the viewer's drawing of limits; which further limit mechanics get a recording.
 - **The binding function and stage 5:** quantitative places, with the planned example of a reaction.
 - **Stage 6, nets inside nets:**
-  - autonomous and driven nets, the round of turns per level;
-  - the `quiescent` key;
   - a read arc on a subnet place;
   - keys declared from a carried net, as a place's declaration;
   - port directions.
@@ -374,6 +373,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **bakery:** everything in 1.14 that a recording shows.
 - **roll-call:** a read arc on a place of nets; a key worked out from a carried net; a number priority, and a transition firable while it waits for a free token; a `step` of several firings; an inline transition function.
 - **harbour:** a subnet inside a carried net; `launch` by `nested_id`.
+- **scrapyard:** requests answered while a transition function runs, and its firing in flight in the state; the key `quiescent`; `launch` by path.
 - **groups:** a group inside a subnet.
 - **turns:** the turns of a place's tokens, and a driven net.
 - **odd-names:** names that hold odd characters.
@@ -439,6 +439,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | crew | Py + Rs runner | 4/2 | a weight and a take on one place with filters, the search going back, an `all_of` guard of `same_key` and a designer's guard, a guard passing over the oldest, true/false and text keys, a port; [24] | a weight sharing a place; `all_of` guard |
 | bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 12/7 | the four timings, two length parameters, a guard that reads external state, asked again every 12 hours, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a transition function on a thread held until an inline one lets it go, exposed; [25]–[27], [35] | timed transitions; a net-time deadline; runs by the clock; a recheck |
 | kiln | Py + Rs runner | 9/8; crate 1/0 | capacities 6 and 3, a minimum of 2 that a firing fills, a crate's capacity of 2, a weight of 2 that waits for its launch with auto-concurrency 2, reset arcs with a least of 1, a take with a reach that passes on, passed on to its own place, a full crate passed over, held back by its own reservation's room, by room in a crate and by a minimum, `left_behind` by a minimum, `place_full` while pots are out, a port, two button controls with functions of their own on `Shelf`, which remove and replace a pot, and a switch, a launch and a cancel control on `Load`, a batch transition `Throw` that takes two lumps a time, reads the wheel once and throws a pot a time, 2 to 3 times, and `Inspect`, which takes an inspector from a port, reads a pot of the shelf and waits for its launch, four firings at most at a time; a quantitative place `Glaze`, and `Thin` and `Thin Rechecked`, whose output arc leaves its amount to the function with its most read from the parameter `load`, once with `recheck_limits_when_landing`; [28], [29] | batch firing; a minimum; a second firing held back by a reservation's room; a token passed over for want of room in its net; a control's remove and replace; a switched-off reservation not launched; one reservation cancelled; a refused write that tells a place's limit and then each firing that reads the token |
+| scrapyard | Py + Rs runner | 2/2; Car 2/2 | a car, a net that a token carries, whose `Remove radio` runs on a thread until `Open the gate` of the net around lets it go, and whose `Drain oil` waits for its launch; `Crush`, which takes a car by the key `quiescent`; a registered template, a port in the car and one beside it, exposed, sinks; [38] | requests answered while a transition function runs; the key `quiescent`; `launch` by path |
 | **Runner nets in one library** | | | | |
 | slow-function | Py `tests/protocol_nets/slow_function.py` only | 2/1 | a sleeping transition function, a load parameter | heartbeat while a Python transition function runs (viewer test) |
 | slow-office | Rs `petritype-runner/examples/slow_functions.rs` only | 4/1; clerk 2/1 | a carried net, a read arc whose transition function runs off the owner's thread beside an inner one run inline, load parameters, slow transition functions, a `println!` on stderr | — |
@@ -455,7 +456,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | rooms | Py `toy/state_machines/01_rooms.py` | 3/3 | guards asking a parameter only, a placement function, `SetNetParam` | — |
 
 **Twins that differ:**
-- **shop, traffic-light, wildlife, transit, and the 15 runner conformance twins:** the same net. The differences are idiom only:
+- **shop, traffic-light, wildlife, transit, and the runner conformance twins:** the same net. The differences are idiom only:
   - Rust marks places serializable, and returns a tuple (the shop a struct of outputs) where Python gives `Results`.
   - Rust's `Settle` and `Arrive` return what their placement functions are handed, the habitat or the destination beside the token, where Python's transition functions return the token and its placement function reads its destination.
   - Rust's `Line Up` hands each dish on beside its name, since a `PassOn` holds nothing of its token for the placement function to read.

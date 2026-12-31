@@ -46,6 +46,7 @@ fn conformance() -> Vec<(&'static str, Net)> {
         ("crew", nets::crew::crew(&none)),
         ("bakery", nets::bakery::bakery(bakery)),
         ("kiln", nets::kiln::kiln(&none)),
+        ("scrapyard", nets::scrapyard::scrapyard(&none)),
     ];
     built
         .into_iter()
@@ -468,8 +469,9 @@ fn without_reaches() -> Vec<(String, Vec<f32>)> {
 /// `consolidate` and `send_back` (2026-12-22), and the levels' and the turns'
 /// since the first gained their gates and the second took the place of an
 /// older net (2026-12-31), each as its Python twin did:
-/// nets without a reach still.
-const BEFORE: [(&str, usize, u64); 59] = [
+/// nets without a reach still. The scrapyard's are those it came with
+/// (2026-12-31).
+const BEFORE: [(&str, usize, u64); 62] = [
     ("parcel-distribution, down", 105, 0xcf9f940e3fa818a4),
     ("parcel-distribution, right", 105, 0x771ba967458564d9),
     (
@@ -545,6 +547,9 @@ const BEFORE: [(&str, usize, u64); 59] = [
     ("bakery, down", 247, 0xa1a9df197c3154b3),
     ("bakery, right", 247, 0xed1b7172b60fe51d),
     ("bakery, down, labels not fitted", 247, 0xa1a9df197c3154b3),
+    ("scrapyard, down", 53, 0x27270870760778d3),
+    ("scrapyard, right", 53, 0xaa09e7b9de4ac18b),
+    ("scrapyard, down, labels not fitted", 53, 0x27270870760778d3),
 ];
 
 #[test]

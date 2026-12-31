@@ -29,8 +29,8 @@ use super::{Around, End, Inner, Loaded, Outgoing, Owner, Running, millis, push};
 /// one put back, amounts and what was read of one among them, and the place of a
 /// token that was added, removed or mutated or of an amount added or removed. What happened counts, not what a connection's filter
 /// lets the notification list, and a reset arc on an empty place changes
-/// nothing. A token read changes who holds it, which [`Loaded::hold`] adds
-/// at each moment of the firing that reads it.
+/// nothing. A token read changes who holds it, which
+/// [`Loaded::holders_changed`] adds at each moment of the firing that reads it.
 pub(super) fn changed_places(event: &Event) -> Vec<PlaceId> {
     let placed = |tokens: &[PlacedToken]| tokens.iter().map(|token| token.place).collect();
     // An amount read changes what its place's entry says is read there.
@@ -1419,7 +1419,6 @@ impl Owner {
         // inner events were lifted through, by the net that holds them.
         let mut params_changed: Vec<Option<NetId>> = Vec::new();
         let mut lifted_through: Vec<(Option<NetId>, PlaceId, TokenId)> = Vec::new();
-        let mut unsettled = Vec::new();
         for event in &events {
             // The first failure told while the net runs stops the run,
             // whoever launched the firing (PROTOCOL.md §6.3): a hosted net's
@@ -1451,10 +1450,10 @@ impl Owner {
                     _ => None,
                 };
                 let took = loaded.took(Some(id), lifted.event, took);
-                let (line, moment) = loaded.lift(event, &mut placed, marking_stamp, now, took);
+                let (line, path, held) = loaded.lift(event, &mut placed, marking_stamp, now, took);
                 loaded.keep_end_inside(&lifted, &line);
                 push(out, line);
-                loaded.tell_held(&moment, *marking_stamp, out, &mut unsettled);
+                loaded.tell_held(&path, held, *marking_stamp, out);
                 continue;
             }
             // The connection's projection of the outer net, if it set one,
@@ -1486,10 +1485,9 @@ impl Owner {
             };
             let mut changed = changed_places(event);
             changed.extend(loaded.room_changed(None, event));
-            // Who holds the nets this firing's tokens carry, and the tokens
-            // it reads at a port, which the net across sees (§12.7).
-            let moment = loaded.hold(None, &[], event, &placed);
-            changed.extend(moment.ports.iter().copied());
+            // Who holds the tokens it reads at a port, which the net across
+            // sees (§12.7).
+            changed.extend(loaded.holders_changed(None, event));
             let mut lens = loaded.lens(None);
             let names = &loaded.names;
             let net = &loaded.net;
@@ -1525,12 +1523,12 @@ impl Owner {
             }
             loaded.keep_own_end(event, &notification);
             push(out, notification);
-            loaded.tell_held(&moment, *marking_stamp, out, &mut unsettled);
+            let held = placed.held(loaded.net.id(), event);
+            loaded.tell_held(&[], held, *marking_stamp, out);
             // Every firing of the loaded net is logged at its end, in order
             // with the inner ones, whoever launched it.
             loaded.record_firing(event, now, took);
         }
-        loaded.settle_held(unsettled, out);
         loaded.reproject(marking_stamp, &params_changed, &lifted_through, out);
         if hosted {
             reconcile(&mut loaded.flights, &loaded.net);

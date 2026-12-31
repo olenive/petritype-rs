@@ -79,7 +79,7 @@ impl Owner {
         if listening && !self.listening {
             loaded.refresh_enabled();
         }
-        placed::set_noting(&loaded.placed, listening);
+        placed::set_noting(&loaded.watched, listening);
         self.listening = listening;
     }
 
@@ -121,7 +121,7 @@ impl Owner {
         if self.listening {
             self.tell_events(events, placed, &mut out);
         } else {
-            self.note_events(&events);
+            self.note_events(&events, placed);
         }
         let loaded = self.loaded.as_mut().expect(HOSTED);
         // While a firing the host launched or reserved holds tokens, the
@@ -144,25 +144,23 @@ impl Owner {
     /// [`set_listening`](Owner::set_listening) takes them afresh. A hosted
     /// net has no projection (`set_filter` is not served there), so there
     /// is no view to reconcile either.
-    fn note_events(&mut self, events: &[Event]) {
+    fn note_events(&mut self, events: &[Event], mut placed: Placed) {
         let marking_stamp = &mut self.marking_stamp;
         let loaded = self.loaded.as_mut().expect(HOSTED);
         // Every instant the runner tells is the net's clock's reading.
         let now = loaded.net.now();
         for event in events {
             if is_lifted(event) {
-                loaded.note_lifted(event, marking_stamp, now);
+                loaded.note_lifted(event, &mut placed, marking_stamp, now);
                 continue;
             }
             if is_state_event(event) {
                 *marking_stamp += 1;
                 let mut changed = changed_places(event);
                 changed.extend(loaded.room_changed(None, event));
-                // Nobody reads the lines, so nothing was read at the events.
-                let moment = loaded.hold(None, &[], event, &Placed::default());
-                changed.extend(moment.ports.iter().copied());
+                changed.extend(loaded.holders_changed(None, event));
                 loaded.cross(None, &changed, marking_stamp);
-                loaded.note_held(&moment);
+                loaded.note_held(&placed.held(loaded.net.id(), event));
             }
             let took = loaded.took(None, event, None);
             loaded.record_firing(event, now, took);

@@ -320,9 +320,9 @@ struct Loaded {
     /// change of a port place there (PROTOCOL.md §12.7). Only firings that
     /// reserved room in their own net are kept.
     room_held: HashMap<(Option<NetId>, FiringId), Vec<PlaceId>>,
-    /// Who holds each net a token carries directly, and what each firing
-    /// holds, as the lines have told it (PROTOCOL.md §12.3).
-    holds: held::Holds,
+    /// Where each firing changes who holds a token by its end, by its net
+    /// (`None` for the loaded net) and its id there (PROTOCOL.md §12.7).
+    reading: HashMap<(Option<NetId>, FiringId), held::Reading>,
     /// How each firing that a request or the run waits for ended, as its
     /// `landed` or `failed` told it, by its net and its id there; kept from
     /// its line until the answer is written.
@@ -431,10 +431,10 @@ struct Loaded {
     /// can something come due as a turn looks
     /// ([`a_turn_more`](Owner::a_turn_more)).
     comes_due: bool,
-    /// The tokens each `landed`, `added` and `mutated` names, as an
-    /// observer of the net read them at each event, until the batch that
-    /// tells them is drained.
-    placed: Arc<Mutex<placed::Placed>>,
+    /// The tokens each `landed`, `added` and `mutated` names and who holds
+    /// each net, as an observer of the net read them at each event, until the
+    /// batch that tells them is drained.
+    watched: Arc<Mutex<placed::Watched>>,
 }
 
 /// One subnet place of a net, as the owner keeps it (PROTOCOL.md §12.7):

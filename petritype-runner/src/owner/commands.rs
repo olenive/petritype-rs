@@ -24,7 +24,7 @@ use super::dispatch::Method;
 use super::events::enablings;
 use super::firing::{Done, LAUNCH, panicked};
 use super::lifted::Lifted;
-use super::placed::{self, Placed};
+use super::placed::{self, Watched};
 use super::reads::resolve_place;
 use super::refused::{Reason, encapsulated_around, write_refused};
 use super::room::Room;
@@ -804,8 +804,8 @@ impl Owner {
         net.record_events(true);
         // Each token a line tells is read as its event happens: the lines
         // are written once the call that logged them has returned.
-        let placed = Placed::shared(self.listening);
-        placed::observe(&mut net, &placed);
+        let watched = Watched::shared(self.listening);
+        placed::observe(&mut net, &watched);
         if !self.hosted
             && let Some(wake) = &self.wake
         {
@@ -849,7 +849,7 @@ impl Owner {
             reserved: Vec::new(),
             inner_flights: HashMap::new(),
             room_held: HashMap::new(),
-            holds: Default::default(),
+            reading: HashMap::new(),
             ends: HashMap::new(),
             waits: Vec::new(),
             turn: None,
@@ -878,7 +878,7 @@ impl Owner {
             touched: Default::default(),
             projection: None,
             left_out: Default::default(),
-            placed,
+            watched,
         };
         loaded.know_new();
         self.loaded = Some(loaded);

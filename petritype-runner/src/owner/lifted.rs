@@ -11,7 +11,7 @@ use crate::time::iso8601;
 use crate::translate;
 
 use super::events::{Telling, changed_places, is_state_event, taken};
-use super::held::Moment;
+use super::held::HeldNote;
 use super::placed::Placed;
 use super::{Around, Inner, InnerFlight, Loaded, millis};
 
@@ -171,6 +171,10 @@ impl Loaded {
     /// too ([`cross`](Loaded::cross)), which the inner notification
     /// carries; when the loaded net is the net around the subnet that told
     /// it, `loaded_stamp` moves, and the wrapper carries its new value.
+    ///
+    /// With the line come the notes of the `held` lines that follow it, and the
+    /// path to the net it tells of, which they begin at: empty where there are
+    /// none.
     pub(super) fn lift(
         &mut self,
         event: &Event,
@@ -178,13 +182,12 @@ impl Loaded {
         loaded_stamp: &mut u64,
         now: SystemTime,
         took: Option<Duration>,
-    ) -> (Notification, Moment) {
+    ) -> (Notification, Vec<PathStep>, Vec<HeldNote>) {
         let lifted = Lifted::of(event).expect("lift is given a lifted event");
         let path = self.lifted_path(&lifted);
         let nested_id = lifted.nested_id();
         let running = self.running;
         self.touch(nested_id);
-        let mut moment = Moment::default();
         // The inner net's own projection, if `set_filter` named it, and its
         // subnets' for its windows: its events are told through them,
         // whatever the outer net's is.
@@ -221,12 +224,17 @@ impl Loaded {
                 .marking_stamp = stamp;
             let mut changed = changed_places(lifted.event);
             changed.extend(self.room_changed(Some(nested_id), lifted.event));
-            moment = self.hold(Some(nested_id), &path, lifted.event, placed);
-            changed.extend(moment.ports.iter().copied());
+            changed.extend(self.holders_changed(Some(nested_id), lifted.event));
             let (subnets, outer) = self.cross(Some(nested_id), &changed, loaded_stamp);
             notification.across(subnets, outer);
         }
         self.log_lifted(&lifted, &path, now, took);
+        let held = placed.held(nested_id, lifted.event);
+        let at = if held.is_empty() {
+            Vec::new()
+        } else {
+            path.clone()
+        };
         let line = Notification::Nested {
             path,
             nested_id: nested_id.to_string(),
@@ -235,14 +243,20 @@ impl Loaded {
             running: running.is,
             running_stamp: running.stamp,
         };
-        (line, moment)
+        (line, at, held)
     }
 
     /// What one event lifted out of an inner net changes when nobody is
     /// listening to a hosted net: what [`lift`](Loaded::lift) keeps (the
     /// net's record, its stamp and the stamps across its ports, its log
     /// entry and its progress), with no notification built.
-    pub(super) fn note_lifted(&mut self, event: &Event, loaded_stamp: &mut u64, now: SystemTime) {
+    pub(super) fn note_lifted(
+        &mut self,
+        event: &Event,
+        placed: &mut Placed,
+        loaded_stamp: &mut u64,
+        now: SystemTime,
+    ) {
         let lifted = Lifted::of(event).expect("note_lifted is given a lifted event");
         let path = self.lifted_path(&lifted);
         let nested_id = lifted.nested_id();
@@ -254,11 +268,9 @@ impl Loaded {
                 .marking_stamp += 1;
             let mut changed = changed_places(lifted.event);
             changed.extend(self.room_changed(Some(nested_id), lifted.event));
-            // Nobody reads the lines, so nothing was read at the events.
-            let moment = self.hold(Some(nested_id), &path, lifted.event, &Placed::default());
-            changed.extend(moment.ports.iter().copied());
+            changed.extend(self.holders_changed(Some(nested_id), lifted.event));
             self.cross(Some(nested_id), &changed, loaded_stamp);
-            self.note_held(&moment);
+            self.note_held(&placed.held(nested_id, lifted.event));
         }
         // The host program fired it, and the owner timed nothing.
         self.log_lifted(&lifted, &path, now, None);

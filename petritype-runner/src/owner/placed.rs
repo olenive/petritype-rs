@@ -2,17 +2,19 @@
 //! happens (PROTOCOL.md §7.1, §12.3, §13.4): a batch is told after the call
 //! that logged it, when a token one of its events placed may already be
 //! taken again, or replaced, and an inner net may be held by a transition
-//! function.
+//! function, passed on or gone.
 
 use std::collections::{HashMap, VecDeque};
 use std::mem::{Discriminant, discriminant};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use petritype::{Event, FiringId, Net, NetId, PlaceId, Query, TokenId};
 
 use crate::projection;
 use crate::translate::{self, AsPlaced};
+
+use super::held::{HeldNote, Holds};
 
 /// A token as an observer read it at a `Landed`, `Added` or `Mutated`: as
 /// the line tells it, and whether the connection's filter kept it then.
@@ -26,76 +28,76 @@ pub(super) struct Noted {
     pub(super) kept: Option<bool>,
 }
 
-/// What an observer of the loaded net and of every net inside it read at
-/// each event: each token a `Landed`, `Added` or `Mutated` names, by its
-/// net, place and id, oldest first, a token placed twice in a batch once
-/// for each time; the nets the tokens a `Landed` or `Failed` placed carry
-/// directly, by the firing's net and its id; how long the function of
-/// each firing that landed took; and which firings that may hold a net beside
-/// one that lets go of it have had their cancel asked.
+/// What an observer of the loaded net and of every net inside it keeps from
+/// batch to batch, and what it has read for the batch under way.
 #[derive(Debug, Default)]
-pub(super) struct Placed {
+pub(super) struct Watched {
     /// Whether anyone reads the lines: a hosted net nobody listens to
-    /// builds none, so nothing is read for them.
+    /// builds none, so nothing is read for them but which nets a `held` would
+    /// be about, whose stamps rise all the same.
     noting: bool,
     /// The query of each projection `set_filter` has set, by the nested id
     /// of its net.
     queries: HashMap<NetId, Query>,
+    /// Who holds each net a token carries directly, as of the last event,
+    /// whether or not anyone reads the lines.
+    pub(super) holds: Holds,
+    placed: Placed,
+}
+
+/// What the observer read at each event of a batch: each token a `Landed`,
+/// `Added` or `Mutated` names, by its net, place and id, oldest first, a
+/// token placed twice in a batch once for each time; how long the function of
+/// each firing that landed took; and what each event changed of who holds a
+/// net.
+#[derive(Debug, Default)]
+pub(super) struct Placed {
     tokens: HashMap<(NetId, PlaceId, TokenId), VecDeque<Noted>>,
-    carried: HashMap<(NetId, FiringId), Vec<NetId>>,
     /// The time the function of each firing that landed took, by the
     /// firing's net and its id.
     took: HashMap<(NetId, FiringId), Duration>,
-    /// By the net and the firing of an event after which a `held` may be told,
-    /// and the event's kind: each firing there whose cancel was asked and that
-    /// had not ended ([`Net::cancels_asked`]). None noted where there is none.
-    asked: HashMap<Happened, Vec<(NetId, FiringId)>>,
+    /// By each event of a firing that changed who holds a net, what to tell of
+    /// it, oldest first where a batch has several of one kind.
+    held: HashMap<Happened, VecDeque<Vec<HeldNote>>>,
 }
 
 /// An event of a firing: its net, the firing, and the event's kind.
 type Happened = (NetId, FiringId, Discriminant<Event>);
 
-impl Placed {
+impl Watched {
     /// A record shared with the observer [`observe`] attaches, which notes
     /// while `noting`.
-    pub(super) fn shared(noting: bool) -> Arc<Mutex<Placed>> {
-        Arc::new(Mutex::new(Placed {
+    pub(super) fn shared(noting: bool) -> Arc<Mutex<Watched>> {
+        Arc::new(Mutex::new(Watched {
             noting,
-            ..Placed::default()
+            ..Watched::default()
         }))
     }
 
     /// Notes what `event`, an event of `net`, names, as `net` stands at it.
     fn note(&mut self, event: &Event, net: &Net) {
+        let held = self.holds.note(event, net, self.noting);
+        if let Some(firing) = firing_of(event)
+            && (!held.is_empty() || happens_again(event))
+        {
+            let happened = (net.id(), firing, discriminant(event));
+            let each = self.placed.held.entry(happened).or_default();
+            each.push_back(held);
+        }
         if !self.noting {
             return;
-        }
-        if let Event::Landed { firing, .. }
-        | Event::Failed { firing, .. }
-        | Event::TryFailed { firing, .. }
-        | Event::FunctionReturned { firing, .. } = event
-        {
-            let asked = net.cancels_asked();
-            if !asked.is_empty() {
-                let happened = (net.id(), *firing, discriminant(event));
-                self.asked.insert(happened, asked);
-            }
         }
         match event {
             Event::Landed {
                 firing, produced, ..
             } => {
                 if let Some(took) = net.function_took(*firing) {
-                    self.took.insert((net.id(), *firing), took);
+                    self.placed.took.insert((net.id(), *firing), took);
                 }
                 for token in produced {
                     self.note_token(net, token.place, token.id);
                 }
-                self.note_carried(net, *firing, produced.iter().map(|t| (t.place, t.id)));
             }
-            Event::Failed {
-                firing, put_back, ..
-            } => self.note_carried(net, *firing, put_back.iter().map(|t| (t.place, t.id))),
             Event::Added { place, token, .. } | Event::Mutated { place, token, .. } => {
                 self.note_token(net, *place, *token);
             }
@@ -106,28 +108,11 @@ impl Placed {
     fn note_token(&mut self, net: &Net, place: PlaceId, token: TokenId) {
         if let Some(told) = translate::as_placed(net, place, token) {
             let kept = self.judged(net, place, token);
-            self.tokens
+            self.placed
+                .tokens
                 .entry((net.id(), place, token))
                 .or_default()
                 .push_back(Noted { told, kept });
-        }
-    }
-
-    /// The nets the tokens `placed` of `net` carry directly, kept for the
-    /// firing `firing` of `net` when there are any.
-    fn note_carried(
-        &mut self,
-        net: &Net,
-        firing: FiringId,
-        placed: impl Iterator<Item = (PlaceId, TokenId)>,
-    ) {
-        let nets: Vec<NetId> = placed
-            .filter_map(|(place, token)| net.nested(place, token))
-            .flatten()
-            .map(|(_, inner)| inner.id())
-            .collect();
-        if !nets.is_empty() {
-            self.carried.insert((net.id(), firing), nets);
         }
     }
 
@@ -151,7 +136,9 @@ impl Placed {
         let query = self.queries.get(&net.id())?;
         Some(projection::keeps(query, net, place, token))
     }
+}
 
+impl Placed {
     /// The token `token` of `place` in the net `net` as the oldest event
     /// noted for it and not yet told found it, taken out of the record.
     pub(super) fn take(&mut self, net: NetId, place: PlaceId, token: TokenId) -> Option<Noted> {
@@ -170,74 +157,79 @@ impl Placed {
         self.took.get(&(net, firing)).copied()
     }
 
-    /// Whether, as `event`, of the firing `firing` of the net `net`, happened,
-    /// the cancel of `holder`, a firing by its net and its id, was asked, the
-    /// firing not ended.
-    pub(super) fn asked(
-        &self,
-        (net, firing, event): (NetId, FiringId, &Event),
-        holder: (NetId, FiringId),
-    ) -> bool {
-        self.asked
-            .get(&(net, firing, discriminant(event)))
-            .is_some_and(|asked| asked.contains(&holder))
-    }
-
-    /// Whether the tokens the `Landed` or `Failed` of the firing `firing`
-    /// of the net `net` placed carried the net `carried` directly as it
-    /// happened.
-    pub(super) fn carried(&self, net: NetId, firing: FiringId, carried: NetId) -> bool {
-        self.carried
-            .get(&(net, firing))
-            .is_some_and(|nets| nets.contains(&carried))
+    /// What `event`, of the net `net`, changed of who holds each net that a
+    /// token of its firing carries, taken out of the record.
+    pub(super) fn held(&mut self, net: NetId, event: &Event) -> Vec<HeldNote> {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let happened = firing_of(event).map(|firing| (net, firing, discriminant(event)));
+        happened
+            .and_then(|happened| self.held.get_mut(&happened)?.pop_front())
+            .unwrap_or_default()
     }
 }
 
-/// Everything `placed` has noted, taken out of it, for the batch now drained.
-pub(super) fn drain(placed: &Mutex<Placed>) -> Placed {
-    let mut placed = placed.lock().unwrap_or_else(PoisonError::into_inner);
-    Placed {
-        noting: placed.noting,
-        queries: HashMap::new(),
-        tokens: std::mem::take(&mut placed.tokens),
-        carried: std::mem::take(&mut placed.carried),
-        took: std::mem::take(&mut placed.took),
-        asked: std::mem::take(&mut placed.asked),
+/// The firing that `event` tells a moment of.
+fn firing_of(event: &Event) -> Option<FiringId> {
+    match event {
+        Event::Reserved { firing, .. }
+        | Event::Launched { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::TryLaunched { firing, .. }
+        | Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::FunctionReturned { firing, .. } => Some(*firing),
+        _ => None,
     }
 }
 
-/// Has `placed` note whether anyone reads the lines; nothing noted is kept
-/// once nobody does.
-pub(super) fn set_noting(placed: &Mutex<Placed>, noting: bool) {
-    let mut placed = placed.lock().unwrap_or_else(PoisonError::into_inner);
-    placed.noting = noting;
+/// Whether a firing may have several events of the kind of `event` in one
+/// batch, of which one may change who holds a net and another not: each is
+/// then noted, so that each is told what is its own.
+fn happens_again(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::TryFailed { .. } | Event::FunctionReturned { .. }
+    )
+}
+
+/// The record `watched`, to read.
+pub(super) fn look(watched: &Mutex<Watched>) -> MutexGuard<'_, Watched> {
+    watched.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Everything read for the batch now drained, taken out of `watched`.
+pub(super) fn drain(watched: &Mutex<Watched>) -> Placed {
+    std::mem::take(&mut look(watched).placed)
+}
+
+/// Has `watched` note whether anyone reads the lines; nothing read for them is
+/// kept once nobody does.
+pub(super) fn set_noting(watched: &Mutex<Watched>, noting: bool) {
+    let mut watched = look(watched);
+    watched.noting = noting;
     if !noting {
-        placed.tokens.clear();
-        placed.carried.clear();
-        placed.took.clear();
-        placed.asked.clear();
+        watched.placed = Placed::default();
     }
 }
 
-/// Has `placed` judge the tokens of the net `net` by `query`, the query of
+/// Has `watched` judge the tokens of the net `net` by `query`, the query of
 /// the projection `set_filter` gave it, or by none.
-pub(super) fn set_query(placed: &Mutex<Placed>, net: NetId, query: Option<Query>) {
-    let mut placed = placed.lock().unwrap_or_else(PoisonError::into_inner);
+pub(super) fn set_query(watched: &Mutex<Watched>, net: NetId, query: Option<Query>) {
+    let mut watched = look(watched);
     match query {
-        Some(query) => placed.queries.insert(net, query),
-        None => placed.queries.remove(&net),
+        Some(query) => watched.queries.insert(net, query),
+        None => watched.queries.remove(&net),
     };
 }
 
-/// Attaches to `net`, the loaded net, the observer that notes in `placed`
+/// Attaches to `net`, the loaded net, the observer that notes in `watched`
 /// what each of its events, and those of every net inside it, names.
-pub(super) fn observe(net: &mut Net, placed: &Arc<Mutex<Placed>>) {
-    let placed = Arc::clone(placed);
+pub(super) fn observe(net: &mut Net, watched: &Arc<Mutex<Watched>>) {
+    let watched = Arc::clone(watched);
     net.observe(move |event, _, net| {
-        placed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .note(event, net);
+        look(&watched).note(event, net);
     });
 }
 
@@ -256,16 +248,16 @@ mod tests {
         let shelf = b.place::<String>("Shelf");
         b.port(shelf);
         let mut net = b.build().unwrap();
-        let placed = Placed::shared(true);
-        observe(&mut net, &placed);
+        let watched = Watched::shared(true);
+        observe(&mut net, &watched);
         let bowl = net.put(shelf, "Bowl".to_owned());
         let nowhere = Query {
             places: Some(Vec::new()),
             ..Query::new()
         };
-        set_query(&placed, net.id(), Some(nowhere));
+        set_query(&watched, net.id(), Some(nowhere));
         net.replace(shelf, bowl, "Jug".to_owned()).unwrap();
-        let mut told = drain(&placed);
+        let mut told = drain(&watched);
         let seen = |noted: Option<Noted>| noted.map(|noted| (noted.told.label, noted.kept));
         let id = net.id();
         assert_eq!(
@@ -277,8 +269,8 @@ mod tests {
             Some(("\"Jug\"".into(), Some(false)))
         );
         assert_eq!(told.take(id, shelf.id(), bowl), None);
-        set_noting(&placed, false);
+        set_noting(&watched, false);
         net.put(shelf, "Cup".to_owned());
-        assert!(drain(&placed).tokens.is_empty());
+        assert!(drain(&watched).tokens.is_empty());
     }
 }

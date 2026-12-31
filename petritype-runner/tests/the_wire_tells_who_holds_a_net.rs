@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::{
@@ -21,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::gate;
 
-use gate::{Gate, Wakes, settle};
+use gate::{Gate, PATIENCE, Wakes, settle};
 
 /// The real-time limit of a transition function that is abandoned here.
 const LIMIT: Duration = Duration::from_millis(10);
@@ -1409,7 +1410,7 @@ fn a_held_line_never_names_the_net_of_another_token_with_the_same_id() {
                 (&["Drive"], &[(was, &[1]), (driven, &[])]),
                 (&["Cross"], &[(was, &[1]), (crossed, &[])]),
                 (&["Scrap"], &[(was, &[1])]),
-                (&["Look", "Scrap"], &[(was, &[1]), (was, &[2])]),
+                (&["Look", "Scrap"], &[(was, &[1]), (was, &[]), (was, &[2])]),
                 (&["Break", "Scrap"], &[(was, &[1]), (was, &[]), (was, &[2])]),
             ] {
                 let story: Vec<String> = story.iter().map(|name| format!("{name}{end}")).collect();
@@ -1508,6 +1509,139 @@ fn a_net_put_in_and_passed_on_in_one_change_is_told_held_where_it_was_taken_from
             ]
         );
     }
+}
+
+/// A program's `Coast`, which holds a harbour. There `Sail` reads the ship in `Ships` and, with
+/// `whole`, the whole subnet `Dock`. It has two tries, a minute apart, and its function waits at
+/// the gate. `Scrap` takes the harbour for good.
+struct Coast {
+    host: Host,
+    gate: Gate,
+    hand: ManualTime,
+    returned: Receiver<()>,
+}
+
+impl Coast {
+    fn new(whole: bool) -> Coast {
+        let (gate, hand) = (Gate::new(), ManualTime::new(UNIX_EPOCH));
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let ships = b.place_nested::<Net>("Ships");
+        b.seed(ships, [shed()]);
+        let dock = b.subnet_place("Dock", shed());
+        let held = gate.clone();
+        let ship = ReadArc::new(ships).named("ship");
+        let mut sail = if whole {
+            let dock = ReadArc::new(dock).named("dock");
+            b.transition("Sail", (ship, dock), (), move |_: &Net, _: &Net| {
+                held.pass()
+            })
+        } else {
+            b.transition("Sail", (ship,), (), move |_: &Net| held.pass())
+        };
+        sail.real_time_limit(LIMIT)
+            .tries(2)
+            .wait_between_tries(Timing::after(Duration::from_secs(60)));
+        let harbour = b.build().expect("a harbour");
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let coast = b.place_nested::<Net>("Coast");
+        b.seed(coast, [harbour]);
+        let takes = (TakeArc::new(coast).named("harbour"),);
+        b.transition("Scrap", takes, (), |_: Lent<Net>| ()).inline();
+        let mut net = b.build().expect("a coast");
+        let (tell, returned) = channel();
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+        Coast {
+            host: Host::new("coast", net),
+            gate,
+            hand,
+            returned,
+        }
+    }
+
+    /// What the `held` lines say of a change in which `Sail` is launched, each of its tries runs
+    /// out of its limit and its function then returns, and last `Scrap` takes the harbour.
+    fn told_in_one_change(self) -> Vec<String> {
+        let Coast {
+            mut host,
+            gate,
+            hand,
+            returned,
+        } = self;
+        let place = |net: &Net, name: &str| net.place_named(name).expect("a place");
+        let (coast, token, ship) = {
+            let net = host.net();
+            let coast = place(net, "Coast");
+            let (token, _) = net.tokens(coast).next().expect("a harbour");
+            let harbour = net.nested(coast, token).expect("a net")[0].1;
+            let ships = place(harbour, "Ships");
+            let (ship, _) = harbour.tokens(ships).next().expect("a ship");
+            let ship = harbour.nested(ships, ship).expect("a net")[0].1.id();
+            (coast, token, ship.to_string())
+        };
+        let ((), lines) = host.change(|net| {
+            net.nested_scope(coast, token, |nets| {
+                let sail = nets[0].1.transition_named("Sail").expect("Sail");
+                nets[0].1.fire(sail).expect("launched");
+            })
+            .expect("nothing holds the harbour");
+            for call in [1, 2] {
+                gate.arrivals(call);
+                hand.move_on(LIMIT);
+                net.catch_up_deep().expect("the try runs out of time");
+                gate.let_one();
+                returned.recv_timeout(PATIENCE).expect("its function");
+                net.catch_up_deep().expect("its function has returned");
+                hand.move_on(Duration::from_secs(60));
+                net.catch_up_deep().expect("the next try");
+            }
+            let scrap = net.transition_named("Scrap").expect("Scrap");
+            net.fire(scrap).expect("launched");
+        });
+        held_buses(&parsed(lines), &ship)
+    }
+}
+
+/// The lines are written once no net is there any more, and they tell what each function kept,
+/// and when it let go.
+#[test]
+fn what_an_abandoned_function_kept_is_told_though_its_net_is_gone_by_then() {
+    assert_eq!(
+        Coast::new(true).told_in_one_change(),
+        [
+            // The launch, and the first try's end and its function's return.
+            "the bus at Coast 0/Ships 0: [1]",
+            "the bus at Coast 0/Ships 0: [1]",
+            "another at Coast 0/Dock: [1]",
+            "another at Coast 0/Dock: []",
+            // The launch of the second try, its end and its function's return.
+            "the bus at Coast 0/Ships 0: [1]",
+            "another at Coast 0/Dock: [1]",
+            "the bus at Coast 0/Ships 0: []",
+            "another at Coast 0/Dock: []",
+            // `Scrap`.
+            "another at Coast 0: [1]",
+        ]
+    );
+}
+
+/// The return of the first try's function lets go of nothing, since the firing is between tries.
+/// The return of the second's lets go of the ship, and is told after the launch of that try.
+#[test]
+fn each_return_of_a_function_in_one_change_tells_what_it_let_go_of() {
+    assert_eq!(
+        Coast::new(false).told_in_one_change(),
+        [
+            "the bus at Coast 0/Ships 0: [1]",
+            "the bus at Coast 0/Ships 0: [1]",
+            "the bus at Coast 0/Ships 0: [1]",
+            "the bus at Coast 0/Ships 0: []",
+            "another at Coast 0: [1]",
+        ]
+    );
 }
 
 fn parsed(lines: Vec<String>) -> Vec<Value> {

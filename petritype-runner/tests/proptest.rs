@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
+mod every_change_of_who_holds_a_net_is_told;
+
 use gate::{Gate, PATIENCE, Wakes};
 
 /// Build a `ProptestConfig` honoring `PROPTEST_CASES` with file failure

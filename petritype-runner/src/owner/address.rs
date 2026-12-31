@@ -421,7 +421,7 @@ fn at_path<'a>(outer: &'a Net, id: NetId, path: Option<&[PathStep]>) -> Option<(
 
 /// The inner net `levels` lead to from `outer`, with its path and its name, as a
 /// walk that came to it would give them. `None` if they lead nowhere.
-fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)> {
+pub(super) fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)> {
     let mut net = outer;
     let mut way = Vec::with_capacity(levels.len());
     for level in &levels {

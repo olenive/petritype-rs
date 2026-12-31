@@ -515,6 +515,7 @@ impl Voyage {
                 self.hands.watch.open();
                 self.returned(2)
             }
+            "a minute passes" => self.asks("advance", json!({"by": 60})),
             "the next try is due" => {
                 let mut lines = self.asks("advance", json!({"by": 60}));
                 lines.extend(self.asks("step", json!({})));
@@ -701,6 +702,30 @@ fn the_held_lines_and_the_state_say_the_same_beside_a_second_reader() {
         ] {
             told_alike(story, holds, Declares::default());
         }
+    }
+}
+
+/// An abandoned function takes its place among the holders by when it was launched, where the
+/// firing had it by when it was reserved.
+#[test]
+fn a_held_line_lists_an_abandoned_function_where_the_state_does() {
+    let declares = Declares {
+        waits_for_launch: true,
+        ..Declares::default()
+    };
+    for holds in [Holds::Reads, Holds::AtAPort] {
+        let story = "it is reserved, a minute passes, another watches, a minute passes, \
+                     it is launched, the limit passes, it is cancelled, the other lands, \
+                     the function returns";
+        let told = told_alike(story, holds, declares);
+        let (_, failed, _) = told.iter().find(|(event, ..)| event == "failed").unwrap();
+        let listed: Vec<&Value> = failed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|by| &by["transition"])
+            .collect();
+        assert_eq!(listed, ["Watch", "Sail"], "{holds:?}");
     }
 }
 

@@ -551,7 +551,7 @@ impl Owner {
                 let stamp = match &target {
                     Target::Outer => {
                         let loaded = self.loaded_mut();
-                        placed::set_query(&loaded.placed, loaded.net.id(), query);
+                        placed::set_query(&loaded.watched, loaded.net.id(), query);
                         loaded.projection = projection;
                         self.marking_stamp
                     }
@@ -565,7 +565,7 @@ impl Owner {
                         })?;
                         inner.projection = projection;
                         let stamp = inner.marking_stamp;
-                        placed::set_query(&loaded.placed, found.nested_id, query);
+                        placed::set_query(&loaded.watched, found.nested_id, query);
                         stamp
                     }
                 };

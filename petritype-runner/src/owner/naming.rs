@@ -112,7 +112,7 @@ impl Loaded {
             let (first, again) = wire_of(mention, (loaded, name), inner).phrases();
             if mention.again { again } else { first }
         });
-        (events, placed::drain(&self.placed))
+        (events, placed::drain(&self.watched))
     }
 
     /// For an inner net the runner keeps a record of, or finds in the

@@ -2,7 +2,7 @@
 //!
 //! A group is a named set of a net's places and transitions, declared in
 //! its definition, that only drawings read. The engine never does: firing,
-//! stepping, ids, saving and the events are those of the same net with no
+//! turns, ids, saving and the events are those of the same net with no
 //! groups. A subnet, or a net carried by a token, has groups of its own,
 //! and the place a net has for a port is in none.
 //!
@@ -662,7 +662,7 @@ fn a_net_with_no_groups_writes_and_saves_as_it_did_before_them() {
             r#"{"places":[{"id":0,"name":"Energy","type_name":"u32","serializable":true},"#,
             r#"{"id":1,"name":"Door","type_name":"u32","serializable":true},"#,
             r#"{"id":2,"name":"Level","type_name":"<subnet>","serializable":false,"#,
-            r#""stepping":"inner_first","subnet":true},"#,
+            r#""autonomous":true,"subnet":true},"#,
             r#"{"id":3,"name":"Lobby","type_name":"u32","serializable":true,"port_of":2},"#,
             r#"{"id":4,"name":"Exit Hall","type_name":"u32","serializable":true,"port_of":2},"#,
             r#"{"id":5,"name":"Outside","type_name":"u32","serializable":true},"#,
@@ -704,11 +704,11 @@ fn a_net_with_no_groups_writes_and_saves_as_it_did_before_them() {
         serde_json::to_string(&net).unwrap(),
         concat!(
             r#"{"template":"World","marking":{"Door":[1,2,3,4],"Energy":[2],"#,
-            r#""Level":[{"counts":{},"highest_firing":0,"marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"#,
-            r#""params":{},"stepping":{},"switched_on":{"Fight":true,"Win":true},"template":"Level"}],"#,
+            r#""Level":[{"autonomous":{},"counts":{},"highest_firing":0,"marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"#,
+            r#""params":{},"switched_on":{"Fight":true,"Win":true},"template":"Level"}],"#,
             r#""Outside":[],"Pack":[3,3]},"params":{},"#,
             r#""switched_on":{"Eat":true,"Enter":true,"Leave":true},"#,
-            r#""stepping":{"Level":"inner_first"},"counts":{},"highest_firing":0}"#,
+            r#""autonomous":{"Level":true},"counts":{},"highest_firing":0}"#,
         )
     );
 }

@@ -20,9 +20,7 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use petritype::{
-    Lent, Nested, Net, NetBuilder, PlaceId, PlaceRef, Stepping, TakeArc, TokenId, TransitionId,
-};
+use petritype::{Lent, Nested, Net, NetBuilder, PlaceId, PlaceRef, TakeArc, TokenId, TransitionId};
 use petritype_runner::Host;
 
 /// The counts of nets measured unless `--nets` names one.
@@ -199,7 +197,6 @@ fn world(count: usize, calls: usize, case: Case, served: Served) -> World {
     let nets = b.place_nested::<Carrier>("Nets");
     let numbers = b.place::<u32>("Numbers");
     let moves = b.place::<u32>("Moves");
-    b.stepping(nets, Stepping::TakeTurns);
     b.port(nets);
     b.exposed();
     // Two more than are timed, which the unnamed fires begin with.

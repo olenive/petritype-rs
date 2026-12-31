@@ -80,7 +80,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -724,7 +724,7 @@
        },
        "params": {},
        "switched_on": {},
-       "stepping": {},
+       "autonomous": {},
        "counts": {},
        "highest_firing": 0
       },
@@ -776,7 +776,7 @@
       },
       "params": {},
       "switched_on": {},
-      "stepping": {}
+      "autonomous": {}
      }
     }
    },
@@ -822,7 +822,7 @@
       },
       "params": {},
       "switched_on": {},
-      "stepping": {}
+      "autonomous": {}
      }
     }
    },
@@ -871,7 +871,7 @@
        },
        "params": {},
        "switched_on": {},
-       "stepping": {},
+       "autonomous": {},
        "counts": {},
        "highest_firing": 0
       },

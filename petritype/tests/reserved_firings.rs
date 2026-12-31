@@ -1083,6 +1083,7 @@ fn a_net_with_only_reservations_is_at_rest_and_travels_with_its_token() {
         )
         .id();
     let mut net = b.build().unwrap();
+    net.had_its_turn();
     let inside = net
         .fire(None)
         .unwrap()
@@ -1297,6 +1298,7 @@ fn an_import_and_a_subnet_scope_are_refused_while_a_reservation_stands() {
         .waits_for_launch()
         .id();
     let mut world = b.build().unwrap();
+    world.had_its_turn();
     let inside = world
         .fire(None)
         .unwrap()

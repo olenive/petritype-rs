@@ -10,7 +10,7 @@
 //! the busy-token rule for every kind of arc that can read a place of nets,
 //! readers and their filters included; a reset arc holding its place until
 //! it has had its turn, on nets that never rest, and holding nothing else;
-//! each stepping rule, with no net starved, beside the sequential deep
+//! the turns of the nets, with no net starved, beside the sequential deep
 //! step; the same final marking and the same firings as the sequential deep
 //! step on confluent nets, under several thread limits; two nets of one
 //! name in one token, the failing one named by its id; a failure, a choice
@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
     BuildError, Event, Filter, Guard, InhibitorArc, Launch, Lent, Nested, Net, NetBuilder, Offered,
-    PathStep, PlaceId, PlaceRef, Priority, ReadArc, ResetArc, SelectionFault, Selector, Stepping,
-    SurveyArc, TakeArc,
+    PathStep, PlaceId, PlaceRef, Priority, ReadArc, ResetArc, SelectionFault, Selector, SurveyArc,
+    TakeArc,
 };
 
 /// Long enough for a loaded machine to start every transition function a
@@ -215,33 +215,22 @@ fn unwrapped(events: &[Event]) -> Vec<(usize, &Event)> {
 // ----- functions that overlap ------------------------------------------------------
 
 #[test]
-fn sibling_inner_nets_run_their_functions_at_once_under_each_rule() {
-    for stepping in [
-        Stepping::InnerFirst,
-        Stepping::TakeTurns,
-        Stepping::OuterFirst,
-    ] {
-        let overlap = Arc::new(Overlap::default());
-        let mut b = NetBuilder::new();
-        let yard = b.place_nested::<Net>("Yard");
-        b.seed(yard, (0..4).map(|_| overlapping(1, &overlap, 4)));
-        b.stepping(yard, stepping);
-        let mut net = b.build().expect("a yard of four workers");
+fn sibling_inner_nets_run_their_functions_at_once() {
+    let overlap = Arc::new(Overlap::default());
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, (0..4).map(|_| overlapping(1, &overlap, 4)));
+    let mut net = b.build().expect("a yard of four workers");
 
-        let summary = run(&mut net, threads(4));
+    let summary = run(&mut net, threads(4));
 
-        assert!(summary.quiesced, "{stepping:?}");
-        assert_eq!(summary.counts.landed, 4, "{stepping:?}");
-        assert_eq!(
-            overlap.peak(),
-            4,
-            "{stepping:?}: the four functions ran at once"
-        );
-        for inner in nets_in(&net, yard.id()) {
-            assert_eq!(count(inner, "Done"), 1, "{stepping:?}");
-        }
-        assert!(nothing_in_flight(&net));
+    assert!(summary.quiesced);
+    assert_eq!(summary.counts.landed, 4);
+    assert_eq!(overlap.peak(), 4, "the four functions ran at once");
+    for inner in nets_in(&net, yard.id()) {
+        assert_eq!(count(inner, "Done"), 1);
     }
+    assert!(nothing_in_flight(&net));
 }
 
 #[test]
@@ -263,9 +252,7 @@ fn subnets_and_the_net_around_them_run_their_functions_at_once() {
             (n.pass_on(),)
         },
     );
-    // Taking turns, the two subnets go beside the net's own sweep.
-    b.stepping(first, Stepping::TakeTurns);
-    b.stepping(second, Stepping::TakeTurns);
+    // In one round, the two subnets go beside the net's own sweep.
     let mut net = b.build().expect("two subnets beside a transition");
 
     let summary = run(&mut net, threads(3));
@@ -285,7 +272,7 @@ fn subnets_and_the_net_around_them_run_their_functions_at_once() {
 #[test]
 fn nets_three_levels_down_run_together_and_land_through_every_level() {
     let overlap = Arc::new(Overlap::default());
-    // Two middle nets, each with two bottom workers in an inner-first place.
+    // Two middle nets, each with two bottom workers.
     let middle = |overlap: &Arc<Overlap>| {
         let mut b = NetBuilder::new();
         let bench = b.place_nested::<Net>("Bench");
@@ -335,7 +322,7 @@ fn run_indefinitely_runs_sibling_inner_nets_at_once() {
 
 // ----- the thread limit -----------------------------------------------------------
 
-/// A crew member: a worker with `jobs`, and an inner-first `Tools` place
+/// A crew member: a worker with `jobs`, and a `Tools` place
 /// holding a tool with `tool_jobs`, every transition function waiting in
 /// `overlap`.
 fn crew_member(jobs: u32, tool_jobs: u32, overlap: &Arc<Overlap>, together: usize) -> Net {
@@ -383,7 +370,6 @@ fn the_thread_limit_holds_across_levels() {
         }
         let crew = b.place_nested::<Net>("Crew");
         b.seed(crew, (0..3).map(|_| crew_member(2, 2, &overlap, limit)));
-        b.stepping(crew, Stepping::TakeTurns);
         let mut net = b.build().expect("three levels of functions");
 
         let summary = run(&mut net, threads(limit));
@@ -467,7 +453,7 @@ impl Handed {
     }
 }
 
-/// A take-turns place of two units: `a`, whose one `Work` waits for three
+/// A place of two units: `a`, whose one `Work` waits for three
 /// `Tick`s of the net around it before it lands, and `b`, idle. Beside it,
 /// `Tick` three times, and `Under test`, which reads the place through an
 /// arc of `kind` and has a token each in `Once` for two firings, held back
@@ -508,7 +494,6 @@ fn busy_net(kind: Kind, waits: bool) -> (Net, Arc<Handed>, Arc<AtomicUsize>) {
             },
         ],
     );
-    b.stepping(units, Stepping::TakeTurns);
     b.seed(once, [(), ()]);
     b.seed(clock, 0..3);
     b.seed(looks, [()]);
@@ -774,7 +759,6 @@ fn a_reset_arc_whose_place_holds_only_busy_tokens_waits_for_them_rather_than_tak
     let once = b.place::<()>("Once");
     let clock = b.place::<u32>("Clock");
     b.seed(units, [unit]);
-    b.stepping(units, Stepping::TakeTurns);
     b.seed(once, [()]);
     b.seed(clock, 0..3);
     b.transition(
@@ -1025,7 +1009,7 @@ fn runners(relay: &Arc<Relay>, two_nets: bool, waits: bool, fails: bool) -> Vec<
 /// had a firing in flight.
 type Drained = Arc<Mutex<Vec<(usize, usize)>>>;
 
-/// A net under construction whose `Field`, under `stepping`, holds `nets`,
+/// A net under construction whose `Field` holds `nets`,
 /// and whose `Drain` takes every one of them, its one token in `Once`, once
 /// `guard` lets it and, with `held_back`, while the place of that name
 /// holds no token.
@@ -1037,13 +1021,12 @@ struct Meet {
     drained: Drained,
 }
 
-fn meet(stepping: Stepping, nets: Vec<Net>, guard: Guard, held_back: Option<&str>) -> Meet {
+fn meet(nets: Vec<Net>, guard: Guard, held_back: Option<&str>) -> Meet {
     let mut b = NetBuilder::new();
     let field = b.place_nested::<Net>("Field");
     let once = b.place::<()>("Once");
     let held_back = held_back.map(|name| b.place::<()>(name));
     b.seed(field, nets);
-    b.stepping(field, stepping);
     b.seed(once, [()]);
     let drained = Drained::default();
     let seen = Arc::clone(&drained);
@@ -1090,41 +1073,34 @@ fn a_reset_arc_on_nets_that_never_rest_holds_their_place_and_takes_it_whole() {
         stop_after_n_firings: Some(2_000),
         ..Limits::default()
     };
-    for stepping in [Stepping::TakeTurns, Stepping::OuterFirst] {
-        for two_nets in [true, false] {
-            for mode in [Mode::Sequential, threads(4), Mode::Concurrent] {
-                // A sequential step runs one transition function at a time:
-                // no leg waits.
-                let waits = mode != Mode::Sequential;
-                let relay = Relay::new(Duration::from_millis(50));
-                let nets = runners(&relay, two_nets, waits, false);
-                let whole = nets.len();
-                let meet = meet(stepping, nets, after_six("field"), None);
-                let mut net = meet.b.build().expect("a meet");
-                let case = format!("{stepping:?}, two nets {two_nets}, {mode:?}");
+    for two_nets in [true, false] {
+        for mode in [Mode::Sequential, threads(4), Mode::Concurrent] {
+            // A sequential step runs one transition function at a time:
+            // no leg waits.
+            let waits = mode != Mode::Sequential;
+            let relay = Relay::new(Duration::from_millis(50));
+            let nets = runners(&relay, two_nets, waits, false);
+            let whole = nets.len();
+            let meet = meet(nets, after_six("field"), None);
+            let mut net = meet.b.build().expect("a meet");
+            let case = format!("two nets {two_nets}, {mode:?}");
 
-                let summary = drivers::run(&mut net, mode, limits).expect("nothing fails");
+            let summary = drivers::run(&mut net, mode, limits).expect("nothing fails");
 
-                assert!(summary.quiesced, "{case}: `Drain` ended the run");
-                assert_eq!(
-                    *meet.drained.lock().unwrap(),
-                    [(whole, 0)],
-                    "{case}: one firing took the whole place, every net at rest"
-                );
-                assert_eq!(net.count(meet.field), 0, "{case}");
-                assert!(nothing_in_flight(&net), "{case}");
-            }
+            assert!(summary.quiesced, "{case}: `Drain` ended the run");
+            assert_eq!(
+                *meet.drained.lock().unwrap(),
+                [(whole, 0)],
+                "{case}: one firing took the whole place, every net at rest"
+            );
+            assert_eq!(net.count(meet.field), 0, "{case}");
+            assert!(nothing_in_flight(&net), "{case}");
         }
     }
 
     // And in a run that never ends: the hold is kept from round to round.
     let relay = Relay::new(Duration::from_millis(50));
-    let meet = meet(
-        Stepping::TakeTurns,
-        runners(&relay, true, true, false),
-        after_six("field"),
-        None,
-    );
+    let meet = meet(runners(&relay, true, true, false), after_six("field"), None);
     let mut net = meet.b.build().expect("a meet");
     let signal = RunSignal::new();
     let started = Instant::now();
@@ -1159,7 +1135,6 @@ fn a_reader_of_nets_that_never_rest_holds_them_still_and_reads_them_at_rest() {
         let field = b.place_nested::<Net>("Field");
         let once = b.place::<()>("Once");
         b.seed(field, nets);
-        b.stepping(field, Stepping::TakeTurns);
         b.seed(once, [()]);
         let read: Drained = Drained::default();
         let seen = Arc::clone(&read);
@@ -1224,12 +1199,10 @@ fn a_reset_arc_on_a_port_of_a_subnet_holds_the_nets_there() {
         let field = s.place_nested::<Net>("Field");
         s.port(field);
         s.seed(field, runners(&relay, true, true, false));
-        s.stepping(field, Stepping::TakeTurns);
         let stadium = s.build().expect("a stadium");
 
         let mut b = NetBuilder::new();
         let stadium = b.subnet_place("Stadium", stadium);
-        b.stepping(stadium, Stepping::TakeTurns);
         let gate = b.port_of::<Net>(stadium, "Field");
         let once = b.place::<()>("Once");
         b.seed(once, [()]);
@@ -1270,20 +1243,15 @@ fn a_reset_arc_that_could_not_fire_anyway_holds_nothing_and_a_hold_lapses_when_i
         // A guard that is never true holds nothing: no leg waits out a
         // patience of the whole deadline, which only a hold would make it
         // do before the relay is released near the limit.
-        for stepping in [Stepping::TakeTurns, Stepping::OuterFirst] {
-            let relay = Relay::released_at(DEADLINE, Some(190));
-            let never = Guard::function("never", ("field",), |_: &[&Net]| false);
-            let meet = meet(stepping, runners(&relay, true, true, false), never, None);
-            let mut net = meet.b.build().expect("a meet");
-            let summary = drivers::run(&mut net, mode, limits).expect("no failure");
-            assert!(
-                !summary.quiesced,
-                "{mode:?}, {stepping:?}: the runners never rest"
-            );
-            assert_eq!(summary.counts.landed, 200, "{mode:?}, {stepping:?}");
-            assert_eq!(relay.waited_out(), 0, "{mode:?}, {stepping:?}: never held");
-            assert!(meet.drained.lock().unwrap().is_empty());
-        }
+        let relay = Relay::released_at(DEADLINE, Some(190));
+        let never = Guard::function("never", ("field",), |_: &[&Net]| false);
+        let refused = meet(runners(&relay, true, true, false), never, None);
+        let mut net = refused.b.build().expect("a meet");
+        let summary = drivers::run(&mut net, mode, limits).expect("no failure");
+        assert!(!summary.quiesced, "{mode:?}: the runners never rest");
+        assert_eq!(summary.counts.landed, 200, "{mode:?}");
+        assert_eq!(relay.waited_out(), 0, "{mode:?}: never held");
+        assert!(refused.drained.lock().unwrap().is_empty());
 
         // A reset arc that waits holds its place, and the leg in flight stalls,
         // its partner held. Then, while it waits, an inhibitor arc holds it
@@ -1295,7 +1263,6 @@ fn a_reset_arc_that_could_not_fire_anyway_holds_nothing_and_a_hold_lapses_when_i
         for claimed in [false, true] {
             let relay = Relay::released_at(DEADLINE, Some(150));
             let mut meet = meet(
-                Stepping::TakeTurns,
                 runners(&relay, true, true, false),
                 after_six("field"),
                 (!claimed).then_some("Stalled"),
@@ -1370,7 +1337,6 @@ fn a_hold_keeps_back_only_the_nets_of_its_place() {
             let field = b.place_nested::<Net>(format!("Field {i}"));
             let once = b.place::<()>(format!("Once {i}"));
             b.seed(field, runners(relay, true, true, false));
-            b.stepping(field, Stepping::TakeTurns);
             b.seed(once, [()]);
             let seen = Drained::default();
             let mine = Arc::clone(&seen);
@@ -1400,7 +1366,6 @@ fn a_hold_keeps_back_only_the_nets_of_its_place() {
                 }
             })],
         );
-        b.stepping(desk, Stepping::TakeTurns);
         let mut net = b.build().expect("two fields and a desk");
 
         let summary = run(&mut net, mode);
@@ -1489,7 +1454,6 @@ fn a_hold_lasts_while_its_transition_waits_for_a_thread() {
     let go = b.place::<()>("Go");
     let done = b.place::<()>("Done");
     b.seed(spinners, [spinner]);
-    b.stepping(spinners, Stepping::TakeTurns);
     b.seed(chores, [()]);
     b.seed(armed, [()]);
     let permits = Arc::clone(&busy);
@@ -1594,7 +1558,6 @@ fn others_read_and_take_from_the_place_a_reset_arc_holds() {
                 },
             ],
         );
-        b.stepping(units, Stepping::TakeTurns);
         for place in [once, look] {
             b.seed(place, [()]);
         }
@@ -1683,12 +1646,8 @@ fn a_selector_that_declines_the_transition_of_a_waiting_reset_arc_stops_the_run(
     // flight has landed, and `Drain` never fires.
     for mode in [threads(4), threads(16)] {
         let relay = Relay::new(Duration::from_millis(20));
-        let Meet { mut b, drained, .. } = meet(
-            Stepping::TakeTurns,
-            runners(&relay, true, true, false),
-            after_six("field"),
-            None,
-        );
+        let Meet { mut b, drained, .. } =
+            meet(runners(&relay, true, true, false), after_six("field"), None);
         let offers = Arc::new(Mutex::new(Vec::new()));
         let (seen, watched) = (Arc::clone(&offers), Arc::clone(&relay));
         b.selector(Selector::function("decline", (), move |_: &[Offered]| {
@@ -1733,12 +1692,7 @@ fn the_limits_and_the_failures_stop_a_run_while_a_reset_arc_holds_its_place() {
     for mode in [threads(4), threads(16)] {
         let build = |fails: bool| {
             let relay = Relay::new(Duration::from_millis(50));
-            let meet = meet(
-                Stepping::TakeTurns,
-                runners(&relay, true, true, fails),
-                after_six("field"),
-                None,
-            );
+            let meet = meet(runners(&relay, true, true, fails), after_six("field"), None);
             let net = meet.b.build().expect("a meet");
             (net, meet.drained, meet.field, relay)
         };
@@ -1791,13 +1745,14 @@ fn the_limits_and_the_failures_stop_a_run_while_a_reset_arc_holds_its_place() {
     }
 }
 
-// ----- the stepping rules ---------------------------------------------------------
+// ----- the turns of the nets ------------------------------------------------------
 
 /// An outer net with `inbox` jobs of its own (`Inbox -Forward-> Outbox`)
-/// and a `Desk` under `stepping` with `workers` workers of `jobs` each,
+/// and a `Desk`, its nets `autonomous` or not, with `workers` workers of
+/// `jobs` each,
 /// every function inline or none.
 fn office(
-    stepping: Stepping,
+    autonomous: bool,
     inbox: u32,
     (workers, jobs): (usize, u32),
     inline: bool,
@@ -1820,7 +1775,7 @@ fn office(
     if inline {
         forward.inline();
     }
-    b.stepping(desk, stepping);
+    b.autonomous(desk, autonomous);
     (b.build().expect("an office"), desk.id())
 }
 
@@ -1839,30 +1794,22 @@ fn story(events: &[Event]) -> String {
         .collect()
 }
 
-/// The modes, each with whether the functions are inline: a run of one
-/// firing at a time waits for a function on a thread, and a concurrent one
-/// lets the other nets launch beside it.
-const ONE_NET_AT_A_TIME: [(Mode, bool); 3] = [
-    (Mode::Sequential, false),
-    (Mode::Sequential, true),
-    (Mode::Concurrent, true),
-];
-
+/// The net itself and the three workers have one turn each before any has its
+/// next, in either mode; a run of one firing at a time lands each firing before
+/// the next turn, and a concurrent one lands a round's together.
 #[test]
-fn inner_first_lands_everything_inside_before_the_net_around_it_launches() {
-    for (mode, inline) in ONE_NET_AT_A_TIME {
-        let (mut net, desk) = office(Stepping::InnerFirst, 3, (3, 2), inline);
+fn each_net_has_a_turn_before_any_has_its_next() {
+    for (mode, inline, round) in [
+        (Mode::Sequential, false, "oOiIiIiI"),
+        (Mode::Sequential, true, "oOiIiIiI"),
+        (Mode::Concurrent, true, "oiiiOIII"),
+    ] {
+        let (mut net, desk) = office(true, 2, (3, 2), inline);
         net.record_events(true);
         let summary = run(&mut net, mode);
-        assert_eq!(summary.counts.landed, 9, "{mode:?}");
+        assert_eq!(summary.counts.landed, 8, "{mode:?}");
         let events: Vec<Event> = net.drain_events().collect();
-        let story = story(&events);
-        let first_outer = story.find(['o', 'O']).expect("the outer net fired");
-        assert_eq!(
-            story[..first_outer].matches('I').count(),
-            6,
-            "{mode:?}: every inner firing landed before the outer net's first: {story}"
-        );
+        assert_eq!(story(&events), round.repeat(2), "{mode:?}");
         assert!(
             nets_in(&net, desk)
                 .iter()
@@ -1872,62 +1819,13 @@ fn inner_first_lands_everything_inside_before_the_net_around_it_launches() {
 }
 
 #[test]
-fn outer_first_waits_for_the_net_around_it_to_rest() {
-    for (mode, inline) in ONE_NET_AT_A_TIME {
-        let (mut net, _) = office(Stepping::OuterFirst, 3, (3, 2), inline);
-        net.record_events(true);
-        let summary = run(&mut net, mode);
-        assert_eq!(summary.counts.landed, 9, "{mode:?}");
-        let events: Vec<Event> = net.drain_events().collect();
-        let story = story(&events);
-        let first_inner = story.find(['i', 'I']).expect("the inner nets fired");
-        assert_eq!(
-            story[..first_inner].matches('O').count(),
-            3,
-            "{mode:?}: every outer firing landed before the first inside: {story}"
-        );
-    }
-}
-
-#[test]
-fn an_inner_first_net_that_never_rests_stops_the_net_around_it_in_both_modes() {
-    for (mode, inline) in ONE_NET_AT_A_TIME {
-        let mut b = NetBuilder::new();
-        let desk = b.place_nested::<Net>("Desk");
-        let inbox = b.place::<u32>("Inbox");
-        let outbox = b.place::<u32>("Outbox");
-        b.seed(desk, [spinner(inline)]);
-        b.seed(inbox, [1]);
-        b.transition(
-            "Forward",
-            (TakeArc::new(inbox).named("inbox"),),
-            (outbox.named("outbox").passing_on("inbox"),),
-            |n: Lent<u32>| (n.pass_on(),),
-        );
-        let mut net = b.build().expect("a spinner inside");
-        let limits = Limits {
-            stop_after_n_firings: Some(40),
-            ..Limits::default()
-        };
-        let summary = drivers::run(&mut net, mode, limits).expect("no failure");
-        assert!(!summary.quiesced);
-        assert_eq!(
-            net.counts().landed,
-            0,
-            "{mode:?}: the outer net never fired"
-        );
-        assert_eq!(summary.counts.landed, 40, "{mode:?}");
-    }
-}
-
-#[test]
-fn take_turns_starves_no_one_in_either_direction() {
+fn no_net_starves_another_in_either_direction() {
     for mode in [Mode::Sequential, threads(1), threads(3), Mode::Concurrent] {
         let limits = Limits {
             stop_after_n_firings: Some(300),
             ..Limits::default()
         };
-        // An outer net that can always fire, beside three take-turns
+        // An outer net that can always fire, beside three
         // workers with work: the workers finish.
         let mut b = NetBuilder::new();
         let wheel = b.place::<u32>("Wheel");
@@ -1940,7 +1838,6 @@ fn take_turns_starves_no_one_in_either_direction() {
             (wheel.named("wheel"),),
             |n: Lent<u32>| (*n + 1,),
         );
-        b.stepping(desk, Stepping::TakeTurns);
         let mut net = b.build().expect("a busy outer net");
         let summary = drivers::run(&mut net, mode, limits).expect("no failure");
         assert!(!summary.quiesced, "{mode:?}: Spin never stops");
@@ -1966,7 +1863,6 @@ fn take_turns_starves_no_one_in_either_direction() {
             (outbox.named("outbox").passing_on("inbox"),),
             |n: Lent<u32>| (n.pass_on(),),
         );
-        b.stepping(desk, Stepping::TakeTurns);
         let mut net = b.build().expect("spinners inside");
         drivers::run(&mut net, mode, limits).expect("no failure");
         assert_eq!(
@@ -1978,9 +1874,9 @@ fn take_turns_starves_no_one_in_either_direction() {
 }
 
 #[test]
-fn take_turns_at_two_levels_starves_no_one() {
+fn no_net_starves_another_at_two_levels() {
     for mode in [Mode::Sequential, threads(2), Mode::Concurrent] {
-        // The middle net can always fire too, and holds a take-turns worker.
+        // The middle net can always fire too, and holds a worker.
         let mut b = NetBuilder::new();
         let wheel = b.place::<u32>("Wheel");
         let held = b.place_nested::<Net>("Held");
@@ -1992,7 +1888,6 @@ fn take_turns_at_two_levels_starves_no_one() {
             (wheel.named("wheel"),),
             |n: Lent<u32>| (*n + 1,),
         );
-        b.stepping(held, Stepping::TakeTurns);
         let middle = b.build().expect("a middle net");
 
         let mut b = NetBuilder::new();
@@ -2006,7 +1901,6 @@ fn take_turns_at_two_levels_starves_no_one() {
             (wheel.named("wheel"),),
             |n: Lent<u32>| (*n + 1,),
         );
-        b.stepping(yard, Stepping::TakeTurns);
         let mut net = b.build().expect("two levels of spinning");
         let limits = Limits {
             stop_after_n_firings: Some(300),
@@ -2024,9 +1918,9 @@ fn take_turns_at_two_levels_starves_no_one() {
 }
 
 #[test]
-fn passive_nets_are_never_stepped() {
+fn driven_nets_are_never_fired_by_a_run() {
     for mode in [Mode::Sequential, threads(2), Mode::Concurrent] {
-        let (mut net, desk) = office(Stepping::Passive, 3, (2, 2), false);
+        let (mut net, desk) = office(false, 3, (2, 2), false);
         let summary = run(&mut net, mode);
         assert!(summary.quiesced);
         assert_eq!(summary.counts.landed, 3, "{mode:?}");
@@ -2053,7 +1947,7 @@ fn logged(name: &str, jobs: u32, log: &Log) -> Net {
     })
 }
 
-/// A worker with an inner-first `Tools` place holding a logged tool.
+/// A worker with a `Tools` place holding a logged tool.
 fn equipped(name: &str, jobs: u32, tool_jobs: u32, log: &Log) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -2127,26 +2021,16 @@ fn factory(log: &Log) -> Net {
             (done.named("done").passing_on("output"),),
             |n: Lent<u32>| (n.pass_on(),),
         );
-        b.stepping(
-            mill,
-            if even {
-                Stepping::TakeTurns
-            } else {
-                Stepping::OuterFirst
-            },
-        );
     }
     let crew = b.place_nested::<Net>("Crew");
     b.seed(
         crew,
         (0..3).map(|i| equipped(&format!("crew {i}"), 3, 2, log)),
     );
-    b.stepping(crew, Stepping::TakeTurns);
     let early = b.place_nested::<Net>("Early");
     b.seed(early, (0..2).map(|i| logged(&format!("early {i}"), 2, log)));
     let late = b.place_nested::<Net>("Late");
     b.seed(late, (0..2).map(|i| logged(&format!("late {i}"), 2, log)));
-    b.stepping(late, Stepping::OuterFirst);
     b.build().expect("a factory")
 }
 
@@ -2241,66 +2125,55 @@ fn a_deep_run_comes_out_the_same_many_times() {
 #[test]
 fn mills_fed_through_their_ports_run_beside_the_net_around_them() {
     // Two mills whose grinding waits for the other's, fed by the net
-    // around them and emptied by it, under every rule a mill may take.
-    for stepping in [
-        Stepping::InnerFirst,
-        Stepping::TakeTurns,
-        Stepping::OuterFirst,
-    ] {
-        let overlap = Arc::new(Overlap::default());
-        let mut b = NetBuilder::new();
-        let inbox = b.place::<u32>("Inbox");
-        let done = b.place::<u32>("Done");
-        b.seed(inbox, 0..4);
-        for at in 0..2 {
-            let mut m = NetBuilder::new();
-            let input = m.place::<u32>("In");
-            let output = m.place::<u32>("Out");
-            m.port(input);
-            m.port(output);
-            let mine = Arc::clone(&overlap);
-            m.transition(
-                "Grind",
-                (TakeArc::new(input).named("input"),),
-                (output.named("output"),),
-                move |n: Lent<u32>| {
-                    mine.call(2);
-                    (*n + 100,)
-                },
-            );
-            let mill = b.subnet_place(format!("Mill {at}"), m.build().expect("a mill"));
-            let input = b.port_of::<u32>(mill, "In");
-            let output = b.port_of::<u32>(mill, "Out");
-            b.transition(
-                format!("Feed {at}"),
-                (TakeArc::new(inbox).named("inbox"),),
-                (input.named("input").passing_on("inbox"),),
-                |n: Lent<u32>| (n.pass_on(),),
-            );
-            b.transition(
-                format!("Collect {at}"),
-                (TakeArc::new(output).named("output"),),
-                (done.named("done").passing_on("output"),),
-                |n: Lent<u32>| (n.pass_on(),),
-            );
-            b.stepping(mill, stepping);
-        }
-        let mut net = b.build().expect("two mills");
-        let summary = run(&mut net, threads(4));
-        assert!(summary.quiesced, "{stepping:?}");
-        let mut out: Vec<u32> = net
-            .tokens(done.id())
-            .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
-            .collect();
-        out.sort_unstable();
-        assert_eq!(out, [100, 101, 102, 103], "{stepping:?}");
-        assert_eq!(
-            overlap.peak(),
-            2,
-            "{stepping:?}: the two mills ground at once"
+    // around them and emptied by it.
+    let overlap = Arc::new(Overlap::default());
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let done = b.place::<u32>("Done");
+    b.seed(inbox, 0..4);
+    for at in 0..2 {
+        let mut m = NetBuilder::new();
+        let input = m.place::<u32>("In");
+        let output = m.place::<u32>("Out");
+        m.port(input);
+        m.port(output);
+        let mine = Arc::clone(&overlap);
+        m.transition(
+            "Grind",
+            (TakeArc::new(input).named("input"),),
+            (output.named("output"),),
+            move |n: Lent<u32>| {
+                mine.call(2);
+                (*n + 100,)
+            },
         );
-        assert!(nothing_in_flight(&net));
+        let mill = b.subnet_place(format!("Mill {at}"), m.build().expect("a mill"));
+        let input = b.port_of::<u32>(mill, "In");
+        let output = b.port_of::<u32>(mill, "Out");
+        b.transition(
+            format!("Feed {at}"),
+            (TakeArc::new(inbox).named("inbox"),),
+            (input.named("input").passing_on("inbox"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            format!("Collect {at}"),
+            (TakeArc::new(output).named("output"),),
+            (done.named("done").passing_on("output"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
     }
+    let mut net = b.build().expect("two mills");
+    let summary = run(&mut net, threads(4));
+    assert!(summary.quiesced);
+    let mut out: Vec<u32> = net
+        .tokens(done.id())
+        .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
+        .collect();
+    out.sort_unstable();
+    assert_eq!(out, [100, 101, 102, 103]);
+    assert_eq!(overlap.peak(), 2, "the two mills ground at once");
+    assert!(nothing_in_flight(&net));
 }
 
 // ----- failures inside ------------------------------------------------------------
@@ -2645,7 +2518,6 @@ fn the_limits_count_launches_at_every_level() {
         );
         let crew = b.place_nested::<Net>("Crew");
         b.seed(crew, (0..3).map(|_| worker(4, counted(calls))));
-        b.stepping(crew, Stepping::TakeTurns);
         b.build().expect("sixteen functions")
     };
     for mode in [Mode::Sequential, threads(1), threads(3), Mode::Concurrent] {
@@ -2687,13 +2559,12 @@ fn the_limits_count_launches_at_every_level() {
 
 // ----- a carried net and the run around it --------------------------------------
 
-/// A net with a take-turns `Desk` of three workers whose functions wait
+/// A net with a `Desk` of three workers whose functions wait
 /// until `together` of them run at once.
 fn office_of(overlap: &Arc<Overlap>, together: usize) -> Net {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     b.seed(desk, (0..3).map(|_| overlapping(1, overlap, together)));
-    b.stepping(desk, Stepping::TakeTurns);
     b.build().expect("an office of three")
 }
 
@@ -2743,7 +2614,7 @@ fn a_carried_net_runs_on_the_pool_of_the_run_around_it() {
 }
 
 #[test]
-fn a_take_turns_subnet_and_the_net_around_it_share_a_port_they_both_take_from() {
+fn a_subnet_and_the_net_around_it_share_a_port_they_both_take_from() {
     for mode in [Mode::Sequential, threads(1), threads(2), Mode::Concurrent] {
         // Twenty jobs at the port `Pool`, which the subnet's `Inside` and
         // the outer net's `Outside` both take from.
@@ -2768,7 +2639,6 @@ fn a_take_turns_subnet_and_the_net_around_it_share_a_port_they_both_take_from() 
             (taken.named("taken").passing_on("window"),),
             |n: Lent<u32>| (n.pass_on(),),
         );
-        b.stepping(ring, Stepping::TakeTurns);
         let mut net = b.build().expect("a shared port");
 
         let summary = run(&mut net, mode);
@@ -2885,7 +2755,6 @@ fn a_reset_arc_with_a_filter_waits_only_for_the_busy_tokens_it_would_take() {
             },
         ],
     );
-    b.stepping(units, Stepping::TakeTurns);
     b.seed(once, [()]);
     let clock = b.place::<u32>("Clock");
     let cleared = b.place::<()>("Cleared");

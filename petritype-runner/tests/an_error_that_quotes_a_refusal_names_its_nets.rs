@@ -233,7 +233,9 @@ fn yard(
     if tries > 1 {
         built.tries(tries).wait_between_tries(Timing::after(wait));
     }
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// The refusal of a put into `place` of `shed`.
@@ -339,7 +341,9 @@ fn a_try_told_after_what_ends_its_firing_names_the_net_it_quotes() {
         let held = held.clone();
         let read = (ReadArc::new(yards).named("yard"),);
         b.transition("Watch", read, (), move |_: &Net| held.pass());
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     });
     h.send("load", json!({"net": "yard", "clock": clock}));
     let yard = h.nested_id(json!({}));
@@ -459,10 +463,11 @@ fn a_template_whose_factory_quotes_an_error_names_the_net() {
         let sheds = b.place_nested::<Net>("Sheds");
         b.port(sheds);
         b.serializable(sheds);
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     });
-    let shed =
-        json!({"template": "Shed", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
+    let shed = json!({"template": "Shed", "marking": {}, "params": {}, "switched_on": {}, "autonomous": {}});
     let params = json!({"place": "Sheds", "token": shed});
     let refused = h.send("inject", params).pop().unwrap();
     let message = refused["error"]["message"].as_str().expect("a refusal");

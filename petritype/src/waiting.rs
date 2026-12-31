@@ -569,7 +569,7 @@ impl Net {
     /// ends (`rules/time.md` 20, 21): in this net or a net a deep step
     /// enters, a net held still counted free where the next step of the net
     /// around would let it go, or a try due in any net of the tree that no
-    /// firing holds still, a passive place's included, unless all of it waits
+    /// firing holds still, a driven place's included, unless all of it waits
     /// for a thread as below; where a choice
     /// there cannot be made, which a step meets rather than waits for; and
     /// where the net is quiescent at every depth. Else the first kind that
@@ -596,14 +596,14 @@ impl Net {
     ///   here or in a net a deep step enters, enabled and not yet due, or
     ///   the next try or the net-time deadline of a firing between tries
     ///   here or in any net at rest inside that no firing holds still, a
-    ///   passive place's included; or, where it comes sooner, the recheck
+    ///   driven place's included; or, where it comes sooner, the recheck
     ///   of a transition that reads external state, here or in a net a step
     ///   enters. Of things due at one instant, the one a run comes to first:
     ///   its round fails the firings past their deadline, then launches the
     ///   tries due, net by net, this net first and then each net inside in
     ///   walk order, each net's firings by id; then its choice fires a timed
-    ///   transition, the nets in the order a deep step comes to them
-    ///   ([`Stepping`](crate::Stepping)), and of one net's own, of the
+    ///   transition, the nets in the order of their
+    ///   [turns](crate::Nested#turns), and of one net's own, of the
     ///   highest priority, the one its [tie-break](crate::TieBreak) takes.
     ///   On a clock that moves a run sleeps until that instant;
     /// - a firing between tries whose transition is switched off, here or
@@ -764,7 +764,7 @@ impl Net {
     ///   step of the net around would hold it (`nets-inside-nets.md` 21): a
     ///   hold that step ends counts as ended, though a turn before it would
     ///   still find it;
-    /// - a try due by the clock's reading in any net of the tree, a passive
+    /// - a try due by the clock's reading in any net of the tree, a driven
     ///   place's included, but where its net is held still, its wait failed
     ///   or its deadline has passed.
     ///
@@ -812,7 +812,7 @@ impl Net {
     }
 
     /// Whether a call that lands would launch a try due by the clock's
-    /// reading, in this net or in a net inside it, a passive place's
+    /// reading, in this net or in a net inside it, a driven place's
     /// included: its transition switched on, its net held still by nothing,
     /// no function abandoned in the tree running, and its function within
     /// the thread limit.
@@ -1156,7 +1156,7 @@ impl Net {
 
     /// Whether a try whose function `can_start` is due by the clock's
     /// reading in this net, unless `held` says it is held still, or in a net inside it, at any depth,
-    /// whatever its place's stepping, that nothing holds still: a net at
+    /// a driven one included, that nothing holds still: a net at
     /// rest, not read by a firing nor reached at a port, and held by no
     /// net around, `above` those the nets around this one hold. Each net
     /// noted in `holds` holds what its next step would hold; any other what
@@ -1669,7 +1669,7 @@ impl Net {
 
     /// The first firing between tries whose transition is switched off,
     /// this net's own, else one in a net at rest inside it that no firing
-    /// here holds still, at any depth, whatever its place's stepping, in
+    /// here holds still, at any depth, a driven one included, in
     /// walk order.
     fn switch_waiting(&self) -> Option<SwitchWaiting> {
         let (path, (firing, transition, name)) = self.between_within(&|net| {
@@ -1872,7 +1872,7 @@ impl Net {
     /// ([`enabled_deep`](Net::enabled_deep)), in a token of this net, inside
     /// `above` and at `path` from `top`, or of a net its deep step enters,
     /// in walk order: one that a firing reads, or that an abandoned function
-    /// or a loan not yet dropped keeps. A passive place's nets are not looked
+    /// or a loan not yet dropped keeps. A driven place's nets are not looked
     /// at, nor a subnet a firing holds at a port.
     fn held_within(
         &self,
@@ -1920,7 +1920,7 @@ impl Net {
 
     /// The first net with a firing in flight, at any depth, in a token of this
     /// net, inside `above` and at `path` from `top`, or of a net inside it, a
-    /// passive place's included, in walk order, that an abandoned function or
+    /// driven place's included, in walk order, that an abandoned function or
     /// a loan not yet dropped keeps: what keeps that firing from landing.
     fn held_in_flight(
         &self,

@@ -73,10 +73,14 @@ fn holder(state: &Value) -> Value {
 fn a_token_whose_net_has_a_firing_between_tries() {
     let gate = Gate::new();
     let held = gate.clone();
-    let mut owner = loaded(move || harbour(&held));
+    let mut owner = loaded(move || {
+        let mut net = harbour(&held);
+        net.had_its_turn();
+        net
+    });
     let state = answer(&mut owner, "get_state", json!({}));
     let inside = &state["marking"]["places"]["Dock"]["tokens"][0]["nets"][0]["nested_id"];
-    // The net's choice: a deep one, the nets inside first.
+    // The net's choice, which is the net inside's turn.
     answer(&mut owner, "fire", json!({}));
     // In flight, it leaves the net nothing to wait for on the clock.
     answer(&mut owner, "fire", json!({"transition": "Stew"}));

@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing,
-    TransitionBuilder, TransitionId,
+    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing, TransitionBuilder,
+    TransitionId,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -252,7 +252,6 @@ fn what_a_request_s_own_firing_held_back_in_a_net_happens_at_a_wake_at_once() {
             }
             let lot = b.place_nested::<Net>("Lot");
             b.seed(lot, [inner.build().unwrap()]);
-            b.stepping(lot, Stepping::OuterFirst);
             let peeks = b.place::<u32>("Peeks");
             b.seed(peeks, [1, 2]);
             let peek = b

@@ -1426,7 +1426,7 @@ impl Net {
     /// ([`tell_returned`](Net::tell_returned)), what each net logged lifted
     /// into the net around it on the way back up: what a call that lands
     /// deep records before it judges the thread limit, so that a
-    /// share no call inside would free is free. A net in a passive place is
+    /// share no call inside would free is free. A net in a driven place is
     /// told as any is; one in a token a firing reads or took is passed
     /// over, its net held.
     pub(crate) fn tell_returned_within(&mut self) {
@@ -2011,7 +2011,7 @@ impl Net {
 
     /// Calls `visit` with every net one level inside this one, each with
     /// the step that leads to it: the nets of every token of every place
-    /// that holds nets, passive places and tokens firings in flight took
+    /// that holds nets, driven places and tokens firings in flight took
     /// included, and the subnet of every subnet place.
     pub(crate) fn each_net_within(&self, visit: &mut dyn FnMut(PathStep, &Net)) {
         if !self.holds_nets {

@@ -102,7 +102,9 @@ impl H {
                 },
             );
             b.exposed();
-            Ok(b.build()?)
+            let mut net = b.build()?;
+            net.had_its_turn();
+            Ok(net)
         };
         let nets = vec![NetEntry::new("hall", hall)];
         let mut owner = Owner::new(nets, Default::default(), Duration::from_secs(30));

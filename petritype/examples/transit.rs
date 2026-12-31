@@ -16,12 +16,13 @@
 //! go back to the door when it has arrived somewhere. Nothing inside a
 //! vehicle touches the city. The city reaches in only through the vehicle
 //! token it holds, and only at the cabin's ports, `Door`, `Announcements`,
-//! `Doors Open` and `Doors Closed`, each named by the arc of a transition
+//! `Doors Open`, `Doors Closed` and `Departure Signal`, each named by the arc of a transition
 //! function that reaches it: `Board <station>` and `Alight <station>` take
 //! the vehicle, put a passenger into the cabin's `Door` or take one out,
 //! and pass the vehicle on back to its station, where it keeps its id and
 //! its position; `Depart <station>` and `Arrive` move the vehicle, and
-//! `Arrive` puts an announcement inside and opens the doors. No transition
+//! `Arrive` puts an announcement inside and opens the doors; and `Signal
+//! <station>` tells the vehicle to close them. No transition
 //! function sets a cabin's parameters, as none may set the knobs of a net
 //! it holds. The city's guards ask for the vehicle of
 //! the arc that takes it, and read its cabin.
@@ -32,25 +33,16 @@
 //! sides move from one to the
 //! other ([`net`] has the cycle). So nothing here switches a transition off
 //! or fires one by name: `main` calls [`Net::fire`] with no transition
-//! named, and waits for each firing, which fires the city's own transition
-//! when it has one and otherwise the first one inside a vehicle, until all
+//! named, and waits for each firing, until all
 //! seven passengers are in `Arrived`, and prints each firing under its path
 //! as it goes. That is all a viewer's Step does, and
-//! the net is built so that it is enough: every place that holds vehicles
-//! states the stepping rule [`Stepping::OuterFirst`], so that the city goes
-//! first and a cabin moves when the city cannot.
-//! [`Stepping::TakeTurns`], which takes the city and each cabin in turn, is
-//! the rule for a net that cannot give its outer transitions guards like
-//! these, and the default, [`Stepping::InnerFirst`], lets every cabin come
-//! to rest before the city fires (DESIGN §6.6). On the way it saves the
+//! the net is built so that it is enough: the city and its cabins launch in
+//! [turn](petritype::Nested#turns), and a cabin closes its doors only once the
+//! city, having nothing else to fire, has signalled it to. On the way it saves the
 //! city's marking as JSON text (the vehicles' cabins in it, each as the
 //! template that built it with its marking, parameters and switches) the
 //! first time a vehicle is between stations, loads it into a freshly built
 //! city, runs that one to the end too, and compares the two.
-//!
-//! [`Stepping::OuterFirst`]: petritype::Stepping::OuterFirst
-//! [`Stepping::TakeTurns`]: petritype::Stepping::TakeTurns
-//! [`Stepping::InnerFirst`]: petritype::Stepping::InnerFirst
 
 // A crate root's `mod` looks beside it, so the path is spelled out: the net
 // lives in `transit/net.rs`, the file a runner's example includes too.
@@ -63,7 +55,7 @@ use petritype::{Firing, Launch, Marking, Net, Outcome, PathStep, PlaceId, PlaceR
 use net::{BoxedError, City, Kind, Location, Vehicle, WAITING, build_city, templates};
 
 /// Firings enough for everyone to arrive, with room to spare: from the seed
-/// it takes 45.
+/// it takes 48.
 const BUDGET: usize = 200;
 
 /// The passengers in a place, by name, oldest first.
@@ -480,6 +472,10 @@ mod tests {
                 "Depart Harbour",
                 "Depart Airport",
                 "Arrive",
+                "Signal Depot",
+                "Signal Central",
+                "Signal Harbour",
+                "Signal Airport",
             ],
         );
         assert!(
@@ -500,7 +496,7 @@ mod tests {
         // door open, and seven passengers on three platforms.
         let empty = |template: &str, marking: Value, params: Value, switched_on: Value| {
             json!({"template": template, "marking": marking, "params": params,
-                   "switched_on": switched_on, "stepping": {}, "counts": {},
+                   "switched_on": switched_on, "autonomous": {}, "counts": {},
                    "highest_firing": 0})
         };
         let switches = |names: &[&str]| {
@@ -509,7 +505,7 @@ mod tests {
         let bus = empty(
             "Cabin",
             json!({"Door": [], "Seats": [], "Standing": [], "Announcements": [],
-                   "Doors Open": ["Front"], "Doors Closed": []}),
+                   "Doors Open": ["Front"], "Doors Closed": [], "Departure Signal": []}),
             json!({"seats": 2, "capacity": 6}),
             switches(&[
                 "Sit",
@@ -523,7 +519,7 @@ mod tests {
         let ferry = empty(
             "Deck",
             json!({"Door": [], "Lower Deck": [], "Upper Deck": [], "Announcements": [],
-                   "Doors Open": ["Bow", "Stern"], "Doors Closed": []}),
+                   "Doors Open": ["Bow", "Stern"], "Doors Closed": [], "Departure Signal": []}),
             json!({"capacity": 40}),
             switches(&[
                 "Go Below",
@@ -560,7 +556,7 @@ mod tests {
             empty(
                 "Pod",
                 json!({"Door": [], "Seats": [], "Announcements": [],
-                       "Doors Open": ["Front"], "Doors Closed": []}),
+                       "Doors Open": ["Front"], "Doors Closed": [], "Departure Signal": []}),
                 json!({"seats": 4, "capacity": 4}),
                 switches(&["Sit", "Go To Door", "Close Doors", "Clear Announcement"]),
             ),
@@ -580,7 +576,13 @@ mod tests {
                 .map(|(_, info)| info.name.to_owned())
                 .collect()
         };
-        let cabin_ports = ["Door", "Announcements", "Doors Open", "Doors Closed"];
+        let cabin_ports = [
+            "Door",
+            "Announcements",
+            "Doors Open",
+            "Doors Closed",
+            "Departure Signal",
+        ];
         let (places, transitions) = order(&pod);
         assert_eq!(ports(&pod), cabin_ports);
         assert_eq!(
@@ -590,7 +592,8 @@ mod tests {
                 "Seats",
                 "Announcements",
                 "Doors Open",
-                "Doors Closed"
+                "Doors Closed",
+                "Departure Signal"
             ]
         );
         assert_eq!(
@@ -608,7 +611,8 @@ mod tests {
                 "Standing",
                 "Announcements",
                 "Doors Open",
-                "Doors Closed"
+                "Doors Closed",
+                "Departure Signal"
             ]
         );
         assert_eq!(
@@ -635,7 +639,8 @@ mod tests {
                 "Upper Deck",
                 "Announcements",
                 "Doors Open",
-                "Doors Closed"
+                "Doors Closed",
+                "Departure Signal"
             ]
         );
         assert_eq!(
@@ -664,17 +669,22 @@ mod tests {
             story,
             [
                 "Board Depot",
-                "Board Depot",
-                "Board Depot",
-                "Board Harbour",
-                "Board Harbour",
-                // Nothing left for the city: the bus seats its passengers
-                // and, once nobody is at the door, closes it.
                 "Bus 1: Sit",
+                "Board Depot",
                 "Bus 1: Sit",
+                "Board Depot",
                 "Bus 1: Stand",
+                "Board Harbour",
+                "Ferry 1: Go Below",
+                "Board Harbour",
+                "Ferry 1: Go Below",
+                // Nothing else for the city to fire: it signals the bus, which
+                // closes its door.
+                "Signal Depot",
                 "Bus 1: Close Doors",
+                "Ferry 1: Go Up",
                 "Depart Depot",
+                "Ferry 1: Go Up",
                 // At Central, its door opened by `Arrive` itself.
                 "Arrive",
                 "Bus 1: Go To Door",
@@ -685,32 +695,29 @@ mod tests {
                 "Alight Central",
                 "Bus 1: Clear Announcement",
                 "Board Central",
+                "Bus 1: Sit",
                 "Board Central",
                 "Bus 1: Sit",
-                "Bus 1: Sit",
+                "Signal Central",
                 "Bus 1: Close Doors",
                 "Depart Central",
-                // At Harbour, behind the ferry, whose passengers boarded at
-                // the start and whose deck has its turn now: two doors,
-                // closed one at a time.
-                "Arrive",
-                "Ferry 1: Go Below",
-                "Ferry 1: Go Below",
-                "Ferry 1: Go Up",
-                "Ferry 1: Go Up",
-                "Ferry 1: Close Doors",
-                "Ferry 1: Close Doors",
-                "Depart Harbour",
-                // At the Airport; the bus, at Harbour, has its turn.
+                // At Harbour, behind the ferry.
                 "Arrive",
                 "Bus 1: Go To Door",
                 "Alight Harbour",
                 "Bus 1: Go To Door",
                 "Alight Harbour",
                 "Bus 1: Clear Announcement",
-                // Empty, it closes up and moves on, behind the ferry.
+                // The ferry has two doors, closed one at a time, and the bus,
+                // empty, closes up and moves on too.
+                "Signal Harbour",
+                "Ferry 1: Close Doors",
+                "Signal Harbour",
+                "Ferry 1: Close Doors",
                 "Bus 1: Close Doors",
                 "Depart Harbour",
+                "Depart Harbour",
+                // The ferry, at the Airport.
                 "Arrive",
                 "Ferry 1: Go To Door From Upper Deck",
                 "Alight Airport",
@@ -718,92 +725,6 @@ mod tests {
                 "Alight Airport",
             ],
         );
-    }
-
-    /// Where a firing was: one `(place, token, net)` per level it is below
-    /// the city, outer to inner, and the transition.
-    type Firing = (Vec<(PlaceId, TokenId, String)>, TransitionId);
-
-    /// One firing in the order the net's choice took, here or inside, before
-    /// places had stepping rules: the net's own choice, which a
-    /// [`Net::step`] within a thread limit of one launches alone, waited
-    /// for, and, when it fired nothing, its nested places in declaration
-    /// order, their tokens oldest first, each token's nets in order, each of
-    /// them in this same order one level down. Written on the public API
-    /// alone and blind to the rules, as the reference the rule
-    /// [`Stepping::OuterFirst`] is held to.
-    fn old_default(net: &mut Net) -> Option<Firing> {
-        let one_thread = Launch {
-            threads: std::num::NonZeroUsize::new(1),
-            wait: true,
-        };
-        let own = net.step_with(one_thread).expect("nothing stops the net");
-        assert!(own.len() <= 1, "one thread, one firing: {own:?}");
-        if let Some(fired) = own.first() {
-            assert!(fired.outcome().is_some_and(Outcome::landed), "{fired:?}");
-            return Some((Vec::new(), fired.transition()));
-        }
-        let places: Vec<PlaceId> = net
-            .places()
-            .filter(|(_, info)| info.nested)
-            .map(|(place, _)| place)
-            .collect();
-        for place in places {
-            let tokens: Vec<TokenId> = net.tokens(place).map(|(token, _)| token).collect();
-            for token in tokens {
-                let found = net
-                    .nested_scope(place, token, |nets| {
-                        nets.iter_mut().find_map(|(name, inner)| {
-                            let (mut path, transition) = old_default(inner)?;
-                            path.insert(0, (place, token, (*name).to_owned()));
-                            Some((path, transition))
-                        })
-                    })
-                    .ok()
-                    .flatten();
-                if found.is_some() {
-                    return found;
-                }
-            }
-        }
-        None
-    }
-
-    /// Where an unnamed fire fired, in [`old_default`]'s terms.
-    fn firing_of(fired: &petritype::Firing) -> Firing {
-        let path = fired
-            .path()
-            .iter()
-            .map(|step| match step {
-                PathStep::Token { place, token, net } => (*place, *token, net.clone()),
-                other => unreachable!("the city holds no subnet places: {other:?}"),
-            })
-            .collect();
-        (path, fired.transition())
-    }
-
-    #[test]
-    fn outer_first_on_every_place_steps_as_the_old_default_did() {
-        // Far past the journey: once everyone has arrived, the empty
-        // vehicles go on circulating, so every firing is compared.
-        for tie_break in [
-            TieBreak::FirstDeclared,
-            TieBreak::LastDeclared,
-            TieBreak::RoundRobin,
-        ] {
-            let mut ruled = build_city_tied(None, tie_break).expect("the city builds");
-            let mut reference = build_city_tied(None, tie_break).expect("the city builds");
-            for n in 0..BUDGET {
-                let fired = fire_choice(&mut ruled);
-                let expected = old_default(&mut reference.net).expect("something to fire");
-                assert_eq!(firing_of(&fired), expected, "firing {n}, {tie_break:?}");
-            }
-            assert_eq!(
-                ruled.net.export_marking().expect("a marking"),
-                reference.net.export_marking().expect("a marking"),
-                "{tie_break:?}"
-            );
-        }
     }
 
     #[test]
@@ -848,7 +769,7 @@ mod tests {
             Ok(())
         })
         .expect("everyone arrives within the budget");
-        assert_eq!(fired, 45);
+        assert_eq!(fired, 48);
         assert_eq!(arrived.iter().cloned().collect::<BTreeSet<_>>(), everyone());
         assert_eq!(
             arrived,
@@ -912,8 +833,8 @@ mod tests {
         })
         .expect("everyone arrives within the budget");
         assert_eq!(
-            &story[..2],
-            ["Board Harbour", "Board Harbour"],
+            &story[..3],
+            ["Board Harbour", "Ferry 1: Go Below", "Board Harbour"],
             "the other way"
         );
         assert!(city.all_arrived());
@@ -926,12 +847,12 @@ mod tests {
             .set_param("destination", Destination(Some(Location::Airport)))
             .expect("the city has a destination");
         assert_eq!(
-            &fire_choices(&mut city, 10)[8..],
-            ["Bus 1: Close Doors", "Depart Depot"]
+            &fire_choices(&mut city, 14)[11..],
+            ["Bus 1: Close Doors", "Ferry 1: Go Up", "Depart Depot"]
         );
         let (_, bus) = city.vehicle(city.in_transit).expect("in transit");
         assert_eq!(bus.destination, Some(Location::Airport), "not Central");
-        assert_eq!(fire_choices(&mut city, 1), ["Arrive"]);
+        assert_eq!(fire_choices(&mut city, 2), ["Ferry 1: Go Up", "Arrive"]);
         let cabin = city
             .inside(city.stations.at(Location::Airport))
             .expect("the bus is at the Airport");
@@ -948,9 +869,13 @@ mod tests {
         for _ in 0..BUDGET {
             let fired = fire_choice(&mut city);
             if fired.path().is_empty() && fired.transition() == depart {
-                let (_, bus) = city.vehicle(city.in_transit).expect("in transit");
+                let (_, _, bus) = city
+                    .vehicles()
+                    .into_iter()
+                    .find(|(_, _, vehicle)| vehicle.name == "Bus 1")
+                    .expect("the bus");
                 assert_eq!(bus.destination, Some(Location::Depot));
-                assert_eq!(names(&city.net, "Arrived"), ["Ada", "Bram", "Cato"]);
+                assert_eq!(names(&city.net, "Arrived")[..3], ["Ada", "Bram", "Cato"]);
                 return;
             }
         }
@@ -959,7 +884,7 @@ mod tests {
 
     #[test]
     fn saved_mid_journey_and_loaded_the_city_carries_on_to_the_same_end() {
-        let (mut straight, story) = after(10);
+        let (mut straight, story) = after(14);
         assert_eq!(story.last().map(String::as_str), Some("Depart Depot"));
         let text = save(&straight).expect("every place is serializable");
         let mut loaded = load(&text).expect("the saved city loads");
@@ -971,7 +896,8 @@ mod tests {
 
         let rest = journey(&mut straight, |_, _, _| Ok(())).expect("everyone arrives");
         let more = journey(&mut loaded, |_, _, _| Ok(())).expect("in the loaded city too");
-        assert_eq!((10 + rest, more), (45, rest), "in as many firings");
+        assert_eq!(14 + rest, 48);
+        assert_eq!(more, rest, "in as many firings");
         // By place name, token order and value, inside the vehicles too.
         let end = save(&straight).expect("saves");
         assert_eq!(save(&loaded).expect("saves"), end);
@@ -983,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_loaded_cabin_is_a_new_net_with_its_parameters_and_switches() {
-        let (mut city, _) = after(10);
+        let (mut city, _) = after(14);
         // A switch inside, thrown, and a parameter, changed, by the program,
         // to see them come back: what a save keeps, not how the journey
         // runs.
@@ -1034,7 +960,7 @@ mod tests {
 
     #[test]
     fn the_bus_saves_in_the_shape_of_protocol_section_12_5() {
-        let (city, _) = after(9);
+        let (city, _) = after(12);
         let (_, bus) = city
             .vehicle(city.stations.at(Location::Depot))
             .expect("the bus");
@@ -1044,12 +970,12 @@ mod tests {
                    "cabin": {"template": "Cabin",
                              "marking": {"Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"],
                                          "Announcements": [], "Doors Open": [],
-                                         "Doors Closed": ["Front"]},
+                                         "Doors Closed": ["Front"], "Departure Signal": []},
                              "params": {"seats": 2, "capacity": 6},
                              "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                                          "Go To Door From Standing": true,
                                          "Close Doors": true, "Clear Announcement": true},
-                             "stepping": {},
+                             "autonomous": {},
                              "counts": {"Sit": {"landed": 2, "failed": 0},
                                         "Stand": {"landed": 1, "failed": 0},
                                         "Close Doors": {"landed": 1, "failed": 0}},
@@ -1060,7 +986,7 @@ mod tests {
     #[test]
     fn a_snapshot_of_the_city_duplicates_every_vehicle() {
         // Both vehicles at Harbour, the ferry in front.
-        let (city, _) = after(25);
+        let (city, _) = after(31);
         let harbour = city.stations.at(Location::Harbour);
         assert_eq!(city.net.count(harbour.id()), 2);
         let snapshot = city.net.snapshot().expect("the vehicles can be duplicated");
@@ -1102,7 +1028,7 @@ mod tests {
         let (first_token, nested_id) = bus_at(&city, depot);
         // From the seed to the bus's arrival at Central.
         assert_eq!(
-            fire_choices(&mut city, 11).last().map(String::as_str),
+            fire_choices(&mut city, 16).last().map(String::as_str),
             Some("Arrive")
         );
         let log: Vec<Event> = city.net.drain_events().collect();
@@ -1154,9 +1080,10 @@ mod tests {
             .expect("a platform")
             .extend(["Dee", "Eli", "Fay", "Gus"].map(Value::from));
         let mut city = load(&saved.to_string()).expect("the saved city loads");
-        let story = fire_choices(&mut city, 9);
-        assert_eq!(story[..6], ["Board Depot"; 6]);
-        assert_eq!(story[6..], ["Board Harbour", "Board Harbour", "Bus 1: Sit"]);
+        let story = fire_choices(&mut city, 13);
+        let boarded = story.iter().filter(|each| *each == "Board Depot");
+        assert_eq!(boarded.count(), 6);
+        assert_eq!(story[12], "Board Harbour", "the bus is full");
         assert!(
             !city
                 .net
@@ -1185,8 +1112,16 @@ mod tests {
                     .expect("no function fails");
                 assert!(summary.quiesced, "{template}");
             };
+            // The city's word to close every door, as `Signal` gives it.
+            let signal = |net: &mut Net| {
+                let place = net.place_ref::<String>("Departure Signal").expect("there");
+                net.extend(place, every.iter().map(|_| "Close".to_owned()));
+            };
             let door = net.place_ref::<String>("Door").expect("a door");
             net.extend(door, ["Ada", "Bram", "Cato"].map(String::from));
+            run(&mut net);
+            assert_eq!(doors(&net), (every.clone(), vec![]), "no signal yet");
+            signal(&mut net);
             run(&mut net);
             assert_eq!(
                 doors(&net),
@@ -1218,11 +1153,12 @@ mod tests {
             for token in gone {
                 net.remove(door.id(), token).expect("removes");
             }
+            signal(&mut net);
             run(&mut net);
             assert_eq!(names(&net, "Announcements"), Vec::<String>::new());
             assert_eq!(
                 doors(&net),
-                (vec![], every),
+                (vec![], every.clone()),
                 "{template}: the announcement down, and empty, closed again"
             );
         }

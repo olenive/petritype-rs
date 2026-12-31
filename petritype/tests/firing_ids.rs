@@ -441,7 +441,6 @@ fn a_net_inside_a_net_counts_its_own_firings() {
         (out.named("out").passing_on("inbox"),),
         |n: Lent<u32>| (n.pass_on(),),
     );
-    b.stepping(desks, petritype::Stepping::OuterFirst);
     let mut net = b.build().expect("builds");
     net.record_events(true);
 

@@ -14,7 +14,7 @@ use petritype::timing::Timing;
 use petritype::{
     BuildError, Clock, ExternalState, Filter, Firing, Guard, GuardRefusal, InhibitorArc, KeyInfo,
     KeyKind, KeyValue, Lent, Net, NetBuilder, NetError, NotEnabledReason, Outcome, Parameter,
-    PathStep, PlaceId, PlaceRef, Query, ReadArc, ResetArc, Stepping, SurveyArc, TakeArc, TokenId,
+    PathStep, PlaceId, PlaceRef, Query, ReadArc, ResetArc, SurveyArc, TakeArc, TokenId,
     TransitionBuilder,
 };
 
@@ -71,7 +71,6 @@ fn yard_with(
     let mut b = still();
     b.exposed();
     let place = b.place_nested::<Net>("Cars");
-    b.stepping(place, Stepping::TakeTurns);
     b.seed(place, cars);
     let mut arc = TakeArc::new(place);
     if let Some(filter) = filter {
@@ -263,13 +262,13 @@ fn a_transition_that_is_switched_off_does_not_count() {
     assert_eq!(switch(false), (vec![true], true));
 }
 
-/// A net that carries `inner` in the place `Trailers`, with the rule
-/// `stepping`, and nothing of its own to do.
-fn towing(inner: Net, stepping: Stepping) -> Net {
+/// A net that carries `inner`, autonomous or driven, in the place `Trailers`,
+/// and has nothing of its own to do.
+fn towing(inner: Net, autonomous: bool) -> Net {
     let mut b = still();
     b.exposed();
     let trailers = b.place_nested::<Net>("Trailers");
-    b.stepping(trailers, stepping);
+    b.autonomous(trailers, autonomous);
     b.seed(trailers, [inner]);
     b.build().unwrap()
 }
@@ -291,7 +290,7 @@ fn an_enabled_transition_in_a_driven_place_does_not_count() {
     // The same for a trailer in a passive place of the car.
     let gate = Gate::new();
     let trailer = car_with(1, &gate, |_| {});
-    let mut net = yard(vec![towing(trailer, Stepping::Passive)]);
+    let mut net = yard(vec![towing(trailer, false)]);
     assert_eq!(keys(&net, "Cars"), [true]);
     let firing = at(&mut net, ("Cars", 0), |car| {
         assert!(car.is_quiescent_deep());
@@ -333,37 +332,34 @@ fn a_passive_place_further_out_does_not_change_the_key() {
 }
 
 #[test]
-fn the_key_follows_a_place_that_changes_its_stepping_rule() {
+fn the_key_follows_a_place_whose_nets_become_driven_and_autonomous_again() {
     let mut net = yard(vec![car(1)]);
     let cars = place(&net, "Cars");
     for _ in 0..2 {
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![false], false));
         net.set_autonomous(cars, false).unwrap();
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![true], true));
-        net.set_stepping(cars, Stepping::TakeTurns).unwrap();
+        net.set_autonomous(cars, true).unwrap();
     }
 
-    let mut net = yard(vec![towing(car(1), Stepping::TakeTurns)]);
-    let set = |net: &mut Net, stepping| {
+    let mut net = yard(vec![towing(car(1), true)]);
+    let set = |net: &mut Net, autonomous| {
         at(net, ("Cars", 0), |car| {
             let trailers = place(car, "Trailers");
-            car.set_stepping(trailers, stepping).unwrap();
+            car.set_autonomous(trailers, autonomous).unwrap();
         });
     };
     for _ in 0..2 {
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![false], false));
-        set(&mut net, Stepping::Passive);
+        set(&mut net, false);
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![true], true));
-        set(&mut net, Stepping::OuterFirst);
+        set(&mut net, true);
     }
 }
 
 #[test]
 fn a_net_deeper_down_counts() {
-    let net = yard(vec![
-        towing(car(1), Stepping::InnerFirst),
-        towing(car(0), Stepping::InnerFirst),
-    ]);
+    let net = yard(vec![towing(car(1), true), towing(car(0), true)]);
     assert_eq!(keys(&net, "Cars"), [false, true]);
 
     let with_subnet = |oil| {
@@ -373,7 +369,7 @@ fn a_net_deeper_down_counts() {
     };
     let mut net = yard(vec![with_subnet(1), with_subnet(0)]);
     assert_eq!(keys(&net, "Cars"), [false, true]);
-    // A subnet's stepping rule that changes is heard two nets up.
+    // That a subnet becomes driven is heard two nets up.
     assert!(crushes(&net), "the younger");
     fire(&mut net, "Crush");
     assert!(!crushes(&net));
@@ -402,7 +398,6 @@ impl petritype::Nested for Convoy {
 fn a_token_that_carries_several_nets_is_quiescent_when_all_are() {
     let mut b = still();
     let cars = b.place_nested::<Convoy>("Cars");
-    b.stepping(cars, Stepping::TakeTurns);
     b.seed(
         cars,
         [
@@ -496,7 +491,6 @@ fn the_key_is_not_worked_out_where_nothing_reads_it() {
     let calls = Arc::new(AtomicU32::new(0));
     let says = Arc::new(AtomicBool::new(false));
     let mut net = yard_with(vec![counted(&calls, &says, false)], None, |b, cars| {
-        b.stepping(cars, Stepping::OuterFirst);
         b.key(cars, "plate", |_: &Net| 7_i64);
     });
     net.check_kept_answers(false);
@@ -656,25 +650,26 @@ fn a_key_that_rests_on_external_state_is_asked_again_in_each_piece_of_work() {
 /// yard's filter needs the answer, and so does the car's own choice.
 #[test]
 fn a_round_asks_a_function_that_reads_external_state_once() {
-    for rule in [
-        Stepping::InnerFirst,
-        Stepping::TakeTurns,
-        Stepping::OuterFirst,
-    ] {
+    for car_first in [false, true] {
         for mode in [Mode::Sequential, Mode::Concurrent] {
             let calls = Arc::new(AtomicU32::new(0));
             let says = Arc::new(AtomicBool::new(false));
             let never = Filter::function("never", |_: &Net| false);
             let filter = Filter::all_of([quiescent(), never]);
             let cars = vec![counted(&calls, &says, true)];
-            let mut net = yard_with(cars, Some(filter), |b, cars| {
-                b.stepping(cars, rule);
-            });
+            let mut net = yard_with(cars, Some(filter), |_, _| {});
             net.check_kept_answers(false);
+            if car_first {
+                net.had_its_turn();
+            }
             calls.store(0, Ordering::SeqCst);
             let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
             assert_eq!(summary.counts.launched, 0);
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "{rule:?}, {mode:?}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "the car first {car_first}, {mode:?}"
+            );
         }
     }
 }
@@ -687,7 +682,6 @@ fn a_timed_transition_follows_a_key_that_rests_on_external_state() {
     let says = Arc::new(AtomicBool::new(true));
     let mut b = still();
     let cars = b.place_nested::<Net>("Cars");
-    b.stepping(cars, Stepping::TakeTurns);
     b.seed(cars, [counted(&calls, &says, true)]);
     let crush = b
         .transition(
@@ -817,7 +811,7 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
     };
     // The first such token, behind a car refused for another cause.
     told(yard(vec![car(1), broken(false)]), 1);
-    told(yard(vec![towing(broken(false), Stepping::InnerFirst)]), 2);
+    told(yard(vec![towing(broken(false), true)]), 2);
 
     // Another enabled transition keeps the car from being quiescent whatever
     // the guard says, so the failure is no reason.
@@ -855,7 +849,6 @@ fn crushing(meets: Meets, permits: usize) -> Net {
     let mut b = still();
     let cars = b.place_nested::<Net>("Cars");
     let permit = b.place_nested::<Net>("Permits");
-    b.stepping(cars, Stepping::TakeTurns);
     b.seed(cars, [broken(false)]);
     b.seed(permit, (0..permits).map(|_| broken(false)));
     let permit = TakeArc::new(permit).filter(quiescent()).named("permit");
@@ -951,7 +944,6 @@ fn needing(needs: Needs, cars: Vec<Net>, permits: u32) -> Net {
     let mut b = still();
     let yard = b.place_nested::<Net>("Cars");
     let permit = b.place::<u32>("Permits");
-    b.stepping(yard, Stepping::TakeTurns);
     b.seed(yard, cars);
     b.seed(permit, 0..permits);
     let permit = TakeArc::new(permit);
@@ -1048,7 +1040,6 @@ fn crushing_for(slips: &[&'static str], cars: Vec<(&'static str, Net)>, cars_fir
     let yard = b.place_nested::<Convoy>("Cars");
     let desk = b.place::<&'static str>("Slips");
     let operators = b.place::<u32>("Operators");
-    b.stepping(yard, Stepping::TakeTurns);
     b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
     b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
     b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
@@ -1142,7 +1133,6 @@ fn an_arc_paired_by_a_key_needs_a_token_for_each_time_of_a_batch_firing() {
         let yard = b.place_nested::<Convoy>("Cars");
         let desk = b.place::<&'static str>("Slips");
         let permit = b.place::<u32>("Permits");
-        b.stepping(yard, Stepping::TakeTurns);
         b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
         b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
         b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
@@ -1192,7 +1182,6 @@ fn an_arc_paired_by_a_key_with_one_that_reads_needs_every_token_of_one_key() {
             let yard = b.place_nested::<Convoy>("Cars");
             let desk = b.place::<&'static str>("Slips");
             let permit = b.place::<u32>("Permits");
-            b.stepping(yard, Stepping::TakeTurns);
             b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
             b.key(desk, "owner", |slip: &&'static str| (*slip).to_owned());
             b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
@@ -1250,7 +1239,6 @@ fn two_arcs_with_one_filter_at_one_place_name_the_failure_that_keeps_them_short(
         let mut b = still();
         let yard = b.place_nested::<Net>("Cars");
         let hitch = b.place::<u32>("Hitches");
-        b.stepping(yard, Stepping::TakeTurns);
         b.key(yard, "oil", |car: &Net| {
             car.count(car.place_named("Oil").unwrap()) as i64
         });
@@ -1306,7 +1294,6 @@ fn arcs_with_one_filter_at_one_place_need_the_sum_of_what_each_needs() {
             let mut b = still();
             let yard = b.place_nested::<Net>("Cars");
             let hitch = b.place::<u32>("Hitches");
-            b.stepping(yard, Stepping::TakeTurns);
             b.seed(yard, [broken(false)]);
             b.seed(yard, (0..quiescent_cars).map(|_| car(0)));
             b.seed(hitch, 0..if named { 2 } else { 0 });
@@ -1361,7 +1348,6 @@ fn two_paired_arcs_with_one_filter_at_one_place_need_two_tokens_of_one_key() {
             let yard = b.place_nested::<Convoy>("Cars");
             let slips = b.place::<&'static str>("Slips");
             let hitch = b.place::<u32>("Hitches");
-            b.stepping(yard, Stepping::TakeTurns);
             b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
             b.key(slips, "owner", |slip: &&'static str| (*slip).to_owned());
             b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
@@ -1404,7 +1390,6 @@ fn two_arcs_paired_apart_with_one_filter_at_one_place_are_short_together() {
         let named = |cars: Vec<(&'static str, Net)>| {
             let mut b = still();
             let yard = b.place_nested::<Convoy>("Cars");
-            b.stepping(yard, Stepping::TakeTurns);
             b.key(yard, "owner", |car: &Convoy| car.0[0].0.to_owned());
             b.seed(yard, cars.into_iter().map(|car| Convoy(vec![car])));
             let mut desk = |name: &str| {
@@ -1467,8 +1452,6 @@ fn an_arc_at_another_place_or_an_inhibitor_arc_adds_nothing_to_what_an_arc_needs
         let yard = b.place_nested::<Net>("Cars");
         let street = b.place_nested::<Net>("Street");
         let hitch = b.place::<u32>("Hitches");
-        b.stepping(yard, Stepping::TakeTurns);
-        b.stepping(street, Stepping::TakeTurns);
         b.seed(yard, [broken(false), car(0)]);
         b.seed(street, [car(0)]);
         let arcs = (
@@ -1502,7 +1485,6 @@ fn a_filter_that_fails_of_a_further_car_names_no_failure_inside() {
         let mut b = still();
         let yard = b.place_nested::<Net>("Cars");
         let permit = b.place::<u32>("Permits");
-        b.stepping(yard, Stepping::TakeTurns);
         b.seed(yard, [broken(false), car(0), still().build().unwrap()]);
         let has_a_tank = Filter::function("has a tank", move |car: &Net| {
             let tank = car.place_named("Oil").is_some();
@@ -1534,7 +1516,6 @@ fn closing(cars: Vec<Net>, count: u32, unless: Filter, evenings: u32) -> Net {
     let mut b = still();
     let yard = b.place_nested::<Net>("Cars");
     let evening = b.place::<u32>("Evenings");
-    b.stepping(yard, Stepping::TakeTurns);
     b.key(yard, "seats", |car: &Net| {
         car.place_named("Seats")
             .map_or(0, |seats| car.count(seats) as i64)
@@ -1916,7 +1897,7 @@ fn the_key_follows_every_change_that_moves_no_token() {
 #[test]
 fn a_function_taken_on_from_a_net_replaced_counts_until_it_returns() {
     let gate = Gate::new();
-    let mut before = towing(car_with(1, &gate, |_| {}), Stepping::InnerFirst);
+    let mut before = towing(car_with(1, &gate, |_| {}), true);
     at(&mut before, ("Trailers", 0), |trailer| {
         fire(trailer, "Drain oil")
     });
@@ -1944,13 +1925,12 @@ fn a_function_taken_on_from_a_net_replaced_counts_until_it_returns() {
 }
 
 /// The key at a port of a subnet: the net around filters on it there, and
-/// hears a stepping rule that the subnet changes.
+/// hears that the nets there become driven, or autonomous.
 #[test]
 fn an_arc_on_a_port_reads_the_key() {
     let mut b = still();
     let bay = b.place_nested::<Net>("Bay");
     b.port(bay);
-    b.stepping(bay, Stepping::TakeTurns);
     b.seed(bay, [car(1)]);
     let garage = b.build().unwrap();
     let mut b = still();
@@ -1976,9 +1956,9 @@ fn an_arc_on_a_port_reads_the_key() {
         net.keys(door.id(), id).unwrap().get("quiescent").cloned()
     };
     for _ in 0..2 {
-        for (stepping, quiescent) in [(Stepping::TakeTurns, false), (Stepping::Passive, true)] {
+        for (autonomous, quiescent) in [(true, false), (false, true)] {
             net.subnet_scope(garages.id(), |garage| {
-                garage.set_stepping(bay.id(), stepping).unwrap();
+                garage.set_autonomous(bay.id(), autonomous).unwrap();
             })
             .unwrap();
             assert_eq!(shown(&net), Some(quiescent.into()));

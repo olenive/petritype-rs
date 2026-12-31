@@ -127,9 +127,9 @@
 //!   each net the token carries directly that it holds it, and lets it go,
 //!   in that net's own stream (`held`), each moving that net's
 //!   `marking_stamp`. An unnamed `fire` and a running net fire one
-//!   transition in the order the nested places' stepping rules give
-//!   (`petritype::Stepping`, which the topology writes as each such place's
-//!   `stepping`). Progress is per net: an inner firing is counted in the
+//!   transition, the net and the nets inside it in turn, but for those of a
+//!   place whose `autonomous` is false in the topology. Progress is per net:
+//!   an inner firing is counted in the
 //!   progress of the net it was in, and no other.
 //! - A subnet place (`NetBuilder::subnet_place`) holds a net of its own,
 //!   its subnet, addressed by the step `{"place": "Level 1"}` and served as

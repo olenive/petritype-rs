@@ -5,7 +5,7 @@
 //! first, so that what is kept is there, then changes the net, and asks
 //! again.
 
-use petritype::{Lent, NetBuilder, Stepping, TakeArc};
+use petritype::{Lent, NetBuilder, TakeArc};
 
 use crate::support;
 use support::Waiting;
@@ -62,7 +62,7 @@ fn a_passive_place_made_inner_first_later_is_stepped_into() {
         "a passive place is left alone"
     );
 
-    net.set_stepping(desk.id(), Stepping::InnerFirst).unwrap();
+    net.set_autonomous(desk.id(), true).unwrap();
     assert!(
         net.fire_choice_and_wait().unwrap().is_some(),
         "now its net has a turn"

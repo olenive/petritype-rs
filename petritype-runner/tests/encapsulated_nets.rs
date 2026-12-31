@@ -255,7 +255,7 @@ fn post_templates() -> Templates {
     templates
 }
 
-/// A sorting office: `Sacks`, a place of nets (passive), holding a `Post`,
+/// A sorting office: `Sacks`, a driven place of nets, holding a `Post`,
 /// and the subnet place `Branch`, holding another. Declared exposed when
 /// `exposed` is.
 fn sorting_office(exposed: bool) -> Result<Net, LoadError> {
@@ -501,7 +501,7 @@ fn bare_post() -> Result<Net, petritype::BuildError> {
     b.build()
 }
 
-/// A shed: `Sacks`, a passive place of nets, holding a `Post`, a bare post
+/// A shed: `Sacks`, a driven place of nets, holding a `Post`, a bare post
 /// and a post built by a template named like the core's id of a net,
 /// `NetId(0)`; and the subnet place `Branch`, holding a bare post.
 /// Declared exposed when `exposed` is.
@@ -524,7 +524,7 @@ fn shed(exposed: bool) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A ship: `Cabins`, a passive place of nets holding a bare post. Encapsulated
+/// A ship: `Cabins`, a driven place of nets holding a bare post. Encapsulated
 /// unless `exposed`.
 fn ship(exposed: bool) -> Result<Net, petritype::BuildError> {
     let mut b = NetBuilder::new();
@@ -537,7 +537,7 @@ fn ship(exposed: bool) -> Result<Net, petritype::BuildError> {
     b.build()
 }
 
-/// A wharf: `Ships`, a passive place of nets holding an encapsulated ship built
+/// A wharf: `Ships`, a driven place of nets holding an encapsulated ship built
 /// by the template `Ship`, an encapsulated bare ship and an exposed bare one.
 /// Declared exposed when `exposed` is.
 fn wharf(exposed: bool) -> Result<Net, LoadError> {

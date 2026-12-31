@@ -175,19 +175,19 @@ fn everything_that_chooses_asks_firable() {
     assert_eq!(
         summary.waiting.as_ref().map(petritype::Waiting::words),
         Some(
-            "waits for the clock: transition \"Inside\" is due to fire at \
-             2027-01-15T09:00:10.000Z (in the net of the subnet place \"Bay\")"
+            "waits for the clock: transition \"Send\" is due to fire at \
+             2027-01-15T09:00:10.000Z"
         ),
-        "of the two due together, the one a step comes to first"
+        "of the two due together, the one whose net's turn comes first"
     );
     assert!(offered.lock().unwrap().is_empty(), "nothing offered");
 
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     let fired = [net.fire(None).unwrap(), net.fire(None).unwrap()];
     assert_eq!(
-        fired[0].as_ref().map(|firing| firing.transition()),
-        Some(inside),
-        "the net inside first, its place's nets stepped before the net around"
+        fired[0].as_ref().map(|firing| firing.path().is_empty()),
+        Some(true),
+        "the net itself first, then the net inside"
     );
     let (own, deep): (Vec<_>, Vec<_>) = fired
         .into_iter()

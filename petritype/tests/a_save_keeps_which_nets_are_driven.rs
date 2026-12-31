@@ -1,24 +1,17 @@
-//! A save writes the stepping rule of each subnet place and each place that
-//! holds nets, and a load sets it (`rules/from-outside.md` 10 and 13,
-//! `rules/nets-inside-nets.md` 23): in the net itself, in a subnet at every
-//! depth and in a net a token carries. A form that leaves one out, that gives
-//! one to a place that has none, or that gives what is no rule is refused
-//! with every reason, and nothing changes. A marking alone gives none. A
-//! duplicate keeps them.
+//! A save writes, for each subnet place and each place that holds nets,
+//! whether its nets are autonomous or driven, and a load sets it
+//! (`rules/from-outside.md` 10 and 13, `rules/nets-inside-nets.md` 1): in the
+//! net itself, in a subnet at every depth and in a net a token carries. A form
+//! that leaves one out, that says it of a place that holds none, or that gives
+//! what is neither true nor false is refused with every reason, and nothing
+//! changes. A marking alone says nothing of it. A duplicate keeps it.
 #![cfg(feature = "serde")]
 
 use petritype::{
     BuildError, CommandError, Event, Launch, Lent, Marking, Nested, Net, NetBuilder, NetError,
-    Params, Stepping, TakeArc, Templates,
+    Params, TakeArc, Templates,
 };
 use serde_json::{Value, json};
-
-const RULES: [(Stepping, &str); 4] = [
-    (Stepping::InnerFirst, "inner_first"),
-    (Stepping::TakeTurns, "take_turns"),
-    (Stepping::OuterFirst, "outer_first"),
-    (Stepping::Passive, "passive"),
-];
 
 /// A token that carries a net, a `Theatre`.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -68,7 +61,7 @@ fn theatre(templates: &Templates) -> Result<Net, BuildError> {
     let props = b.place_nested::<Net>("Props");
     b.serializable(props);
     b.seed(props, [built(templates, "Stage")]);
-    b.stepping(props, Stepping::TakeTurns);
+    b.autonomous(props, false);
     b.build()
 }
 
@@ -86,7 +79,7 @@ fn town(templates: &Templates) -> Result<Net, BuildError> {
     b.port(carts);
     let show = built(templates, "Theatre");
     b.seed(carts, [Cart { show }]);
-    b.stepping(carts, Stepping::OuterFirst);
+    b.autonomous(carts, false);
     let taken = (TakeArc::new(square).named("n"),);
     b.transition("Ring", taken, (), |_: Lent<i64>| {});
     b.build()
@@ -123,15 +116,15 @@ const TOWN: &str = "";
 const THEATRE: &str = "/marking/Theatre/0";
 const SHOW: &str = "/marking/Carts/0/show";
 
-/// Each place of a town that holds nets: its net, its name and the rule its
-/// definition gives.
-const PLACES: [(&str, &str, Stepping); 6] = [
-    (TOWN, "Theatre", Stepping::InnerFirst),
-    (TOWN, "Carts", Stepping::OuterFirst),
-    (THEATRE, "Stage", Stepping::InnerFirst),
-    (THEATRE, "Props", Stepping::TakeTurns),
-    (SHOW, "Stage", Stepping::InnerFirst),
-    (SHOW, "Props", Stepping::TakeTurns),
+/// Each place of a town that holds nets: its net, its name and whether its
+/// nets are autonomous by its definition.
+const PLACES: [(&str, &str, bool); 6] = [
+    (TOWN, "Theatre", true),
+    (TOWN, "Carts", false),
+    (THEATRE, "Stage", true),
+    (THEATRE, "Props", false),
+    (SHOW, "Stage", true),
+    (SHOW, "Props", false),
 ];
 
 /// `f` of the net at `at` in `town`.
@@ -149,40 +142,42 @@ fn within<R>(town: &mut Net, at: &str, f: impl FnOnce(&mut Net) -> R) -> R {
     }
 }
 
-fn set(town: &mut Net, (at, name): (&str, &str), rule: Stepping) {
+fn set(town: &mut Net, (at, name): (&str, &str), autonomous: bool) {
     within(town, at, |net| {
         let place = net.place_named(name).expect("declared");
-        net.set_stepping(place, rule).expect("it holds nets");
+        net.set_autonomous(place, autonomous)
+            .expect("it holds nets");
     });
 }
 
-/// The rule of every place of [`PLACES`] in `town`.
-fn rules(town: &mut Net) -> [Stepping; 6] {
+/// Whether the nets of every place of [`PLACES`] in `town` are autonomous.
+fn autonomous(town: &mut Net) -> [bool; 6] {
     PLACES.map(|(at, name, _)| {
         within(town, at, |net| {
             let place = net.place_named(name).expect("declared");
-            net.stepping(place).expect("it holds nets")
+            net.autonomous(place).expect("it holds nets")
         })
     })
 }
 
-/// A town whose `which` of [`PLACES`] is given `rule`, and the rules it then
-/// has.
-fn changed_town(which: usize, rule: Stepping) -> (Net, [Stepping; 6]) {
+/// A town whose `which` of [`PLACES`] is `given`, and what it then says of
+/// each.
+fn changed_town(which: usize, given: bool) -> (Net, [bool; 6]) {
     let (at, name, _) = PLACES[which];
     let mut town = a_town();
-    set(&mut town, (at, name), rule);
+    set(&mut town, (at, name), given);
     let mut expected = PLACES.map(|(_, _, declared)| declared);
-    expected[which] = rule;
-    assert_eq!(rules(&mut town), expected);
+    expected[which] = given;
+    assert_eq!(autonomous(&mut town), expected);
     (town, expected)
 }
 
-/// The form of a town whose every rule is passive.
-fn passive_form() -> Value {
+/// The form of a town in which every place says the other of what its
+/// definition says.
+fn other_form() -> Value {
     let mut town = a_town();
-    for (at, name, _) in PLACES {
-        set(&mut town, (at, name), Stepping::Passive);
+    for (at, name, declared) in PLACES {
+        set(&mut town, (at, name), !declared);
     }
     saved(&town)
 }
@@ -196,15 +191,19 @@ fn marking(form: &Value) -> Marking {
 }
 
 #[test]
-fn a_changed_rule_comes_back_in_a_restore() {
+fn a_save_keeps_which_nets_are_driven() {
     for (which, (at, name, _)) in PLACES.into_iter().enumerate() {
-        for (rule, word) in RULES {
-            let (town, expected) = changed_town(which, rule);
+        for given in [true, false] {
+            let (town, expected) = changed_town(which, given);
             let mut form = saved(&town);
             let mut back = restored(&form);
-            assert_eq!(rules(&mut back), expected, "{at} {name} {word}");
+            assert_eq!(autonomous(&mut back), expected, "{at} {name} {given}");
             assert_eq!(saved(&back), form);
-            assert_eq!(form_at(&mut form, at)["stepping"][name], word);
+            assert_eq!(form_at(&mut form, at)["autonomous"][name], given);
+
+            let mut living = a_town();
+            living.load_saved(&form).expect("it loads");
+            assert_eq!(autonomous(&mut living), expected, "{at} {name} {given}");
         }
     }
 }
@@ -212,76 +211,77 @@ fn a_changed_rule_comes_back_in_a_restore() {
 /// The nets of a town's own places come with its marking, into one that
 /// lives.
 #[test]
-fn a_marking_gives_no_rule_of_its_own_net_and_its_subnets_forms_give_theirs() {
+fn a_marking_says_nothing_of_its_own_net_and_its_subnets_forms_say_theirs() {
     let mut living = a_town();
-    let mut given = marking(&passive_form());
+    let mut given = marking(&other_form());
     living.import_marking(&given).expect("it loads");
-    let [theatre, carts, inside @ ..] = rules(&mut living);
+    let [theatre, carts, inside @ ..] = autonomous(&mut living);
     assert_eq!(
         [theatre, carts],
-        [Stepping::InnerFirst, Stepping::OuterFirst],
+        [true, false],
         "as a switch: the net's own stay"
     );
-    assert_eq!(inside, [Stepping::Passive; 4]);
+    assert_eq!(inside, [false, true, false, true]);
 
-    // A subnet place left out keeps its rules.
+    // A subnet place left out keeps what it says.
     let mut places = serde_json::to_value(&given).expect("a marking");
     places.as_object_mut().expect("places").remove("Theatre");
     given = serde_json::from_value(places).expect("a marking");
-    set(&mut living, (THEATRE, "Stage"), Stepping::OuterFirst);
+    set(&mut living, (THEATRE, "Stage"), true);
     living.import_marking(&given).expect("it loads");
-    assert_eq!(rules(&mut living)[2], Stepping::OuterFirst);
+    assert!(autonomous(&mut living)[2]);
 }
 
 #[test]
-fn a_duplicate_keeps_a_changed_rule_and_its_own() {
-    for (which, (at, name, _)) in PLACES.into_iter().enumerate() {
-        let (mut town, expected) = changed_town(which, Stepping::Passive);
+fn a_duplicate_keeps_which_nets_are_driven_and_its_own() {
+    for (which, (at, name, declared)) in PLACES.into_iter().enumerate() {
+        let (mut town, expected) = changed_town(which, !declared);
         let mut copy = town.duplicate().expect("a duplicate");
-        assert_eq!(rules(&mut copy), expected, "{at} {name}");
+        assert_eq!(autonomous(&mut copy), expected, "{at} {name}");
         assert_eq!(saved(&copy), saved(&town));
-        set(&mut copy, (at, name), Stepping::OuterFirst);
-        assert_eq!(rules(&mut town), expected, "a change of the copy's alone");
+        set(&mut copy, (at, name), declared);
+        assert_eq!(
+            autonomous(&mut town),
+            expected,
+            "a change of the copy's alone"
+        );
     }
 }
 
 #[test]
-fn a_duplicate_of_a_token_keeps_the_rules_of_the_net_it_carries() {
+fn a_duplicate_of_a_token_keeps_which_nets_are_driven_in_the_net_it_carries() {
     let mut show = built(&templates(), "Theatre");
     let stage = show.place_named("Stage").expect("declared");
     show.set_autonomous(stage, false).expect("a subnet");
     let copy = Cart { show }.duplicate().expect("a duplicate");
-    assert_eq!(copy.show.stepping(stage), Some(Stepping::Passive));
+    assert_eq!(copy.show.autonomous(stage), Some(false));
 }
 
 /// Written as text by the net itself, in the order the places are declared.
 #[test]
-fn a_save_gives_the_rule_of_each_place_that_has_one_after_the_switches() {
+fn a_save_says_it_of_each_place_that_holds_nets_after_the_switches() {
     let town = a_town();
     let text = serde_json::to_string(&town).expect("a save");
     let after_the_marking = text.rsplit_once("\"params\"").expect("the town's own").1;
     assert_eq!(
         after_the_marking,
-        r#":{},"switched_on":{"Ring":true},"stepping":{"Theatre":"inner_first","Carts":"outer_first"},"counts":{},"highest_firing":0}"#
+        r#":{},"switched_on":{"Ring":true},"autonomous":{"Theatre":true,"Carts":false},"counts":{},"highest_firing":0}"#
     );
     let mut form = saved(&town);
     for at in [THEATRE, SHOW] {
         let inside = form_at(&mut form, at);
-        assert_eq!(
-            inside["stepping"],
-            json!({"Stage": "inner_first", "Props": "take_turns"})
-        );
+        assert_eq!(inside["autonomous"], json!({"Stage": true, "Props": false}));
         for place in ["Stage", "Props"] {
             let bare = &inside["marking"][place][0];
-            assert_eq!(bare["stepping"], json!({}), "a net with no such place");
+            assert_eq!(bare["autonomous"], json!({}), "a net with no such place");
         }
     }
 }
 
-/// A net at rest under its old rule is looked at again under the one it is
-/// given, though an observer asked as the load told it.
+/// A net at rest while a net inside it was driven is looked at again once a load
+/// makes that net autonomous, though an observer asked as the load told it.
 #[test]
-fn a_loaded_rule_is_the_one_the_next_fire_goes_by() {
+fn what_a_load_says_is_what_the_next_fire_goes_by() {
     let mut templates = Templates::new();
     templates.register("Stage", |_: &Params| stage());
     let inner = templates.clone();
@@ -299,7 +299,7 @@ fn a_loaded_rule_is_the_one_the_next_fire_goes_by() {
     });
     let still = serde_json::to_value(net.export_marking().expect("a save")).expect("JSON");
     let mut waking = still.clone();
-    waking["Hall"][0]["stepping"]["Stage"] = json!("inner_first");
+    waking["Hall"][0]["autonomous"]["Stage"] = json!(true);
     let mut load = |places: &Value| {
         let marking = serde_json::from_value(places.clone()).expect("a marking");
         net.import_marking(&marking).expect("it loads");
@@ -311,10 +311,10 @@ fn a_loaded_rule_is_the_one_the_next_fire_goes_by() {
     assert_eq!(load(&still), (false, true));
 }
 
-/// A change of a rule the program makes tells no event, and a load tells
+/// That the program makes nets driven tells no event, and a load tells
 /// `Resynced` of each net, whatever it changes.
 #[test]
-fn a_load_that_changes_a_rule_tells_what_any_load_tells() {
+fn a_load_that_makes_nets_driven_tells_what_any_load_tells() {
     let told = |act: &dyn Fn(&mut Net)| {
         let mut town = a_town();
         town.record_events(true);
@@ -334,10 +334,10 @@ fn a_load_that_changes_a_rule_tells_what_any_load_tells() {
             .collect();
         (depths, town.state_counter())
     };
-    let set_one = |town: &mut Net| set(town, (TOWN, "Theatre"), Stepping::Passive);
+    let set_one = |town: &mut Net| set(town, (TOWN, "Theatre"), false);
     assert_eq!(told(&set_one), (vec![], 0));
     let load = |form: Value| move |town: &mut Net| town.import_marking(&marking(&form)).unwrap();
-    let changed = told(&load(passive_form()));
+    let changed = told(&load(other_form()));
     assert_eq!(changed, told(&load(saved(&a_town()))));
     assert_eq!(changed.0, [2, 1, 0]);
 }
@@ -345,11 +345,11 @@ fn a_load_that_changes_a_rule_tells_what_any_load_tells() {
 // ----- what refuses a load ---------------------------------------------------
 
 const IN_THEATRE: &str = "in subnet place \"Theatre\": ";
-const SHAPE: &str = r#"stepping must be an object of place name to "inner_first", "take_turns", "outer_first" or "passive""#;
+const SHAPE: &str = "autonomous must be an object of place name to boolean";
 
-/// A town's form, every rule passive, changed by `change`.
+/// [`other_form`], changed by `change`.
 fn changed(change: impl FnOnce(&mut Value)) -> Value {
-    let mut form = passive_form();
+    let mut form = other_form();
     change(&mut form);
     form
 }
@@ -375,7 +375,7 @@ fn load_refused(form: &Value) -> (Vec<(String, NetError)>, String) {
             NetError::CannotLoadSubnet { name, source, .. } => {
                 let reason = source.downcast::<CommandError>().expect("a reason");
                 let CommandError::Net(reason) = *reason else {
-                    panic!("of a stepping rule: {reason:?}");
+                    panic!("of another kind: {reason:?}");
                 };
                 met(reason, format!("{within}/{name}"))
             }
@@ -389,7 +389,7 @@ fn load_refused(form: &Value) -> (Vec<(String, NetError)>, String) {
     assert_eq!(saved(&town), saved(&a_town()), "nothing changed");
     assert_eq!((town.state_counter(), town.drain_events().count()), (0, 0));
     let CommandError::Net(mut first) = refused else {
-        panic!("of a stepping rule: {refused:?}");
+        panic!("of another kind: {refused:?}");
     };
     let also = match &mut first {
         NetError::CannotLoadSubnet { also, .. } | NetError::UnknownPlace { also, .. } => {
@@ -403,15 +403,17 @@ fn load_refused(form: &Value) -> (Vec<(String, NetError)>, String) {
 }
 
 #[test]
-fn a_form_that_leaves_out_the_key_or_a_rule_is_incomplete() {
-    let leaves_out = "the saved net leaves out \"stepping\"";
-    let none_for = |names: &str| format!("the saved net gives no stepping rule for place {names}");
-    let form = changed(|form| leave_out(form, TOWN, "stepping"));
+fn a_form_that_leaves_out_the_key_or_a_place_is_incomplete() {
+    let leaves_out = "the saved net leaves out \"autonomous\"";
+    let none_for = |names: &str| {
+        format!("the saved net does not say whether nets are autonomous in place {names}")
+    };
+    let form = changed(|form| leave_out(form, TOWN, "autonomous"));
     assert_eq!(
         restore_refused(&form),
         [leaves_out, &none_for("\"Theatre\", \"Carts\"")]
     );
-    let form = changed(|form| leave_out(form, "/stepping", "Carts"));
+    let form = changed(|form| leave_out(form, "/autonomous", "Carts"));
     assert_eq!(restore_refused(&form), [none_for("\"Carts\"")]);
 
     let stage = format!("{THEATRE}/marking/Stage/0");
@@ -419,24 +421,24 @@ fn a_form_that_leaves_out_the_key_or_a_rule_is_incomplete() {
     let cases: [(&str, &str, Vec<String>, &[Missing<'_>]); 3] = [
         (
             THEATRE,
-            "stepping",
+            "autonomous",
             vec![leaves_out.to_owned(), none_for("\"Stage\", \"Props\"")],
             &[
-                ("/Theatre", "keys", &["stepping"]),
-                ("/Theatre", "stepping", &["Stage", "Props"]),
+                ("/Theatre", "keys", &["autonomous"]),
+                ("/Theatre", "autonomous", &["Stage", "Props"]),
             ],
         ),
         (
-            "/marking/Theatre/0/stepping",
+            "/marking/Theatre/0/autonomous",
             "Props",
             vec![none_for("\"Props\"")],
-            &[("/Theatre", "stepping", &["Props"])],
+            &[("/Theatre", "autonomous", &["Props"])],
         ),
         (
             &stage,
-            "stepping",
+            "autonomous",
             vec![format!("in subnet place \"Stage\": {leaves_out}")],
-            &[("/Theatre/Stage", "keys", &["stepping"])],
+            &[("/Theatre/Stage", "keys", &["autonomous"])],
         ),
     ];
     for (at, name, words, fields) in cases {
@@ -461,7 +463,7 @@ fn a_form_that_leaves_out_the_key_or_a_rule_is_incomplete() {
 }
 
 #[test]
-fn many_rules_left_out_are_three_in_the_words() {
+fn many_places_left_out_are_three_in_the_words() {
     let mut templates = Templates::new();
     templates.register("Stage", |_: &Params| stage());
     let inner = templates.clone();
@@ -473,48 +475,48 @@ fn many_rules_left_out_are_three_in_the_words() {
         b.build()
     });
     let mut form = saved(&built(&templates, "Row"));
-    form["stepping"] = json!({});
+    form["autonomous"] = json!({});
     assert_eq!(
         templates.restore(form).expect_err("refused").to_string(),
-        "template \"Row\": the saved net gives no stepping rule for place \"Stage 4\", \
-         \"Stage 3\", \"Stage 2\", and 2 more"
+        "template \"Row\": the saved net does not say whether nets are autonomous in place \
+         \"Stage 4\", \"Stage 3\", \"Stage 2\", and 2 more"
     );
 }
 
 #[test]
-fn each_name_given_a_rule_that_has_none_is_said() {
+fn each_name_of_no_place_that_holds_nets_is_said() {
     let names = ["A", "B", "C", "D", "E"];
     let form = changed(|form| {
         for name in names {
-            form["stepping"][name] = json!("passive");
+            form["autonomous"][name] = json!(false);
         }
     });
-    let said = names.map(|name| format!("the net has no stepping rule for place {name:?}"));
+    let said = names.map(|name| format!("the net holds no nets in place {name:?}"));
     assert_eq!(restore_refused(&form), said);
 }
 
-/// After the transitions and before the places, though the rule given is
-/// none.
+/// After the transitions and before the places, though what is given is neither
+/// true nor false.
 #[test]
-fn a_rule_for_a_place_that_has_none_is_told_with_every_other_name_that_is_not_there() {
+fn a_place_that_holds_no_nets_is_told_with_every_other_name_that_is_not_there() {
     let mut form = changed(|form| {
-        form["stepping"]["Square"] = json!("passive");
-        form["stepping"]["Attic"] = json!("sideways");
+        form["autonomous"]["Square"] = json!(false);
+        form["autonomous"]["Attic"] = json!("sideways");
         form["switched_on"]["Sing"] = json!(true);
         form["marking"]["Cellar"] = json!([]);
-        form_at(form, THEATRE)["stepping"]["Queue"] = json!("passive");
+        form_at(form, THEATRE)["autonomous"]["Queue"] = json!(false);
     });
-    leave_out(&mut form, "/stepping", "Carts");
-    let no_queue = format!("{IN_THEATRE}the net has no stepping rule for place \"Queue\"");
+    leave_out(&mut form, "/autonomous", "Carts");
+    let no_queue = format!("{IN_THEATRE}the net holds no nets in place \"Queue\"");
     assert_eq!(
         restore_refused(&form),
         [
             "no transition named \"Sing\"",
-            "the net has no stepping rule for place \"Attic\"",
-            "the net has no stepping rule for place \"Square\"",
+            "the net holds no nets in place \"Attic\"",
+            "the net holds no nets in place \"Square\"",
             "no place named \"Cellar\"",
             &no_queue,
-            "the saved net gives no stepping rule for place \"Carts\"",
+            "the saved net does not say whether nets are autonomous in place \"Carts\"",
         ]
         .map(str::to_owned)
         .into_iter()
@@ -526,53 +528,54 @@ fn a_rule_for_a_place_that_has_none_is_told_with_every_other_name_that_is_not_th
         format!("no place named \"Cellar\"; also, {no_queue}")
     );
     assert!(
-        matches!(&reasons[1], (within, NetError::NoSteppingRule { name, .. })
+        matches!(&reasons[1], (within, NetError::HoldsNoNets { name, .. })
             if within == "/Theatre" && name == "Queue"),
         "{reasons:?}"
     );
 }
 
 #[test]
-fn what_is_no_stepping_rule_is_malformed() {
+fn what_is_neither_true_nor_false_is_malformed() {
     for (given, shown) in [
         (json!("sideways"), "\"sideways\""),
-        (json!("Passive"), "\"Passive\""),
+        (json!("passive"), "\"passive\""),
+        (json!("true"), "\"true\""),
         (json!(null), "null"),
-        (json!(true), "true"),
         (json!(0), "0"),
-        (json!(["passive"]), "[\"passive\"]"),
-        (json!({"passive": null}), "{\"passive\":null}"),
+        (json!(1), "1"),
+        (json!([false]), "[false]"),
+        (json!({"false": null}), "{\"false\":null}"),
     ] {
-        let form = changed(|form| form["stepping"]["Carts"] = given.clone());
+        let form = changed(|form| form["autonomous"]["Carts"] = given.clone());
         let words = format!("{SHAPE}, not {shown} for \"Carts\"");
         assert_eq!(restore_refused(&form), [words]);
     }
     // One that is no object leaves nothing out.
-    for given in [json!(null), json!([]), json!("passive"), json!(1)] {
-        let form = changed(|form| form["stepping"] = given.clone());
+    for given in [json!(null), json!([]), json!(false), json!(1)] {
+        let form = changed(|form| form["autonomous"] = given.clone());
         assert_eq!(restore_refused(&form), [SHAPE]);
-        let form = changed(|form| form_at(form, THEATRE)["stepping"] = given);
+        let form = changed(|form| form_at(form, THEATRE)["autonomous"] = given);
         let (reasons, words) = load_refused(&form);
         assert_eq!(words, format!("{IN_THEATRE}{SHAPE}"));
         assert!(
             matches!(&reasons[..], [(within, NetError::MalformedSave { what, .. })]
-                if within == "/Theatre" && what == "stepping"),
+                if within == "/Theatre" && what == "autonomous"),
             "{reasons:?}"
         );
     }
 }
 
-/// The stepping rules after the switches and before the counts, a kind of
-/// their own, of which the words say three.
+/// Which nets are driven comes after the switches and before the counts, a kind
+/// of its own, of which the words say three.
 #[test]
 fn every_reason_is_told_at_once_at_every_depth() {
     let form = changed(|form| {
         form["marking"]["Square"] = json!(1);
         form["marking"]["Carts"] = json!(2);
         form["switched_on"]["Ring"] = json!("yes");
-        form["stepping"] = json!({"Carts": "sideways", "Theatre": 3});
+        form["autonomous"] = json!({"Carts": "sideways", "Theatre": 3});
         form["counts"] = json!(1);
-        form_at(form, THEATRE)["stepping"] = json!({"Props": "down", "Stage": "up"});
+        form_at(form, THEATRE)["autonomous"] = json!({"Props": "down", "Stage": "up"});
     });
     let in_theatre = format!("{IN_THEATRE}{SHAPE}, not \"down\" for \"Props\", and 1 more");
     assert_eq!(
@@ -593,20 +596,21 @@ fn every_reason_is_told_at_once_at_every_depth() {
 }
 
 #[test]
-fn a_net_a_token_carries_is_refused_for_its_rules() {
-    let none = "the saved net gives no stepping rule for place \"Props\"".to_owned();
-    let no_queue = "the net has no stepping rule for place \"Queue\"".to_owned();
+fn a_net_a_token_carries_is_refused_for_what_it_says_of_its_places() {
+    let none =
+        "the saved net does not say whether nets are autonomous in place \"Props\"".to_owned();
+    let no_queue = "the net holds no nets in place \"Queue\"".to_owned();
     let forms = [
         (
-            changed(|form| leave_out(form, "/marking/Carts/0/show/stepping", "Props")),
+            changed(|form| leave_out(form, "/marking/Carts/0/show/autonomous", "Props")),
             none,
         ),
         (
-            changed(|form| form_at(form, SHOW)["stepping"]["Queue"] = json!("passive")),
+            changed(|form| form_at(form, SHOW)["autonomous"]["Queue"] = json!(false)),
             no_queue,
         ),
         (
-            changed(|form| form_at(form, SHOW)["stepping"]["Stage"] = json!("up")),
+            changed(|form| form_at(form, SHOW)["autonomous"]["Stage"] = json!("up")),
             format!("{SHAPE}, not \"up\" for \"Stage\""),
         ),
     ];

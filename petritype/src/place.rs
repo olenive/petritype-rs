@@ -11,7 +11,7 @@ use crate::clock::SystemTime;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::keys::KeysVtable;
-use crate::nested::{NestedVtable, Stepping};
+use crate::nested::NestedVtable;
 use crate::net::Net;
 use crate::quantity_place::{AnyQuantity, QuantityKind};
 #[cfg(feature = "serde")]
@@ -165,12 +165,11 @@ pub(crate) struct PlaceMeta {
     /// carries `T::duplicate` instead, which is what
     /// [`Net::snapshot`](crate::Net::snapshot) copies its tokens with.
     pub(crate) nested: Option<NestedVtable>,
-    /// How the nets this place holds take their turns beside the net around
-    /// them, as set by [`NetBuilder::stepping`](crate::NetBuilder::stepping)
-    /// or [`Net::set_stepping`](crate::Net::set_stepping); the default,
-    /// [`InnerFirst`](Stepping::InnerFirst), until then. Read only for a
-    /// place that [holds nets](PlaceMeta::holds_nets).
-    pub(crate) stepping: Stepping,
+    /// Whether the nets this place holds are autonomous, true until
+    /// [`NetBuilder::autonomous`](crate::NetBuilder::autonomous) or
+    /// [`Net::set_autonomous`](crate::Net::set_autonomous) says otherwise.
+    /// Read only for a place that [holds nets](PlaceMeta::holds_nets).
+    pub(crate) autonomous: bool,
     /// The keys declared with [`NetBuilder::key`](crate::NetBuilder::key),
     /// or `None` for a place whose tokens have no keys (DESIGN §8.3).
     /// Unlike the entries above it holds closures, in an `Arc`, so cloning
@@ -241,7 +240,7 @@ impl PlaceMeta {
             #[cfg(feature = "serde")]
             from_json: None,
             nested: None,
-            stepping: Stepping::InnerFirst,
+            autonomous: true,
             keys: None,
             shows_quiescent: None,
             style: None,
@@ -256,12 +255,11 @@ impl PlaceMeta {
         }
     }
 
-    /// Whether the place holds nets that this net steps, and so has a
-    /// [`Stepping`] rule: a place declared with
+    /// Whether the place holds nets of this net's own, which are autonomous
+    /// or driven: a place declared with
     /// [`place_nested`](crate::NetBuilder::place_nested), whose tokens carry
     /// nets of their own, or a subnet place. A window is neither: the nets
-    /// in its port's tokens are its subnet's to step, under the port's own
-    /// rule.
+    /// in its port's tokens have their turns in its subnet, as the port says.
     pub(crate) fn holds_nets(&self) -> bool {
         (self.nested.is_some() || self.subnet) && self.window.is_none()
     }

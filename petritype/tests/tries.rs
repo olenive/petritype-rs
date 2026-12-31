@@ -1541,6 +1541,7 @@ fn a_net_inside_takes_no_tries_from_the_net_around() {
     let (_, charge) = carried.transitions().next().unwrap();
     assert_eq!(charge.tries, 1, "its own net's");
     // It fails at once, as a firing of one try.
+    net.had_its_turn();
     let firing = net.fire_with(None, Launch::WAIT).unwrap().unwrap();
     assert_eq!(firing.path().len(), 1, "inside");
     let failed = firing.outcome().and_then(Outcome::failure);

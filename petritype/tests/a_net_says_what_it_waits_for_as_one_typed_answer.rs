@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, DueKind, ExternalState, Filter, Guard, HolderState, Lent, Nested, Net, NetBuilder,
-    PathStep, PlaceId, ReadArc, ResetArc, Stepping, TakeArc, Timing, TokenId, TokenUse,
-    TransitionBuilder, TransitionId, Waiting,
+    PathStep, PlaceId, ReadArc, ResetArc, TakeArc, Timing, TokenId, TokenUse, TransitionBuilder,
+    TransitionId, Waiting,
 };
 
 use crate::support;
@@ -1833,11 +1833,11 @@ fn what_a_run_at_rest_waits_for_is_asked_by_the_runner_and_hidden_from_the_docum
 
 /// What a net waits for leaves out what a passive place's net has enabled,
 /// since no run fires it (`rules/time.md` 20): while a firing reads the token
-/// that carries it, and a timed transition not yet due. Under another
-/// stepping rule both are told.
+/// that carries it, and a timed transition not yet due. Of an autonomous net
+/// both are told.
 #[test]
 fn what_a_passive_place_s_net_has_enabled_is_waited_for_by_nobody() {
-    for stepping in [Stepping::Passive, Stepping::InnerFirst] {
+    for autonomous in [false, true] {
         for timed in [false, true] {
             let mut inner = NetBuilder::new();
             let mut work = with_token(&mut inner, "Work");
@@ -1849,7 +1849,7 @@ fn what_a_passive_place_s_net_has_enabled_is_waited_for_by_nobody() {
             let mut b = NetBuilder::new();
             b.clock(Clock::simulated(nine()));
             let shelf = b.place_nested::<Net>("Shelf");
-            b.stepping(shelf, stepping);
+            b.autonomous(shelf, autonomous);
             b.seed(shelf, [inner.build().unwrap()]);
             let look = b
                 .transition(
@@ -1863,8 +1863,8 @@ fn what_a_passive_place_s_net_has_enabled_is_waited_for_by_nobody() {
             let looking = (!timed).then(|| net.fire(look).unwrap().expect("named"));
             net.switch_off(look).unwrap();
             let waiting = net.waiting();
-            match (stepping, timed) {
-                (Stepping::Passive, _) => assert!(waiting.is_none(), "{waiting:?}"),
+            match (autonomous, timed) {
+                (false, _) => assert!(waiting.is_none(), "{waiting:?}"),
                 (_, true) => assert!(matches!(waiting, Some(Waiting::Clock(_))), "{waiting:?}"),
                 (_, false) => assert!(matches!(waiting, Some(Waiting::Held(_))), "{waiting:?}"),
             }

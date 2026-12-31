@@ -15,9 +15,10 @@
 //!
 //! - a change of a net inside marks the transitions around with an arc on
 //!   the token's place, as for any filter;
-//! - a change of a stepping rule, and a function taken on from a net that
-//!   was replaced, change no token and are told by no event, so they mark the
-//!   transitions whose filter reads the key ([`Net::quiescence_changed`]);
+//! - a change of whether a place's nets are autonomous, and a function taken
+//!   on from a net that was replaced, change no token and are told by no event,
+//!   so they mark the transitions whose filter reads the key
+//!   ([`Net::quiescence_changed`]);
 //! - a key that rests on external state, on a function that failed or on a
 //!   function taken on, which returns with nothing told, holds for its piece
 //!   of work alone ([`Quiescence::of_this_work`]), and so does the answer
@@ -29,7 +30,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::error::{Panicked, PathStep};
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyInfo, KeyKind};
-use crate::nested::Stepping;
 use crate::net::Net;
 use crate::place::{Look, PlaceMeta, PlaceSlot};
 
@@ -108,18 +108,17 @@ impl Net {
     /// ([`catch_up`](Net::catch_up)).
     ///
     /// A timed transition that is enabled counts although it is not yet due.
-    /// One that is switched off is not enabled. In the nets of a
-    /// [passive](Stepping::Passive) place, and in every net inside them, only
-    /// the program fires, so an enabled transition there does not count, and a
-    /// firing under way there does. The other three stepping rules decide only
-    /// the order of the firings, so they count alike here.
+    /// One that is switched off is not enabled. In a
+    /// [driven](crate::NetBuilder::autonomous) net, and in every net inside it,
+    /// only the program fires, so an enabled transition there does not count,
+    /// and a firing under way there does.
     ///
     /// False where a guard, a filter or a binding function panics as the
     /// transitions are judged and nothing else keeps the net from being
     /// quiescent. The panic goes no further: a fire, a step or a run that
     /// meets it reports it.
     ///
-    /// The net is judged from itself inward: that it stands in a passive place
+    /// The net is judged from itself inward: that it stands in a driven place
     /// of a net around it changes nothing here.
     ///
     /// A net that is quiescent has not necessarily reached its goal: one
@@ -161,7 +160,7 @@ impl Net {
     }
 
     /// Whether a transition is enabled here or in a net inside that is in no
-    /// passive place, `path` leading here from the net asked. One that cannot
+    /// driven place, `path` leading here from the net asked. One that cannot
     /// be judged is noted in `walk`, the first of them, and the search goes on:
     /// an enabled transition decides whatever another function would have said.
     fn any_enabled(&self, path: &mut Vec<PathStep>, walk: &mut Walk) -> bool {
@@ -187,7 +186,7 @@ impl Net {
         }
         for (index, slot) in self.places.iter().enumerate() {
             // A window's tokens are its subnet's, and found there.
-            if slot.meta.window.is_some() || slot.meta.stepping == Stepping::Passive {
+            if slot.meta.window.is_some() || !slot.meta.autonomous {
                 continue;
             }
             let place = PlaceId(index as u32);
@@ -273,7 +272,7 @@ pub(crate) fn of_value(
     let Some(nested) = meta.nested else {
         return all;
     };
-    let driven = meta.stepping == Stepping::Passive;
+    let driven = !meta.autonomous;
     for (name, net) in (nested.nets)(value) {
         if net.copied_under_way {
             return Quiescence::default();

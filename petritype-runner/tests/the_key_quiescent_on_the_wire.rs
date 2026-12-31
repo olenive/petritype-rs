@@ -9,9 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use petritype::{
-    ExternalState, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Stepping, TakeArc,
-};
+use petritype::{ExternalState, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -56,7 +54,6 @@ fn yard(cars: Vec<Net>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.exposed();
     let place = b.place_nested::<Net>("Cars");
-    b.stepping(place, Stepping::TakeTurns);
     b.key(place, "plate", |_: &Net| 7_i64);
     b.seed(place, cars);
     let sold = b.place_nested::<Net>("Sold");
@@ -208,7 +205,6 @@ fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
         let mut b = NetBuilder::new();
         let cars = b.place_nested::<Net>("Cars");
         let evening = b.place::<u32>("Evenings");
-        b.stepping(cars, Stepping::TakeTurns);
         b.seed(cars, [car(0, false)?, car(1, true)?]);
         b.seed(evening, [1]);
         let arcs = (TakeArc::new(evening).named("evening"),);
@@ -249,22 +245,22 @@ fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
 /// a started net's one turn, whichever of the car and the yard comes first.
 #[test]
 fn a_request_asks_a_function_that_reads_external_state_once() {
-    for rule in [
-        Stepping::InnerFirst,
-        Stepping::TakeTurns,
-        Stepping::OuterFirst,
-    ] {
+    for car_first in [false, true] {
         for method in ["get_state", "fire", "start"] {
             let asked = Arc::new(AtomicU32::new(0));
             let calls = Arc::clone(&asked);
-            let mut h = H::of(move || scrapyard(rule, &calls));
+            let mut h = H::of(move || scrapyard(car_first, &calls));
             asked.store(0, Ordering::SeqCst);
             let answer = h.ask(method, json!({}));
             assert!(answer.get("result").is_some(), "{method}: {answer:#}");
             while h.0.wants_tick() {
                 h.0.handle(Input::Tick);
             }
-            assert_eq!(asked.load(Ordering::SeqCst), 1, "{rule:?}, {method}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "the car first {car_first}, {method}"
+            );
         }
     }
 }
@@ -272,7 +268,7 @@ fn a_request_asks_a_function_that_reads_external_state_once() {
 /// A yard whose `Crush` takes a quiescent car that a filter accepts besides,
 /// which accepts none, and one car whose guard reads external state, says no
 /// and counts its calls in `asked`: nothing can launch.
-fn scrapyard(rule: Stepping, asked: &Arc<AtomicU32>) -> Result<Net, LoadError> {
+fn scrapyard(car_first: bool, asked: &Arc<AtomicU32>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let tank = b.place::<u32>("Oil");
     b.seed(tank, [1]);
@@ -288,7 +284,6 @@ fn scrapyard(rule: Stepping, asked: &Arc<AtomicU32>) -> Result<Net, LoadError> {
     let car = b.build()?;
     let mut b = NetBuilder::new();
     let cars = b.place_nested::<Net>("Cars");
-    b.stepping(cars, rule);
     b.seed(cars, [car]);
     let wanted = Filter::all_of([
         Filter::equal("quiescent", true),
@@ -298,5 +293,8 @@ fn scrapyard(rule: Stepping, asked: &Arc<AtomicU32>) -> Result<Net, LoadError> {
     b.transition("Crush", take, (), |_: Lent<Net>| ()).inline();
     let mut net = b.build()?;
     net.check_kept_answers(false);
+    if car_first {
+        net.had_its_turn();
+    }
     Ok(net)
 }

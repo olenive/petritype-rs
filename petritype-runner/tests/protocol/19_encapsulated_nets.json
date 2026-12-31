@@ -104,7 +104,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -1228,7 +1228,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -2135,7 +2135,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [

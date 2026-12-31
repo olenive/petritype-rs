@@ -15,7 +15,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     BuildError, Does, Event, FailureKind, Filter, FiringFailed, FiringId, InputToken, Launch, Lent,
     Nested, Net, NetBuilder, NetError, Out, Outcome, PassOn, PathStep, PlaceId, PlaceRef,
-    PlacedToken, ReadArc, Stepping, TakeArc, TokenId, TransitionId,
+    PlacedToken, ReadArc, TakeArc, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -244,28 +244,28 @@ fn nested_answers_only_for_a_nested_place_and_a_token_in_it() {
         .expect("the bus");
     assert_eq!(nets[0].0, "cabin");
 
-    let places: Vec<(bool, Option<Stepping>)> = net
+    let places: Vec<(bool, Option<bool>)> = net
         .places()
-        .map(|(_, info)| (info.nested, info.stepping))
+        .map(|(_, info)| (info.nested, info.autonomous))
         .collect();
     assert_eq!(
         places,
-        [(false, None), (true, Some(Stepping::InnerFirst))],
-        "only a nested place has a rule, inner first as built"
+        [(false, None), (true, Some(true))],
+        "only a nested place says it, and its nets are autonomous as built"
     );
     let topology = net.topology();
     assert!(!topology.places[0].nested && topology.places[1].nested);
 }
 
 #[test]
-fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
+fn a_place_that_holds_no_nets_cannot_say_whether_they_are_autonomous() {
     let mut b = NetBuilder::new();
     let plain = b.place::<u32>("Plain");
     let other = b.place::<u32>("Other");
     let desks = b.place_nested::<Net>("Desks");
-    b.stepping(desks, Stepping::TakeTurns);
     b.autonomous(plain, false);
-    b.stepping(other, Stepping::InnerFirst);
+    b.autonomous(desks, true);
+    b.autonomous(other, true);
     let error = b.build().expect_err("Plain holds no nets");
     assert!(
         matches!(&error, BuildError::NotNested { place, .. } if place == "Plain"),
@@ -273,8 +273,10 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
     );
     assert_eq!(
         error.to_string(),
-        "place \"Plain\" is given a stepping rule but holds no nets; also, place \"Other\" is given \
-         a stepping rule but holds no nets"
+        "place \"Plain\" holds no nets, so it cannot say whether they are autonomous; autonomous \
+         applies to a place declared with place_nested or subnet_place; also, place \"Other\" holds \
+         no nets, so it cannot say whether they are autonomous; autonomous applies to a place \
+         declared with place_nested or subnet_place"
     );
 
     // After the build, the same refusal is the net's.
@@ -292,19 +294,16 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
     );
     assert_eq!(
         error.to_string(),
-        format!(
-            "place \"Plain\" ({:?}) holds no nets, so it has no stepping rule",
-            plain.id()
-        )
+        format!("place \"Plain\" ({:?}) holds no nets", plain.id())
     );
     assert!(matches!(
         net.set_autonomous(PlaceId::new(9), false),
         Err(petritype::NetError::NoSuchPlace { .. })
     ));
-    net.set_stepping(desks.id(), Stepping::OuterFirst)
+    net.set_autonomous(desks.id(), false)
         .expect("Desks holds nets");
-    assert_eq!(net.stepping(desks.id()), Some(Stepping::OuterFirst));
-    assert_eq!(net.stepping(plain.id()), None);
+    assert_eq!(net.autonomous(desks.id()), Some(false));
+    assert_eq!(net.autonomous(plain.id()), None);
 }
 
 /// A nested place records no cloner, and needs none for its arcs: a read
@@ -411,15 +410,13 @@ fn what_a_seeded_inner_net_logged_before_the_build_is_setup() {
 // ----- running ------------------------------------------------------------
 
 #[test]
-fn step_deep_under_outer_first_goes_outer_first_then_place_order_then_token_order() {
+fn each_net_inside_has_its_turn_after_the_net_in_place_order_then_token_order() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let outbox = b.place::<u32>("Outbox");
     b.port(inbox);
     let first = b.place_nested::<Net>("First");
     let second = b.place_nested::<Pair>("Second");
-    b.stepping(first, Stepping::OuterFirst);
-    b.stepping(second, Stepping::OuterFirst);
     b.seed(inbox, [1]);
     let a = worker(1);
     let b_ = worker(1);
@@ -455,8 +452,8 @@ fn step_deep_under_outer_first_goes_outer_first_then_place_order_then_token_orde
             ) => (format!("{place:?}/{name}"), Some(*nested_id)),
             other => unreachable!("this net has no subnet places: {other:?}"),
         });
-        // Once, after the first inner firing: the outer net goes first again
-        // as soon as it has something.
+        // Once, after the first inner firing: the outer net waits for its next
+        // turn.
         if order.len() == 2 {
             net.put(inbox, 2);
         }
@@ -469,10 +466,10 @@ fn step_deep_under_outer_first_goes_outer_first_then_place_order_then_token_orde
         [
             ("outer".to_owned(), None),
             (first.clone(), Some(a_id)),
-            ("outer".to_owned(), None),
             (first, Some(b_id)),
             (format!("{second}left"), Some(left_id)),
             (format!("{second}right"), Some(right_id)),
+            ("outer".to_owned(), None),
         ],
     );
     assert!(net.is_quiescent_deep());
@@ -507,8 +504,8 @@ fn a_passive_place_is_stepped_only_by_the_program() {
     net.record_events(true);
     let machine = only(&net, machines.id());
     assert_eq!(
-        net.places().next().expect("Machines").1.stepping,
-        Some(Stepping::Passive)
+        net.places().next().expect("Machines").1.autonomous,
+        Some(false)
     );
 
     // Left alone: the inner net has work, and nothing does it.
@@ -796,10 +793,10 @@ fn bin(items: &[u32]) -> Net {
     b.build().unwrap()
 }
 
-/// An unnamed `fire` takes an inner-first net's turn before the outer net's
-/// own, though the outer net has work, and never a passive net's.
+/// An unnamed `fire` gives an inner net its turn though the outer net has
+/// work, and never fires a driven net.
 #[test]
-fn an_unnamed_fire_fires_an_inner_first_net_before_the_outer_one_and_never_a_passive_one() {
+fn an_unnamed_fire_gives_an_inner_net_its_turn_and_never_fires_a_driven_one() {
     let mut b = NetBuilder::new();
     let ready = b.place::<u32>("Ready");
     let done = b.place::<u32>("Done");
@@ -817,6 +814,7 @@ fn an_unnamed_fire_fires_an_inner_first_net_before_the_outer_one_and_never_a_pas
     );
     let mut net = b.build().unwrap();
     net.record_events(true);
+    net.had_its_turn();
     assert!(!net.enabled().is_empty(), "the outer net has work");
     let out_here = net.transition_named("Out Here").unwrap();
 
@@ -845,8 +843,8 @@ fn an_unnamed_fire_fires_an_inner_first_net_before_the_outer_one_and_never_a_pas
         "an inner firing is not the outer net's"
     );
 
-    // Then the outer net's own, and then nothing: the passive bin is never
-    // stepped.
+    // Then the outer net's own, and then nothing: the driven bin never
+    // fires.
     let fired = net.fire_choice_and_wait().unwrap().expect("Out Here");
     assert_eq!((fired.transition(), fired.path()), (out_here, &[][..]));
     assert_eq!(
@@ -1405,22 +1403,10 @@ mod wire {
             json!([
                 {"id": 0, "name": "Plain", "type_name": "u32", "serializable": false},
                 {"id": 1, "name": "Depot", "type_name": bus,
-                 "serializable": false, "nested": true, "stepping": "passive"},
+                 "serializable": false, "nested": true, "autonomous": false},
                 {"id": 2, "name": "Yard", "type_name": bus,
-                 "serializable": false, "nested": true, "stepping": "inner_first"},
+                 "serializable": false, "nested": true, "autonomous": true},
             ]),
-        );
-        let names = [
-            Stepping::InnerFirst,
-            Stepping::TakeTurns,
-            Stepping::OuterFirst,
-            Stepping::Passive,
-        ]
-        .map(|stepping| serde_json::to_value(stepping).unwrap());
-        assert_eq!(
-            names,
-            ["inner_first", "take_turns", "outer_first", "passive"].map(|name| json!(name)),
-            "the protocol's names"
         );
     }
 }

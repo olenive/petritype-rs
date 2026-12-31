@@ -23,7 +23,6 @@ use crate::clock::{Due, DueKind, SystemTime};
 use crate::error::{FunctionStillRunning, NetError, PathStep};
 use crate::firing::FunctionWatch;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
-use crate::nested::Stepping;
 use crate::net::Net;
 use crate::place::{ErasedToken, Look, is_read};
 use crate::transition::TransitionSlot;
@@ -110,7 +109,7 @@ pub(crate) struct Summary {
     /// or not: the instant its next try is due, where its transition is
     /// switched on, and its net-time deadline, whatever its switch says. A
     /// run launches the tries due and fails the firings past their deadline
-    /// in a passive place's nets too, and so wakes for them.
+    /// in a driven place's nets too, and so wakes for them.
     pub(crate) between: Vec<SystemTime>,
 }
 
@@ -882,8 +881,8 @@ impl Net {
     }
 
     /// The first value `find` gives of this net, else of a net at rest
-    /// inside it that no firing here holds still, at any depth, whatever its
-    /// place's stepping, in walk order, a net before those inside it, with
+    /// inside it that no firing here holds still, at any depth, a driven
+    /// one included, in walk order, a net before those inside it, with
     /// the way down to the net that gave it; only where a firing is between
     /// tries. The nets whose tries and deadlines
     /// [`due_later`](Net::due_later) counts.
@@ -1112,7 +1111,7 @@ impl Net {
 
     /// The earliest net-time deadline after `since` of a firing between
     /// tries, here or in a net at rest inside that no firing holds still, a
-    /// passive place's included: when a run that a function the engine
+    /// driven place's included: when a run that a function the engine
     /// abandoned holds up, having looked at the clock's reading `since`,
     /// looks again though none has returned, to fail that firing. A try
     /// that comes due meanwhile launches nothing and wakes no such run. It
@@ -1261,7 +1260,7 @@ impl Net {
                 continue;
             }
             let place = PlaceId(index as u32);
-            let stepped = slot.meta.stepping != Stepping::Passive;
+            let stepped = slot.meta.autonomous;
             if let Some(subnet) = &slot.subnet {
                 let reached = subnet
                     .through

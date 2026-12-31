@@ -559,9 +559,9 @@ typed_handle!(QuantityRef);
 /// A subnet place holds a net of its own, a *subnet*, and no tokens, so it
 /// is not a [`PlaceRef`]: no arc can name it, and that is a compile error.
 /// The net around it reaches the subnet's ports, one typed handle each,
-/// through [`NetBuilder::port_of`](crate::NetBuilder::port_of), and sets the
-/// place's [`Stepping`](crate::Stepping) rule with
-/// [`NetBuilder::stepping`](crate::NetBuilder::stepping), which takes this
+/// through [`NetBuilder::port_of`](crate::NetBuilder::port_of), and says
+/// whether the subnet is autonomous with
+/// [`NetBuilder::autonomous`](crate::NetBuilder::autonomous), which takes this
 /// handle as it takes a `PlaceRef`. Like a `PlaceRef` it carries the
 /// [`NetId`] of the net that handed it out.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -579,7 +579,7 @@ impl SubnetRef {
 
     /// The erased id of the subnet place, for the read API
     /// ([`Net::subnet`](crate::Net::subnet)), events and
-    /// [`Net::set_stepping`](crate::Net::set_stepping).
+    /// [`Net::set_autonomous`](crate::Net::set_autonomous).
     pub fn id(self) -> PlaceId {
         self.place
     }
@@ -647,9 +647,9 @@ impl fmt::Debug for GroupRef {
 
 /// A handle to a place of a net being built, whatever it holds: a
 /// [`PlaceRef`], a [`SubnetRef`] or a [`QuantityRef`]. It is what
-/// [`NetBuilder::stepping`](crate::NetBuilder::stepping) and
+/// [`NetBuilder::autonomous`](crate::NetBuilder::autonomous) and
 /// [`NetBuilder::in_group`](crate::NetBuilder::in_group) take, since both a
-/// place whose tokens carry nets and a subnet place have a rule, and any
+/// place whose tokens carry nets and a subnet place hold nets, and any
 /// place may be in a group; and
 /// [`NetBuilder::capacity`](crate::NetBuilder::capacity) and
 /// [`NetBuilder::minimum`](crate::NetBuilder::minimum), each a

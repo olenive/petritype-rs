@@ -16,7 +16,6 @@ use crate::firing::{ThreadStarter, TieBreak};
 use crate::ids::{FiringId, NetId, PlaceId, PlaceRef, TokenId, TransitionId, foreign_place};
 use crate::index::KeyIndex;
 use crate::keys::KeyInfo;
-use crate::nested::Stepping;
 use crate::outside::{Leaving, TokenWrite};
 use crate::param::{ParamSlot, param_of, param_slot_index};
 use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all};
@@ -117,10 +116,10 @@ pub struct Net {
     /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
     /// memory only: never saved or duplicated.
     pub(crate) last_pick: Option<TransitionId>,
-    /// The member of this net's ring that took the last turn in it: this
-    /// net's own id, or the nested id of a net in a take-turns place
-    /// ([`Stepping`]). In memory only: never saved or duplicated.
-    pub(crate) ring_cursor: Option<crate::nested::RingCursor>,
+    /// The member of this net's round that last took a
+    /// [turn](crate::Nested#turns): this net's own id, or that of a net
+    /// directly inside it. In memory only: never saved or duplicated.
+    pub(crate) last_turn: Option<crate::nested::LastTurn>,
     /// The nets this net's transitions hold still, each with the transition
     /// that holds it, firable and waiting: worked out as a `step`, a step of
     /// a run or an unnamed `fire` of this net makes its first offer, and
@@ -228,7 +227,7 @@ pub struct Net {
     /// saved, duplicated or copied.
     pub(crate) kept: crate::kept::Kept,
     /// Whether one of this net's own places holds nets, a nested place or a
-    /// subnet place, whatever its stepping rule: what a deep step walks.
+    /// subnet place, driven ones included: what a deep step walks.
     /// Fixed at build, as the places are, so a flat net's deep step is its
     /// own step and nothing more.
     pub(crate) holds_nets: bool,
@@ -319,14 +318,6 @@ pub struct PlaceInfo<'a> {
     /// an unnamed [`Net::fire`] runs. A renderer may badge such a place, or offer
     /// to open a token.
     pub nested: bool,
-    /// How the nets the place holds take their turns beside this net
-    /// ([`Stepping`]), as [`Net::stepping`] reads it: inner first, take
-    /// turns, outer first or passive. `Some` exactly for a place that holds
-    /// nets this net steps: a `nested` place, or a subnet place
-    /// ([`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place)). A
-    /// place that holds no nets has no rule, and nor does a port of a
-    /// subnet place, whose rule is its subnet's.
-    pub stepping: Option<Stepping>,
     /// Whether the nets the place holds are *autonomous*, so that they launch
     /// in turn with this net, or *driven*, so that only the program fires
     /// them, as [`Net::autonomous`] reads it. `Some` exactly for a place that
@@ -2205,7 +2196,7 @@ impl fmt::Debug for Net {
             .field("tie_break", &self.tie_break)
             .field("clock", &self.clock)
             .field("last_pick", &self.last_pick)
-            .field("ring_cursor", &self.ring_cursor.map(|cursor| cursor.id))
+            .field("last_turn", &self.last_turn.map(|last| last.id))
             .field("resettable", &self.resettable)
             .field("exposed", &self.exposed)
             .field("held", &self.is_held())
@@ -2292,11 +2283,7 @@ pub(crate) fn places_of<'a>(
             #[cfg(not(feature = "serde"))]
             serializable: false,
             nested: slot.meta.nested.is_some(),
-            stepping: slot.meta.holds_nets().then_some(slot.meta.stepping),
-            autonomous: slot
-                .meta
-                .holds_nets()
-                .then_some(slot.meta.stepping != Stepping::Passive),
+            autonomous: slot.meta.holds_nets().then_some(slot.meta.autonomous),
             keys: match (&slot.meta.shows_quiescent, &slot.meta.keys) {
                 (Some(shown), _) => shown,
                 (None, Some(keys)) => &keys.declared,

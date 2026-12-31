@@ -9,9 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use petritype::{
-    Lent, Nested, Net, NetBuilder, PlaceRef, Stepping, TakeArc, TokenId, TransitionId,
-};
+use petritype::{Lent, Nested, Net, NetBuilder, PlaceRef, TakeArc, TokenId, TransitionId};
 use petritype_runner::Host;
 use serde_json::{Value, json};
 
@@ -80,7 +78,6 @@ fn world(count: usize, listening: bool) -> World {
     let nets = b.place_nested::<Carrier>("Nets");
     let away = b.place_nested::<Carrier>("Away");
     let numbers = b.place::<u32>("Numbers");
-    b.stepping(nets, Stepping::TakeTurns);
     b.seed(numbers, 0..100);
     b.exposed();
     let tick = b

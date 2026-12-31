@@ -332,7 +332,7 @@ fn held_back_by(
         By::NotFiredHere { why, .. } => {
             said.kind = Kind::NotFiredHere;
             said.why = Some(match why {
-                petritype::NotFiredHere::Passive => protocol::NotFiredHere::Passive,
+                petritype::NotFiredHere::Driven => protocol::NotFiredHere::Driven,
                 petritype::NotFiredHere::HeldStill => protocol::NotFiredHere::HeldStill,
                 _ => protocol::NotFiredHere::Around,
             });

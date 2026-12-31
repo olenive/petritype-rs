@@ -68,11 +68,10 @@ impl Net {
     /// Then the marking goes across, every parameter value is cloned across,
     /// and every switch, each transition's landed and failed
     /// [counts](Net::counts), its launched their sum as for a save, the [label
-    /// limit](Net::label_limit) and every nested place's [stepping
-    /// rule](Net::set_stepping) are copied. The [tie-break](Net::tie_break) and
-    /// the [selector](crate::NetBuilder::selector) are the definition's. Neither
-    /// cursor is copied (the round robin's and the ring's): a copy starts its
-    /// rounds afresh.
+    /// limit](Net::label_limit) and [whether the nets of each place are
+    /// autonomous](Net::set_autonomous) are copied. The [tie-break](Net::tie_break) and
+    /// the [selector](crate::NetBuilder::selector) are the definition's. A copy
+    /// starts its round robin and its turns afresh.
     ///
     /// Every place must be serializable, since a token crosses in its saved
     /// form. One that carries nets does so too where a template built this net
@@ -307,7 +306,7 @@ impl Net {
             wake: None,
             wake_lent: None,
             last_pick: None,
-            ring_cursor: None,
+            last_turn: None,
             holds: Vec::new(),
             held_still: None,
             lent_by: None,
@@ -444,7 +443,7 @@ impl Net {
 
     /// What a duplicate takes from the net it copies beyond the marking, here
     /// and in every subnet: every parameter value, every switch and count, the
-    /// number of the next firing, every stepping rule, the label limit and the
+    /// number of the next firing, whether each place's nets are autonomous, the label limit and the
     /// tie-break.
     ///
     /// A duplicate of a factory that built something else this time keeps what
@@ -473,7 +472,7 @@ impl Net {
             if let Some(place) = self.place_named(&slot.meta.name) {
                 let meta = &mut self.places[place.0 as usize].meta;
                 if meta.holds_nets() {
-                    meta.stepping = slot.meta.stepping;
+                    meta.autonomous = slot.meta.autonomous;
                 }
             }
         }

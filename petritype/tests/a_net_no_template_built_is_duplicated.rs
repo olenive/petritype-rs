@@ -9,7 +9,7 @@ use petritype::control::{Control, Pressed, Value};
 use petritype::{
     Clock, Command, CommandError, Counts, Event, FiringId, Lent, Nested, Net, NetBuilder, NetError,
     OutputArcRef, Params, PlaceRef, Placement, PlacementFunction, PressError, QuantityRef,
-    Stepping, SubnetRef, TakeArc, Templates, TransitionId,
+    SubnetRef, TakeArc, Templates, TransitionId,
 };
 
 use crate::support::{Waiting, gate::Gate};
@@ -449,7 +449,7 @@ fn a_subnet_and_a_carried_net_are_copied_with_their_net() {
         assert_ne!(own.id(), copied.id());
         assert_eq!(own.to_json().unwrap(), copied.to_json().unwrap());
     }
-    assert_eq!(copy.stepping(carts.id()), Some(Stepping::Passive));
+    assert_eq!(copy.autonomous(carts.id()), Some(false));
     let (cart, _) = copy.tokens(carts.id()).next().expect("a cart");
     assert_eq!(copy.token::<Cart>(carts.id(), cart).unwrap().name, "Ada's");
 

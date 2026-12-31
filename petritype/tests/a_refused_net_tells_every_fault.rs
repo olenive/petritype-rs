@@ -405,7 +405,7 @@ fn one_net_with_a_fault_of_every_kind_tells_them_in_the_order_declared() {
             "place \"Small\" declares a minimum of 2,",
             "a key of place \"Small\" is named",
             "place \"Small\" declares the key \"size\" more",
-            "place \"Small\" is given a stepping rule",
+            "place \"Small\" holds no nets, so it",
             "place \"Small\" is put in group \"Cellar\",",
             "place \"Small\" starts with 2 tokens, more",
             "duplicate place name: \"Small\"",

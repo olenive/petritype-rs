@@ -11,14 +11,9 @@
 //!   [`NetBuilder::place_nested`](crate::NetBuilder::place_nested) holds such
 //!   tokens. [`Net::nested`] reads a token's inner nets back.
 //! - **Run.** An unnamed [`Net::fire`] fires one transition, here or in an
-//!   inner net, in the order each nested place's [`Stepping`] rule gives: the
-//!   inner nets of an inner-first place (the default) before the outer net,
-//!   those of a take-turns place in turn with it, those of an outer-first
-//!   place once the outer net has nothing to fire, and those of a passive
-//!   place never, since only the program steps them.
-//!   [`drivers::run`](crate::drivers::run) steps that way, so running a net
-//!   to quiescence runs its inner nets too; its concurrent mode lets the
-//!   inner nets a rule lets go launch together, beside the outer net.
+//!   inner net, in [turn](Nested#turns), and
+//!   [`drivers::run`](crate::drivers::run) runs the inner nets as it runs
+//!   the net around them.
 //! - **In flight.** An inner firing is a firing in flight like any other: the
 //!   unnamed `fire` that launches it answers at launch, and its
 //!   [`Firing`] says where it is by its [`path`](Firing::path). A
@@ -48,10 +43,9 @@
 //! other way to nest: a place that holds one net, a subnet, for its net's
 //! whole life. The subnet is just as isolated, except at its *ports*, the
 //! places its definition marks with [`NetBuilder::port`](crate::NetBuilder::port),
-//! which the net around it uses as its own places. To an unnamed `fire` a
-//! subnet is one net at its place's position, under its place's [`Stepping`] rule,
-//! and what it logs is lifted as [`Event::Subnet`]. [`Net::subnet`] reads
-//! one and [`Net::subnet_scope`] reaches into it.
+//! which the net around it uses as its own places. A subnet has its turns at
+//! its place's position, and what it logs is lifted as [`Event::Subnet`].
+//! [`Net::subnet`] reads one and [`Net::subnet_scope`] reaches into it.
 
 use std::any::Any;
 use std::fmt;
@@ -127,10 +121,70 @@ use crate::transition::UnderWay;
 ///
 /// # Turns
 ///
-/// A net shares turns with the nets directly inside it whose places have not
-/// made them *driven*
-/// ([`NetBuilder::autonomous`](crate::NetBuilder::autonomous)), in the order
-/// that their places' [`Stepping`] rules give.
+/// A net and the nets directly inside it launch in turn. The net itself and
+/// those nets are the *members* of its *round*: first the net, and then the
+/// nets of its places in the order the places are declared, a place's tokens
+/// oldest first, a token's nets in the order `nets` gives them; a
+/// [subnet place](crate::NetBuilder::subnet_place) has its one net there.
+/// A place says whether its nets are *autonomous*, as they are unless it says
+/// otherwise, or *driven* ([`NetBuilder::autonomous`](crate::NetBuilder::autonomous)).
+/// A driven net is no member of a round: only the program fires it and the
+/// nets inside it.
+///
+/// An unnamed [`Net::fire`], and a run that fires one firing at a time, go
+/// round the members once and stop at the first firing. The turn of the net
+/// itself is one firing that its own
+/// [selector](crate::NetBuilder::selector) chooses. The turn of a net inside
+/// goes to that net or to one inside it, by its own round, at every depth.
+/// The [`Firing`](crate::Firing) handed back says where by its
+/// [`path`](crate::Firing::path). A member that can launch and reserve
+/// nothing now is passed over, and keeps its place in the round. A round of a
+/// concurrent run gives every member a turn, in the same order
+/// ([`drivers`](crate::drivers#nets-inside-the-net)).
+///
+/// The round goes on after the member that last took a turn: the one in which,
+/// or in a net inside which, a firing was last launched or reserved, one that
+/// failed among them. A [`step`](Net::step), and a fire that names its
+/// transition, take no turn. The round begins with the net itself where no
+/// member has taken a turn yet, or where the one that last did has left the
+/// round: its token has gone, or its place's nets are driven now. Each net
+/// keeps that member in memory alone, so a net that is loaded, restored or
+/// duplicated begins afresh.
+///
+/// Where one net must wait for another, an arc says so. A net inside finishes
+/// first where the arc that takes its token has a [filter](crate::filter) on
+/// the key `quiescent`. The net around finishes first where its transition of
+/// the lowest priority puts a token into the net inside which that net needs.
+///
+/// ```
+/// use petritype::{Launch, Lent, NetBuilder, PathStep, TakeArc};
+///
+/// // An inner net with one thing to do.
+/// let mut inner = NetBuilder::new();
+/// let todo = inner.place::<u32>("Todo");
+/// let done = inner.place::<u32>("Done");
+/// inner.seed(todo, [1]);
+/// inner.transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done").passing_on("todo"),), |n: Lent<u32>| (n.pass_on(),));
+/// let inner = inner.build()?;
+///
+/// // An outer net that can always fire: `Spin` puts back what it takes.
+/// let mut b = NetBuilder::new();
+/// let wheel = b.place::<u32>("Wheel");
+/// let desk = b.place_nested::<petritype::Net>("Desk");
+/// b.seed(wheel, [0]);
+/// b.seed(desk, [inner]);
+/// b.transition("Spin", (TakeArc::new(wheel).named("wheel"),), (wheel.named("wheel"),), |n: Lent<u32>| (*n + 1,));
+/// let mut net = b.build()?;
+///
+/// // Each turn fired and waited for, so that `Spin` has put its token back.
+/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Spin can fire");
+/// assert!(turn.path().is_empty(), "the outer net's turn");
+/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Work can fire");
+/// assert!(matches!(turn.path(), [PathStep::Token { .. }]), "the inner net's");
+/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Spin can fire");
+/// assert!(turn.path().is_empty(), "and round again");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// # Copies
 ///
@@ -456,123 +510,6 @@ pub(crate) enum DeepStep {
     },
 }
 
-/// How the nets in a place take their turns beside the net around them: one
-/// rule per place that holds nets, set when the net is built and changed
-/// with [`Net::set_stepping`].
-///
-/// An unnamed [`fire`](Net::fire) of a net fires at most one transition, in
-/// that net or anywhere below it: a *deep step*. It tries three bands in
-/// this order and stops at the first firing, or failure, it comes to:
-///
-/// 1. every net in a place whose rule is
-///    [`InnerFirst`](Stepping::InnerFirst), in walk order: a deep step of
-///    that net;
-/// 2. the *ring*: the net itself and every net in a place whose rule is
-///    [`TakeTurns`](Stepping::TakeTurns), in walk order, starting after the
-///    member that fired last and going round once. The net's own turn is one
-///    firing chosen by its own [selector](crate::NetBuilder::selector); any other
-///    member's turn is a deep step of that net;
-/// 3. every net in a place whose rule is
-///    [`OuterFirst`](Stepping::OuterFirst), in walk order: a deep step of
-///    that net.
-///
-/// A [`Passive`](Stepping::Passive) place is in no band. *Walk order* is
-/// places in declaration order, a place's tokens oldest first, a token's
-/// nets in [`Nested::nets`] order; a
-/// [subnet place](crate::NetBuilder::subnet_place) counts as one net at its
-/// place's position. A member's turn is a deep step of its
-/// own, so every level follows the rules of its own places, all the way
-/// down, and one deep step still fires at most one transition in the whole
-/// tree, whatever the rules. The [`Firing`](crate::Firing) it hands back
-/// says where by its [`path`](crate::Firing::path).
-///
-/// The ring's *cursor* is the member that fired last: the net's own
-/// [`NetId`], or a take-turns net's nested id. A turn in the ring moves it,
-/// a failed firing as well as one that landed; a firing in the other two
-/// bands leaves it where it is. Each net keeps its own, in memory only, so
-/// the round starts at the net itself in a fresh net, one restored from JSON
-/// or duplicated (`Net::duplicate`, with the `serde` feature), and when the member it
-/// names has gone, its token consumed or moved to a place with another rule.
-///
-/// The rule is part of the net's definition: set with
-/// [`NetBuilder::stepping`](crate::NetBuilder::stepping), changed with
-/// [`Net::set_stepping`], read with [`Net::stepping`] and
-/// [`PlaceInfo::stepping`](crate::PlaceInfo::stepping). A save keeps it, a load
-/// sets it and a duplicate copies it. Whether a net is quiescent
-/// ([`Net::is_quiescent_deep`]) depends only on which places are passive. The
-/// sequential driver
-/// ([`drivers`](crate::drivers)) and the protocol runner step in the same
-/// order. In a round of the concurrent driver the nets of a band launch
-/// together, at any depth, a net's own turn being a whole maximal step, and
-/// a later band launches only where the earlier ones have launched nothing
-/// in that round ([`drivers`](crate::drivers#nets-inside-the-net)). In none
-/// does a rule make a net wait for a function that is running.
-/// With the `serde` feature the rule is written as the protocol names it: `"inner_first"`, `"take_turns"`, `"outer_first"` or
-/// `"passive"`.
-///
-/// ```
-/// use petritype::{Launch, Lent, NetBuilder, PathStep, Stepping, TakeArc};
-///
-/// // An inner net with one thing to do.
-/// let mut inner = NetBuilder::new();
-/// let todo = inner.place::<u32>("Todo");
-/// let done = inner.place::<u32>("Done");
-/// inner.seed(todo, [1]);
-/// inner.transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done").passing_on("todo"),), |n: Lent<u32>| (n.pass_on(),));
-/// let inner = inner.build()?;
-///
-/// // An outer net that can always fire: `Spin` puts back what it takes.
-/// let mut b = NetBuilder::new();
-/// let wheel = b.place::<u32>("Wheel");
-/// let desk = b.place_nested::<petritype::Net>("Desk");
-/// b.seed(wheel, [0]);
-/// b.seed(desk, [inner]);
-/// b.transition("Spin", (TakeArc::new(wheel).named("wheel"),), (wheel.named("wheel"),), |n: Lent<u32>| (*n + 1,));
-/// b.stepping(desk, Stepping::TakeTurns);
-/// let mut net = b.build()?;
-///
-/// // Each turn fired and waited for, so that `Spin` has put its token back.
-/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Spin can fire");
-/// assert!(turn.path().is_empty(), "the outer net's turn");
-/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Work can fire");
-/// assert!(matches!(turn.path(), [PathStep::Token { .. }]), "the inner net's");
-/// let turn = net.fire_with(None, Launch::WAIT)?.expect("Spin can fire");
-/// assert!(turn.path().is_empty(), "and round again");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize),
-    serde(rename_all = "snake_case")
-)]
-#[non_exhaustive]
-pub enum Stepping {
-    /// The nets in this place fire until they have nothing to launch before
-    /// the net around them fires: every deep step goes to them first. The default. A net here
-    /// that always has something to launch keeps the net around it from
-    /// firing at all; a place for such a net takes turns, or is passive and
-    /// stepped by the program.
-    #[default]
-    InnerFirst,
-    /// The net around them and each net in this place fire in turn, one
-    /// firing each, round the ring, so no live member waits longer than one
-    /// round however busy the others are.
-    TakeTurns,
-    /// The nets in this place fire only when the net around them and its
-    /// turn-takers have nothing to fire. An outer net that can always fire
-    /// starves them, so a net meant to run this way gives its transitions
-    /// guards that wait on what is inside the token their arc hands them, as
-    /// the `transit` example's city waits on where each vehicle's doors are.
-    OuterFirst,
-    /// A deep step and a run never enter this place: only the program fires
-    /// its nets, through [`Net::nested_scope`]. So an enabled transition in
-    /// them keeps no net around from being quiescent
-    /// ([`Net::is_quiescent_deep`]), and a firing under way in them does. What
-    /// they do is reported in the outer log as for any reach inside.
-    Passive,
-}
-
 /// What one deep step comes to: this net's own choice, with the priority
 /// its firing keeps and the seat of its transition function when the step
 /// seated it, none for a transition that waits for its launch, or a firing
@@ -718,15 +655,12 @@ fn fits(net: &Net, transition: TransitionId, thread_limit: &ThreadLimit) -> bool
 }
 
 /// One of the two parts of a net's round on either side of its own turn
-/// ([`Stepping`]): what the deep steps and the drivers take in turn around
-/// the net's own choice.
+/// ([turns](Nested#turns)), from the member at which the round goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// The turns before the net's own: its inner-first places, then the
-    /// ring's members after the cursor.
+    /// The turns before the net's own.
     Ahead,
-    /// The turns after it: the rest of the ring, then the outer-first
-    /// places.
+    /// The turns after it.
     Behind,
 }
 
@@ -741,10 +675,8 @@ pub(crate) struct Member {
     pub(crate) place: usize,
     /// Where in the place it is.
     pub(crate) at: At,
-    /// Its own id, the nested id: what the ring's cursor records.
+    /// Its own id, the nested id: what a [`LastTurn`] records.
     pub(crate) id: NetId,
-    /// Its place's rule.
-    pub(crate) stepping: Stepping,
 }
 
 impl Member {
@@ -758,10 +690,10 @@ impl Member {
     }
 }
 
-/// The member of a net's ring that took the last turn in it ([`Stepping`]):
-/// the net itself, or a net in a take-turns place.
+/// The member of a net's round that last took a turn ([turns](Nested#turns)):
+/// the net itself, or a net directly inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RingCursor {
+pub(crate) struct LastTurn {
     /// Its own id, which names it wherever it stands now.
     pub(crate) id: NetId,
     /// Its place's index and its token, as it took its turn: where it is
@@ -769,13 +701,13 @@ pub(crate) struct RingCursor {
     pub(crate) at: Option<(usize, TokenId)>,
 }
 
-impl RingCursor {
-    pub(crate) fn of(member: &Member) -> RingCursor {
+impl LastTurn {
+    pub(crate) fn of(member: &Member) -> LastTurn {
         let at = match member.at {
             At::Token { token, .. } => Some((member.place, token)),
             At::Subnet => None,
         };
-        RingCursor { id: member.id, at }
+        LastTurn { id: member.id, at }
     }
 }
 
@@ -1491,14 +1423,11 @@ impl Net {
     }
 
     /// An unnamed [`fire`](Net::fire): one firing, here or in a net inside,
-    /// in the order the [`Stepping`] rules of this net's nested places give,
-    /// judged against `thread_limit`, the net caught up already. The inner nets
-    /// of inner-first places (the default), then this net and the inner nets
-    /// of take-turns places in turn, then the inner nets of outer-first
-    /// places; passive places are left alone, and so is a net held still. An
-    /// inner net's turn is a deep step of that net, so each level follows the
-    /// rules of its own places, and the first firing found is the one: at
-    /// most one transition fires, in the whole tree.
+    /// judged against `thread_limit`, the net caught up already. The members
+    /// of this net's round have their [turns](Nested#turns) once, a net held
+    /// still passed over. An inner net's turn is a deep step of that net, by
+    /// its own round, and the first firing found is the one: at most one
+    /// transition fires, in the whole tree.
     ///
     /// The firing returns at launch, an inline one landed, in whichever net
     /// it is; one of a net inside comes back with the way down to its net.
@@ -1509,7 +1438,7 @@ impl Net {
     /// of the step, of a transition whose firing would launch rather than
     /// be reserved blows it, once the selector has chosen it and before it
     /// launches. The step ends there, `Ok(None)`, nothing launched and no
-    /// cursor moved by that choice, and `blown` says which.
+    /// turn taken by that choice, and `blown` says which.
     ///
     /// The firing, here or inside, launched or reserved, is added to
     /// `launched` before an observer's panic goes on.
@@ -1662,11 +1591,9 @@ impl Net {
     }
 
     /// The three parts of a deep step, carried into every member's turn by
-    /// `watch`: the turns ahead of this net's own (its inner-first places,
-    /// then the ring's members before it), its own choice, handed back with
-    /// its seat, and the turns behind it (the ring's members after it, then
-    /// its outer-first places). A firing inside is launched or reserved there
-    /// and kept in `watch`.
+    /// `watch`: the turns ahead of this net's own, its own choice, handed
+    /// back with its seat, and the turns behind it. A firing inside is
+    /// launched or reserved there and kept in `watch`.
     fn step_deep_or_choose(&mut self, watch: &mut Watch) -> Result<Option<Staged>, StepError> {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
@@ -1704,14 +1631,14 @@ impl Net {
     /// watch's thread limit, and the seat of its transition function,
     /// unless it is the choice of the net the runner stepped, which it
     /// seats itself.
-    /// The choice moves the round robin's cursor and the ring's. Once its
+    /// The choice moves the round robin's cursor and is this net's turn. Once its
     /// first offer is known this net works out what it holds still, whatever
     /// the choice comes to ([`update_holds`](Net::update_holds)); it does so
     /// again once the choice has launched
     /// ([`holds_after_fire`](Net::holds_after_fire)).
     ///
     /// A transition whose function does not fit is not offered. Where the
-    /// system refuses a thread for the choice, both cursors are put back,
+    /// system refuses a thread for the choice, both are put back,
     /// so that the refused choice is the next one offered: while a function
     /// is in flight on a thread, the limit is reached, and the choice is
     /// made again among what needs no thread; with none, the step is
@@ -1723,7 +1650,7 @@ impl Net {
         let mut first = true;
         let seated = !watch.path.is_empty() || watch.seat_own;
         loop {
-            let before = (self.last_pick, self.ring_cursor);
+            let before = (self.last_pick, self.last_turn);
             let thread_limit = &watch.thread_limit;
             let can_start =
                 |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
@@ -1737,7 +1664,7 @@ impl Net {
             // A run's spent fuse blows at a choice that would launch: the
             // choice is undone and nothing is launched.
             if watch.fuse && !self.needs_no_seat(chosen.transition) {
-                (self.last_pick, self.ring_cursor) = before;
+                (self.last_pick, self.last_turn) = before;
                 watch.blown = Some(Blown {
                     transition: TransitionId::of(self.family(), chosen.transition.0 as usize),
                     name: self.transition_name(chosen.transition),
@@ -1754,22 +1681,22 @@ impl Net {
             // A call that waits for an async function whose executor runs on
             // the calling thread would block it.
             if watch.wait && self.waits_on_calling_thread(chosen.transition) {
-                (self.last_pick, self.ring_cursor) = before;
+                (self.last_pick, self.last_turn) = before;
                 return Err(StepError::WaitWouldBlock(
                     self.wait_would_block(chosen.transition, None),
                 ));
             }
             match self.seat_within(chosen.transition, &watch.thread_limit) {
                 Ok(seat) => return Ok(Some((chosen, Some(seat)))),
-                Err(NoSeat::Waiting(_)) => (self.last_pick, self.ring_cursor) = before,
+                Err(NoSeat::Waiting(_)) => (self.last_pick, self.last_turn) = before,
                 // Its path is filled in one level at a time on the way back
                 // up.
                 Err(NoSeat::Unavailable(refused)) => {
-                    (self.last_pick, self.ring_cursor) = before;
+                    (self.last_pick, self.last_turn) = before;
                     return Err(StepError::ThreadUnavailable(refused));
                 }
                 Err(NoSeat::NoSpawner(refused)) => {
-                    (self.last_pick, self.ring_cursor) = before;
+                    (self.last_pick, self.last_turn) = before;
                     return Err(StepError::NoSpawner(refused));
                 }
             }
@@ -1817,48 +1744,6 @@ impl Net {
     /// [`NetError::NoSuchPlace`] for a place this net does not have, and
     /// [`NetError::NotNested`] for one that holds no nets.
     pub fn set_autonomous(&mut self, place: PlaceId, autonomous: bool) -> Result<(), NetError> {
-        let stepping = match self.stepping(place) {
-            Some(Stepping::Passive) if autonomous => Stepping::InnerFirst,
-            Some(stepping) if autonomous => stepping,
-            _ => Stepping::Passive,
-        };
-        self.set_stepping(place, stepping)
-    }
-
-    /// Whether the nets in a place that holds nets are autonomous, or
-    /// driven, as built or as last set with
-    /// [`set_autonomous`](Net::set_autonomous); `None` for a place that holds
-    /// none, or that this net does not have.
-    pub fn autonomous(&self, place: PlaceId) -> Option<bool> {
-        self.stepping(place)
-            .map(|stepping| stepping != Stepping::Passive)
-    }
-
-    /// Changes the [`Stepping`] rule of a place that holds nets. Takes effect
-    /// from the next deep step, and leaves the ring's cursor where it is.
-    ///
-    /// ```
-    /// use petritype::{NetBuilder, Stepping};
-    ///
-    /// let mut b = NetBuilder::new();
-    /// let desk = b.place_nested::<petritype::Net>("Desk");
-    /// let inbox = b.place::<u32>("Inbox");
-    /// let mut net = b.build()?;
-    ///
-    /// assert_eq!(net.stepping(desk.id()), Some(Stepping::InnerFirst), "the default");
-    /// net.set_stepping(desk.id(), Stepping::Passive)?;
-    /// assert_eq!(net.stepping(desk.id()), Some(Stepping::Passive));
-    /// assert!(net.set_stepping(inbox.id(), Stepping::Passive).is_err(), "Inbox holds no nets");
-    /// assert_eq!(net.stepping(inbox.id()), None);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`NetError::NoSuchPlace`] for a place this net does not have, and
-    /// [`NetError::NotNested`] for one that holds no nets, which has no rule
-    /// to change.
-    pub fn set_stepping(&mut self, place: PlaceId, stepping: Stepping) -> Result<(), NetError> {
         let slot = self
             .places
             .get_mut(place.0 as usize)
@@ -1869,28 +1754,40 @@ impl Net {
                 name: slot.meta.name.clone(),
             });
         }
-        let driven = slot.meta.stepping == Stepping::Passive;
-        slot.meta.stepping = stepping;
-        self.kept.forget_summary();
-        // An enabled transition in the nets there counts, or counts no more.
-        if driven != (stepping == Stepping::Passive) {
+        if slot.meta.autonomous != autonomous {
+            slot.meta.autonomous = autonomous;
+            self.kept.forget_summary();
+            // An enabled transition in the nets there counts, or counts no more.
             self.quiescence_changed(place);
         }
         Ok(())
     }
 
-    /// The [`Stepping`] rule of a place that holds nets, as built or as last
-    /// set with [`set_stepping`](Net::set_stepping); `None` for a place that
-    /// holds none, or that this net does not have.
-    pub fn stepping(&self, place: PlaceId) -> Option<Stepping> {
+    /// Has this net's round go on as if the net itself had just had its turn,
+    /// so that the nets inside it come before it.
+    ///
+    /// Not part of the public interface: it is there for the tests whose
+    /// story begins inside, in this crate's unit tests and in any build inside
+    /// this repository's workspace, whose `.cargo/config.toml` sets
+    /// `--cfg petritype_workspace`. A program fires a net inside itself.
+    #[cfg(any(test, petritype_workspace))]
+    pub fn had_its_turn(&mut self) {
+        self.took_own_turn();
+    }
+
+    /// Whether the nets in a place that holds nets are autonomous, or
+    /// driven, as built or as last set with
+    /// [`set_autonomous`](Net::set_autonomous); `None` for a place that holds
+    /// none, or that this net does not have.
+    pub fn autonomous(&self, place: PlaceId) -> Option<bool> {
         let meta = &self.places.get(place.0 as usize)?.meta;
-        meta.holds_nets().then_some(meta.stepping)
+        meta.holds_nets().then_some(meta.autonomous)
     }
 
     /// The first value `find` gives of this net, or of a net at rest in a
     /// place a deep step enters, held still by no firing here, at any depth,
     /// in the order a deep step comes to them: the turns ahead of this net's
-    /// own, its own, the turns behind ([`Stepping`]), each net with every
+    /// own, its own, the turns behind, each net with every
     /// net inside it before the next; then, in walk order, a net those turns
     /// pass over for now, one held for a transition that waits for its token.
     /// With the way down to the net that gave it, empty for this one.
@@ -1969,13 +1866,12 @@ impl Net {
 
     // ----- internals ------------------------------------------------------
 
-    /// Records that this net took its own turn in the ring, so that the
-    /// next round starts after it. A deep step calls it for a choice of
-    /// this net's own, and the concurrent driver for a launch sweep
-    /// that launched something, which is that driver's way of taking this
-    /// net's turn.
+    /// Records that this net took its own turn, so that its round goes on
+    /// after it. A deep step calls it for a choice of this net's own, and the
+    /// concurrent driver for a launch sweep that launched or reserved
+    /// something, which is that driver's way of taking this net's turn.
     pub(crate) fn took_own_turn(&mut self) {
-        self.ring_cursor = Some(RingCursor {
+        self.last_turn = Some(LastTurn {
             id: self.id,
             at: None,
         });
@@ -1983,13 +1879,11 @@ impl Net {
 
     /// One firing among the turns of one part of this net's round, among
     /// `members`, this net's [`members`](Net::members) as they stand, tried
-    /// in order: the first member whose deep step fires, or fails, is the
-    /// step, and a member of the ring that does becomes the cursor, an
-    /// observer's panic as it is told of the launch notwithstanding. A
-    /// member that could not choose is the step too, its
-    /// [`StepError::SelectionFailed`] the result, and the cursor stays: it
-    /// fired nothing. `None` when none of them has anything to fire. The
-    /// watch goes down with the member's turn.
+    /// in order: the first member whose deep step launches or reserves a
+    /// firing, or fails, is the step. This net's round goes on after it once
+    /// something was launched or reserved there, whatever fails after that; a
+    /// member that failed before has taken no turn. `None` when none of them
+    /// has anything to fire. The watch goes down with the member's turn.
     fn take_turn_among(
         &mut self,
         members: &[Member],
@@ -2005,8 +1899,8 @@ impl Net {
                 // An observer's, told of the firing the turn launched, or a
                 // function's, asked after it: it was the member's turn all the
                 // same.
-                if member.stepping == Stepping::TakeTurns && watch.has_fired() {
-                    self.ring_cursor = Some(RingCursor::of(&member));
+                if watch.has_fired() {
+                    self.last_turn = Some(LastTurn::of(&member));
                 }
                 resume_unwind(panic)
             }) else {
@@ -2016,11 +1910,11 @@ impl Net {
                 }
                 continue;
             };
-            // A choice that failed fired nothing, unless what failed is the
-            // look at what to hold still, after its launch.
-            let fired = watch.has_fired() || !matches!(result, Err(StepError::SelectionFailed(_)));
-            if fired && member.stepping == Stepping::TakeTurns {
-                self.ring_cursor = Some(RingCursor::of(&member));
+            // An error with nothing launched or reserved is no turn: a choice
+            // that could not be made, or a thread the system refused. One in
+            // the look at what to hold still comes after the launch.
+            if watch.has_fired() {
+                self.last_turn = Some(LastTurn::of(&member));
             }
             return result.map(Some);
         }
@@ -2028,14 +1922,12 @@ impl Net {
     }
 
     /// The members whose turn is in `part` of this net's round, in the order
-    /// they are tried ([`Stepping`]).
+    /// they are tried ([turns](Nested#turns)).
     ///
-    /// The ring is this net and its take-turns members, in walk order, and
-    /// the round enters it after the cursor: after this net, every
-    /// take-turns member comes before this net's own turn; after the member
-    /// at `k`, those after `k` come before it and those up to `k` after it;
-    /// with no cursor, or one that names no member, all of them come after
-    /// it. The outer-first members follow.
+    /// After this net's own turn, every other member comes before its next;
+    /// after that of the member at `k`, those after `k` come before it and
+    /// those up to `k` after it; with no turn taken, or with the one that took
+    /// it gone, all of them come after it.
     fn turns(&self, part: Part) -> Vec<Member> {
         self.turns_among(&self.members(), part, &[])
     }
@@ -2044,80 +1936,92 @@ impl Net {
     /// [`members`](Net::members) as they stand, and passing over the nets
     /// `above` names, which the nets around hold still.
     fn turns_among(&self, members: &[Member], part: Part, above: &[NetId]) -> Vec<Member> {
-        let band = |stepping: Stepping| {
-            members
-                .iter()
-                .copied()
-                .filter(move |member| member.stepping == stepping)
-        };
-        let ring: Vec<Member> = band(Stepping::TakeTurns).collect();
-        let start = self.ring_start(&ring);
+        let start = self.round_goes_on_at(members);
         // A subnet held still by a firing in flight, or a net held still
         // for a firable transition that waits for its token, keeps its
-        // place in the ring, so the cursor finds it, but takes no turn.
-        let free = |member: &Member| {
+        // place in the round, but takes no turn.
+        let free = |member: &&Member| {
             !self.held(member) && !self.holds_member(member.id) && !above.contains(&member.id)
         };
-        match part {
-            Part::Ahead => band(Stepping::InnerFirst)
-                .chain(ring[start..].iter().copied())
-                .filter(free)
-                .collect(),
-            Part::Behind => ring[..start]
-                .iter()
-                .copied()
-                .chain(band(Stepping::OuterFirst))
-                .filter(free)
-                .collect(),
-        }
+        let turns = match part {
+            Part::Ahead => &members[start..],
+            Part::Behind => &members[..start],
+        };
+        turns.iter().filter(free).copied().collect()
     }
 
-    /// Where the round enters `ring`, take-turns members in walk order, all
-    /// of them or those a step has to ask
-    /// ([`members_to_ask`](Net::members_to_ask)): at 0 after this net, after
-    /// the member the cursor names, and past the end, so that every member
-    /// comes after this net's own turn, with no cursor or one that names no
-    /// member.
-    pub(crate) fn ring_start(&self, ring: &[Member]) -> usize {
-        match self.ring_cursor {
-            Some(cursor) if cursor.id == self.id => 0,
-            Some(cursor) => match ring.iter().position(|member| member.id == cursor.id) {
+    /// Where among `members`, in walk order, all of this net's or those a step
+    /// has to ask ([`members_to_ask`](Net::members_to_ask)), its round goes on:
+    /// at 0 after this net itself, after the member that last took a turn, and
+    /// past the end, so that this net comes first, with none or with one that
+    /// has left the round.
+    pub(crate) fn round_goes_on_at(&self, members: &[Member]) -> usize {
+        match self.last_turn {
+            Some(last) if last.id == self.id => 0,
+            Some(last) => match members.iter().position(|member| member.id == last.id) {
                 Some(at) => at + 1,
                 // It may be one that has nothing to do and is not asked.
-                None => self.cursor_stands(cursor).map_or(ring.len(), |cursor| {
-                    ring.partition_point(|member| member.stands() <= cursor)
+                None => self.stands_in_round(last).map_or(members.len(), |last| {
+                    members.partition_point(|member| member.stands() <= last)
                 }),
             },
-            None => ring.len(),
+            None => members.len(),
         }
     }
 
-    /// Where the member the ring's cursor names stands in walk order, if it
-    /// is in the ring: where it stood as it took its turn, or found by a
-    /// walk where it is there no more.
-    fn cursor_stands(&self, cursor: RingCursor) -> Option<(usize, usize, usize)> {
-        let there = cursor.at.and_then(|(place, token)| {
+    /// Where the net inside that last took a turn stands in walk order, if it
+    /// is still in the round: where it stood as it took its turn, or found by
+    /// a walk where it is there no more.
+    fn stands_in_round(&self, last: LastTurn) -> Option<(usize, usize, usize)> {
+        let there = last.at.and_then(|(place, token)| {
             let slot = self.places.get(place)?;
             let position = slot.position(token)?;
             let value: &dyn Any = &*slot.tokens[position].1;
             let net = (slot.meta.nested?.nets)(value)
                 .iter()
-                .position(|(_, inner)| inner.id == cursor.id)?;
-            (slot.meta.stepping == Stepping::TakeTurns).then_some((place, position, net))
+                .position(|(_, inner)| inner.id == last.id)?;
+            slot.meta.autonomous.then_some((place, position, net))
         });
         there.or_else(|| {
             self.members()
                 .iter()
-                .find(|member| member.id == cursor.id && member.stepping == Stepping::TakeTurns)
+                .find(|member| member.id == last.id)
                 .map(Member::stands)
         })
     }
 
-    /// Every net in a place of this net that holds nets and is not passive,
-    /// in walk order (places in declaration order, a place's tokens oldest
-    /// first, a token's nets in [`Nested::nets`] order, a subnet place's
-    /// subnet at its place), each with where it is and its place's rule. The
-    /// one walk every part of deep stepping goes through.
+    /// `member`, found earlier in a launch phase, with the position its token
+    /// has now: this net's own launches may have taken tokens that stood
+    /// before it. `None` where its token has gone from the place.
+    pub(crate) fn standing(&self, member: Member) -> Option<Member> {
+        let At::Token {
+            position,
+            token,
+            net,
+        } = member.at
+        else {
+            return Some(member);
+        };
+        let slot = &self.places[member.place];
+        if slot
+            .tokens
+            .get(position)
+            .is_some_and(|(id, _)| *id == token)
+        {
+            return Some(member);
+        }
+        let at = At::Token {
+            position: slot.position(token)?,
+            token,
+            net,
+        };
+        Some(Member { at, ..member })
+    }
+
+    /// The members of this net's round but the net itself: every autonomous
+    /// net in a place of this net, in walk order (places in declaration order,
+    /// a place's tokens oldest first, a token's nets in [`Nested::nets`] order,
+    /// a subnet place's subnet at its place), each with where it is.
     pub(crate) fn members(&self) -> Vec<Member> {
         self.members_among(false)
     }
@@ -2142,8 +2046,7 @@ impl Net {
             }
             // A window's tokens are its subnet's to step, so only a place
             // that holds nets of this net's own counts.
-            let stepping = meta.stepping;
-            if meta.window.is_some() || stepping == Stepping::Passive {
+            if meta.window.is_some() || !meta.autonomous {
                 continue;
             }
             // A subnet place: one net, at its place's position.
@@ -2152,7 +2055,6 @@ impl Net {
                     place,
                     at: At::Subnet,
                     id: subnet.net.id,
-                    stepping,
                 });
                 continue;
             }
@@ -2178,7 +2080,6 @@ impl Net {
                             net,
                         },
                         id: inner.id,
-                        stepping,
                     });
                 }
             }

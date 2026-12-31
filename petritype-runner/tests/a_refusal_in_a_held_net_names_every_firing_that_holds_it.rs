@@ -59,7 +59,9 @@ fn tavern(deep: bool, names: &[&str]) -> Net {
     for name in names {
         reads(&mut b, name, keg);
     }
-    b.build().expect("a tavern")
+    let mut net = b.build().expect("a tavern");
+    net.had_its_turn();
+    net
 }
 
 /// `Spot`, which holds a tavern, and `Look` and `Stare`, which read it.
@@ -219,7 +221,7 @@ fn a_launch_and_a_cancel_name_every_firing_at_a_port_the_first_to_begin_first() 
 fn firings_at_the_ports_of_two_nets_are_told_in_the_one_order_of_holders() {
     for apart in [false, true] {
         let mut h = H::new("deep");
-        // The cellar's own turn comes first.
+        // The turn is the cellar's.
         h.result("fire", json!({}));
         if apart {
             h.result("advance", json!({"by": 1}));
@@ -262,9 +264,15 @@ fn firings_at_the_ports_of_two_nets_are_told_in_the_one_order_of_holders() {
 #[test]
 fn a_net_held_by_its_token_and_at_a_port_names_the_firings_of_both() {
     let mut h = H::new("yard");
-    // The tavern's own turns come first.
+    // The tavern's own turns, the yard's two switched off.
+    for name in ["Look", "Stare"] {
+        h.result("switch_off", json!({"transition": name}));
+    }
     h.result("fire", json!({}));
     h.result("fire", json!({}));
+    for name in ["Look", "Stare"] {
+        h.result("switch_on", json!({"transition": name}));
+    }
     let state = h.result("get_state", json!({}));
     let token = state["marking"]["places"]["Spot"]["tokens"][0]["id"].clone();
     let path = json!([{"place": "Spot", "token": token, "net": ""}, {"place": "Cellar"}]);

@@ -236,7 +236,7 @@ fn it_has_nothing_of_a_token_place() {
     for (at, info) in places.iter().enumerate() {
         let place = PlaceId::new(at as u32);
         assert!(info.keys.is_empty() && !info.nested && !info.subnet && !info.serializable);
-        assert_eq!((info.stepping, info.style), (None, None));
+        assert_eq!((info.autonomous, info.style), (None, None));
         assert_eq!((info.count, net.count(place)), (0, 0));
         assert_eq!(net.tokens(place).count(), 0);
         assert_eq!(net.place_ref::<f64>(info.name), None, "no token type fits");
@@ -245,7 +245,7 @@ fn it_has_nothing_of_a_token_place() {
 }
 
 #[test]
-fn a_stepping_rule_on_one_is_refused() {
+fn one_that_says_whether_its_nets_are_autonomous_is_refused() {
     let mut b = NetBuilder::new();
     let keg = b.quantitative_place::<f64>("Keg");
     b.autonomous(keg, false);

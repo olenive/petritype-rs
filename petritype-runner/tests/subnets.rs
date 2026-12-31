@@ -9,7 +9,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use petritype::control::Control;
-use petritype::{Command, Launch, Lent, Net, NetBuilder, Outcome, Stepping, TakeArc, Templates};
+use petritype::{Command, Filter, Launch, Lent, Net, NetBuilder, Outcome, TakeArc, Templates};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params};
 use serde::{Deserialize, Serialize};
@@ -353,17 +353,13 @@ fn keyed_world(_: &Params) -> Result<Net, LoadError> {
 }
 
 /// `tower`: `Door` (Ada, Bo) `-Enter->` the `Lobby` port of `Floor`, whose
-/// subnet has `Lobby` (a port), `Room` (a subnet place, its rule the load
-/// parameter `room`, passive unless given) and `Hall`; `Gather` takes from
+/// subnet has `Lobby` (a port), `Room` (a subnet place, autonomous only where
+/// the load parameter `room` says true) and `Hall`; `Gather` takes from
 /// the floor's lobby and from the room's port `Den` at once, into the hall,
 /// and `Go In` from the lobby into the den. The room's `Sit` takes from its
 /// den into its `Seat`.
 fn tower(params: &Params) -> Result<Net, LoadError> {
-    let rule = match params.get("room").and_then(Value::as_str) {
-        None | Some("passive") => Stepping::Passive,
-        Some("inner_first") => Stepping::InnerFirst,
-        Some(other) => return Err(LoadError::InvalidParams(format!("no rule {other:?}"))),
-    };
+    let autonomous = params.get("room").and_then(Value::as_bool);
     let mut templates = Templates::new();
     templates.register("Room", |_: &Params| {
         let mut b = NetBuilder::new();
@@ -387,7 +383,7 @@ fn tower(params: &Params) -> Result<Net, LoadError> {
     let hall = b.place::<Hero>("Hall");
     let den = b.port_of::<Hero>(room, "Den");
     b.port(lobby);
-    b.stepping(room, rule);
+    b.autonomous(room, autonomous.unwrap_or(false));
     b.transition(
         "Gather",
         (
@@ -429,7 +425,7 @@ fn room_path() -> Value {
 /// `harbour`: a ship, a token's net built by the template `Ship`, whose
 /// `Load` takes `"crate"` from its `Deck` into the `Bay` port of its `Hold`,
 /// a subnet built by `Hold`, which `Stow`s it in its `Deep`; the world's
-/// `Scrap` takes the ship for scrap.
+/// `Scrap` takes the ship for scrap once nothing more can happen in it.
 fn harbour(_: &Params) -> Result<Net, LoadError> {
     let mut holds = Templates::new();
     holds.register("Hold", |_: &Params| {
@@ -478,7 +474,9 @@ fn harbour(_: &Params) -> Result<Net, LoadError> {
     b.seed(harbour, [ship]);
     b.transition(
         "Scrap",
-        (TakeArc::new(harbour).named("harbour"),),
+        (TakeArc::new(harbour)
+            .filter(Filter::equal("quiescent", true))
+            .named("harbour"),),
         (scrapyard.named("scrapyard"),),
         |_: Lent<Net>| ("scrap".to_owned(),),
     );
@@ -486,7 +484,7 @@ fn harbour(_: &Params) -> Result<Net, LoadError> {
 }
 
 /// `yard`: a worker, a bare net with `Todo [7] -Work-> Done`, waits in the
-/// passive `Pool` until `Hire` puts it on the `Bench` of the `Yard`, a port
+/// `Pool`, its nets driven, until `Hire` puts it on the `Bench` of the `Yard`, a port
 /// whose tokens carry nets.
 fn yard(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
@@ -542,7 +540,7 @@ impl std::fmt::Display for Refused {
 
 impl Error for Refused {}
 
-/// `arcs`: a passive `Level` (the conformance template); `Refuse` takes a
+/// `arcs`: a driven `Level` (the conformance template); `Refuse` takes a
 /// hero from its lobby and fails, putting the hero back; `Look` reads the
 /// lobby through a read arc; `Sweep` empties its exit hall through a reset arc. Each but `Refuse`
 /// takes a tick of its own, so that it can fire with nothing to take from a port. The net is
@@ -618,8 +616,9 @@ fn a_net_with_subnet_places_loads_and_each_subnet_is_known_from_the_load() {
     assert_eq!(
         entry,
         &json!({"subnet": {"nested_id": id, "path": l1(), "template": "Level",
-                           "marking_stamp": 0, "count": 0},
-                "ports": {"Lobby": {"count": 0, "tokens": []}, "Exit Hall": {"count": 0, "tokens": []}}})
+                           "marking_stamp": 0, "count": 1},
+                "ports": {"Lobby": {"count": 0, "tokens": []}, "Exit Hall": {"count": 0, "tokens": []},
+                          "Gate": {"count": 1, "tokens": [{"id": "0", "label": "\"open\""}]}}})
     );
     // All of each but the real clock's reading, which moves by itself.
     let clockless = |mut state: Value| {
@@ -725,7 +724,9 @@ fn the_levels_net_runs_to_rest_and_no_request_sets_a_level_s_reward() {
         json!({"Enter": 3, "Climb": 3, "Leave": 3})
     );
     for level in ["Level 1", "Level 2"] {
-        assert_eq!(state["marking"]["places"][level]["subnet"]["count"], 0);
+        let entry = &state["marking"]["places"][level];
+        assert_eq!(entry["subnet"]["count"], 1, "nobody is left inside");
+        assert_eq!(entry["ports"]["Gate"]["count"], 1, "and the gate is open");
     }
     let outside = h.result("query", json!({"places": ["Outside"]}));
     let heroes: Vec<Value> = outside["matches"]
@@ -764,8 +765,8 @@ fn the_outer_topology_lists_a_subnet_place_with_its_ports_and_arcs_name_a_port()
     );
     let level = &topology["places"][1];
     assert_eq!(
-        (&level["type_name"], &level["subnet"], &level["stepping"]),
-        (&json!("Level"), &json!(true), &json!("inner_first"))
+        (&level["type_name"], &level["subnet"], &level["autonomous"]),
+        (&json!("Level"), &json!(true), &json!(true))
     );
     assert!(level.get("serializable").is_none());
     let ports: Vec<&Value> = level["ports"]
@@ -774,7 +775,7 @@ fn the_outer_topology_lists_a_subnet_place_with_its_ports_and_arcs_name_a_port()
         .iter()
         .map(|p| &p["name"])
         .collect();
-    assert_eq!(ports, [&json!("Lobby"), &json!("Exit Hall")]);
+    assert_eq!(ports, ["Lobby", "Exit Hall", "Gate"]);
     assert!(level["ports"][0].get("port").is_none());
     let arcs = topology["arcs"].as_array().unwrap();
     assert!(arcs.contains(
@@ -799,12 +800,15 @@ fn a_subnet_s_own_topology_marks_its_ports_and_so_does_a_net_loaded_alone() {
             .collect()
     };
     let inside = h.result("get_state", json!({"path": l1()}));
-    assert_eq!(marks(&inside), [json!(true), Value::Null, json!(true)]);
+    assert_eq!(
+        marks(&inside),
+        [json!(true), Value::Null, json!(true), json!(true)]
+    );
     h.result("load", json!({"net": "lone-level"}));
     let alone = h.result("get_state", json!({}));
     assert_eq!(
         marks(&alone),
-        [json!(true), Value::Null, json!(true)],
+        [json!(true), Value::Null, json!(true), json!(true)],
         "every net shows its own ports"
     );
 }
@@ -857,7 +861,7 @@ fn a_subnet_step_names_its_subnet_and_the_wrong_steps_name_none() {
 
 #[test]
 fn two_depths_of_subnets() {
-    let mut h = loaded("tower", json!({"room": "inner_first"}));
+    let mut h = loaded("tower", json!({"room": true}));
     let room = h.nested_id(&room_path());
     assert_eq!(
         h.result("get_state", json!({"nested_id": room}))["path"],
@@ -871,6 +875,7 @@ fn two_depths_of_subnets() {
     );
     h.send("fire", json!({"wait": true})); // Enter
     h.send("fire", json!({"wait": true})); // the floor's Go In
+    h.send("fire", json!({"wait": true})); // Enter again, whose turn it is
     let lines = h.send("fire", json!({"wait": true})); // the room's Sit, two levels down
     let answer = &lines.last().unwrap()["result"]["firings"][0];
     assert_eq!(
@@ -1067,7 +1072,8 @@ fn a_firing_names_a_port_by_the_object_and_so_does_the_log() {
         (&launched["firing"], &launched["tokens"]),
         (
             &json!(1),
-            &json!([{"arc": "hero", "place": "Door", "id": ada, "does": "take"}])
+            &json!([{"arc": "hero", "place": "Door", "id": ada, "does": "take"},
+                    {"arc": "gate", "place": "Level 1", "port": "Gate", "id": "0", "does": "take"}])
         )
     );
     let landed = outer(&enter, "landed")[0];
@@ -1078,7 +1084,7 @@ fn a_firing_names_a_port_by_the_object_and_so_does_the_log() {
         (&json!("hero"), &json!("Level 1"), &json!("Lobby")),
         "a port by `port` beside `place`"
     );
-    // Every hero through level 1, `Enter` being declared before `Climb`.
+    // Every hero through level 1, for whom `Climb` waits.
     for _ in 0..11 {
         h.send("fire", json!({"wait": true}));
     }
@@ -1234,13 +1240,16 @@ fn a_subnet_place_s_entry_holds_its_subnet_and_its_ports_under_the_token_limit()
     }
     // A level is encapsulated, as every net not declared exposed is, and its arena
     // is no port, so a hero reaches it by walking in, not by an inject
-    // (DESIGN §6.9): level 2 is inner first, and Bram walks in.
-    h.send("fire", json!({"wait": true}));
+    // (DESIGN §6.9): Ada enters level 1 and walks in there, and then it is
+    // level 2's turn, and Bram walks in.
+    for _ in 0..3 {
+        h.send("fire", json!({"wait": true}));
+    }
     let state = h.result("get_state", json!({"token_limit": 2}));
     let entry = &state["marking"]["places"]["Level 2"];
     assert_eq!(
-        entry["subnet"]["count"], 4,
-        "its ports included, and its own places"
+        entry["subnet"]["count"], 5,
+        "its ports included, the token of its gate among them, and its own places"
     );
     assert_eq!(entry["ports"]["Lobby"]["count"], 3);
     assert_eq!(
@@ -1390,8 +1399,13 @@ fn a_port_s_token_is_read_through_its_subnet() {
     );
     let ada = produced["id"].clone();
     // The subnet minted her id in the lobby; the world's own places hold no
-    // token by it, and a port's tokens are read through the subnet.
-    assert_eq!(h.error("get_token", json!({"id": ada})), "unknown_token");
+    // token by the id she had there, and a port's tokens are read through the
+    // subnet.
+    let at_the_door = outer(&lines, "launched")[0]["tokens"][0]["id"].clone();
+    assert_eq!(
+        h.error("get_token", json!({"id": at_the_door})),
+        "unknown_token"
+    );
     let value = h.result("get_token", json!({"id": ada, "path": l1()}));
     assert_eq!(
         (&value["place"], &value["kind"], &value["value"]),
@@ -1524,8 +1538,8 @@ fn filters_and_distinct_name_a_port_by_the_object() {
 #[test]
 fn a_change_is_told_once_by_the_net_through_which_it_was_made() {
     let mut h = loaded_levels();
-    // Enter, told by the world, whose set empties while Enter is in flight
-    // and is as it was once it lands, Bram waiting.
+    // Enter, told by the world, whose set empties at the launch, the gate
+    // being taken. The landing tells the thread given back.
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         sequence(&lines),
@@ -1542,10 +1556,7 @@ fn a_change_is_told_once_by_the_net_through_which_it_was_made() {
         outer(&lines, "enabled")[0]["transitions"],
         json!({"Enter": degree(0, false)})
     );
-    assert_eq!(
-        outer(&lines, "enabled")[1]["transitions"],
-        json!({"Enter": degree(1, false)})
-    );
+    assert_eq!(outer(&lines, "enabled")[1]["transitions"], json!({}));
     // Walk In, told by the level alone, whose set empties while Walk In is
     // in flight. The world's `enabled` says only its threads in use, which
     // count the functions of the nets inside it.
@@ -1612,7 +1623,7 @@ fn after_a_change_of_a_port_both_nets_enabled_sets_are_compared_the_outer_first(
 
 #[test]
 fn a_net_s_enabled_precedes_the_nets_inside_it_at_two_depths() {
-    let mut h = loaded("tower", json!({"room": "inner_first"}));
+    let mut h = loaded("tower", json!({"room": true}));
     h.send("fire", json!({"wait": true})); // Enter
     let lines = h.send("fire", json!({"wait": true})); // the floor's Go In, into the room's den
     let paths: Vec<&Value> = inner(&lines, "enabled")
@@ -1630,23 +1641,22 @@ fn told_by_the_outer_net_the_subnet_s_stamp_rides_along_and_it_goes_on_from_ther
     let before = h.stamp(&l1());
     let lines = h.send("fire", json!({"wait": true})); // Enter, into level 1's lobby
     assert_eq!(
+        outer(&lines, "launched")[0]["subnet_marking_stamps"],
+        json!({"Level 1": before + 1}),
+        "the token of the gate taken"
+    );
+    assert_eq!(
         outer(&lines, "landed")[0]["subnet_marking_stamps"],
-        json!({"Level 1": before + 1})
+        json!({"Level 1": before + 2})
     );
-    assert!(
-        outer(&lines, "launched")[0]
-            .get("subnet_marking_stamps")
-            .is_none(),
-        "Door is the world's"
-    );
-    assert_eq!(inner(&lines, "enabled")[0].1["marking_stamp"], before + 1);
+    assert_eq!(inner(&lines, "enabled")[0].1["marking_stamp"], before + 2);
     let lines = h.send("fire", json!({"wait": true})); // Walk In, told by the level
     assert_eq!(
         inner(&lines, "launched")[0].1["marking_stamp"],
-        before + 2,
+        before + 3,
         "no stamp skipped"
     );
-    assert_eq!(inner(&lines, "landed")[0].1["marking_stamp"], before + 3);
+    assert_eq!(inner(&lines, "landed")[0].1["marking_stamp"], before + 4);
 }
 
 #[test]
@@ -1699,7 +1709,7 @@ fn a_subnet_s_entry_and_a_token_read_in_it_carry_its_stamp() {
 
 #[test]
 fn one_notification_may_carry_both_fields() {
-    let mut h = loaded("tower", json!({})); // the room passive: its den keeps what it is given
+    let mut h = loaded("tower", json!({})); // the room driven: its den keeps what it is given
     h.send("fire", json!({"wait": true})); // Enter Ada
     // The floor's Go In, out of its own lobby and into the room's den: its
     // launch takes from the lobby, which the world sees, and its landing
@@ -1735,9 +1745,10 @@ fn one_notification_may_carry_both_fields() {
 
 #[test]
 fn deeper_down_the_wrapper_carries_the_loaded_net_s_stamp_unchanged() {
-    let mut h = loaded("tower", json!({"room": "inner_first"}));
+    let mut h = loaded("tower", json!({"room": true}));
     h.send("fire", json!({"wait": true})); // Enter
     h.send("fire", json!({"wait": true})); // Go In
+    h.send("fire", json!({"wait": true})); // Enter again, whose turn it is
     let world = h.stamp(&json!([]));
     let floor = h.stamp(&floor_path());
     let lines = h.send("fire", json!({"wait": true})); // the room's Sit, out of its den, which the floor sees

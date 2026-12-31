@@ -106,14 +106,14 @@ fn a_net_no_template_built_saves_the_form_a_net_of_a_template_has_without_the_na
                 "Dough": [2, 3], "Shelf": [10], "Buses": [], "Flour": 1.5,
                 "Hall": [{
                     "template": "Cabin", "marking": {"Seats": ["Ada"]}, "params": {},
-                    "switched_on": {}, "stepping": {}, "counts": {}, "highest_firing": 0,
+                    "switched_on": {}, "autonomous": {}, "counts": {}, "highest_firing": 0,
                 }],
             },
             // No `built_with`, though it was built with another heat: that
             // tells a template what to build with.
             "params": {"heat": 230},
             "switched_on": {"Bake": false, "Clean": true},
-            "stepping": {"Buses": "passive", "Hall": "inner_first"},
+            "autonomous": {"Buses": false, "Hall": true},
             "counts": {"Bake": {"landed": 1, "failed": 0}},
             // The reservation's.
             "highest_firing": 2,
@@ -229,7 +229,7 @@ fn a_token_read_as_json_outside_a_save_gives_the_net_it_carries_as_its_own_save_
     assert_eq!(
         json.expect("it has a form"),
         json!({"name": "1", "cabin": {
-            "marking": {"Seats": ["Ada"]}, "params": {}, "switched_on": {}, "stepping": {},
+            "marking": {"Seats": ["Ada"]}, "params": {}, "switched_on": {}, "autonomous": {},
             "counts": {}, "highest_firing": 0,
         }})
     );

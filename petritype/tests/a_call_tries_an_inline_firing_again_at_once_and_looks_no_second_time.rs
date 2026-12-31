@@ -177,8 +177,11 @@ fn desk(make: Make) -> Desk {
         .wait_between_tries(Timing::after(secs(5)));
     doing(&mut b, "Free", usize::from(make.free), |_| true);
     doing(&mut b, "Book", usize::from(make.booking), |_| true).waits_for_launch();
+    let mut net = b.build().unwrap();
+    // So that the subnet has the first turn.
+    net.had_its_turn();
     Desk {
-        net: b.build().unwrap(),
+        net,
         hand,
         moving: make.moving,
         shop,
@@ -709,17 +712,15 @@ fn a_run_tries_an_inline_firing_again_at_once_and_looks_again_as_it_goes_on() {
                         let before = concurrent && on == 1;
                         [&AGAIN[..], free(before), &OTHER, free(!before)].concat()
                     } else {
-                        let step = concurrent && !inside && !free(true).is_empty();
-                        let launched = if step {
-                            &[
-                                "Mine launched",
-                                "Free launched",
-                                "Mine failed try",
-                                "Free landed",
-                            ]
-                        } else {
-                            &LAUNCHED[..]
+                        let step = concurrent && !free(true).is_empty();
+                        // `Free`, of the net around, lands before `Mine`, of
+                        // the net inside.
+                        let landing = match inside {
+                            true => ["Free landed", "Mine failed try"],
+                            false => ["Mine failed try", "Free landed"],
                         };
+                        let both = [["Mine launched", "Free launched"], landing].concat();
+                        let launched = if step { &both[..] } else { &LAUNCHED[..] };
                         let (first, then) = if on == 6 {
                             (&OTHER[..], &[][..])
                         } else {

@@ -867,7 +867,7 @@ fn car(finish: Option<&Finish>) -> Net {
     b.build().expect("the car builds")
 }
 
-/// A net whose one place, `Hold`, passive, holds `inner`.
+/// A net whose one place, `Hold`, driven, holds `inner`.
 fn holding(inner: Net) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -895,7 +895,7 @@ fn work(net: &mut Net) {
 }
 
 /// The net of a step case, one step of it made. Where it carries nets, `Lot` and
-/// `Bay`, passive, hold them, and `Crush`, inline, takes the one at `Bay` and an
+/// `Bay`, driven, hold them, and `Crush`, inline, takes the one at `Bay` and an
 /// operator; the operator is there where that net is busy.
 fn step_net(stepped: Stepped, finish: &Finish) -> Net {
     let mut b = NetBuilder::new();

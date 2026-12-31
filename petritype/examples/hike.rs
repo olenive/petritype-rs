@@ -269,7 +269,7 @@ mod tests {
     /// while it is the only one enabled, the whole marking checked after
     /// each firing, and nothing enabled at the end. A leg, a snack and a
     /// bench keep their ids, passed on; each energy is a new token, and
-    /// `Energy` holds one throughout. The engine's own stepping makes the
+    /// `Energy` holds one throughout. The engine's own choice makes the
     /// same firings.
     #[test]
     fn the_hike_follows_its_stated_run() {

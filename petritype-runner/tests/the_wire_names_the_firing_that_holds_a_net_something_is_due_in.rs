@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -60,7 +60,6 @@ fn yard(late: bool, gate: &Gate) -> Result<NetBuilder, LoadError> {
     b.exposed();
     let bay = b.place_nested::<Net>("Bay");
     b.seed(bay, [till(late)?]);
-    b.stepping(bay, Stepping::OuterFirst);
     let moved = b.place_nested::<Net>("Moved");
     let go = b.place::<u32>("Go");
     b.serializable(go);

@@ -115,7 +115,7 @@
            ]
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -531,7 +531,7 @@
            ]
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [

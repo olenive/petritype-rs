@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
 use petritype::{
     Clock, DueKind, Event, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, PassOn,
-    PlaceRef, Priority, ReadArc, SelectionFault, Stepping, TakeArc, Timing, TransitionId, Waiting,
+    PlaceRef, Priority, ReadArc, SelectionFault, TakeArc, Timing, TransitionId, Waiting,
 };
 
 use crate::support;
@@ -395,7 +395,7 @@ struct HeldBox {
     gate: Gate,
 }
 
-fn held_box(stepping: Stepping, moving: bool) -> HeldBox {
+fn held_box(moving: bool) -> HeldBox {
     let gate = Gate::new();
     let held = gate.clone();
     let mut inside_box = open();
@@ -420,7 +420,6 @@ fn held_box(stepping: Stepping, moving: bool) -> HeldBox {
     let (orders, check) = checked(&mut b);
     let boxes = b.place_nested::<Net>("Boxes");
     b.seed(boxes, [inside_box.build().unwrap()]);
-    b.stepping(boxes, stepping);
     let shipped = b.place::<u32>("Shipped");
     b.transition(
         "Ship",
@@ -471,17 +470,16 @@ impl HeldBox {
 fn a_hold_the_next_step_of_the_net_around_ends_counts_as_a_launch_to_come() {
     for mode in MODES {
         for moving in CLOCKS {
-            for stepping in [
-                Stepping::InnerFirst,
-                Stepping::TakeTurns,
-                Stepping::OuterFirst,
-            ] {
-                let case = format!("{mode:?}, moving {moving}, {stepping:?}");
-                let mut held = held_box(stepping, moving);
+            for box_first in [true, false] {
+                let case = format!("{mode:?}, moving {moving}, the box first {box_first}");
+                let mut held = held_box(moving);
                 assert!(held.net.fire(held.check).unwrap().unwrap().is_reserved());
                 let work = held.work;
                 let working = held.in_box(|inner| inner.fire(work)).unwrap().unwrap();
                 assert!(!working.is_reserved(), "{case}");
+                if box_first {
+                    held.net.had_its_turn();
+                }
                 assert_eq!(
                     held.net.fire(None).unwrap(),
                     None,

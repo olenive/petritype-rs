@@ -244,7 +244,6 @@ fn a_firing_inside_that_a_failed_call_launched_is_logged_with_where_its_net_is()
     ships(&mut boat, "Ship C", &[1], true);
     let mut b = NetBuilder::new();
     let boats = b.place_nested::<Net>("Boats");
-    b.stepping(boats, petritype::Stepping::TakeTurns);
     b.seed(boats, [boat.build().unwrap()]);
     let mut net = b.build().unwrap();
     net.observe_with(seen, stops);

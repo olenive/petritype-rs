@@ -412,10 +412,9 @@
 //!   [`NetBuilder::place_nested`] the place that holds such tokens.
 //!   [`Net::nested`] reads a token's inner nets. An unnamed [`Net::fire`]
 //!   fires one transition, in the net or in one of its inner nets, its
-//!   [`Firing::path`] saying where, in the order each nested place's
-//!   [`Stepping`] rule gives ([`NetBuilder::stepping`]: inner first, the
-//!   default, take turns, outer first, or passive, which leaves a place's
-//!   inner nets to the program); it is in flight like any other, and
+//!   [`Firing::path`] saying where: the net and its inner nets have
+//!   [turns](Nested#turns), but for the inner nets of a place that leaves them
+//!   to the program ([`NetBuilder::autonomous`]); it is in flight like any other, and
 //!   [`Net::wait`] waits for it. [`Net::is_quiescent_deep`] asks
 //!   whether the net is quiescent, with no transition enabled and no firing
 //!   under way at any depth, and a token's key `quiescent` says it of the nets
@@ -439,7 +438,7 @@
 //!   [`NetBuilder::group`] declares one, [`NetBuilder::in_group`] and
 //!   [`TransitionBuilder::group`] put a node in it, and [`Net::groups`],
 //!   [`PlaceInfo::group`] and [`TransitionInfo::group`] read them back.
-//!   Firing, stepping, ids, saving and the events are those of the same net
+//!   Firing, turns, ids, saving and the events are those of the same net
 //!   with no groups.
 //! - The [`control`] module is the buttons a net declares:
 //!   [`NetBuilder::control`] adds a [`Control`](control::Control),
@@ -491,7 +490,7 @@
 //!   [`Mode`](drivers::Mode) picks the loop: sequential, where the selector
 //!   chooses one transition at a time, or concurrent, where everything
 //!   enabled is launched at once, each launch the selector's choice, in the
-//!   net and in the nets inside it as their stepping rules let them go,
+//!   net and in the nets inside it in turn,
 //!   each only when its transition function can start within the run's
 //!   thread limit, a transition function using `1 / per_thread` of a thread
 //!   ([`TransitionBuilder::per_thread`]); [`Limits`](drivers::Limits) ends
@@ -556,7 +555,7 @@
 //!   whole marking with one, emitting a single [`Event::Resynced`]. A
 //!   `Templates` registry builds nets by name and stamps them, so that a
 //!   `Net` is itself `Serialize` (`{"template", "marking", "params",
-//!   "built_with"?, "switched_on", "stepping", "counts", "highest_firing"}`) and `Deserialize`, rebuilt from the registry
+//!   "built_with"?, "switched_on", "autonomous", "counts", "highest_firing"}`) and `Deserialize`, rebuilt from the registry
 //!   in `Templates::scope`, and `Net::duplicate` copies one: which is how a token
 //!   that carries a net is saved, loaded, and snapshotted
 //!   ([`Nested`] gains `duplicate`). [`KeyValue`] becomes `Serialize` and
@@ -730,9 +729,9 @@ pub use limits::{Holding, LeftBehind, Limit, RoomReserved};
 pub use loan::{Loan, ReadLoan};
 #[cfg(feature = "serde")]
 pub use marking::Marking;
+pub use nested::Nested;
 #[doc(hidden)]
 pub use nested::SubnetObservers;
-pub use nested::{Nested, Stepping};
 pub use net::{Net, PlaceInfo};
 pub use observe::{Inside, ObserverId, Observing};
 #[doc(hidden)]

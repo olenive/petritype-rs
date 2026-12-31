@@ -20,7 +20,7 @@
 //! declares, the key `quiescent`, which is the library's: true when every net
 //! the token carries is quiescent, with no transition enabled and no firing
 //! under way at any depth ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)),
-//! and so for a token that carries none. In a [passive](crate::Stepping::Passive)
+//! and so for a token that carries none. In a [driven](crate::NetBuilder::autonomous)
 //! place, the token's own or one deeper down, an enabled transition does not
 //! count. A standard filter reads the key as any key that is true or false. So
 //! an arc can take a token once the work inside it is done:

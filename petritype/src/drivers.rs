@@ -40,8 +40,8 @@
 //! [selector](crate::NetBuilder::selector) among
 //! the [firable](crate::TransitionStatus::firable) ones, each firing complete before the next
 //! begins, and, if its tokens carry nets of their own
-//! ([`Nested`](crate::Nested)), the inner nets' firings in the order their
-//! places' [`Stepping`](crate::Stepping) rules give. The tries due launch
+//! ([`Nested`](crate::Nested)), the inner nets' firings in
+//! [turn](crate::Nested#turns) with it. The tries due launch
 //! before anything new is chosen, and a firing of the net run in flight,
 //! whoever launched it, lands first, and so does one that the run launched in a
 //! net inside; one that the program launched there is not waited for. It is
@@ -126,7 +126,7 @@
 //!
 //! 1. the **first landing**: what has come home lands, what is out of time
 //!    fails and every return of a function the engine abandoned is told,
-//!    in the net and every net inside it, a passive place's included, a net
+//!    in the net and every net inside it, a driven place's included, a net
 //!    before the nets inside it and each net's in the order launched, so
 //!    that the round judges what it launches with the shares those give
 //!    back;
@@ -188,28 +188,20 @@
 //!
 //! The nets inside the net, a token's nets and a subnet place's subnet, at
 //! any depth, launch beside it. Each pass of a round's launch phase goes over
-//! the whole tree, in which every net takes its round as its places'
-//! [`Stepping`](crate::Stepping) rules order it, and each net's own turn in it
-//! is a launch sweep of its own transitions, every launch its own choice, every
-//! transition function within the call's one thread limit, and none landing
-//! before the land phase. In a round a net gives the turn to launch to three
-//! groups, in this order, and a later group launches only where the earlier
-//! ones have launched nothing in that round:
+//! the whole tree. In it each net gives every member of its round a
+//! [turn](crate::Nested#turns), in the order that its round has as the launch
+//! phase first comes to the net. The net's own turn is a launch sweep of its own
+//! transitions, every launch its own choice, every transition function within
+//! the call's one thread limit, and none landing before the land phase. The turn
+//! of a net inside gives each member of that net's round a turn in the same way.
+//! The net's round then goes on after the member that last launched or reserved
+//! a firing.
 //!
-//! 1. the nets of the **inner-first** places, all of them;
-//! 2. the **ring**: the net's own sweep and a round of every net of the
-//!    take-turns places, each in every pass, from where the ring's cursor
-//!    says;
-//! 3. the nets of the **outer-first** places, all of them.
-//!
-//! The nets of **passive** places, and the nets a transition function holds,
-//! are never stepped by the driver. A rule orders launches and makes no net
-//! wait for a function that is running: after a slow one was launched in an
-//! inner-first net, the net around launches in the next round, which begins
-//! at once. An inline firing lands at the end of its round, so what it makes
-//! possible inside still goes before the net around. A net whose work cannot
-//! launch now, for want of a thread or because the net is held, has nothing
-//! to launch, and a reservation is no launch.
+//! The driver never fires a **driven** net
+//! ([`NetBuilder::autonomous`](crate::NetBuilder::autonomous)) nor one a
+//! transition function holds. A turn orders launches and makes no net wait for a
+//! function that is running. A net whose work cannot launch now, for want of a
+//! thread or because the net is held, is passed over.
 //!
 //! A firing in flight inside lands in the net that launched it, found by
 //! the way down to it, each net on the way by its id, so two nets of one
@@ -413,7 +405,7 @@ use crate::firing::{
     Done, Firing, FunctionWatch, Job, More, Outcome, Ping, Seat, Seats, Unseated, Went,
 };
 use crate::ids::{FiringId, NetId, TransitionId};
-use crate::nested::{Member, RingCursor};
+use crate::nested::{LastTurn, Member};
 use crate::net::Net;
 use crate::observe::{FailureListener, Heard, resume};
 use crate::thread_limit::ThreadLimit;
@@ -451,8 +443,7 @@ use crate::why_ended::{EndReason, WaitedFor, WhyEnded};
 pub enum Mode {
     /// An unnamed [`Net::fire`], waited for, in a loop: one firing at a
     /// time, in the net or in
-    /// one of its inner nets, in the order the
-    /// [`Stepping`](crate::Stepping) rules give; the net's own turn is its
+    /// one of its inner nets, in [turn](crate::Nested#turns); the net's own turn is its
     /// [selector](crate::NetBuilder::selector)'s choice, fired to completion before the
     /// loop asks again. Deterministic given the selectors. It states no
     /// thread limit: it is judged by the one in force in the net's tree
@@ -468,8 +459,7 @@ pub enum Mode {
     /// cannot start for want of a thread is not launched. The run goes by [rounds](self#rounds), and which
     /// function comes home first is wall-clock order. The nets inside the
     /// net, at any depth, launch beside it in the same way, within the same
-    /// limit, as the [`Stepping`](crate::Stepping) rules let them go;
-    /// see [the module docs](self#nets-inside-the-net).
+    /// limit, in turn; see [the module docs](self#nets-inside-the-net).
     Concurrent,
     /// [`Concurrent`](Mode::Concurrent), stating a thread limit of
     /// `threads` threads, in force in the net's tree from then on: for a
@@ -522,7 +512,7 @@ pub struct Limits {
     /// still, whenever the net is at rest and something is due at or before
     /// it ([`Net::next_due`]), the run advances the clock there and goes
     /// on; when nothing more is, it advances the clock to `until` and ends.
-    /// It launches a try due in a passive place's net on the way, as any
+    /// It launches a try due in a driven place's net on the way, as any
     /// other, and fails a firing between tries there at its deadline; but
     /// what it cannot bring about it cannot advance past
     /// ([`Net::advance`]), and it ends there. Nor does it advance the clock
@@ -530,7 +520,7 @@ pub struct Limits {
     /// token an abandoned function keeps, or a loan the program has not
     /// dropped: it ends where the clock stands. On a clock that moves, at
     /// rest before `until` it sleeps until the next thing due, rechecks and
-    /// the tries and deadlines of firings between tries in a passive
+    /// the tries and deadlines of firings between tries in a driven
     /// place's nets included, or `until`, not ending sooner for want of
     /// anything to do. There it launches nothing once `until` has passed, a
     /// try due included: the round that begins once the clock reads `until`
@@ -572,7 +562,7 @@ pub struct Limits {
     /// ends it where a round more
     /// would launch or reserve something, counting priority, the order
     /// timed transitions came due, a hold the next step of the net around
-    /// would end and a try due then in any net of the tree, a passive
+    /// would end and a try due then in any net of the tree, a driven
     /// place's included, and else is at rest; a choice such a round could
     /// not make, a priority
     /// that is not a finite number or a timing that fails, ends the run
@@ -1648,7 +1638,7 @@ fn end_at_until(
 /// ([`Net::go_on_inside`]). On a
 /// clock that moves, while a timed transition, or a try or the deadline of
 /// a firing between tries in any net of the tree no firing holds still, a
-/// passive place's included, is due later than `since`, the reading as the
+/// driven place's included, is due later than `since`, the reading as the
 /// round looked, or came due since, or short of `until`, it sleeps until
 /// the next thing due or `until`,
 /// whichever is first, on the clock's source of real time, and goes on: at
@@ -2108,7 +2098,7 @@ fn launch_phase(
         return launched;
     }
     let mut timed = Vec::new();
-    let mut gone = HashMap::new();
+    let mut rounds = HashMap::new();
     loop {
         let mut pass = Pass {
             crew: &mut *crew,
@@ -2116,7 +2106,7 @@ fn launch_phase(
             tally: &mut *tally,
             ending: &mut *ending,
             timed: &mut timed,
-            gone: &mut gone,
+            rounds: &mut rounds,
             above: net.held_from_around(),
             passed_over: Vec::new(),
             let_go: Vec::new(),
@@ -2454,8 +2444,8 @@ fn endless_rounds<F>(
 /// One pass of a round's launch phase over the net and every net inside it,
 /// at any depth.
 ///
-/// Each net takes its round as its places' [`Stepping`](crate::Stepping)
-/// rules order it ([`Pass::round`]), and its own turn in it is one maximal
+/// Each net gives every member of its round a turn ([`Pass::round`]), and its
+/// own turn is one maximal
 /// step of its own transitions ([`Pass::own`]): every launch its own
 /// choice, every transition function handed to the one crew. Each firing
 /// goes with the way down to the net that launched it, by which it lands.
@@ -2469,9 +2459,10 @@ struct Pass<'p> {
     /// The timed transitions launched or reserved in the launch phase so
     /// far, by net, in this pass and those before it.
     timed: &'p mut Vec<(NetId, TransitionId)>,
-    /// The first group of each net, by id, that launched in the launch phase
-    /// so far, in this pass and those before it: none after it launches.
-    gone: &'p mut HashMap<NetId, Group>,
+    /// The turns of each net that holds nets, by its id, in the order its
+    /// round had as the launch phase first came to it, which every pass
+    /// keeps. Nothing lands in a launch phase, so no member is added.
+    rounds: &'p mut HashMap<NetId, Arc<[Turn]>>,
     /// The nets the nets around the one whose round it is hold still, at
     /// any depth inside it: a net may hold a net deeper than its own
     /// tokens' through a window.
@@ -2482,87 +2473,51 @@ struct Pass<'p> {
     let_go: Vec<NetId>,
 }
 
-/// The groups a net gives the turn to launch to in a round, in their order
-/// (`nets-inside-nets.md` 23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
-    /// The nets in its inner-first places.
-    InnerFirst,
-    /// The net itself and the nets in its take-turns places.
-    Ring,
-}
-
 impl Pass<'_> {
-    /// One net's round in this pass, `way` the way down to it: the three
-    /// groups of the [`Stepping`](crate::Stepping) rules, where each net a
-    /// group lets go launches what its own rules let go, all of them
-    /// together, and a group goes only where those before it have launched
-    /// nothing in this round, in this pass or one before it. A firing in
-    /// flight holds no group back, whoever launched it, nor does a
-    /// reservation, which is no launch. Returns how many firings it launched
-    /// or reserved, the nets inside it included.
-    ///
-    /// 1. Every net in an inner-first place.
-    /// 2. The ring, from where its cursor says: this net's own step and
-    ///    every net in a take-turns place, each in turn and every one in
-    ///    every pass, so that none waits on another. The cursor moves to
-    ///    each member that launched anything, this net included, a turn
-    ///    that a panic ended too.
-    /// 3. Every net in an outer-first place.
-    ///
-    /// The nets this net holds still ([`NetHeld`](crate::NetHeld)) take no
-    /// round, in whichever group.
+    /// One net's round in this pass, `way` the way down to it: a turn for each
+    /// of its members (`nets-inside-nets.md` 23), and how many firings they
+    /// launched or reserved, the nets inside included. The net keeps the member
+    /// that launched or reserved something last, in a turn that a panic
+    /// ended too. The nets this net holds still ([`NetHeld`](crate::NetHeld))
+    /// are passed over.
     fn round(&mut self, net: &mut Net, way: &mut Way) -> u64 {
+        if !net.holds_nets {
+            return self.own_turn(net, way);
+        }
+        let round = self.rounds.entry(net.id);
+        let round = Arc::clone(round.or_insert_with(|| net.round().into()));
         let mut began = 0;
-        let round = net.round();
-        let before = self.tally.launched;
-        for member in &round.inner_first {
-            if !self.ending.is_clear() {
-                return began;
-            }
-            began += self.member(net, member, way);
-        }
-        self.note(net, Group::InnerFirst, before);
-        if self.gone.get(&net.id) == Some(&Group::InnerFirst) {
-            return began;
-        }
-        let before = self.tally.launched;
-        for turn in &round.ring {
+        for turn in round.iter() {
             if !self.ending.is_clear() {
                 return began;
             }
             match turn {
-                Turn::Own => {
-                    let (own, ended) = self.turn(|pass| pass.own(net, way));
-                    began += own;
-                    if own > 0 {
-                        net.took_own_turn();
-                    }
-                    resume(ended);
-                }
+                Turn::Own => began += self.own_turn(net, way),
                 Turn::Member(member) => {
-                    let (inside, ended) = self.turn(|pass| pass.member(net, member, way));
+                    let Some(member) = net.standing(*member) else {
+                        continue;
+                    };
+                    let (inside, ended) = self.turn(|pass| pass.member(net, &member, way));
                     began += inside;
                     if inside > 0 {
-                        net.ring_cursor = Some(RingCursor::of(member));
+                        net.last_turn = Some(LastTurn::of(&member));
                     }
                     resume(ended);
                 }
             }
         }
-        self.note(net, Group::Ring, before);
-        if self.gone.contains_key(&net.id) {
-            return began;
-        }
-        // Asked afresh: this net's own step may have taken a token that
-        // carries one, or put one in.
-        for member in &net.outer_first() {
-            if !self.ending.is_clear() {
-                break;
-            }
-            began += self.member(net, member, way);
-        }
         began
+    }
+
+    /// `net`'s own turn in its round, and how many firings it launched or
+    /// reserved.
+    fn own_turn(&mut self, net: &mut Net, way: &Way) -> u64 {
+        let (own, ended) = self.turn(|pass| pass.own(net, way));
+        if own > 0 {
+            net.took_own_turn();
+        }
+        resume(ended);
+        own
     }
 
     /// Takes `turn`, and hands back how many firings it launched or
@@ -2573,15 +2528,6 @@ impl Pass<'_> {
         match catch_unwind(AssertUnwindSafe(|| turn(self))) {
             Ok(began) => (began, None),
             Err(panic) => (self.tally.reserved - before, Some(panic)),
-        }
-    }
-
-    /// Notes that `group` of `net` launched in this round where the run has
-    /// launched more than `before`: the first group that did is kept.
-    fn note(&mut self, net: &Net, group: Group, before: u64) {
-        if self.tally.launched > before {
-            let first = self.gone.entry(net.id).or_insert(group);
-            *first = group.min(*first);
         }
     }
 
@@ -5024,10 +4970,10 @@ mod tests {
     enum Where {
         TheNetRun,
         Inside,
-        InsideAPassivePlace,
+        InsideADrivenPlace,
     }
 
-    const WHERE: [Where; 3] = [Where::TheNetRun, Where::Inside, Where::InsideAPassivePlace];
+    const WHERE: [Where; 3] = [Where::TheNetRun, Where::Inside, Where::InsideADrivenPlace];
 
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -5100,11 +5046,11 @@ mod tests {
                     },
                 )
                 .real_time_limit(LIMIT);
-            let [mut b, inside, passive] = nets;
+            let [mut b, inside, driven] = nets;
             more(&mut b);
             b.clock(crate::Clock::real().source(hand.clone()));
             b.subnet_place("Inside", inside.build().unwrap());
-            let shelf = b.subnet_place("Shelf", passive.build().unwrap());
+            let shelf = b.subnet_place("Shelf", driven.build().unwrap());
             b.autonomous(shelf, false);
             let mut net = b.build().unwrap();
             net.set_thread_limit(NonZeroUsize::new(2).unwrap());
@@ -5128,7 +5074,7 @@ mod tests {
                         continue;
                     }
                     Where::Inside => net.place_named("Inside"),
-                    Where::InsideAPassivePlace => net.place_named("Shelf"),
+                    Where::InsideADrivenPlace => net.place_named("Shelf"),
                 };
                 net.subnet_scope(place.unwrap(), fire).unwrap();
             }

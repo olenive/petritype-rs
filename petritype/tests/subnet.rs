@@ -12,7 +12,7 @@
 //! ids and keys across the border both ways, failure, firings launched and
 //! landed in separate calls and the rule that holds a subnet still while a
 //! firing on one of its ports is in flight, external input, the events,
-//! stepping under each rule and at two depths, tokens that carry nets in a
+//! turns at two depths, tokens that carry nets in a
 //! port, reading a subnet place and its ports (`port_ref`, `PlaceInfo`, the
 //! topology, snapshots), where a failure says it happened, subnets and nets
 //! carried by tokens inside each other, and the build errors. Saving,
@@ -26,8 +26,8 @@ use petritype::{
     ArcInfo, ArcKind, BuildError, Command, Count, Does, Either, Event, FailureKind, Filter, Firing,
     FiringFailed, FiringId, InputToken, KeyValue, Launch, Lent, Net, NetBuilder, NetError, NetId,
     Outcome, OutputCount, PassOn, PathStep, PlaceId, PlaceInfo, PlaceRef, PlacedToken, Placement,
-    PlacementFunction, Query, ReadArc, ResetArc, Routed, Stepping, SubnetRef, SurveyArc, TakeArc,
-    TokenId, TransitionId, Waited,
+    PlacementFunction, Query, ReadArc, ResetArc, Routed, SubnetRef, SurveyArc, TakeArc, TokenId,
+    TransitionId, Waited,
 };
 
 use crate::support;
@@ -1358,7 +1358,7 @@ fn each_change_is_told_once_by_the_net_that_made_it() {
     );
 }
 
-// ----- stepping -------------------------------------------------------------------
+// ----- turns ----------------------------------------------------------------------
 
 /// Where a firing of the net's choice was: the nested id of the net it
 /// fired in, `None` for the net that was asked.
@@ -1391,7 +1391,7 @@ fn story(net: &mut Net, n: usize, names: &[(NetId, &'static str)]) -> Vec<&'stat
 
 /// An outer net with two jobs of its own (`Inbox -Forward-> Outbox`) and,
 /// at `Level`, a level whose lobby holds one hero: two inner firings.
-fn guild(stepping: Option<Stepping>) -> (Net, SubnetRef, NetId) {
+fn guild(autonomous: Option<bool>) -> (Net, SubnetRef, NetId) {
     let level = level(true, &[hero("Ada", "Knight")]);
     let id = level.net.id();
     let mut b = NetBuilder::new();
@@ -1405,46 +1405,31 @@ fn guild(stepping: Option<Stepping>) -> (Net, SubnetRef, NetId) {
         (outbox.named("outbox").passing_on("inbox"),),
         |n: Lent<u32>| (n.pass_on(),),
     );
-    if let Some(stepping) = stepping {
-        b.stepping(level_ref, stepping);
+    if let Some(autonomous) = autonomous {
+        b.autonomous(level_ref, autonomous);
     }
     (b.build().expect("a guild"), level_ref, id)
 }
 
 #[test]
-fn a_subnet_steps_under_each_rule() {
-    for (stepping, expected) in [
-        (None, ["level", "level", "outer", "outer", "-"]),
-        (
-            Some(Stepping::InnerFirst),
-            ["level", "level", "outer", "outer", "-"],
-        ),
-        (
-            Some(Stepping::TakeTurns),
-            ["outer", "level", "outer", "level", "-"],
-        ),
-        (
-            Some(Stepping::OuterFirst),
-            ["outer", "outer", "level", "level", "-"],
-        ),
-        (Some(Stepping::Passive), ["outer", "outer", "-", "-", "-"]),
+fn a_subnet_has_its_turns_unless_it_is_driven() {
+    for (autonomous, expected) in [
+        (None, ["outer", "level", "outer", "level", "-"]),
+        (Some(true), ["outer", "level", "outer", "level", "-"]),
+        (Some(false), ["outer", "outer", "-", "-", "-"]),
     ] {
-        let (mut net, level, id) = guild(stepping);
-        assert_eq!(
-            net.stepping(level.id()),
-            Some(stepping.unwrap_or_default()),
-            "{stepping:?}"
-        );
+        let (mut net, level, id) = guild(autonomous);
+        assert_eq!(net.autonomous(level.id()), Some(autonomous != Some(false)));
         assert_eq!(
             story(&mut net, 5, &[(id, "level")]),
             expected,
-            "{stepping:?}"
+            "{autonomous:?}"
         );
-        assert!(net.is_quiescent_deep(), "{stepping:?}");
+        assert!(net.is_quiescent_deep(), "{autonomous:?}");
     }
 
-    // A passive subnet is the program's to step.
-    let (mut net, level, _) = guild(Some(Stepping::Passive));
+    // A driven subnet is the program's to fire.
+    let (mut net, level, _) = guild(Some(false));
     net.record_events(true);
     while net.fire_choice_and_wait().unwrap().is_some() {}
     let walked = net
@@ -1458,49 +1443,20 @@ fn a_subnet_steps_under_each_rule() {
 }
 
 #[test]
-fn set_stepping_changes_a_subnet_places_rule() {
+fn set_autonomous_changes_what_a_subnet_place_says() {
     let (mut net, level, id) = guild(None);
-    net.set_stepping(level.id(), Stepping::OuterFirst)
+    net.set_autonomous(level.id(), false)
         .expect("a subnet place holds a net");
-    assert_eq!(net.stepping(level.id()), Some(Stepping::OuterFirst));
+    assert_eq!(net.autonomous(level.id()), Some(false));
     assert_eq!(
-        story(&mut net, 5, &[(id, "level")]),
-        ["outer", "outer", "level", "level", "-"]
+        story(&mut net, 3, &[(id, "level")]),
+        ["outer", "outer", "-"]
     );
-}
-
-#[test]
-fn two_subnets_with_different_rules_take_their_bands() {
-    let early = level(true, &[hero("Ada", "Knight")]);
-    let late = level(true, &[hero("Bo", "Mage")]);
-    let ring = level(true, &[hero("Cy", "Rogue")]);
-    let names = [
-        (early.net.id(), "early"),
-        (late.net.id(), "late"),
-        (ring.net.id(), "ring"),
-    ];
-    let mut b = NetBuilder::new();
-    // Declared against the bands' order, as the stepping tests do.
-    let late_ref = b.subnet_place("Late", late.net);
-    let ring_ref = b.subnet_place("Ring", ring.net);
-    let _early = b.subnet_place("Early", early.net);
-    let inbox = b.place::<u32>("Inbox");
-    let outbox = b.place::<u32>("Outbox");
-    b.seed(inbox, [1, 2, 3]);
-    b.transition(
-        "Forward",
-        (TakeArc::new(inbox).named("inbox"),),
-        (outbox.named("outbox").passing_on("inbox"),),
-        |n: Lent<u32>| (n.pass_on(),),
-    );
-    b.stepping(late_ref, Stepping::OuterFirst);
-    b.stepping(ring_ref, Stepping::TakeTurns);
-    let mut net = b.build().expect("three levels");
+    net.set_autonomous(level.id(), true)
+        .expect("a subnet place holds a net");
     assert_eq!(
-        story(&mut net, 10, &names),
-        [
-            "early", "early", "outer", "ring", "outer", "ring", "outer", "late", "late", "-"
-        ]
+        story(&mut net, 3, &[(id, "level")]),
+        ["level", "level", "-"]
     );
 }
 
@@ -1741,14 +1697,14 @@ fn a_port_may_hold_tokens_that_carry_nets() {
         (w_bench.named("w_bench").passing_on("yard"),),
         |n: Lent<Net>| (n.pass_on(),),
     );
-    // The yard's worker waits for the hire: the yard is passive.
+    // The yard's worker waits for the hire: the yard's nets are driven.
     b.autonomous(yard, false);
     let mut net = b.build().expect("a world");
     net.record_events(true);
     assert_eq!(
-        net.stepping(w_bench.id()),
+        net.autonomous(w_bench.id()),
         None,
-        "the port's rule is the workshop's"
+        "the workshop says it of its port"
     );
 
     while net.fire_choice_and_wait().expect("nothing fails").is_some() {}
@@ -1766,8 +1722,8 @@ fn a_port_may_hold_tokens_that_carry_nets() {
         "the worker's firing, lifted twice: {events:?}"
     );
 
-    // Stepping a port from out here is refused: it holds no nets of the
-    // outer net's own to step.
+    // Saying it of a port from out here is refused: it holds no nets of the
+    // outer net's own.
     let mut b = NetBuilder::new();
     let shop_ref = b.subnet_place("Workshop", {
         let mut s = NetBuilder::new();
@@ -1776,7 +1732,7 @@ fn a_port_may_hold_tokens_that_carry_nets() {
         s.build().unwrap()
     });
     let w_bench = b.port_of::<Net>(shop_ref, "Bench");
-    b.stepping(w_bench, Stepping::TakeTurns);
+    b.autonomous(w_bench, true);
     assert!(matches!(
         b.build(),
         Err(BuildError::NotNested { place, .. }) if place == "Bench"
@@ -1821,9 +1777,9 @@ fn a_port_is_named_by_its_subnet_place_and_its_name() {
     );
     let info = net.places().nth(1).unwrap().1;
     assert_eq!(
-        info.stepping,
-        Some(Stepping::InnerFirst),
-        "a subnet place has a rule"
+        info.autonomous,
+        Some(true),
+        "a subnet place says it of its net"
     );
     assert!(net.subnet(own.id()).is_none());
     assert!(matches!(
@@ -1890,7 +1846,7 @@ fn place_info_says_what_a_subnet_place_and_a_port_are_from_each_side() {
     assert_eq!(level.port_of, None);
     assert_eq!(level.type_name, "<subnet>");
     assert_eq!(level.count, 0, "a subnet place holds no tokens of its own");
-    assert_eq!(level.stepping, Some(Stepping::InnerFirst));
+    assert_eq!(level.autonomous, Some(true));
 
     // The port seen from outside: the port's own name, type and keys, its
     // count, and the subnet place it belongs to.
@@ -1904,7 +1860,7 @@ fn place_info_says_what_a_subnet_place_and_a_port_are_from_each_side() {
         ["name", "class", "hp"]
     );
     assert_eq!(lobby.count, 1);
-    assert_eq!(lobby.stepping, None, "a port's rule is its subnet's");
+    assert_eq!(lobby.autonomous, None, "the subnet says it of its port");
     assert_eq!(places[3].1.port_of, Some(w.level.id()));
 
     // The port seen from inside: an ordinary place, marked a port.
@@ -1947,7 +1903,7 @@ fn the_topology_lists_a_subnet_place_its_ports_and_the_arcs_on_them() {
     let level = &topology.places[w.level.id().index() as usize];
     assert!(level.subnet && !level.port && level.port_of.is_none());
     assert_eq!(level.type_name, "<subnet>");
-    assert_eq!(level.stepping, Some(Stepping::InnerFirst));
+    assert_eq!(level.autonomous, Some(true));
     // Its ports, in the subnet's declaration order, each with its own name.
     let ports: Vec<(PlaceId, &str)> = topology
         .places

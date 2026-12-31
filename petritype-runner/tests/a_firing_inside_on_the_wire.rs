@@ -87,7 +87,9 @@ fn scrapyard(gate: &Gate, radio: Radio, operators: u32) -> NetEntry {
         .inline();
         let lunch = (TakeArc::new(free).named("operator"),);
         b.transition("Lunch", lunch, (), |_: Lent<u32>| {}).inline();
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     })
 }
 
@@ -318,8 +320,6 @@ fn a_started_net_waits_for_the_firing_it_launched_inside() {
         story(&h.let_go()),
         [
             "Remove radio landed",
-            "Drain oil launched",
-            "Drain oil landed",
             "Crush launched",
             "Crush landed",
             "Lunch launched",

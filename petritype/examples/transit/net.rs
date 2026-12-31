@@ -21,17 +21,23 @@
 //! its cabin; and transitions on both sides move the doors from one place to
 //! the other: `Board` wants
 //! a door open and no announcement; the cabin closes its doors one at a
-//! time once everyone aboard has settled (`Close Doors`); `Depart` takes
+//! time once the city has signalled and everyone aboard has settled
+//! (`Close Doors`); `Depart` takes
 //! only a vehicle with no door open; `Arrive` opens every door and puts the
 //! announcement up in its own transition function; `Alight` wants the
 //! announcement; and the cabin takes it down once everyone has gone (`Clear
 //! Announcement`), which leaves it boarding. So the journey runs under
 //! unnamed [`Net::fire`]s, with nothing switched off and no transition
-//! picked by name: the city fires whatever it can, and a cabin gets its
-//! turn when the city can fire nothing, which is exactly when a vehicle is
-//! waiting on what happens inside it. That is the stepping rule
-//! [`Stepping::OuterFirst`], stated on every place that holds vehicles; a
-//! cabin holds no nets, so the city is the one level with a rule to state.
+//! picked by name.
+//!
+//! **The city says when to close the doors.** The city and its cabins launch in
+//! turn, so a cabin left to itself would close its doors before everyone had
+//! boarded. `Close Doors` therefore takes a token from the cabin's port
+//! `Departure Signal`, one for each door, and only the city's `Signal
+//! <station>` puts them there. Those transitions have the lowest priority in
+//! the city, so that they fire only once it has nothing else to fire: nobody
+//! else can board, alight, depart or arrive.
+//!
 //! Vehicles go round a fixed loop, `Depot`, `Central`, `Harbour`, `Airport`
 //! and back ([`Location::next`]), unless the net parameter `destination`
 //! names a station; passengers who step off go to `Arrived`, never back to
@@ -44,7 +50,8 @@
 //! only at the places it marks as ports. A cabin's ports are `Door`, where
 //! `Board` puts a passenger in and `Alight` takes one out, and
 //! `Announcements`, `Doors Open` and `Doors Closed`, where `Arrive` opens
-//! the doors and puts the announcement up. Each arc of the city that hands
+//! the doors and puts the announcement up, and `Departure Signal`, where
+//! `Signal <station>` tells the cabin to close them. Each arc of the city that hands
 //! a transition function a vehicle names the ports that function reaches,
 //! so a drawing of the city shows every way it reaches into a cabin. The
 //! city is encapsulated too: its one port is `Depot`, where a vehicle comes
@@ -58,8 +65,8 @@ use std::fmt;
 
 use petritype::{
     CarryOn, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError, OutputArc,
-    Param, Params, PassOn, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, Stepping,
-    SurveyArc, TakeArc, TemplateError, Templates, TieBreak, TokenId, TransitionId,
+    Param, Params, PassOn, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, SurveyArc,
+    TakeArc, TemplateError, Templates, TieBreak, TokenId, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -324,28 +331,33 @@ fn empty(place: PlaceRef<String>, name: &str) -> NamedArc<InhibitorArc<String>> 
 /// doors, `Doors Open` and `Doors Closed`, one token per door, the door's
 /// name. A door open and no announcement standing is boarding; a door open
 /// and an announcement standing is alighting; every door closed is under
-/// way. All three are ports, since `Arrive`, a transition function of the
-/// city, opens the doors and puts the announcement up.
+/// way. And `Departure Signal`, one token for each door to close. All four are
+/// ports, since `Arrive`, a transition function of the city, opens the doors
+/// and puts the announcement up, and that of `Signal <station>` gives the
+/// signal.
 #[derive(Clone, Copy)]
 struct Control {
     announcements: PlaceRef<String>,
     open: PlaceRef<String>,
     closed: PlaceRef<String>,
+    signal: PlaceRef<String>,
 }
 
 impl Control {
-    /// The three places, in that order, after the template's passenger
+    /// The four places, in that order, after the template's passenger
     /// places, built with every one of `doors` open: a vehicle starts at a
     /// station, boarding.
     fn declare(b: &mut NetBuilder, doors: &[&str]) -> Control {
         let announcements = port(b, "Announcements");
         let open = port(b, "Doors Open");
         let closed = port(b, "Doors Closed");
+        let signal = port(b, "Departure Signal");
         b.seed(open, doors.iter().map(|door| door.to_string()));
         Control {
             announcements,
             open,
             closed,
+            signal,
         }
     }
 }
@@ -417,7 +429,8 @@ fn make_for_the_door(
 
 /// `Close Doors` and `Clear Announcement`, declared last in every template.
 /// `Close Doors` moves one door from `Doors Open` to `Doors Closed`, its
-/// name passing through, while nobody is at the `Door` and no
+/// name passing through, for each token of `Departure Signal`, while nobody
+/// is at the `Door` and no
 /// announcement stands (two inhibitor arcs), so it fires once per open
 /// door; an empty vehicle closes too, and moves on. `Clear Announcement`
 /// takes the announcement down while nobody is in any of `aboard`, each
@@ -431,9 +444,12 @@ fn door_transitions(
 ) {
     b.transition(
         "Close Doors",
-        (TakeArc::new(control.open).named("open_door"),),
+        (
+            TakeArc::new(control.open).named("open_door"),
+            TakeArc::new(control.signal).named("signal"),
+        ),
         (control.closed.named("doors_closed").passing_on("open_door"),),
-        |open_door: Lent<String>| (open_door.pass_on(),),
+        |open_door: Lent<String>, _signal: Lent<String>| (open_door.pass_on(),),
     )
     .inhibitor(empty(door, "Door"))
     .inhibitor(empty(control.announcements, "Announcements"));
@@ -449,9 +465,9 @@ fn door_transitions(
 }
 
 /// `Cabin`, for a bus or a tram: `Door`, `Seats`, `Standing`,
-/// `Announcements`, `Doors Open`, `Doors Closed`, one door, `Front`;
-/// parameters `seats` (2) and `capacity` (6). `Door` and the last three are
-/// its ports.
+/// `Announcements`, `Doors Open`, `Doors Closed`, `Departure Signal`, one
+/// door, `Front`; parameters `seats` (2) and `capacity` (6). `Door` and the
+/// last four are its ports.
 ///
 /// Passengers who come in at the `Door` sit while there are seats and stand
 /// once there are none, while the vehicle is boarding; while an
@@ -492,9 +508,9 @@ pub fn cabin(params: &Params) -> Result<Net, BoxedError> {
 }
 
 /// `Deck`, for a ferry: `Door`, `Lower Deck`, `Upper Deck`,
-/// `Announcements`, `Doors Open`, `Doors Closed`, two doors, `Bow` and
-/// `Stern`; parameter `capacity` (40). `Door` and the last three are its
-/// ports. Passengers go below while the ferry is boarding, may go up
+/// `Announcements`, `Doors Open`, `Doors Closed`, `Departure Signal`, two
+/// doors, `Bow` and `Stern`; parameter `capacity` (40). `Door` and the last
+/// four are its ports. Passengers go below while the ferry is boarding, may go up
 /// whenever, and come back to the door from either deck while an
 /// announcement stands.
 pub fn deck(params: &Params) -> Result<Net, BoxedError> {
@@ -530,10 +546,10 @@ pub fn deck(params: &Params) -> Result<Net, BoxedError> {
     Ok(b.build()?)
 }
 
-/// `Pod`, for a shuttle: `Door`, `Seats`, `Announcements`, `Doors Open`
-/// and `Doors Closed`, one door, `Front`, and nobody standing; parameters
-/// `seats` (4) and `capacity` (as many as the seats). `Door` and the last
-/// three are its ports.
+/// `Pod`, for a shuttle: `Door`, `Seats`, `Announcements`, `Doors Open`,
+/// `Doors Closed` and `Departure Signal`, one door, `Front`, and nobody
+/// standing; parameters `seats` (4) and `capacity` (as many as the seats).
+/// `Door` and the last four are its ports.
 pub fn pod(params: &Params) -> Result<Net, BoxedError> {
     let seats = number(params, "seats", 4)?;
     // Built from the seats alone, as the Python twin builds it: a pod
@@ -560,8 +576,13 @@ pub fn pod(params: &Params) -> Result<Net, BoxedError> {
 }
 
 /// The places of every template that hold no passengers: the
-/// announcements and the doors.
-pub const CONTROL_PLACES: [&str; 3] = ["Announcements", "Doors Open", "Doors Closed"];
+/// announcements, the doors and the signal to close them.
+pub const CONTROL_PLACES: [&str; 4] = [
+    "Announcements",
+    "Doors Open",
+    "Doors Closed",
+    "Departure Signal",
+];
 
 /// How many passengers are aboard: every token in every place but
 /// [`CONTROL_PLACES`], whatever the template.
@@ -684,13 +705,16 @@ pub fn front_cabin(net: &Net, place: PlaceRef<Vehicle>) -> Option<&Net> {
 // The city's guards: each asks for the vehicle its arc would hand the
 // transition function, and reads its cabin.
 
-/// `Board`'s guard: the vehicle is boarding (a door open, no announcement
-/// standing) and has room (everyone in the cabin, door included, below
-/// capacity).
+/// Whether a cabin is boarding: a door is open, and no announcement stands.
+fn boarding(cabin: &Net) -> bool {
+    occupied(cabin, "Doors Open") == Some(true) && occupied(cabin, "Announcements") == Some(false)
+}
+
+/// `Board`'s guard: the vehicle is boarding and has room (everyone in the
+/// cabin, door included, below capacity).
 fn can_board(vehicle: &Vehicle) -> bool {
     let cabin = &vehicle.cabin;
-    occupied(cabin, "Doors Open") == Some(true)
-        && occupied(cabin, "Announcements") == Some(false)
+    boarding(cabin)
         && aboard(cabin)
             < cabin
                 .param::<Capacity>("capacity")
@@ -708,6 +732,12 @@ fn can_alight(vehicle: &Vehicle) -> bool {
 /// boarded has settled.
 fn can_depart(vehicle: &Vehicle) -> bool {
     occupied(&vehicle.cabin, "Doors Open") == Some(false)
+}
+
+/// `Signal`'s guard: the vehicle is boarding and has had no signal to close
+/// its doors.
+fn can_be_signalled(vehicle: &Vehicle) -> bool {
+    boarding(&vehicle.cabin) && occupied(&vehicle.cabin, "Departure Signal") == Some(false)
 }
 
 /// The city: one bus at `Depot` and one ferry at
@@ -751,9 +781,6 @@ pub fn build_city_tied(
     let arrived = b.place::<String>("Arrived");
     for place in stations.places.into_iter().chain([in_transit]) {
         b.serializable(place);
-        // The journey is written around the city going first: its guards
-        // wait on the doors, and a cabin moves when the city cannot.
-        b.stepping(place, Stepping::OuterFirst);
     }
     for place in platforms.places.into_iter().chain([arrived]) {
         b.serializable(place);
@@ -908,7 +935,7 @@ pub fn build_city_tied(
                 let closed = vehicle.place("Doors Closed")?;
                 // The doors open here, in the city's own firing: opened by a
                 // transition inside, they would leave `Depart` enabled
-                // until the cabin had its turn, and the city goes first.
+                // until the cabin had its turn.
                 // Every closed door, in order, taken out and put back open,
                 // as the firing lands.
                 {
@@ -940,6 +967,38 @@ pub fn build_city_tied(
             ),
         )
         .id();
+
+    // Of the lowest priority: the city signals once it has nothing else to fire.
+    for location in Location::ALL {
+        let station = stations.at(location);
+        b.transition(
+            format!("Signal {location}"),
+            (TakeArc::new(station)
+                .reaching(["Departure Signal"])
+                .named("vehicle"),),
+            (station.named("vehicle").passing_on("vehicle"),),
+            // One signal for each door that is open; the vehicle is passed on
+            // where it stands.
+            |vehicle: Lent<Vehicle>| -> Result<(PassOn<Vehicle>,), TransitError> {
+                let open = vehicle.place("Doors Open")?;
+                let signal = vehicle.place("Departure Signal")?;
+                {
+                    let nets = vehicle.nets();
+                    let cabin = &nets[0].1;
+                    for _ in 0..cabin.tokens(open.id()).count() {
+                        cabin.put(signal, "Close".to_owned())?;
+                    }
+                }
+                Ok((vehicle.pass_on(),))
+            },
+        )
+        .guard(Guard::function(
+            "can_be_signalled",
+            ("vehicle",),
+            can_be_signalled,
+        ))
+        .priority(-1.0);
+    }
 
     Ok(City {
         net: b.build()?,

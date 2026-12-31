@@ -92,7 +92,7 @@ pub(super) fn path_of(way: &[Way<'_>]) -> Vec<PathStep> {
 }
 
 /// Calls `visit` with every inner net below `net`, at every depth and in
-/// passive places too, in walk order (places in declaration order, a
+/// driven places too, in walk order (places in declaration order, a
 /// subnet place's subnet at its place's position, a nested place's tokens
 /// oldest first, a token's nets in order, a net's own inner nets straight
 /// after it), until `visit` answers `Some`. `levels` and `way` are the way

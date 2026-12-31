@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, Priority, Stepping, TakeArc, Timing};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, Priority, TakeArc, Timing};
 
 use crate::support;
 use support::gate::patiently;
@@ -21,10 +21,10 @@ fn nine() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_799_971_200 + 9 * 3_600)
 }
 
-/// A net whose subnet `Shop`, stepped as `stepping` says, has `Bake`, inline
-/// and due 5 seconds past nine; its clock goes from nine to 15 seconds past
-/// as `Bake`'s priority is first asked.
-fn passing_its_due_instant(stepping: Stepping) -> Net {
+/// A net whose subnet `Shop` has `Bake`, inline and due 5 seconds past nine; its
+/// clock goes from nine to 15 seconds past as `Bake`'s priority is first asked.
+/// The first turn is the shop's where it is `shop_first`.
+fn passing_its_due_instant(shop_first: bool) -> Net {
     let hand = ManualTime::new(nine());
     let mut shop = NetBuilder::new();
     shop.exposed();
@@ -48,21 +48,22 @@ fn passing_its_due_instant(stepping: Stepping) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     b.clock(Clock::simulated(nine()).rate(1.0).source(hand));
-    let shop = b.subnet_place("Shop", shop.build().unwrap());
-    b.stepping(shop, stepping);
-    b.build().unwrap()
+    b.subnet_place("Shop", shop.build().unwrap());
+    let mut net = b.build().unwrap();
+    if shop_first {
+        net.had_its_turn();
+    }
+    net
 }
-
-const STEPPINGS: [Stepping; 2] = [Stepping::InnerFirst, Stepping::OuterFirst];
 
 /// The fire that looks as `Bake` comes due may leave it; the next fires it.
 #[test]
 fn a_fire_launches_what_came_due_as_the_fire_before_it_looked() {
-    for stepping in STEPPINGS {
-        let mut net = passing_its_due_instant(stepping);
+    for shop_first in [true, false] {
+        let mut net = passing_its_due_instant(shop_first);
         let fired = [net.fire(None).unwrap(), net.fire(None).unwrap()];
-        assert_eq!(fired.iter().flatten().count(), 1, "{stepping:?}");
-        assert!(net.is_quiescent_deep(), "{stepping:?}");
+        assert_eq!(fired.iter().flatten().count(), 1, "{shop_first}");
+        assert!(net.is_quiescent_deep(), "{shop_first}");
     }
 }
 
@@ -70,13 +71,13 @@ fn a_fire_launches_what_came_due_as_the_fire_before_it_looked() {
 #[test]
 fn a_run_launches_what_came_due_as_it_looked() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
-        for stepping in STEPPINGS {
-            let mut net = passing_its_due_instant(stepping);
+        for shop_first in [true, false] {
+            let mut net = passing_its_due_instant(shop_first);
             let summary = patiently("the run", &mut net, move |net| {
                 drivers::run(net, mode, Limits::default())
             })
             .unwrap();
-            let case = format!("{mode:?}, {stepping:?}");
+            let case = format!("{mode:?}, the shop first {shop_first}");
             assert_eq!(summary.counts.landed, 1, "{case}");
             assert!(summary.quiesced, "{case}");
         }

@@ -249,8 +249,8 @@ pub enum HeldBackByKind {
 pub enum NotFiredHere {
     /// The net is around the run's, or beside it.
     Around,
-    /// It is inside a passive place.
-    Passive,
+    /// It is driven, or inside a net that is.
+    Driven,
     /// It is held still for a transition that waits.
     HeldStill,
 }
@@ -1024,7 +1024,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::protocol::address::cabin;
-    use crate::protocol::{Place, Stepping, to_value};
+    use crate::protocol::{Place, to_value};
 
     /// A clock's rate that is a whole number is written without a
     /// fraction, as Python writes it, and read back; a real clock has none.
@@ -1086,7 +1086,7 @@ mod tests {
             subnet: false,
             ports: None,
             port: false,
-            stepping: None,
+            autonomous: None,
             keys: Vec::new(),
             style: None,
             group: None,
@@ -1098,21 +1098,16 @@ mod tests {
             to_value(&place),
             json!({"name": "P", "type_name": "u32", "serializable": false})
         );
-        for (stepping, name) in [
-            (Stepping::InnerFirst, "inner_first"),
-            (Stepping::TakeTurns, "take_turns"),
-            (Stepping::OuterFirst, "outer_first"),
-            (Stepping::Passive, "passive"),
-        ] {
+        for autonomous in [true, false] {
             let nested = Place {
                 nested: true,
-                stepping: Some(stepping),
+                autonomous: Some(autonomous),
                 ..place.clone()
             };
             assert_eq!(
                 to_value(&nested),
                 json!({"name": "P", "type_name": "u32", "serializable": false,
-                       "nested": true, "stepping": name})
+                       "nested": true, "autonomous": autonomous})
             );
             let back: Place = serde_json::from_value(to_value(&nested)).unwrap();
             assert_eq!(back, nested);
@@ -1146,7 +1141,7 @@ mod tests {
             subnet: false,
             ports: None,
             port: false,
-            stepping: None,
+            autonomous: None,
             keys: Vec::new(),
             style: None,
             group: None,
@@ -1160,14 +1155,14 @@ mod tests {
             serializable: None,
             subnet: true,
             ports: Some(vec![lobby.clone()]),
-            stepping: Some(Stepping::InnerFirst),
+            autonomous: Some(true),
             ..lobby.clone()
         };
         assert_eq!(
             to_value(&level),
             json!({"name": "Level 3", "type_name": "Level", "subnet": true,
                    "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": true}],
-                   "stepping": "inner_first"})
+                   "autonomous": true})
         );
         let inside = Place {
             port: true,

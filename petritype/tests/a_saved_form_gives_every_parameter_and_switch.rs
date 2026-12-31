@@ -1,7 +1,7 @@
 //! A saved form never takes a value from the template
 //! (`rules/from-outside.md` 13), which may have changed since the save: it
 //! gives its marking, every parameter its net declares, the switch of every
-//! transition, every stepping rule and an entry for every subnet place,
+//! transition, every place that holds nets and an entry for every subnet place,
 //! which gives its template too. One that leaves any out is refused with
 //! everything it leaves out, at every depth, told alone with the other
 //! names that do not fit, and nothing changes. The same for a restore, a
@@ -254,12 +254,13 @@ fn everything_left_out_at_every_depth_is_told_after_the_names_that_are_not_there
             "no transition named \"Dry\"".to_owned(),
             "no place named \"Attic\"".to_owned(),
             kiln("the net declares no parameter \"size\""),
-            "the saved net leaves out \"params\", \"stepping\"".to_owned(),
+            "the saved net leaves out \"params\", \"autonomous\"".to_owned(),
             "the saved net gives no parameter \"clay\"".to_owned(),
             "the saved net gives no switch for transition \"Glaze\"".to_owned(),
-            "the saved net gives no stepping rule for place \"Kiln\", \"Crates\"".to_owned(),
+            "the saved net does not say whether nets are autonomous in place \"Kiln\", \"Crates\""
+                .to_owned(),
             kiln(
-                "the saved net leaves out \"template\", \"marking\", \"switched_on\", \"stepping\"",
+                "the saved net leaves out \"template\", \"marking\", \"switched_on\", \"autonomous\"",
             ),
             kiln("the saved net gives no parameter \"hours\""),
             kiln("the saved net gives no switch for transition \"Fire\", \"Cool\""),
@@ -282,7 +283,7 @@ fn a_form_of_another_template_is_told_with_what_is_left_out_elsewhere_and_its_ow
         [
             &format!("{IN_KILN}the saved net is a \"Oven\", this net a \"Kiln\""),
             "the saved net gives no parameter \"clay\"",
-            &format!("{IN_KILN}the saved net leaves out \"switched_on\", \"stepping\""),
+            &format!("{IN_KILN}the saved net leaves out \"switched_on\", \"autonomous\""),
         ]
     );
 }
@@ -307,7 +308,7 @@ fn many_left_out_are_three_in_the_words_and_all_in_the_fields() {
     b.subnet_place("Works", built(&templates, "Works"));
     let mut net = b.build().expect("a net");
     let short = json!({"marking": {"Works": [
-        {"template": "Works", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}},
+        {"template": "Works", "marking": {}, "params": {}, "switched_on": {}, "autonomous": {}},
     ]}});
     let refusal = net.import_marking(&marking(&short)).expect_err("refused");
     assert_eq!(
@@ -339,14 +340,13 @@ fn a_net_that_declares_nothing_still_gives_every_key() {
     assert_eq!(
         refused(json!({"template": "Bare"})),
         "template \"Bare\": the saved net leaves out \"marking\", \"params\", \"switched_on\", \
-         \"stepping\""
+         \"autonomous\""
     );
     assert_eq!(
         refused(json!({"template": "Bare", "marking": {}})),
-        "template \"Bare\": the saved net leaves out \"params\", \"switched_on\", \"stepping\""
+        "template \"Bare\": the saved net leaves out \"params\", \"switched_on\", \"autonomous\""
     );
-    let bare =
-        json!({"template": "Bare", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
+    let bare = json!({"template": "Bare", "marking": {}, "params": {}, "switched_on": {}, "autonomous": {}});
     assert!(templates.restore(bare).is_ok());
 }
 
@@ -425,7 +425,7 @@ fn a_subnet_with_no_saved_form_is_not_one_left_out() {
     });
     let form = json!({
         "template": "Shop", "marking": {}, "params": {}, "switched_on": {},
-        "stepping": {"Kiln": "inner_first"},
+        "autonomous": {"Kiln": true},
     });
     let refused = templates.restore(form).expect_err("refused").to_string();
     assert_eq!(

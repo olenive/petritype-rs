@@ -94,7 +94,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first",
+         "autonomous": true,
          "keys": [
           {
            "name": "leader",
@@ -1241,7 +1241,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first",
+         "autonomous": true,
          "keys": [
           {
            "name": "leader",
@@ -1964,7 +1964,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first",
+         "autonomous": true,
          "keys": [
           {
            "name": "leader",
@@ -2701,7 +2701,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first",
+         "autonomous": true,
          "keys": [
           {
            "name": "leader",
@@ -4332,7 +4332,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first",
+         "autonomous": true,
          "keys": [
           {
            "name": "leader",

@@ -226,7 +226,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
                 place.get("minimum"),
                 place.get("port"),
                 place.get("nested"),
-                place.get("stepping"),
+                place.get("autonomous"),
             ])
         })
         .collect();
@@ -236,7 +236,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Greenware", 6, null, true, null, null]),
             json!(["Kiln", 3, null, null, null, null]),
             json!(["Shelf", null, 2, null, null, null]),
-            json!(["Crates", null, null, null, true, "inner_first"]),
+            json!(["Crates", null, null, null, true, true]),
             json!(["Sold", null, null, null, null, null]),
             json!(["Clay", null, null, true, null, null]),
             json!(["Wheel", null, null, null, null, null]),

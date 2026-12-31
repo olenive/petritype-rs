@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Clock, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net, NetBuilder, Stepping,
-    TakeArc, Timing,
+    Clock, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net, NetBuilder, TakeArc,
+    Timing,
 };
 
 use crate::support;
@@ -63,9 +63,8 @@ fn yard(due: Due, inside: bool, gate: &Gate, hand: &ManualTime) -> Net {
         let mut shed = NetBuilder::new();
         shed.exposed();
         mix(&mut shed, gate);
-        let shed = b.subnet_place("Shed", shed.build().unwrap());
+        b.subnet_place("Shed", shed.build().unwrap());
         // A firing in flight in there holds no turn of this net's back.
-        b.stepping(shed, Stepping::TakeTurns);
     } else {
         mix(&mut b, gate);
     }

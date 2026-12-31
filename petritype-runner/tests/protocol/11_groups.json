@@ -109,7 +109,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first",
+         "autonomous": true,
          "group": "Packing"
         }
        ],

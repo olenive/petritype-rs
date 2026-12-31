@@ -15,8 +15,8 @@
 //! time to `Tallied` and reads the office's `Stamp` as it does. Every
 //! transition function sleeps `ms` milliseconds on a thread of its own, so
 //! requests are answered meanwhile. The heartbeat names the function that runs: `File`
-//! with the clerk's `path` and `nested_id`, `Tally` with neither. The desk
-//! is inner first, so the clerk files every letter before the first tally.
+//! with the clerk's `path` and `nested_id`, `Tally` with neither. The office
+//! and the clerk launch in turn, the office first.
 //! `Tally` prints a line for each receipt, which the runner sends to
 //! stderr, never into the protocol on stdout. The runner's tests over real
 //! pipes start this binary.

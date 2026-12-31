@@ -4,6 +4,7 @@ mod support;
 
 mod a_concurrent_run_goes_through_nets_inside_by_rounds;
 mod a_filter_accepts_a_token_with_nothing_in_flight_inside;
+mod a_firing_in_flight_inside_does_not_hold_the_net_around_back;
 mod a_firing_inside_is_in_flight_like_any_other;
 mod a_hold_ends_however_its_step_ends;
 mod a_loan_dropped_inside_a_subnet_frees_its_token;
@@ -25,9 +26,9 @@ mod deep_concurrent;
 mod encapsulated_nets;
 mod holds_are_up_to_date_as_a_step_begins_and_ends;
 mod nets_as_tokens;
+mod nets_launch_in_turn;
 mod reach_into_carried_nets;
 mod reaches;
 mod subnet;
-mod the_net_around_fires_once_the_nets_inside_have_nothing_to_launch;
 mod what_is_due_in_a_net_a_firing_holds_waits_for_it_to_let_go;
 mod what_waits_in_a_held_net_is_named_with_the_firing_that_holds_it;

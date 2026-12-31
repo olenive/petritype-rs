@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Lent, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing, Waiting};
+use petritype::{Lent, Net, NetBuilder, ReadArc, TakeArc, Timing, Waiting};
 use petritype_runner::protocol::Request;
 use petritype_runner::{
     Host, Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
@@ -80,21 +80,27 @@ fn desk(ring: bool) -> Result<Net, LoadError> {
     if ring {
         with_token(&mut b, "Ring").timing(Timing::after(secs(10)));
     }
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Ring` alone, timed ten seconds on.
 fn bell() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     with_token(&mut b, "Ring").timing(Timing::after(secs(10)));
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Post`, which can fire once.
 fn post() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     with_token(&mut b, "Post");
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Charge`, inline, two tries twenty seconds apart, its first call
@@ -121,7 +127,7 @@ fn till() -> Result<Net, LoadError> {
 }
 
 /// `Carried`, timed twenty seconds on, in the net of a token of `Shelf`, a
-/// passive place, which no run fires in; and `Hold`, which waits for its
+/// driven place, which no run fires in; and `Hold`, which waits for its
 /// launch. On a clock that stands still at the start.
 fn shelf() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
@@ -132,7 +138,9 @@ fn shelf() -> Result<Net, LoadError> {
     b.autonomous(shelf, false);
     b.seed(shelf, [carried.build()?]);
     with_token(&mut b, "Hold").waits_for_launch();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Ring`, timed ten seconds on, in the net of a token of `Tills`.
@@ -142,7 +150,9 @@ fn tills() -> Result<Net, LoadError> {
     with_token(&mut inner, "Ring").timing(Timing::after(secs(10)));
     let tills = b.place_nested::<Net>("Tills");
     b.seed(tills, [inner.build()?]);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Look`, which reads `Light`'s token and waits at `gate`, and `Change`,
@@ -175,7 +185,6 @@ fn toys(gate: &Gate) -> Result<Net, LoadError> {
     toy.transition("Tick", (), (), || ()).inline();
     let mut b = NetBuilder::new();
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::OuterFirst);
     b.seed(shelf, [toy.build()?]);
     b.transition(
         "Peek",
@@ -183,7 +192,9 @@ fn toys(gate: &Gate) -> Result<Net, LoadError> {
         (),
         move |_: &Net| held.pass(),
     );
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// How `office`'s `Glance` holds the letter it reads.
@@ -245,7 +256,9 @@ fn office(gate: &Gate, glance: Glance) -> Result<Net, LoadError> {
                 .wait_between_tries(Timing::after(secs(20)));
         }
     }
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 struct H {
@@ -434,7 +447,7 @@ fn a_firing_that_waits_for_its_switch_stops_a_net_waiting() {
 }
 
 /// A run given `until` on a clock that stands still that cannot bring about
-/// something due, `Carried` in a passive place's net, stops there,
+/// something due, `Carried` in a driven place's net, stops there,
 /// `waiting` for the clock for it, at the reading, beside the reservation
 /// where `Hold` is reserved: what the library's run given `until` says.
 #[test]
@@ -568,14 +581,14 @@ fn a_state_tells_what_the_net_waits_for() {
     );
 }
 
-/// `Charge`'s next try is due in the net of a passive place, which a run
+/// `Charge`'s next try is due in the net of a driven place, which a run
 /// launches though it fires nothing new there: the state carries no
 /// `waiting`, `Hold` reserved beside it (`rules/time.md` 20). No request
-/// leaves a firing between tries in a passive place's net, so the net is a
+/// leaves a firing between tries in a driven place's net, so the net is a
 /// host program's, which fires there itself; once the try has landed, the
 /// state waits for `Hold`'s launch.
 #[test]
-fn a_state_carries_no_waiting_where_a_try_is_due_in_a_passive_net() {
+fn a_state_carries_no_waiting_where_a_try_is_due_in_a_driven_net() {
     let mut b = NetBuilder::new();
     b.clock(petritype::Clock::simulated(start()));
     let lot = b.place_nested::<Net>("Lot");
@@ -792,7 +805,9 @@ fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
             b.subnet_place("Bench", bench.build()?);
             b.subnet_place("Oven", oven.build()?);
             mixing(&mut b);
-            Ok(b.build()?)
+            let mut net = b.build()?;
+            net.had_its_turn();
+            Ok(net)
         };
         let threads = u32::from(beside) + u32::from(own);
         let mut h = H::of("house", make);
@@ -892,7 +907,9 @@ fn the_state_of_a_net_inside_names_no_thread_while_an_abandoned_function_runs() 
             },
         )
         .real_time_limit(secs(5));
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     };
     let mut h = H::of("house", make);
     h.owner.set_spawner(gate::refusing_executor(&REFUSING));

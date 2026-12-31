@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net, NetBuilder, Stepping,
-    TakeArc, TieBreak, Timing, TransitionBuilder, TransitionId, Waiting,
+    Clock, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net, NetBuilder, TakeArc,
+    TieBreak, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 use crate::support;
@@ -730,10 +730,9 @@ fn of_timed_transitions_due_together_the_one_the_choice_takes_is_named() {
 }
 
 /// A timed transition of a net inside and one of the net around due at the
-/// same instant: the one in the net a step comes to first is named. A
-/// subnet place's net, by default stepped before the net around it, comes
-/// first; one in an outer-first place, or a take-turns place whose ring
-/// has not turned, after it.
+/// same instant: the one in the net whose turn comes first is named, that of
+/// the net around where no net has taken a turn yet, and the subnet's once the
+/// net around has.
 #[test]
 fn of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_first_is_named() {
     let inner = format!(
@@ -741,25 +740,20 @@ fn of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_first_i
         at(10)
     );
     let outer = format!("transition \"Pong\" is due to fire at {}", at(10));
-    let cases = [
-        (None, &inner, "Ping"),
-        (Some(Stepping::InnerFirst), &inner, "Ping"),
-        (Some(Stepping::TakeTurns), &outer, "Pong"),
-        (Some(Stepping::OuterFirst), &outer, "Pong"),
-    ];
-    for (stepping, words, first) in cases {
+    let cases = [(false, &outer, "Pong"), (true, &inner, "Ping")];
+    for (had_its_turn, words, first) in cases {
         for mode in MODES {
-            let case = format!("{stepping:?}, {mode:?}");
+            let case = format!("after its own turn {had_its_turn}, {mode:?}");
             let mut b = NetBuilder::new();
             b.clock(Clock::simulated(nine()));
             let mut desk = NetBuilder::new();
             ping(&mut desk, "Ping", 10);
-            let desk = b.subnet_place("Desk", desk.build().unwrap());
-            if let Some(stepping) = stepping {
-                b.stepping(desk, stepping);
-            }
+            b.subnet_place("Desk", desk.build().unwrap());
             ping(&mut b, "Pong", 10);
             let mut net = b.build().unwrap();
+            if had_its_turn {
+                net.had_its_turn();
+            }
             assert_eq!(said(&net.waiting()), Some(due(words)), "{case}");
             let done = done_at(&mut net, Where::Subnet, mode, 10);
             assert_eq!(

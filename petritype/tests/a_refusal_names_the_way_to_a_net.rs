@@ -138,7 +138,7 @@ impl std::error::Error for Broken {}
 #[test]
 fn a_failure_inside_names_the_way_to_its_net_in_a_run_and_a_fire() {
     use petritype::drivers::{self, DriverError, Limits, Mode};
-    use petritype::{Launch, Outcome, Stepping};
+    use petritype::{Launch, Outcome};
 
     let build = || {
         let mut inner = NetBuilder::new();
@@ -153,7 +153,6 @@ fn a_failure_inside_names_the_way_to_its_net_in_a_run_and_a_fire() {
         let inner = inner.build().unwrap();
         let mut b = NetBuilder::new();
         let yard = b.place_nested::<Net>("Yard");
-        b.stepping(yard, Stepping::InnerFirst);
         b.seed(yard, [inner]);
         let net = b.build().unwrap();
         let (token, _) = net.tokens(yard.id()).next().unwrap();
@@ -190,8 +189,6 @@ fn a_failure_inside_names_the_way_to_its_net_in_a_run_and_a_fire() {
 /// still runs names the way to that net.
 #[test]
 fn a_function_still_running_inside_names_the_way_to_its_net() {
-    use petritype::Stepping;
-
     let gate = Gate::new();
     let held = gate.clone();
     let mut inner = NetBuilder::new();
@@ -206,7 +203,6 @@ fn a_function_still_running_inside_names_the_way_to_its_net() {
     let inner = inner.build().unwrap();
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
-    b.stepping(desk, Stepping::InnerFirst);
     b.seed(desk, [inner]);
     let mut net = b.build().unwrap();
     let (token, _) = net.tokens(desk.id()).next().unwrap();

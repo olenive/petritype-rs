@@ -13,7 +13,7 @@
 use petritype::{
     EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId, NetMention, Offered,
     PassOn, Placement, PlacementFunction, Priority, SelectionFailed, SelectionFault, Selector,
-    Stepping, TakeArc, TransitionId,
+    TakeArc, TransitionId,
 };
 
 use crate::support;
@@ -236,11 +236,9 @@ fn a_failure_is_written_where_it_is_lifted_from_a_token_s_net_and_from_a_subnet(
     let mut b = NetBuilder::new();
     let depots = b.place_nested::<Net>("Depots");
     b.seed(depots, [refused()]);
-    let yard = b.subnet_place("Yard", refused());
+    b.subnet_place("Yard", refused());
     // Each failure leaves its order where it was, so the two nets take turns
     // for each to fail once.
-    b.stepping(depots, Stepping::TakeTurns);
-    b.stepping(yard, Stepping::TakeTurns);
     b.exposed();
     let mut outer = b.build().expect("an outer net");
     outer.record_events(true);

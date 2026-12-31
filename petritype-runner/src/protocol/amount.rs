@@ -56,7 +56,7 @@ impl PlaceQuantity {
             "nested",
             "subnet",
             "ports",
-            "stepping",
+            "autonomous",
             "keys",
             "style",
         ];

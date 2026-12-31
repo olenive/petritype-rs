@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use petritype::timing::Timing;
 use petritype::{
-    Clock, Filter, Guard, Lent, Net, NetBuilder, NetError, NetId, QuantityRef, Query, Stepping,
-    TakeArc, TokenId,
+    Clock, Filter, Guard, Lent, Net, NetBuilder, NetError, NetId, QuantityRef, Query, TakeArc,
+    TokenId,
 };
 use proptest::prelude::*;
 
@@ -70,13 +70,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn rule(choice: u8) -> Stepping {
-    [
-        Stepping::InnerFirst,
-        Stepping::TakeTurns,
-        Stepping::OuterFirst,
-        Stepping::Passive,
-    ][choice as usize % 4]
+fn autonomous(choice: u8) -> bool {
+    !choice.is_multiple_of(3)
 }
 
 /// The transitions of a car and of a trailer: one that a parameter holds
@@ -180,7 +175,7 @@ fn quiescent(net: &Net, driven: bool) -> bool {
         && under_way.between_tries + under_way.abandoned == 0
         && (driven || net.enabled().is_empty());
     own && net.places().all(|(place, info)| {
-        let driven = driven || info.stepping == Some(Stepping::Passive);
+        let driven = driven || info.autonomous == Some(false);
         net.tokens(place).all(|(token, _)| {
             let nets = net.nested(place, token).unwrap_or_default();
             nets.iter().all(|(_, net)| quiescent(net, driven))
@@ -190,7 +185,7 @@ fn quiescent(net: &Net, driven: bool) -> bool {
 
 fn check(yard: &Net) -> Result<(), TestCaseError> {
     let cars = yard.place_named("Cars").unwrap();
-    let driven = yard.stepping(cars) == Some(Stepping::Passive);
+    let driven = yard.autonomous(cars) == Some(false);
     let fresh: Vec<(TokenId, bool)> = yard
         .tokens(cars)
         .map(|(token, _)| {
@@ -227,7 +222,6 @@ fn run_case(ops: Vec<Op>, checks: bool) -> Result<(), TestCaseError> {
     let mut waters = Waters::new();
     let mut b = still();
     let cars = b.place_nested::<Net>("Cars");
-    b.stepping(cars, Stepping::TakeTurns);
     b.seed(cars, [car(1, true, &mut waters), car(2, true, &mut waters)]);
     let arc = TakeArc::new(cars).filter(Filter::equal("quiescent", true));
     b.transition("Crush", (arc.named("car"),), (), |_: Lent<Net>| ())
@@ -243,9 +237,9 @@ fn run_case(ops: Vec<Op>, checks: bool) -> Result<(), TestCaseError> {
             }),
             Op::SetTrailers(nth, choice) => at(&mut yard, "Cars", *nth, |car| {
                 let trailers = car.place_named("Trailers").unwrap();
-                car.set_stepping(trailers, rule(*choice)).unwrap();
+                car.set_autonomous(trailers, autonomous(*choice)).unwrap();
             }),
-            Op::SetCars(choice) => yard.set_stepping(cars.id(), rule(*choice)).unwrap(),
+            Op::SetCars(choice) => yard.set_autonomous(cars.id(), autonomous(*choice)).unwrap(),
             Op::PutCar(oil) => {
                 yard.put(cars, car(*oil, true, &mut waters));
             }

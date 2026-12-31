@@ -255,7 +255,7 @@ fn unit() -> Result<Net, petritype::BuildError> {
     b.build()
 }
 
-/// An encapsulated berth: `Cabins`, a passive place of nets holding an exposed post.
+/// An encapsulated berth: `Cabins`, a driven place of nets holding an exposed post.
 fn berth() -> Result<Net, petritype::BuildError> {
     let mut b = NetBuilder::new();
     let cabins = b.place_nested::<Net>("Cabins");
@@ -401,7 +401,9 @@ fn holding_reaching<E: std::error::Error + Send + Sync + 'static>(
             Ok((net.pass_on(),))
         },
     );
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An exposed net whose `Depots` hold a `field` doing `NotAPort`: its `Use`
@@ -411,7 +413,9 @@ fn depots() -> Result<Net, LoadError> {
     let depots = b.place_nested::<Net>("Depots");
     b.seed(depots, [field(Act::NotAPort, unit()?)?]);
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An exposed net with an encapsulated post in `Sacks`, whose control `forge` fires
@@ -442,7 +446,9 @@ fn panel() -> Result<Net, LoadError> {
         let forge = net.transition_named("Forge").expect("Forge");
         Ok(Some(Command::fire(forge)))
     }));
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A wheel whose one transition, `Turn`, has a priority of NaN.
@@ -478,7 +484,9 @@ fn cart(templated: bool) -> Result<Net, LoadError> {
     let wheels = b.place_nested::<Net>("Wheels");
     b.seed(wheels, [wheel]);
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An encapsulated net with an encapsulated bare post in `Sacks`, for an `inject`.
@@ -491,7 +499,9 @@ fn office() -> Result<Net, LoadError> {
     b.serializable(inbox);
     b.place::<String>("Ledger");
     b.port(inbox);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An exposed net with `Inbox`, serializable, and `Notes`, not.
@@ -932,7 +942,9 @@ fn removes_a_busy_crate(template: Option<&'static str>, deeper: bool) -> Result<
         },
     )
     .inline();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A `Use` that takes on a bay, by the template given or bare, whose
@@ -1804,10 +1816,12 @@ fn a_saved_net_that_does_not_load_names_its_places_by_name_alone() {
         b.templates(&templates);
         let sheds = b.place_nested::<Net>("Sheds");
         b.serializable(sheds);
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     };
     let shed = json!({"template": "Shed", "marking": {"Bays": [1], "Loft": [2]},
-                      "params": {}, "switched_on": {}, "stepping": {}});
+                      "params": {}, "switched_on": {}, "autonomous": {}});
     let refused = answered(
         build,
         &[

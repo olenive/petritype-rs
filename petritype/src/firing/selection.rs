@@ -2761,7 +2761,6 @@ mod tests {
             .inline();
         let mut depot = NetBuilder::new();
         let yards = depot.place_nested::<Net>("Yards");
-        depot.stepping(yards, crate::Stepping::TakeTurns);
         depot.seed(
             yards,
             [b.build().expect("a yard"), other.build().expect("another")],

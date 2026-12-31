@@ -66,7 +66,7 @@ use crate::ids::{
     Family, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TransitionId,
     foreign_group, foreign_place,
 };
-use crate::nested::{Nested, NestedVtable, Stepping};
+use crate::nested::{Nested, NestedVtable};
 use crate::net::Net;
 use crate::param::ParamSlot;
 use crate::place::{
@@ -304,7 +304,7 @@ impl NetBuilder {
     /// fits where 0.3 does. Money, and anything counted, belong in whole units, cents or millilitres, at a
     /// place of `i64`, which is always exact. It may be a
     /// [`port`](NetBuilder::port) and in a [group](NetBuilder::in_group). It
-    /// has no token type, keys, style or stepping rule, and its name is
+    /// has no token type, keys or style and holds no nets, and its name is
     /// unique among the net's places of every kind. [`Net::level`] reads it,
     /// and [`Net::add_amount`], [`Net::remove_amount`] and
     /// [`Net::set_amount`] change it from outside.
@@ -376,10 +376,9 @@ impl NetBuilder {
     /// place adds over an ordinary one:
     ///
     /// - [`Net::nested`] reads a token's inner nets, for a viewer;
-    /// - an unnamed [`Net::fire`] and the [`drivers`](crate::drivers) fire them,
-    ///   in the order the place's [`stepping`](NetBuilder::stepping) rule
-    ///   gives: before the outer net fires, as built
-    ///   ([`Stepping::InnerFirst`]), or as the rule says;
+    /// - an unnamed [`Net::fire`] and the [`drivers`](crate::drivers) fire them
+    ///   in [turn](crate::Nested#turns) with this net, unless
+    ///   [`autonomous`](NetBuilder::autonomous) leaves them to the program;
     /// - everything they log comes out in this net's record as an
     ///   [`Event::Nested`](crate::Event::Nested), with this place and the
     ///   token's id.
@@ -523,10 +522,10 @@ impl NetBuilder {
     /// the subnet keeps what this net's arcs ask there.
     ///
     /// The subnet place holds no tokens of its own, and no arc can name
-    /// it: it is a [`SubnetRef`], not a [`PlaceRef`]. To an unnamed
-    /// [`Net::fire`] the subnet is one net at this place's position,
-    /// under the place's [`stepping`](NetBuilder::stepping) rule, inner
-    /// first by default. What it logs comes out in this net's record as
+    /// it: it is a [`SubnetRef`], not a [`PlaceRef`]. The subnet has its
+    /// [turns](crate::Nested#turns) at this place's position, unless
+    /// [`autonomous`](NetBuilder::autonomous) leaves it to the program. What
+    /// it logs comes out in this net's record as
     /// [`Event::Subnet`](crate::Event::Subnet). [`Net::subnet`] reads it
     /// and [`Net::subnet_scope`] reaches into it.
     ///
@@ -620,14 +619,14 @@ impl NetBuilder {
     /// an [`Event::Subnet`](crate::Event::Subnet).
     ///
     /// What the port is, beyond its tokens, is the subnet's to say: its
-    /// keys, its style, its serialiser and its stepping rule come from the
-    /// subnet's definition. The per-place options here (`keys`, `style`,
+    /// keys, its style, its serialiser and whether its nets are autonomous
+    /// come from the subnet's definition. The per-place options here (`keys`, `style`,
     /// `styled`, `place_style`, `serializable`) refuse such a handle with
     /// [`BuildError::PortOption`] from [`build`](NetBuilder::build),
     /// [`in_group`](NetBuilder::in_group) with [`BuildError::PortInGroup`],
     /// [`port`](NetBuilder::port) with [`BuildError::PortIsSubnetPlace`], and
-    /// [`stepping`](NetBuilder::stepping) with [`BuildError::NotNested`], as a
-    /// place that holds no nets of this net's to step.
+    /// [`autonomous`](NetBuilder::autonomous) with [`BuildError::NotNested`], as a
+    /// place that holds no nets of this net's own.
     /// [`seed`](NetBuilder::seed) puts tokens into the port, as [`Net::put`]
     /// does.
     ///
@@ -808,77 +807,15 @@ impl NetBuilder {
     ///
     /// If `place` came from a different builder.
     pub fn autonomous(&mut self, place: impl PlaceHandle, autonomous: bool) {
-        let rule = if autonomous {
-            Stepping::InnerFirst
-        } else {
-            Stepping::Passive
-        };
-        self.stepping(place, rule);
-    }
-
-    /// Sets how the nets a place holds take their turns beside the net
-    /// around them: [`Stepping::InnerFirst`] (the default),
-    /// [`TakeTurns`](Stepping::TakeTurns),
-    /// [`OuterFirst`](Stepping::OuterFirst) or
-    /// [`Passive`](Stepping::Passive). [`Stepping`] says what each does in an
-    /// unnamed [`Net::fire`], and [`Net::set_stepping`] changes it later. A second call
-    /// replaces the first.
-    ///
-    /// `place` is a place whose tokens carry nets
-    /// ([`place_nested`](NetBuilder::place_nested)), as a [`PlaceRef`], or
-    /// a [subnet place](NetBuilder::subnet_place), as a [`SubnetRef`]: a
-    /// subnet is one net at its place's position, under its place's rule.
-    ///
-    /// ```
-    /// use petritype::{Launch, Lent, NetBuilder, PathStep, Stepping, TakeArc};
-    ///
-    /// let mut inner = NetBuilder::new();
-    /// let todo = inner.place::<u32>("Todo");
-    /// let done = inner.place::<u32>("Done");
-    /// inner.seed(todo, [1]);
-    /// inner.transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done").passing_on("todo"),), |n: Lent<u32>| (n.pass_on(),));
-    /// let inner = inner.build()?;
-    ///
-    /// let mut b = NetBuilder::new();
-    /// let desk = b.place_nested::<petritype::Net>("Desk");
-    /// let inbox = b.place::<u32>("Inbox");
-    /// let outbox = b.place::<u32>("Outbox");
-    /// b.seed(desk, [inner]);
-    /// b.seed(inbox, [7]);
-    /// let forward = b.transition("Forward", (TakeArc::new(inbox).named("inbox"),), (outbox.named("outbox").passing_on("inbox"),), |n: Lent<u32>| (n.pass_on(),)).id();
-    /// b.stepping(desk, Stepping::OuterFirst);
-    /// let mut net = b.build()?;
-    ///
-    /// let first = net.fire_with(None, Launch::WAIT)?.expect("Forward can fire");
-    /// assert_eq!((first.transition(), first.path()), (forward, &[][..]), "the outer net first");
-    /// let then = net.fire_with(None, Launch::WAIT)?.expect("Work can fire");
-    /// assert!(matches!(then.path(), [PathStep::Token { .. }]), "then the desk");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::NotNested`] from [`build`](NetBuilder::build) if the
-    /// place holds no nets for this net to step: it was declared with
-    /// neither [`place_nested`](NetBuilder::place_nested) nor
-    /// [`subnet_place`](NetBuilder::subnet_place), or it is a port of a
-    /// subnet place, whose nets are the subnet's to step under the port's
-    /// own rule. The call itself is infallible, as the other per-place
-    /// options are.
-    ///
-    /// # Panics
-    ///
-    /// If `place` came from a different builder.
-    pub fn stepping(&mut self, place: impl PlaceHandle, stepping: Stepping) {
         let (place, net) = place.handle();
-        let index = self.index_of_erased(place, net, "stepping");
+        let index = self.index_of_erased(place, net, "autonomous");
         let meta = &mut self.places[index].meta;
         if meta.holds_nets() {
-            meta.stepping = stepping;
+            meta.autonomous = autonomous;
         } else {
             let place = meta.name.clone();
             self.faults.add(
-                At::Place(index as u32, OfPlace::Stepping),
+                At::Place(index as u32, OfPlace::Autonomous),
                 BuildError::NotNested {
                     place,
                     also: Box::default(),
@@ -1360,7 +1297,7 @@ impl NetBuilder {
     /// else. [`in_group`](NetBuilder::in_group) puts a place in it and
     /// [`TransitionBuilder::group`] a transition. Declaring one changes no
     /// node's id and not the order the nodes are declared in, so firing,
-    /// stepping, ids, saving and the events are those of the same net with
+    /// turns, ids, saving and the events are those of the same net with
     /// no groups. A [subnet](NetBuilder::subnet_place) has groups of its
     /// own, from its own definition, and so does a net carried by a token.
     ///
@@ -2308,7 +2245,7 @@ impl NetBuilder {
     /// inside this one only when every net around it is declared exposed. It
     /// exposes the places, not the controls: a transition function that
     /// holds the net is still refused its parameters, switches, tie-break,
-    /// stepping rules, selector, controls and firing by name. It is part of
+    /// driven places, selector, controls and firing by name. It is part of
     /// the definition, read with [`Net::is_exposed`]: a duplicate or a
     /// restored net keeps it, a saved marking does not carry it, and a
     /// runner shows it on the net's topology as `exposed: true`.

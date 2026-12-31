@@ -1381,6 +1381,7 @@ fn a_port_with_a_capacity_is_fed_from_both_nets() {
     );
     net.wait(&[firing]).unwrap();
     // The subnet takes its turn and fills the port.
+    net.had_its_turn();
     let walked = net.fire(None).unwrap().expect("Enter");
     net.wait(&[walked]).unwrap();
     assert_eq!(net.count(door.id()), 2);

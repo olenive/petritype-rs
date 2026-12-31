@@ -46,7 +46,9 @@ fn quay(function: bool) -> Net {
         |_: Lent<Net>| {},
     )
     .inline();
-    b.build().unwrap()
+    let mut net = b.build().unwrap();
+    net.had_its_turn();
+    net
 }
 
 /// What each line tells: its name, inside `nested` or not, and an
@@ -152,12 +154,10 @@ fn enabled_follows_its_landed_and_never_stands_before_it() {
 #[test]
 fn the_net_around_is_not_told_that_a_token_was_waited_for() {
     let mut served = Served::new(|| quay(false));
-    for method in ["fire", "fire"] {
-        let told = said(&served.ask(method, json!({})));
-        assert!(names(&told).contains(&"nested landed"), "{told:#?}");
-        for each in told {
-            let waited = r#""waiting_for_free_token":true"#;
-            assert!(!each.contains(waited), "{each}");
-        }
+    let told = said(&served.ask("fire", json!({})));
+    assert!(names(&told).contains(&"nested landed"), "{told:#?}");
+    for each in told {
+        let waited = r#""waiting_for_free_token":true"#;
+        assert!(!each.contains(waited), "{each}");
     }
 }

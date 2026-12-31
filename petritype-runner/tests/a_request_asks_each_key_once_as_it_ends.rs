@@ -150,8 +150,11 @@ fn docks(shared: &Shared, built: &Built) -> Net {
     if inline {
         ring.inline();
     }
+    let ring = ring.id();
     let mut net = b.build().expect("docks");
     net.check_kept_answers(false);
+    // Off until `Load` and `Pack` are begun.
+    net.switch_off(ring).expect("declared");
     if built.in_a_subnet {
         let mut b = NetBuilder::new();
         b.exposed();
@@ -198,6 +201,9 @@ impl H {
         );
         for _ in 0..3 {
             h.send("fire", json!({}));
+        }
+        if !built.in_a_subnet {
+            h.send("switch_on", json!({"transition": "Ring"}));
         }
         let mut at = json!({});
         if built.in_a_subnet {

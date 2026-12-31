@@ -1,5 +1,5 @@
 {
- "net": "stepping-rules",
+ "net": "turns",
  "params": {},
  "exchanges": [
   {
@@ -15,8 +15,8 @@
       "runtime_version": "<label>",
       "nets": [
        {
-        "name": "stepping-rules",
-        "description": "Nets under each stepping rule take their turns",
+        "name": "turns",
+        "description": "A net and the nets inside it launch in turn, but for a driven one",
         "mode": "manual",
         "params": []
        }
@@ -29,7 +29,7 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "stepping-rules",
+     "net": "turns",
      "threads": 4
     }
    },
@@ -76,7 +76,7 @@
      "result": {
       "protocol_version": 4,
       "runtime": "<label>",
-      "net": "stepping-rules",
+      "net": "turns",
       "generation": 1,
       "marking_stamp": "<stamp>",
       "running": false,
@@ -88,32 +88,25 @@
       "topology": {
        "places": [
         {
-         "name": "Late",
+         "name": "Pool",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "outer_first"
+         "autonomous": true
         },
         {
-         "name": "Ring",
+         "name": "Crew",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
-        },
-        {
-         "name": "Early",
-         "type_name": "<label>",
-         "serializable": true,
-         "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "passive"
+         "autonomous": false
         },
         {
          "name": "Inbox",
@@ -183,20 +176,40 @@
       },
       "marking": {
        "places": {
-        "Late": {
-         "count": 1,
+        "Pool": {
+         "count": 2,
          "tokens": [
           {
-           "id": "<id:late>",
+           "id": "<id:worker>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:late_2>",
+             "nested_id": "<id:worker_2>",
              "path": [
               {
-               "place": "Late",
-               "token": "<id:late>",
+               "place": "Pool",
+               "token": "<id:worker>",
+               "net": ""
+              }
+             ],
+             "template": "Worker",
+             "marking_stamp": "<stamp>",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:worker_pool>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:worker_3>",
+             "path": [
+              {
+               "place": "Pool",
+               "token": "<id:worker_pool>",
                "net": ""
               }
              ],
@@ -208,45 +221,20 @@
           }
          ]
         },
-        "Ring": {
+        "Crew": {
          "count": 1,
          "tokens": [
           {
-           "id": "<id:ring>",
+           "id": "<id:team>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:ring_2>",
+             "nested_id": "<id:team_2>",
              "path": [
               {
-               "place": "Ring",
-               "token": "<id:ring>",
-               "net": ""
-              }
-             ],
-             "template": "Worker",
-             "marking_stamp": "<stamp>",
-             "count": 2
-            }
-           ]
-          }
-         ]
-        },
-        "Early": {
-         "count": 1,
-         "tokens": [
-          {
-           "id": "<id:early>",
-           "label": "<label>",
-           "nets": [
-            {
-             "name": "",
-             "nested_id": "<id:early_2>",
-             "path": [
-              {
-               "place": "Early",
-               "token": "<id:early>",
+               "place": "Crew",
+               "token": "<id:team>",
                "net": ""
               }
              ],
@@ -262,16 +250,16 @@
          "count": 1,
          "tokens": [
           {
-           "id": "<id:shelf>",
+           "id": "<id:worker_shelf>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:shelf_2>",
+             "nested_id": "<id:worker_4>",
              "path": [
               {
                "place": "Shelf",
-               "token": "<id:shelf>",
+               "token": "<id:worker_shelf>",
                "net": ""
               }
              ],
@@ -331,8 +319,8 @@
     "params": {
      "path": [
       {
-       "place": "Early",
-       "token": "<id:early>",
+       "place": "Crew",
+       "token": "<id:team>",
        "net": ""
       }
      ]
@@ -370,7 +358,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -434,7 +422,7 @@
          "count": 1,
          "tokens": [
           {
-           "id": "<id:early_n0>",
+           "id": "<id:team_n0>",
            "label": "<label>"
           }
          ]
@@ -447,21 +435,21 @@
          "count": 1,
          "tokens": [
           {
-           "id": "<id:early_helpers>",
+           "id": "<id:team_worker>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:helpers>",
+             "nested_id": "<id:worker_5>",
              "path": [
               {
-               "place": "Early",
-               "token": "<id:early>",
+               "place": "Crew",
+               "token": "<id:team>",
                "net": ""
               },
               {
                "place": "Helpers",
-               "token": "<id:early_helpers>",
+               "token": "<id:team_worker>",
                "net": ""
               }
              ],
@@ -492,12 +480,12 @@
       },
       "path": [
        {
-        "place": "Early",
-        "token": "<id:early>",
+        "place": "Crew",
+        "token": "<id:team>",
         "net": ""
        }
       ],
-      "nested_id": "<id:early_2>",
+      "nested_id": "<id:team_2>",
       "template": "Team"
      }
     }
@@ -506,605 +494,6 @@
   {
    "send": {
     "method": "fire",
-    "params": {
-     "wait": true
-    }
-   },
-   "expect": [
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:early_2>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 1,
-        "transition": "Plan",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:early_n0>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:early_2>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Plan": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:early_2>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 1,
-        "transition": "Plan",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:early_n0>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "id": "5",
-     "result": {
-      "firings": [
-       {
-        "firing": 1,
-        "transition": "Plan",
-        "path": [
-         {
-          "place": "Early",
-          "token": "<id:early>",
-          "net": ""
-         }
-        ],
-        "nested_id": "<id:early_2>",
-        "status": "landed",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:early_n0>",
-          "label": "<label>"
-         }
-        ]
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "fire",
-    "params": {
-     "wait": true
-    }
-   },
-   "expect": [
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:helpers_todo>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:helpers_todo>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 1,
-          "waiting_for_free_token": false,
-          "firable": true,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "id": "6",
-     "result": {
-      "firings": [
-       {
-        "firing": 1,
-        "transition": "Work",
-        "path": [
-         {
-          "place": "Early",
-          "token": "<id:early>",
-          "net": ""
-         },
-         {
-          "place": "Helpers",
-          "token": "<id:early_helpers>",
-          "net": ""
-         }
-        ],
-        "nested_id": "<id:helpers>",
-        "status": "landed",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:helpers_todo>",
-          "label": "<label>"
-         }
-        ]
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "fire",
-    "params": {
-     "wait": true
-    }
-   },
-   "expect": [
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 2,
-        "transition": "Work",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:helpers_todo_todo>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 2,
-        "transition": "Work",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:helpers_todo_todo>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "id": "7",
-     "result": {
-      "firings": [
-       {
-        "firing": 2,
-        "transition": "Work",
-        "path": [
-         {
-          "place": "Early",
-          "token": "<id:early>",
-          "net": ""
-         },
-         {
-          "place": "Helpers",
-          "token": "<id:early_helpers>",
-          "net": ""
-         }
-        ],
-        "nested_id": "<id:helpers>",
-        "status": "landed",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:helpers_todo_todo>",
-          "label": "<label>"
-         }
-        ]
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "step",
     "params": {
      "wait": true
     }
@@ -1194,7 +583,7 @@
      }
     },
     {
-     "id": "8",
+     "id": "5",
      "result": {
       "firings": [
        {
@@ -1227,6 +616,386 @@
    },
    "expect": [
     {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:worker_todo>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Pool",
+          "token": "<id:worker>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:worker_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker_pool>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_3>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:worker_todo_todo>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker_pool>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_3>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id:worker_pool>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_3>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Pool",
+          "token": "<id:worker_pool>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:worker_3>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo_todo>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
      "method": "launched",
      "params": {
       "firing": 2,
@@ -1310,7 +1079,7 @@
      }
     },
     {
-     "id": "9",
+     "id": "8",
      "result": {
       "firings": [
        {
@@ -1347,23 +1116,23 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Crew",
+        "token": "<id:team>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:team_2>",
       "event": {
        "method": "launched",
        "params": {
         "firing": 1,
-        "transition": "Work",
+        "transition": "Plan",
         "launched_at": "<time>",
         "tokens": [
          {
           "arc": "job",
           "place": "Todo",
-          "id": "<id:ring_todo>",
+          "id": "<id:team_n0>",
           "does": "take"
          }
         ],
@@ -1400,17 +1169,17 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Crew",
+        "token": "<id:team>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:team_2>",
       "event": {
        "method": "enabled",
        "params": {
         "transitions": {
-         "Work": {
+         "Plan": {
           "enabling_degree": 0,
           "waiting_for_free_token": false,
           "firable": false,
@@ -1432,22 +1201,22 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Crew",
+        "token": "<id:team>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:team_2>",
       "event": {
        "method": "landed",
        "params": {
         "firing": 1,
-        "transition": "Work",
+        "transition": "Plan",
         "produced": [
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:ring_todo>",
+          "id": "<id:team_n0>",
           "label": "<label>"
          }
         ],
@@ -1476,58 +1245,26 @@
      }
     },
     {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id:ring>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:ring_2>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 1,
-          "waiting_for_free_token": false,
-          "firable": true,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": false,
-        "running_stamp": 0
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "id": "10",
+     "id": "9",
      "result": {
       "firings": [
        {
         "firing": 1,
-        "transition": "Work",
+        "transition": "Plan",
         "path": [
          {
-          "place": "Ring",
-          "token": "<id:ring>",
+          "place": "Crew",
+          "token": "<id:team>",
           "net": ""
          }
         ],
-        "nested_id": "<id:ring_2>",
+        "nested_id": "<id:team_2>",
         "status": "landed",
         "produced": [
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:ring_todo>",
+          "id": "<id:team_n0>",
           "label": "<label>"
          }
         ]
@@ -1625,7 +1362,7 @@
      }
     },
     {
-     "id": "11",
+     "id": "10",
      "result": {
       "firings": [
        {
@@ -1662,12 +1399,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Pool",
+        "token": "<id:worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:worker_2>",
       "event": {
        "method": "launched",
        "params": {
@@ -1678,7 +1415,7 @@
          {
           "arc": "job",
           "place": "Todo",
-          "id": "<id:ring_todo_todo>",
+          "id": "<id:worker_todo_todo_2>",
           "does": "take"
          }
         ],
@@ -1715,12 +1452,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Pool",
+        "token": "<id:worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:worker_2>",
       "event": {
        "method": "enabled",
        "params": {
@@ -1747,12 +1484,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
+        "place": "Pool",
+        "token": "<id:worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:ring_2>",
+      "nested_id": "<id:worker_2>",
       "event": {
        "method": "landed",
        "params": {
@@ -1762,7 +1499,7 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:ring_todo_todo>",
+          "id": "<id:worker_todo_todo_2>",
           "label": "<label>"
          }
         ],
@@ -1791,7 +1528,7 @@
      }
     },
     {
-     "id": "12",
+     "id": "11",
      "result": {
       "firings": [
        {
@@ -1799,18 +1536,18 @@
         "transition": "Work",
         "path": [
          {
-          "place": "Ring",
-          "token": "<id:ring>",
+          "place": "Pool",
+          "token": "<id:worker>",
           "net": ""
          }
         ],
-        "nested_id": "<id:ring_2>",
+        "nested_id": "<id:worker_2>",
         "status": "landed",
         "produced": [
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:ring_todo_todo>",
+          "id": "<id:worker_todo_todo_2>",
           "label": "<label>"
          }
         ]
@@ -1836,12 +1573,17 @@
      "params": {
       "path": [
        {
-        "place": "Late",
-        "token": "<id:late>",
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:late_2>",
+      "nested_id": "<id:worker_5>",
       "event": {
        "method": "launched",
        "params": {
@@ -1852,7 +1594,7 @@
          {
           "arc": "job",
           "place": "Todo",
-          "id": "<id:worker_todo>",
+          "id": "<id:worker_todo_todo_3>",
           "does": "take"
          }
         ],
@@ -1889,12 +1631,17 @@
      "params": {
       "path": [
        {
-        "place": "Late",
-        "token": "<id:late>",
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:late_2>",
+      "nested_id": "<id:worker_5>",
       "event": {
        "method": "enabled",
        "params": {
@@ -1921,12 +1668,17 @@
      "params": {
       "path": [
        {
-        "place": "Late",
-        "token": "<id:late>",
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
         "net": ""
        }
       ],
-      "nested_id": "<id:late_2>",
+      "nested_id": "<id:worker_5>",
       "event": {
        "method": "landed",
        "params": {
@@ -1936,7 +1688,238 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:worker_todo>",
+          "id": "<id:worker_todo_todo_3>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_5>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Crew",
+          "token": "<id:team>",
+          "net": ""
+         },
+         {
+          "place": "Helpers",
+          "token": "<id:team_worker>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:worker_5>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo_todo_3>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_5>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:worker_todo_todo_4>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_5>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id:team>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:team_worker>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:worker_5>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:worker_todo_todo_4>",
           "label": "<label>"
          }
         ],
@@ -1969,22 +1952,27 @@
      "result": {
       "firings": [
        {
-        "firing": 1,
+        "firing": 2,
         "transition": "Work",
         "path": [
          {
-          "place": "Late",
-          "token": "<id:late>",
+          "place": "Crew",
+          "token": "<id:team>",
+          "net": ""
+         },
+         {
+          "place": "Helpers",
+          "token": "<id:team_worker>",
           "net": ""
          }
         ],
-        "nested_id": "<id:late_2>",
+        "nested_id": "<id:worker_5>",
         "status": "landed",
         "produced": [
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:worker_todo>",
+          "id": "<id:worker_todo_todo_4>",
           "label": "<label>"
          }
         ]
@@ -2045,7 +2033,7 @@
      "result": {
       "protocol_version": 4,
       "runtime": "<label>",
-      "net": "stepping-rules",
+      "net": "turns",
       "generation": 1,
       "marking_stamp": "<stamp>",
       "running": false,
@@ -2057,32 +2045,25 @@
       "topology": {
        "places": [
         {
-         "name": "Late",
+         "name": "Pool",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "outer_first"
+         "autonomous": true
         },
         {
-         "name": "Ring",
+         "name": "Crew",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
-        },
-        {
-         "name": "Early",
-         "type_name": "<label>",
-         "serializable": true,
-         "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "passive"
+         "autonomous": false
         },
         {
          "name": "Inbox",
@@ -2151,20 +2132,40 @@
       },
       "marking": {
        "places": {
-        "Late": {
-         "count": 1,
+        "Pool": {
+         "count": 2,
          "tokens": [
           {
-           "id": "<id:late>",
+           "id": "<id:worker>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:late_2>",
+             "nested_id": "<id:worker_2>",
              "path": [
               {
-               "place": "Late",
-               "token": "<id:late>",
+               "place": "Pool",
+               "token": "<id:worker>",
+               "net": ""
+              }
+             ],
+             "template": "Worker",
+             "marking_stamp": "<stamp>",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:worker_pool>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:worker_3>",
+             "path": [
+              {
+               "place": "Pool",
+               "token": "<id:worker_pool>",
                "net": ""
               }
              ],
@@ -2176,45 +2177,20 @@
           }
          ]
         },
-        "Ring": {
+        "Crew": {
          "count": 1,
          "tokens": [
           {
-           "id": "<id:ring>",
+           "id": "<id:team>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:ring_2>",
+             "nested_id": "<id:team_2>",
              "path": [
               {
-               "place": "Ring",
-               "token": "<id:ring>",
-               "net": ""
-              }
-             ],
-             "template": "Worker",
-             "marking_stamp": "<stamp>",
-             "count": 2
-            }
-           ]
-          }
-         ]
-        },
-        "Early": {
-         "count": 1,
-         "tokens": [
-          {
-           "id": "<id:early>",
-           "label": "<label>",
-           "nets": [
-            {
-             "name": "",
-             "nested_id": "<id:early_2>",
-             "path": [
-              {
-               "place": "Early",
-               "token": "<id:early>",
+               "place": "Crew",
+               "token": "<id:team>",
                "net": ""
               }
              ],
@@ -2230,16 +2206,16 @@
          "count": 1,
          "tokens": [
           {
-           "id": "<id:shelf>",
+           "id": "<id:worker_shelf>",
            "label": "<label>",
            "nets": [
             {
              "name": "",
-             "nested_id": "<id:shelf_2>",
+             "nested_id": "<id:worker_4>",
              "path": [
               {
                "place": "Shelf",
-               "token": "<id:shelf>",
+               "token": "<id:worker_shelf>",
                "net": ""
               }
              ],
@@ -2335,11 +2311,94 @@
      }
     },
     {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Forward",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:inbox>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:inbox>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
      "method": "nested",
      "params": {
       "path": [
        {
-        "place": "Early",
+        "place": "Pool",
         "token": "<id>",
         "net": ""
        }
@@ -2349,7 +2408,7 @@
        "method": "launched",
        "params": {
         "firing": 1,
-        "transition": "Plan",
+        "transition": "Work",
         "launched_at": "<time>",
         "tokens": [
          {
@@ -2392,12 +2451,310 @@
      "params": {
       "path": [
        {
-        "place": "Early",
+        "place": "Pool",
         "token": "<id>",
         "net": ""
        }
       ],
       "nested_id": "<id:net>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Pool",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Plan",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_2>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
       "event": {
        "method": "enabled",
        "params": {
@@ -2424,12 +2781,12 @@
      "params": {
       "path": [
        {
-        "place": "Early",
+        "place": "Crew",
         "token": "<id>",
         "net": ""
        }
       ],
-      "nested_id": "<id:net>",
+      "nested_id": "<id:net_3>",
       "event": {
        "method": "landed",
        "params": {
@@ -2439,339 +2796,6 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:net_todo>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:net_todo_todo>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:net_todo_todo>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 1,
-          "waiting_for_free_token": false,
-          "firable": true,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 2,
-        "transition": "Work",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:net_todo_todo_2>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_2>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 2,
-        "transition": "Work",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
           "id": "<id:net_todo_todo_2>",
           "label": "<label>"
          }
@@ -2794,254 +2818,6 @@
       "threads": {
        "limit": 4,
        "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "launched",
-     "params": {
-      "firing": 4,
-      "transition": "Forward",
-      "launched_at": "<time>",
-      "tokens": [
-       {
-        "arc": "job",
-        "place": "Inbox",
-        "id": "<id:inbox>",
-        "does": "take"
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {
-       "Forward": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": false,
-        "firable": false,
-        "waiting_for_thread": false
-       }
-      },
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "landed",
-     "params": {
-      "firing": 4,
-      "transition": "Forward",
-      "produced": [
-       {
-        "arc": "job",
-        "place": "Outbox",
-        "id": "<id:inbox>",
-        "label": "<label>"
-       }
-      ],
-      "duration_ms": "<ms>",
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {
-       "Forward": {
-        "enabling_degree": 1,
-        "waiting_for_free_token": false,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_3>",
-      "event": {
-       "method": "launched",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "launched_at": "<time>",
-        "tokens": [
-         {
-          "arc": "job",
-          "place": "Todo",
-          "id": "<id:net_todo_todo_3>",
-          "does": "take"
-         }
-        ],
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_3>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 0,
-          "waiting_for_free_token": false,
-          "firable": false,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_3>",
-      "event": {
-       "method": "landed",
-       "params": {
-        "firing": 1,
-        "transition": "Work",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Done",
-          "id": "<id:net_todo_todo_3>",
-          "label": "<label>"
-         }
-        ],
-        "duration_ms": "<ms>",
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_3>",
-      "event": {
-       "method": "enabled",
-       "params": {
-        "transitions": {
-         "Work": {
-          "enabling_degree": 1,
-          "waiting_for_free_token": false,
-          "firable": true,
-          "waiting_for_thread": false
-         }
-        },
-        "marking_stamp": "<stamp>",
-        "running": true,
-        "running_stamp": 1
-       }
       },
       "marking_stamp": "<stamp>",
       "running": true,
@@ -3136,12 +2912,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
+        "place": "Pool",
         "token": "<id>",
         "net": ""
        }
       ],
-      "nested_id": "<id:net_3>",
+      "nested_id": "<id:net>",
       "event": {
        "method": "launched",
        "params": {
@@ -3152,7 +2928,7 @@
          {
           "arc": "job",
           "place": "Todo",
-          "id": "<id:net_todo_todo_4>",
+          "id": "<id:net_todo_todo_3>",
           "does": "take"
          }
         ],
@@ -3189,12 +2965,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
+        "place": "Pool",
         "token": "<id>",
         "net": ""
        }
       ],
-      "nested_id": "<id:net_3>",
+      "nested_id": "<id:net>",
       "event": {
        "method": "enabled",
        "params": {
@@ -3221,12 +2997,12 @@
      "params": {
       "path": [
        {
-        "place": "Ring",
+        "place": "Pool",
         "token": "<id>",
         "net": ""
        }
       ],
-      "nested_id": "<id:net_3>",
+      "nested_id": "<id:net>",
       "event": {
        "method": "landed",
        "params": {
@@ -3236,7 +3012,7 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:net_todo_todo_4>",
+          "id": "<id:net_todo_todo_3>",
           "label": "<label>"
          }
         ],
@@ -3265,87 +3041,16 @@
      }
     },
     {
-     "method": "launched",
-     "params": {
-      "firing": 6,
-      "transition": "Forward",
-      "launched_at": "<time>",
-      "tokens": [
-       {
-        "arc": "job",
-        "place": "Inbox",
-        "id": "<id:inbox_inbox_2>",
-        "does": "take"
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {
-       "Forward": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": false,
-        "firable": false,
-        "waiting_for_thread": false
-       }
-      },
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "landed",
-     "params": {
-      "firing": 6,
-      "transition": "Forward",
-      "produced": [
-       {
-        "arc": "job",
-        "place": "Outbox",
-        "id": "<id:inbox_inbox_2>",
-        "label": "<label>"
-       }
-      ],
-      "duration_ms": "<ms>",
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": true,
-      "running_stamp": 1
-     }
-    },
-    {
      "method": "nested",
      "params": {
       "path": [
        {
-        "place": "Late",
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
         "token": "<id>",
         "net": ""
        }
@@ -3355,6 +3060,267 @@
        "method": "launched",
        "params": {
         "firing": 1,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_4>",
+          "does": "take"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_4>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_4>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo_4>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_4>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_stamp": "<stamp>",
+        "running": true,
+        "running_stamp": 1
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Forward",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:inbox_inbox_2>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:inbox_inbox_2>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_4>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
         "transition": "Work",
         "launched_at": "<time>",
         "tokens": [
@@ -3398,7 +3364,12 @@
      "params": {
       "path": [
        {
-        "place": "Late",
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
         "token": "<id>",
         "net": ""
        }
@@ -3430,7 +3401,12 @@
      "params": {
       "path": [
        {
-        "place": "Late",
+        "place": "Crew",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
         "token": "<id>",
         "net": ""
        }
@@ -3439,7 +3415,7 @@
       "event": {
        "method": "landed",
        "params": {
-        "firing": 1,
+        "firing": 2,
         "transition": "Work",
         "produced": [
          {

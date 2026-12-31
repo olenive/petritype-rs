@@ -95,8 +95,8 @@ fn car(radio: Does, declare: &dyn Fn(&mut TransitionBuilder<'_>)) -> Net {
 /// `"Remove radio launched"`.
 type Told = Arc<Mutex<Vec<String>>>;
 
-/// A scrapyard that holds `cars` in a place whose stepping rule is inner
-/// first, and `operators` operators. `Crush` takes a car and an operator, and
+/// A scrapyard that holds `cars`, which come before it in its round, and
+/// `operators` operators. `Crush` takes a car and an operator, and
 /// the operator comes back. `Lunch`, declared after it, takes an operator who
 /// does not come back.
 struct Yard {
@@ -151,6 +151,7 @@ fn yard_with(cars: Vec<Net>, operators: u32, clock: Clock, lunch: Option<Timing>
     )
     .inline();
     let mut net = b.build().unwrap();
+    net.had_its_turn();
     // Off, but where a test moves a car.
     net.switch_off(net.transition_named("Drive out").unwrap())
         .unwrap();
@@ -346,9 +347,11 @@ fn the_net_around_fires_while_a_function_of_a_net_inside_runs() {
     let returns = Returns::of(&mut y.net);
     let expected: [&[&str]; 5] = [
         &["Remove radio"],
+        &["Lunch"],
+        // The car is held still: `Crush` waits for it while there is an
+        // operator.
+        &["Lunch"],
         &["Drain oil"],
-        &["Lunch"],
-        &["Lunch"],
         &[],
     ];
     for (at, names) in expected.into_iter().enumerate() {
@@ -581,8 +584,6 @@ fn a_run_that_fires_one_firing_at_a_time_waits_for_the_firing_it_launched_inside
         [
             "Remove radio launched",
             "Remove radio landed",
-            "Drain oil launched",
-            "Drain oil landed",
             "Crush launched",
             "Crush landed",
             "Lunch launched",

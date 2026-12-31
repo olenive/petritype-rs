@@ -57,7 +57,7 @@
 //! `tests/protocol/` holds verbatim copies of the shared transcripts of
 //! PROTOCOL.md §11, which the Python repository records over the
 //! conformance nets `parcel-distribution`, `transit`, `wildlife`, `shop`,
-//! `traffic-light`, `stepping-rules`, `levels`, `groups`, `workshop`,
+//! `traffic-light`, `turns`, `levels`, `groups`, `workshop`,
 //! `cellar`, `harbour`, `odd-names`, `couriers`, `roll-call`, `trays`,
 //! `post-office`, `ballroom`, `kitchen`, `depot`, `crew`, `bakery` and `kiln`; they are copied
 //! again whenever Python records them. `the_shared_transcripts_hold` replays the Python
@@ -258,7 +258,7 @@ fn conformance_registry(
         "wildlife" => nets::wildlife_registry(),
         "shop" => nets::shop_registry(),
         "traffic-light" => nets::traffic_light_registry(),
-        "stepping-rules" => nets::stepping_rules_registry(),
+        "turns" => nets::turns_registry(),
         "levels" => nets::levels_registry(),
         "groups" => nets::groups_registry(),
         "workshop" => nets::workshop_registry(steps),

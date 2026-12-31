@@ -130,7 +130,9 @@ fn boxed(gate: &Gate, hand: &ManualTime, note: Note) -> Result<Net, LoadError> {
         |_: Lent<Net>, order: Lent<u32>| (order.pass_on(),),
     )
     .inline();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// What `Note` of [`boxed`] asks before it fires.
@@ -190,7 +192,9 @@ fn fading(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadError>
         false
     });
     lit(&mut b, "Peek", looked, None);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 struct H {

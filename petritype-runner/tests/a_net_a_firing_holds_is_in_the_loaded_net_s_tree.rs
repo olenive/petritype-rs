@@ -193,10 +193,13 @@ fn a_net_a_firing_holds_is_counted_due_and_read_as_one_at_rest() {
             let the_till = state["nested_id"].clone();
             let inner = &state["marking"]["places"]["Box"]["tokens"][0]["nets"][0];
             let the_papers = inner["nested_id"].clone();
-            // The papers' `Approve`, then the till's own two.
+            // The papers' `Approve` and the till's own two, `Move` off so that
+            // each turn is theirs.
+            h.result("switch_off", json!({"transition": "Move"}));
             for _ in 0..3 {
                 h.result("fire", json!({}));
             }
+            h.result("switch_on", json!({"transition": "Move"}));
             h.result("fire", json!({"transition": "Move"}));
             if how == Held::InFlight {
                 gate.arrivals(1);
@@ -325,7 +328,9 @@ fn the_stamp_of_a_net_held_between_tries_goes_on() {
                     |chip: Lent<Net>| (chip.pass_on(),),
                 )
                 .inline();
-                Ok(b.build().unwrap())
+                let mut net = b.build().unwrap();
+                net.had_its_turn();
+                Ok(net)
             });
             let status = StatusCell::default();
             let mut owner = Owner::new(vec![entry], status.clone(), Duration::from_secs(30));

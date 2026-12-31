@@ -23,7 +23,7 @@ use std::error::Error;
 use petritype::serde_json::{self, Value, json};
 use petritype::{
     BuildError, CommandError, Counts, Event, Firing, Lent, Marking, Net, NetBuilder, NetError,
-    Param, Params, PathStep, PlaceId, Stepping, TakeArc, Templates, TieBreak, TokenId,
+    Param, Params, PathStep, PlaceId, TakeArc, Templates, TieBreak, TokenId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -273,7 +273,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
             "params": {"depth": depth, "toll": 0},
             "switched_on": {"Out": true, "Walk": true},
-            "stepping": {},
+            "autonomous": {},
             "counts": {},
             "highest_firing": 0,
         }])
@@ -297,7 +297,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "marking": marking,
             "params": {"levels": 2},
             "switched_on": {"Into Level 1": true, "Into Level 2": true, "Leave": true},
-            "stepping": {"Level 1": "inner_first", "Level 2": "inner_first"},
+            "autonomous": {"Level 1": true, "Level 2": true},
             "counts": {"Into Level 1": {"landed": 1, "failed": 0}},
             "highest_firing": 1,
         }),
@@ -314,6 +314,8 @@ fn a_restored_net_steps_as_the_original_would_at_every_level() {
     let mut original = world_of(&templates, "Exposed World", 2, &["Ada", "Bram", "Cato"]);
     // Part of the way, so that both levels and their ports hold someone.
     for _ in 0..6 {
+        // A level goes before the world wherever it can.
+        original.had_its_turn();
         original
             .fire_choice_and_wait()
             .unwrap()
@@ -573,8 +575,8 @@ fn a_duplicate_copies_every_level_and_is_independent_of_the_original() {
     net.fire_choice_and_wait().unwrap();
     let level_1 = place(&net, "Level 1");
     let level_2 = place(&net, "Level 2");
-    // What a save does not carry and a duplicate does: a parameter that does
-    // not cross a wire, the stepping rule out here; and a switch. The
+    // What a marking does not carry and a duplicate does: a parameter that does
+    // not cross a wire, that a subnet is driven, and a switch. The
     // tie-break is the definition's, fixed when the net is built.
     net.subnet_scope(level_1, |level| {
         level.set_param("toll", Toll(5)).unwrap();
@@ -582,7 +584,7 @@ fn a_duplicate_copies_every_level_and_is_independent_of_the_original() {
         level.switch_off(out).unwrap();
     })
     .unwrap();
-    net.set_stepping(level_2, Stepping::TakeTurns).unwrap();
+    net.set_autonomous(level_2, false).unwrap();
     net.drain_events().for_each(drop);
 
     let mut duplicate = net.duplicate().expect("duplicates");
@@ -595,7 +597,7 @@ fn a_duplicate_copies_every_level_and_is_independent_of_the_original() {
     assert_eq!(copy.tie_break(), subnet(&net, "Level 1").tie_break());
     assert_eq!(copy.tie_break(), TieBreak::FirstDeclared);
     assert!(!copy.is_switched_on(copy.transition_named("Out").unwrap()));
-    assert_eq!(duplicate.stepping(level_2), Some(Stepping::TakeTurns));
+    assert_eq!(duplicate.autonomous(level_2), Some(false));
     assert_ne!(copy.id(), subnet(&net, "Level 1").id());
     assert_eq!(duplicate.state_counter(), 0);
     assert_eq!(copy.state_counter(), 0);
@@ -603,6 +605,7 @@ fn a_duplicate_copies_every_level_and_is_independent_of_the_original() {
     // Firing in the duplicate's subnet changes nothing in the original's.
     let lobby = duplicate.port_ref::<Hero>(level_1, "Lobby").unwrap();
     assert_eq!(duplicate.count(lobby.id()), 1);
+    duplicate.had_its_turn();
     let step = duplicate.fire_choice_and_wait().unwrap().unwrap();
     assert_eq!(describe(&duplicate, &step), "Level 1 / Walk");
     assert_eq!(duplicate.count(lobby.id()), 0);
@@ -701,6 +704,8 @@ fn a_tree_of_subnets_saves_restores_duplicates_and_snapshots_at_every_depth() {
     let steps: Vec<String> = (0..3)
         .map(|_| {
             let step = tower.fire_choice_and_wait().unwrap().unwrap();
+            // The floor goes before the tower wherever it can.
+            tower.had_its_turn();
             describe(&tower, &step)
         })
         .collect();
@@ -710,7 +715,7 @@ fn a_tree_of_subnets_saves_restores_duplicates_and_snapshots_at_every_depth() {
     assert_eq!(
         saved["marking"]["Floor"][0]["marking"]["Room"][0],
         json!({"template": "Room", "marking": {"Den": [], "Seat": [{"name": "Ada", "xp": 0}]},
-               "params": {}, "switched_on": {"Sit": true}, "stepping": {},
+               "params": {}, "switched_on": {"Sit": true}, "autonomous": {},
                "counts": {"Sit": {"landed": 1, "failed": 0}}, "highest_firing": 1}),
         "a subnet's own firing, counted in the subnet"
     );
@@ -1011,18 +1016,18 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
     assert_eq!(
         serde_json::to_string(&net).unwrap(),
         concat!(
-            r#"{"template":"Depot","marking":{"Depot":[{"counts":{},"highest_firing":0,"#,
+            r#"{"template":"Depot","marking":{"Depot":[{"autonomous":{},"counts":{},"highest_firing":0,"#,
             r#""marking":{"Door":[],"Seats":["Ada"]},"#,
-            r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
             r#""Queue":[1,2]},"params":{},"switched_on":{"Serve":false},"#,
-            r#""stepping":{"Depot":"passive"},"counts":{},"highest_firing":0}"#
+            r#""autonomous":{"Depot":false},"counts":{},"highest_firing":0}"#
         )
     );
     assert_eq!(
         serde_json::to_string(&net.export_marking().unwrap()).unwrap(),
         concat!(
-            r#"{"Depot":[{"counts":{},"highest_firing":0,"marking":{"Door":[],"Seats":["Ada"]},"#,
-            r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#"{"Depot":[{"autonomous":{},"counts":{},"highest_firing":0,"marking":{"Door":[],"Seats":["Ada"]},"#,
+            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
             r#""Queue":[1,2]}"#
         )
     );

@@ -21,7 +21,7 @@ use crate::encapsulated::{IMPORT, LOAD};
 use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
-use crate::nested::{Stepping, forget_inner_events};
+use crate::nested::forget_inner_events;
 use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
 use crate::param::ParamSlot;
@@ -38,7 +38,7 @@ const SAVED_KEYS: [&str; 8] = [
     "marking",
     "params",
     "switched_on",
-    "stepping",
+    "autonomous",
     "counts",
     BUILT_WITH,
     HIGHEST_FIRING,
@@ -63,7 +63,7 @@ pub(crate) struct Form<'a> {
     /// What its net was built with, where the form gives it.
     built_with: Option<&'a Value>,
     switched_on: Option<&'a Value>,
-    stepping: Option<&'a Value>,
+    autonomous: Option<&'a Value>,
     counts: Option<&'a Value>,
     highest_firing: Option<&'a Value>,
     /// The keys it gives that no saved form has, in order.
@@ -145,7 +145,7 @@ impl<'a> Form<'a> {
             params: form.get("params"),
             built_with: form.get(BUILT_WITH),
             switched_on: form.get("switched_on"),
-            stepping: form.get("stepping"),
+            autonomous: form.get("autonomous"),
             counts: form.get("counts"),
             highest_firing: form.get(HIGHEST_FIRING),
             unknown: form
@@ -184,7 +184,7 @@ impl<'a> Form<'a> {
             marking.is_some(),
             self.params.is_some(),
             self.switched_on.is_some(),
-            self.stepping.is_some(),
+            self.autonomous.is_some(),
         ];
         let left_out = SAVED_KEYS.iter().zip(given).filter(|(_, given)| !given);
         incomplete("keys", left_out.map(|(key, _)| (*key).to_owned()).collect())
@@ -198,7 +198,7 @@ impl<'a> Form<'a> {
             params: None,
             built_with: None,
             switched_on: None,
-            stepping: None,
+            autonomous: None,
             counts: None,
             highest_firing: None,
             unknown: BTreeSet::new(),
@@ -213,8 +213,8 @@ pub(crate) struct DecodedForm {
     /// The parameters, by the index of each one's slot.
     pub(crate) params: Vec<(usize, ErasedToken)>,
     pub(crate) switched_on: Vec<(TransitionId, bool)>,
-    /// The stepping rules, by the index of each one's place.
-    pub(crate) stepping: Vec<(usize, Stepping)>,
+    /// Whether the nets of each place are autonomous, by the place's index.
+    pub(crate) autonomous: Vec<(usize, bool)>,
     /// What has been fired, or `None` to leave it as it is, where the form is
     /// no saved one.
     pub(crate) fired: Option<Fired>,
@@ -277,7 +277,7 @@ struct Found {
     keys: Vec<CommandError>,
     nets: Vec<CommandError>,
     params: Vec<CommandError>,
-    /// The switches, the stepping rules and the counts.
+    /// The switches, which places are autonomous, and the counts.
     counts: Vec<CommandError>,
     definition: Vec<CommandError>,
     limits: Vec<CommandError>,
@@ -408,17 +408,6 @@ fn keys(part: Option<&Value>) -> impl Iterator<Item = &String> {
         .flat_map(Map::keys)
 }
 
-/// The stepping rule a save writes as `value`, if any.
-fn stepping_of(value: &Value) -> Option<Stepping> {
-    match value.as_str()? {
-        "inner_first" => Some(Stepping::InnerFirst),
-        "take_turns" => Some(Stepping::TakeTurns),
-        "outer_first" => Some(Stepping::OuterFirst),
-        "passive" => Some(Stepping::Passive),
-        _ => None,
-    }
-}
-
 /// The landed and failed firings an entry of `counts` says: both, whole
 /// numbers from 0, and nothing else.
 fn counts_of(entry: &Value) -> Option<Counts> {
@@ -531,7 +520,7 @@ impl Net {
             return self.judge_load(&Form::of_saved(form));
         }
         let why = format!(
-            "a saved net is an object with marking, params, switched_on, stepping and counts, not {}",
+            "a saved net is an object with marking, params, switched_on, autonomous and counts, not {}",
             a_kind(saved)
         );
         let mut reasons = vec![malformed("a saved form", why)];
@@ -560,8 +549,8 @@ impl Net {
 
     /// Adds to `found` what is told alone of `form`: each key that no saved
     /// form has, then each name it gives of what this net lacks, its
-    /// parameters, those in `built_with`, transitions, stepping rules and
-    /// places, each kind in name order; what it leaves out ([`Net::left_out`]);
+    /// parameters, those in `built_with`, transitions, places that hold nets
+    /// and places, each kind in name order; what it leaves out ([`Net::left_out`]);
     /// and then its subnets', in the order of their places. Of a form saved
     /// from another template than built its net only the keys are looked at,
     /// and of one from a net built otherwise than it the names in `built_with`
@@ -590,13 +579,13 @@ impl Net {
                 .filter(|name| self.transition_named(name).is_none())
                 .map(|name| CommandError::NoSuchTransitionName { name: name.clone() }),
         );
-        let stepped: BTreeSet<&String> = keys(form.stepping).collect();
+        let holding: BTreeSet<&String> = keys(form.autonomous).collect();
         found.absent.extend(
-            stepped
+            holding
                 .into_iter()
-                .filter(|name| self.stepped_named(name).is_none())
+                .filter(|name| self.holds_nets_named(name).is_none())
                 .map(|name| {
-                    CommandError::Net(NetError::NoSteppingRule {
+                    CommandError::Net(NetError::HoldsNoNets {
                         name: name.clone(),
                         also: Box::default(),
                     })
@@ -726,7 +715,8 @@ impl Net {
     /// Adds to `found` what the saved `form` leaves out of what this net has,
     /// each kind in the order declared: its parameters, their values in what
     /// its net was built with, where it says that, the switches of its
-    /// transitions, the stepping rules of its places that hold nets, and the
+    /// transitions, whether the nets of each place that holds nets are
+    /// autonomous, and the
     /// entries of its subnet places. A part that is malformed leaves nothing
     /// out, and a subnet that no template built has no saved form to give: each
     /// is a reason of its own.
@@ -739,9 +729,9 @@ impl Net {
             "switched_on",
             not_in(form.switched_on, transitions),
         ));
-        let stepped = self.places.iter().filter(|slot| slot.meta.holds_nets());
-        let stepped = stepped.map(|slot| &slot.meta.name);
-        found.extend(incomplete("stepping", not_in(form.stepping, stepped)));
+        let holding = self.places.iter().filter(|slot| slot.meta.holds_nets());
+        let holding = holding.map(|slot| &slot.meta.name);
+        found.extend(incomplete("autonomous", not_in(form.autonomous, holding)));
         if let Marked::Json(marking) = form.marking {
             let saved = |slot: &&PlaceSlot| {
                 let subnet = slot.subnet.as_deref();
@@ -820,7 +810,7 @@ impl Net {
         // Judged as the parameters are; the net is built by now.
         self.decode_params(BUILT_WITH, form.built_with, found);
         let switched_on = self.decode_switches(form.switched_on, found);
-        let stepping = self.decode_stepping(form.stepping, found);
+        let autonomous = self.decode_autonomous(form.autonomous, found);
         let counts = self.decode_counts(form.counts, found);
         let highest = decode_highest(form.highest_firing, &counts, found);
         DecodedForm {
@@ -831,7 +821,7 @@ impl Net {
                 .scope(|| self.decode_marking(form.marking, found)),
             params,
             switched_on,
-            stepping,
+            autonomous,
             fired: (form.template.is_some()).then_some(Fired { counts, highest }),
         }
     }
@@ -906,32 +896,31 @@ impl Net {
         switched_on
     }
 
-    /// The index of the place `name` that has a stepping rule, one that
-    /// holds nets.
-    fn stepped_named(&self, name: &str) -> Option<usize> {
+    /// The index of the place `name`, one that holds nets.
+    fn holds_nets_named(&self, name: &str) -> Option<usize> {
         let index = self.place_named(name)?.0 as usize;
         self.places[index].meta.holds_nets().then_some(index)
     }
 
-    fn decode_stepping(&self, given: Option<&Value>, found: &mut Found) -> Vec<(usize, Stepping)> {
-        let shape = r#"stepping must be an object of place name to "inner_first", "take_turns", "outer_first" or "passive""#;
-        let mut stepping = Vec::new();
+    fn decode_autonomous(&self, given: Option<&Value>, found: &mut Found) -> Vec<(usize, bool)> {
+        let shape = "autonomous must be an object of place name to boolean";
+        let mut autonomous = Vec::new();
         match given {
             None => {}
             Some(Value::Object(given)) => {
                 for (name, value) in given {
-                    match (self.stepped_named(name), stepping_of(value)) {
-                        (Some(place), Some(rule)) => stepping.push((place, rule)),
+                    match (self.holds_nets_named(name), value.as_bool()) {
+                        (Some(place), Some(given)) => autonomous.push((place, given)),
                         _ => found.counts.push(malformed(
-                            "stepping",
+                            "autonomous",
                             format!("{shape}, not {value} for {name:?}"),
                         )),
                     }
                 }
             }
-            Some(_) => found.counts.push(malformed("stepping", shape.to_owned())),
+            Some(_) => found.counts.push(malformed("autonomous", shape.to_owned())),
         }
-        stepping
+        autonomous
     }
 
     /// Every transition's counts, in declaration order, those not given at
@@ -1096,7 +1085,7 @@ impl Net {
             marking,
             params: Vec::new(),
             switched_on: Vec::new(),
-            stepping: Vec::new(),
+            autonomous: Vec::new(),
             fired: None,
         }
     }

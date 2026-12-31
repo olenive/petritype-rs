@@ -1108,8 +1108,9 @@ fn a_net_a_firing_holds_finds_the_room_it_reserved_taken() {
     );
 
     net.cancel_in_flight();
-    // Asked through the net around first, as a deep step asks: the bus's
-    // turn comes before the net's own, and its transition is free again.
+    // Asked through the net around, as a deep step asks, where the turn is
+    // the bus's: its transition is free again.
+    net.had_its_turn();
     let fired = net
         .fire_with(None, Launch::WAIT)
         .unwrap()

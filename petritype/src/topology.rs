@@ -6,7 +6,6 @@ use crate::firing::TieBreak;
 use crate::guard::GuardInfo;
 use crate::ids::{PlaceId, TransitionId};
 use crate::keys::KeyInfo;
-use crate::nested::Stepping;
 use crate::net::PlaceInfo;
 use crate::priority::PriorityInfo;
 use crate::style::PlaceStyle;
@@ -103,9 +102,9 @@ pub struct Topology {
 /// entry. The subnet's own topology
 /// ([`Net::subnet`](crate::Net::subnet)`(place)?.topology()`) has every
 /// place of the subnet, the ports marked [`port`](TopologyPlace::port), and
-/// says the stepping rule of a port whose tokens carry nets, which is the
-/// subnet's to apply; the subnet's template, with the `serde` feature, is
-/// the subnet's `Net::template` (not linked here: the link would dangle
+/// says of a port whose tokens carry nets whether those nets are autonomous;
+/// the subnet's template, with the `serde` feature, is the subnet's
+/// `Net::template` (not linked here: the link would dangle
 /// without the feature).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -128,12 +127,11 @@ pub struct TopologyPlace {
     /// without nesting is what it always was.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
     pub nested: bool,
-    /// [`PlaceInfo::stepping`]: how those inner nets take their turns
-    /// beside this net, `None` for a place that holds none. With `serde`,
-    /// written only for a place that holds nets, by its protocol name
-    /// (`"inner_first"`, `"take_turns"`, `"outer_first"` or `"passive"`).
+    /// [`PlaceInfo::autonomous`]: whether the nets in the place launch in turn
+    /// with this net, `false` where they are driven, `None` for a place that
+    /// holds none. With `serde`, written only for a place that holds nets.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub stepping: Option<Stepping>,
+    pub autonomous: Option<bool>,
     /// [`PlaceInfo::keys`]: the keys the place derives from its tokens,
     /// each with its kind, in declaration order, empty for none. With
     /// `serde`, written only when there are some, like `nested`, as
@@ -386,7 +384,7 @@ impl Topology {
                     type_name: info.type_name,
                     serializable: info.serializable,
                     nested: info.nested,
-                    stepping: info.stepping,
+                    autonomous: info.autonomous,
                     keys: info.keys.to_vec(),
                     style: info.style,
                     subnet: info.subnet,

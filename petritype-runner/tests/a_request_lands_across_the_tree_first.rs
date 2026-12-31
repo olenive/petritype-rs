@@ -105,7 +105,9 @@ fn tills(gate: &Gate, returned: &Sender<()>, telling: &Gate) -> Result<Net, Load
         |n: Lent<u32>| (n.pass_on(),),
     )
     .waits_for_launch();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An owner loaded with [`tills`], with one thread, brought to where

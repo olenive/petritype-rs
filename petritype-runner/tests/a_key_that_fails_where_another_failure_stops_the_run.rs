@@ -194,6 +194,7 @@ fn yard<const AT: usize>(
         .wait_between_tries(Timing::after(WAIT + Duration::from_secs(1)));
     }
     let mut net = b.build()?;
+    net.had_its_turn();
     net.check_kept_answers(false);
     net.set_thread_starter(starter::<AT>);
     if declared.observed {

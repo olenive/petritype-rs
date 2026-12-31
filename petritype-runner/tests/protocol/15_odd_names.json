@@ -104,7 +104,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -963,7 +963,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [

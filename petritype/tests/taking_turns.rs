@@ -1,17 +1,15 @@
 //! Engine policies (DESIGN §6.1, §6.6, §13).
 //!
 //! A third tie-break, [`TieBreak::RoundRobin`], takes a net's transitions in
-//! turn. The second policy, a net and the nets its tokens carry
-//! taken in turn so that an outer net that can always fire no longer
-//! starves its inner nets, is the stepping rule [`Stepping::TakeTurns`] of a
-//! nested place, and its tests here are the evidence that one level of take
-//! turns steps as that policy did. The rules' own tests are in
-//! `tests/stepping.rs`.
+//! turn. A net and the nets its tokens carry are taken in turn too, so that an
+//! outer net that can always fire does not starve its inner nets: the tests of
+//! that here are of one level of turns. More are in
+//! `tests/nets_launch_in_turn.rs` and `tests/the_turns_of_nets_inside.rs`.
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     Filter, Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef,
-    ReadArc, Selector, Stepping, TakeArc, TieBreak, TransitionId,
+    ReadArc, Selector, TakeArc, TieBreak, TransitionId,
 };
 
 use crate::support;
@@ -210,13 +208,13 @@ fn every_net_has_its_own_cursor() {
 #[cfg(feature = "serde")]
 mod saved {
     use petritype::serde_json;
-    use petritype::{Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates, TieBreak};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates, TieBreak};
 
     use super::choice;
     use super::support::Waiting;
 
     /// `Rivals`: `Left` and `Right` compete for `Pool`, which holds 0 to 5,
-    /// under round robin, beside an empty `Desk` of nets that take turns.
+    /// under round robin, beside an empty `Desk` of nets.
     fn templates() -> Templates {
         let mut templates = Templates::new();
         templates.register("Rivals", |_: &Params| {
@@ -241,7 +239,6 @@ mod saved {
                 |n: Lent<u32>| (n.pass_on(),),
             );
             b.tie_break(TieBreak::RoundRobin);
-            b.stepping(desk, Stepping::TakeTurns);
             b.build()
         });
         templates
@@ -266,8 +263,8 @@ mod saved {
         net.set_autonomous(desk, false).expect("Desk holds nets");
         let mut duplicate = net.duplicate().expect("a duplicate");
         assert_eq!(
-            (duplicate.tie_break(), duplicate.stepping(desk)),
-            (TieBreak::RoundRobin, Some(Stepping::Passive)),
+            (duplicate.tie_break(), duplicate.autonomous(desk)),
+            (TieBreak::RoundRobin, Some(false)),
             "the settings are"
         );
         assert_eq!(choice(&mut duplicate), Some(left), "nor duplicated");
@@ -280,9 +277,9 @@ mod saved {
             .restore(serde_json::to_value(&net).expect("saves"))
             .expect("restores");
         assert_eq!(
-            restored.stepping(desk),
-            Some(Stepping::Passive),
-            "a rule is saved"
+            restored.autonomous(desk),
+            Some(false),
+            "that its nets are driven is saved"
         );
 
         // A reset is a rebuild, and a rebuilt net has no cursor either.
@@ -291,7 +288,7 @@ mod saved {
     }
 }
 
-// ----- take turns, one level deep ---------------------------------------------
+// ----- turns, one level deep --------------------------------------------------
 
 /// A bare inner net with `jobs` things to do: `Todo -Work-> Done`.
 fn worker(jobs: u32) -> Net {
@@ -314,41 +311,33 @@ fn todo(net: &Net) -> usize {
 }
 
 /// An outer net that can always fire (`Spin` puts back what it takes) and
-/// a `Desk` of workers under `stepping`, plus a passive `Shelf` holding a
-/// worker no deep step may touch.
+/// a `Desk` of workers, plus a `Shelf`, whose nets are driven, holding a
+/// worker.
 struct Carousel {
     net: Net,
     desk: PlaceRef<Net>,
     spin: TransitionId,
 }
 
-fn carousel(stepping: Stepping, workers: &[u32]) -> Carousel {
-    carousel_that(stepping, workers, false)
-}
-
-/// A [`carousel`] whose `Spin` is inline or not.
-fn carousel_that(stepping: Stepping, workers: &[u32], inline: bool) -> Carousel {
+fn carousel(workers: &[u32]) -> Carousel {
     let mut b = NetBuilder::new();
     let wheel = b.place::<u32>("Wheel");
     let desk = b.place_nested::<Net>("Desk");
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(desk, stepping);
     b.autonomous(shelf, false);
     b.seed(wheel, [0]);
     b.seed(desk, workers.iter().map(|&jobs| worker(jobs)));
     b.seed(shelf, [worker(5)]);
     // Some tests take a token off the wheel or the desk from outside.
     b.exposed();
-    let mut spin = b.transition(
-        "Spin",
-        (TakeArc::new(wheel).named("wheel"),),
-        (wheel.named("wheel"),),
-        |n: Lent<u32>| (*n + 1,),
-    );
-    if inline {
-        spin.inline();
-    }
-    let spin = spin.id();
+    let spin = b
+        .transition(
+            "Spin",
+            (TakeArc::new(wheel).named("wheel"),),
+            (wheel.named("wheel"),),
+            |n: Lent<u32>| (*n + 1,),
+        )
+        .id();
     Carousel {
         net: b.build().expect("a carousel"),
         desk,
@@ -398,15 +387,8 @@ fn deep_order(net: &mut Net, n: usize) -> Vec<Option<NetId>> {
 }
 
 #[test]
-fn an_always_live_outer_net_starves_its_inner_net_under_outer_first() {
-    let mut c = carousel(Stepping::OuterFirst, &[2]);
-    assert_eq!(deep_order(&mut c.net, 10), [None; 10], "Spin, every time");
-    assert_eq!(desk_todo(&c), [2], "the worker never had a turn");
-}
-
-#[test]
-fn take_turns_gives_the_inner_net_its_turn() {
-    let mut c = carousel(Stepping::TakeTurns, &[2]);
+fn an_outer_net_that_can_always_fire_leaves_the_inner_net_its_turn() {
+    let mut c = carousel(&[2]);
     let [worker] = desk_ids(&c)[..] else {
         panic!("one worker")
     };
@@ -421,14 +403,17 @@ fn take_turns_gives_the_inner_net_its_turn() {
     assert_eq!(
         todo(c.net.nested(shelf, token).expect("a worker")[0].1),
         5,
-        "a passive place is not in the round"
+        "a driven net is not in the round"
     );
 
-    // Set on the net, it takes effect from the next deep step.
-    let mut c = carousel(Stepping::OuterFirst, &[1]);
+    // Set on the net, it takes effect from the next fire.
+    let mut c = carousel(&[1]);
+    c.net
+        .set_autonomous(c.desk.id(), false)
+        .expect("the desk holds nets");
     assert_eq!(deep_order(&mut c.net, 2), [None, None]);
     c.net
-        .set_stepping(c.desk.id(), Stepping::TakeTurns)
+        .set_autonomous(c.desk.id(), true)
         .expect("the desk holds nets");
     let [worker] = desk_ids(&c)[..] else {
         panic!("one worker")
@@ -441,7 +426,7 @@ fn take_turns_gives_the_inner_net_its_turn() {
 #[test]
 fn a_step_and_a_named_fire_are_no_turn() {
     for named in [false, true] {
-        let mut c = carousel(Stepping::TakeTurns, &[5]);
+        let mut c = carousel(&[5]);
         let [worker] = desk_ids(&c)[..] else {
             panic!("one worker")
         };
@@ -464,16 +449,12 @@ fn a_step_and_a_named_fire_are_no_turn() {
 }
 
 #[test]
-fn two_live_inner_nets_alternate_under_take_turns() {
+fn two_live_inner_nets_alternate() {
     // No outer transition can fire: `Spin`'s wheel is empty.
-    let quiet = |stepping| {
-        let mut c = carousel(stepping, &[3, 3]);
-        let wheel = c.net.place_named("Wheel").expect("a wheel");
-        let (token, _) = c.net.tokens(wheel).next().expect("the wheel's token");
-        c.net.remove(wheel, token).expect("removable");
-        c
-    };
-    let mut c = quiet(Stepping::TakeTurns);
+    let mut c = carousel(&[3, 3]);
+    let wheel = c.net.place_named("Wheel").expect("a wheel");
+    let (token, _) = c.net.tokens(wheel).next().expect("the wheel's token");
+    c.net.remove(wheel, token).expect("removable");
     let [a, b] = desk_ids(&c)[..] else {
         panic!("two workers")
     };
@@ -483,21 +464,11 @@ fn two_live_inner_nets_alternate_under_take_turns() {
         "each in turn"
     );
     assert!(c.net.fire_choice_and_wait().expect("no failure").is_none());
-
-    let mut c = quiet(Stepping::OuterFirst);
-    let [a, b] = desk_ids(&c)[..] else {
-        panic!("two workers")
-    };
-    assert_eq!(
-        deep_order(&mut c.net, 6),
-        [a, a, a, b, b, b].map(Some),
-        "the first until it is quiet"
-    );
 }
 
 #[test]
-fn the_round_starts_at_the_outer_net_when_its_cursor_has_gone() {
-    let mut c = carousel(Stepping::TakeTurns, &[3, 3]);
+fn the_round_starts_at_the_outer_net_when_the_net_of_the_last_turn_has_gone() {
+    let mut c = carousel(&[3, 3]);
     let [a, b] = desk_ids(&c)[..] else {
         panic!("two workers")
     };
@@ -525,8 +496,8 @@ impl Nested for Crate {
 }
 
 #[test]
-fn two_levels_under_one_rule_step_as_the_old_policies_did() {
-    let nested = |stepping| {
+fn two_levels_have_a_round_each() {
+    let (mut net, (middle, bottom)) = {
         // The middle net works through two jobs of its own and holds a
         // worker with two more.
         let mut b = NetBuilder::new();
@@ -535,7 +506,6 @@ fn two_levels_under_one_rule_step_as_the_old_policies_did() {
         let held = b.place_nested::<Net>("Held");
         b.seed(todo, 0..2);
         b.seed(held, [worker(2)]);
-        b.stepping(held, stepping);
         b.transition(
             "Work",
             (TakeArc::new(todo).named("todo"),),
@@ -546,7 +516,6 @@ fn two_levels_under_one_rule_step_as_the_old_policies_did() {
         let mut b = NetBuilder::new();
         let yard = b.place_nested::<Crate>("Yard");
         b.seed(yard, [Crate { middle }]);
-        b.stepping(yard, stepping);
         let net = b.build().expect("the outer net");
         let (token, _) = net.tokens(yard.id()).next().expect("the crate");
         let ids = {
@@ -562,20 +531,12 @@ fn two_levels_under_one_rule_step_as_the_old_policies_did() {
         (net, ids)
     };
     // With nothing to fire out here, the middle net and the bottom one
-    // alternate as the interleaved policy's cycle had them, but as two
-    // rings: the outer net's holds the middle net, the middle net's the
-    // bottom one.
-    let (mut net, (middle, bottom)) = nested(Stepping::TakeTurns);
+    // alternate: the outer net's round has the middle net, the middle net's
+    // the bottom one.
     assert_eq!(
         deep_order(&mut net, 4),
         [middle, bottom, middle, bottom].map(Some),
-        "two rings of one level each, the outer net's and the middle net's"
-    );
-    let (mut net, (middle, bottom)) = nested(Stepping::OuterFirst);
-    assert_eq!(
-        deep_order(&mut net, 4),
-        [middle, middle, bottom, bottom].map(Some),
-        "the middle net's own selector first, as its own place's rule says"
+        "each of the middle net's turns goes by its own round"
     );
 }
 
@@ -584,7 +545,7 @@ fn two_levels_under_one_rule_step_as_the_old_policies_did() {
 /// either.
 #[test]
 fn the_outer_choice_and_an_inner_one_return_in_flight_each_in_its_turn() {
-    let mut c = carousel(Stepping::TakeTurns, &[1]);
+    let mut c = carousel(&[1]);
     let wheel = c.net.place_named("Wheel").expect("a wheel");
 
     let spun = c
@@ -621,61 +582,43 @@ fn the_outer_choice_and_an_inner_one_return_in_flight_each_in_its_turn() {
 }
 
 #[test]
-fn the_sequential_drivers_follow_the_rule() {
-    for (stepping, left) in [(Stepping::OuterFirst, 2), (Stepping::TakeTurns, 0)] {
-        let mut c = carousel(stepping, &[2]);
-        let limits = Limits {
-            stop_after_n_firings: Some(10),
-            ..Limits::default()
-        };
-        let summary = drivers::run(&mut c.net, Mode::Sequential, limits).expect("nothing fails");
-        assert_eq!(summary.counts.landed, 10, "{stepping:?}");
-        assert_eq!(desk_todo(&c), [left], "{stepping:?}");
-    }
+fn a_sequential_run_goes_by_the_turns() {
+    let mut c = carousel(&[2]);
+    let limits = Limits {
+        stop_after_n_firings: Some(10),
+        ..Limits::default()
+    };
+    let summary = drivers::run(&mut c.net, Mode::Sequential, limits).expect("nothing fails");
+    assert_eq!(summary.counts.landed, 10);
+    assert_eq!(desk_todo(&c), [0]);
 
     // The fuse blames what the round would have tried next.
-    for (stepping, blamed) in [
-        (Stepping::OuterFirst, "Spin"),
-        (Stepping::TakeTurns, "Work"),
-    ] {
-        let mut c = carousel(stepping, &[2]);
-        let limits = Limits {
-            error_after_n_firings: Some(1),
-            ..Limits::default()
-        };
-        match drivers::run(&mut c.net, Mode::Sequential, limits) {
-            Err(DriverError::TooManyFirings { name, .. }) => assert_eq!(name, blamed),
-            other => panic!("{stepping:?}: the fuse, not {other:?}"),
-        }
+    let mut c = carousel(&[2]);
+    let limits = Limits {
+        error_after_n_firings: Some(1),
+        ..Limits::default()
+    };
+    match drivers::run(&mut c.net, Mode::Sequential, limits) {
+        Err(DriverError::TooManyFirings { name, .. }) => assert_eq!(name, "Work"),
+        other => panic!("the fuse, not {other:?}"),
     }
 }
 
 #[test]
-fn the_concurrent_drivers_follow_the_rule() {
-    // An outer-first worker has its turn while a `Spin` on a thread is in
-    // flight, so that one is inline.
-    for (stepping, inline, left) in [
-        (Stepping::OuterFirst, true, 3),
-        (Stepping::TakeTurns, false, 0),
-    ] {
-        let mut c = carousel_that(stepping, &[3], inline);
-        let limits = Limits {
-            stop_after_n_firings: Some(40),
-            ..Limits::default()
-        };
-        let summary = drivers::run(&mut c.net, Mode::Concurrent, limits).expect("nothing fails");
-        assert!(!summary.quiesced, "{stepping:?}: Spin never stops");
-        assert!(c.net.in_flight().is_empty());
-        assert_eq!(
-            desk_todo(&c),
-            [left],
-            "{stepping:?}, inline {inline}: the worker has its turns, or none"
-        );
-    }
+fn a_concurrent_run_goes_by_the_turns() {
+    let mut c = carousel(&[3]);
+    let limits = Limits {
+        stop_after_n_firings: Some(40),
+        ..Limits::default()
+    };
+    let summary = drivers::run(&mut c.net, Mode::Concurrent, limits).expect("nothing fails");
+    assert!(!summary.quiesced, "Spin never stops");
+    assert!(c.net.in_flight().is_empty());
+    assert_eq!(desk_todo(&c), [0], "the worker has its turns");
 
     // In a run that never ends, too: the worker finishes while `Spin`
     // keeps launching.
-    let mut c = carousel(Stepping::TakeTurns, &[3]);
+    let mut c = carousel(&[3]);
     let desk = c.desk.id();
     let bell = RunSignal::new();
     let mut rounds = 0;
@@ -693,7 +636,7 @@ fn the_concurrent_drivers_follow_the_rule() {
 }
 
 #[test]
-fn a_failed_firing_moves_the_ring_s_cursor_too() {
+fn a_failed_firing_has_been_its_net_s_turn_too() {
     // An inner net whose one transition fails and puts its token back, so
     // that it could fail for ever, beside an outer net that can always fire.
     let mut inner = NetBuilder::new();
@@ -718,7 +661,6 @@ fn a_failed_firing_moves_the_ring_s_cursor_too() {
         (wheel.named("wheel"),),
         |n: Lent<u32>| (*n + 1,),
     );
-    b.stepping(desk, Stepping::TakeTurns);
     let mut net = b.build().expect("a carousel with a failing worker");
 
     let outcomes: Vec<&str> = (0..4)
@@ -788,7 +730,6 @@ fn a_net_that_is_held_keeps_its_place_in_the_turns() {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::TakeTurns);
     let cars = [(); 2].map(|()| {
         let mut car = NetBuilder::new();
         two_jobs(&mut car);
@@ -827,7 +768,6 @@ fn a_net_that_is_held_keeps_its_place_in_the_turns() {
         let inner = inner.build().expect("a subnet");
         let id = inner.id();
         let place = b.subnet_place(name, inner);
-        b.stepping(place, Stepping::TakeTurns);
         (place, id)
     });
     let door = b.port_of::<u32>(a, "Door");
@@ -858,7 +798,6 @@ fn after_a_held_net_the_turns_go_on_with_the_net_after_it() {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::TakeTurns);
     let cars = [(); 3].map(|()| {
         let mut car = NetBuilder::new();
         two_jobs(&mut car);

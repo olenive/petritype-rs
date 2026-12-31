@@ -688,7 +688,10 @@ mod tests {
                 let _ = go.lock().unwrap().recv_timeout(PATIENCE);
             },
         );
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        // So that the first turn is the harbour's.
+        net.had_its_turn();
+        Ok(net)
     }
 
     /// A subnet held at its port, in a net that an abandoned function keeps:

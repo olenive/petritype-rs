@@ -1199,12 +1199,12 @@ fn a_waiting_endless_run_wakes_to_ask_again() {
     }
 }
 
-/// Changing a subnet place's or nested place's stepping rule to or from
-/// `Passive` invalidates the outer net's kept readiness summary so
-/// `is_quiescent_deep`, `waiting`, and `check_kept_answers(true)` agree with
-/// the new rule.
+/// Changing whether the net of a subnet place, or those of a place that holds
+/// nets, are autonomous invalidates the outer net's kept readiness summary, so
+/// that `is_quiescent_deep`, `waiting`, and `check_kept_answers(true)` agree
+/// with the change.
 #[test]
-fn set_stepping_forgets_kept_readiness() {
+fn set_autonomous_forgets_kept_readiness() {
     let mut inner_b = NetBuilder::new();
     let inbox = inner_b.place::<u32>("In");
     let out = inner_b.place::<u32>("Out");
@@ -1228,15 +1228,13 @@ fn set_stepping_forgets_kept_readiness() {
     assert!(!outer.is_quiescent_deep());
     assert_eq!(outer.waiting(), None);
 
-    // Switching to Passive must forget the kept readiness summary.
+    // Making the subnet driven must forget the kept readiness summary.
     outer.set_autonomous(sub.id(), false).unwrap();
     assert!(outer.is_quiescent_deep());
     assert_eq!(outer.waiting(), None);
 
-    // Switching back to InnerFirst must reflect the active subnet again.
-    outer
-        .set_stepping(sub.id(), petritype::Stepping::InnerFirst)
-        .unwrap();
+    // Making it autonomous again must reflect the active subnet again.
+    outer.set_autonomous(sub.id(), true).unwrap();
     assert!(!outer.is_quiescent_deep());
     assert_eq!(outer.waiting(), None);
 }

@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
     Clock, DueKind, Event, ExternalState, Firing, Guard, InhibitorArc, Lent, Loan, ManualTime, Net,
-    NetBuilder, Outcome, Stepping, TakeArc, Timing, TransitionBuilder, Waiting,
+    NetBuilder, Outcome, TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
 use crate::support;
@@ -697,7 +697,6 @@ fn a_function_that_returned_past_the_instant_leaves_the_run_no_last_round() {
         b.exposed();
         b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         let place = b.subnet_place("Shed", shed.build().unwrap());
-        b.stepping(place, Stepping::TakeTurns);
         timed(&mut b, "Bake", 5);
         let returned: Arc<Mutex<Option<Returns>>> = Arc::default();
         let (moves, opens, heard) = (hand.clone(), gate.clone(), Arc::clone(&returned));
@@ -795,27 +794,39 @@ fn a_firing_between_tries_does_not_hold_a_sequential_run() {
 }
 
 /// Where the net with what is due is, for a last round that begins late.
-const WHERE: [Option<Stepping>; 3] = [None, Some(Stepping::InnerFirst), Some(Stepping::OuterFirst)];
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum At {
+    TheNetRun,
+    /// A subnet, whose turn comes before the net run's.
+    InsideFirst,
+    /// A subnet, whose turn comes after it.
+    InsideLast,
+}
 
-/// The net `make` declares, or one with that as its subnet, stepped as `at`
-/// says; the clock goes from nine to 15 seconds past as its first round
-/// looks, nothing in flight, so that the next is its last and begins late.
-fn slept_past(hand: &ManualTime, at: Option<Stepping>, make: impl FnOnce(&mut NetBuilder)) -> Net {
+const WHERE: [At; 3] = [At::TheNetRun, At::InsideFirst, At::InsideLast];
+
+/// The net `make` declares, or one with that as its subnet, as `at` says; the
+/// clock goes from nine to 15 seconds past as its first round looks, nothing in
+/// flight, so that the next is its last and begins late.
+fn slept_past(hand: &ManualTime, at: At, make: impl FnOnce(&mut NetBuilder)) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
-    if let Some(stepping) = at {
+    if at != At::TheNetRun {
         let mut shop = NetBuilder::new();
         shop.exposed();
         make(&mut shop);
-        let shop = b.subnet_place("Shop", shop.build().unwrap());
-        b.stepping(shop, stepping);
+        b.subnet_place("Shop", shop.build().unwrap());
     } else {
         make(&mut b);
     }
     let moves = hand.clone();
     looks(&mut b, move || move_to(&moves, 15));
-    b.build().unwrap()
+    let mut net = b.build().unwrap();
+    if at == At::InsideFirst {
+        net.had_its_turn();
+    }
+    net
 }
 
 /// What came due at 11 or 12 waits for the next run, and is not named,
@@ -858,7 +869,7 @@ fn a_late_last_round_leaves_what_came_due_after_the_instant_and_does_not_name_it
 #[test]
 fn a_later_step_of_a_late_last_round_launches_nothing_due_after_the_instant() {
     let hand = ManualTime::new(nine());
-    let mut net = slept_past(&hand, None, |b| {
+    let mut net = slept_past(&hand, At::TheNetRun, |b| {
         let shut = b.place::<u32>("Shut");
         let tray = b.place::<u32>("Tray");
         b.seed(shut, [1]);
@@ -942,7 +953,7 @@ fn a_late_last_round_launches_a_try_only_where_it_was_due_by_the_instant() {
 fn a_try_that_takes_long_in_the_last_round_keeps_nothing_due_by_the_instant_from_it() {
     for mode in MODES {
         let hand = ManualTime::new(nine());
-        let mut net = slept_past(&hand, None, |b| {
+        let mut net = slept_past(&hand, At::TheNetRun, |b| {
             let moves = hand.clone();
             tried(b, "Charge", 5, move || move_to(&moves, 20)).inline();
             tried(b, "Later", 6, || {}).inline();

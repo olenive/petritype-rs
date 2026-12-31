@@ -177,7 +177,7 @@ fn a_marking_alone_sets_every_number_and_tells_it_once() {
     let mut net = of("a tavern");
     net.record_events(true);
     let form = json!({"Cellar": [{
-        "template": "a cellar", "params": {}, "switched_on": {}, "stepping": {}, "counts": {},
+        "template": "a cellar", "params": {}, "switched_on": {}, "autonomous": {}, "counts": {},
         "marking": {"Keg": HARD, "Till": 8},
     }]});
     let marking: Marking = petritype::serde_json::from_value(form).expect("a marking");

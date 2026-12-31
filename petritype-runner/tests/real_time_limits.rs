@@ -137,7 +137,9 @@ fn annex(_: &Params) -> Result<Net, LoadError> {
     kiln.set_thread_starter(no_thread);
     let mut b = NetBuilder::new();
     b.subnet_place("Kiln", kiln);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An owner over `kiln`, `patient-kiln`, `cracked-kiln` (a kiln whose pot
@@ -696,7 +698,9 @@ fn office(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
         (out.named("done"),),
         |job: Lent<u32>| (*job,),
     );
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// The runner's wake tells the return of a function abandoned in a net
@@ -775,8 +779,8 @@ enum Drying {
     /// Its real-time limit, [`LIMIT`], in the net at `Desk`, inner-first,
     /// on a net clock that stands still.
     Limit,
-    /// The same, in the net at `Shelf`, a passive place.
-    Passive,
+    /// The same, in the net at `Shelf`, a driven place.
+    Driven,
     /// Its net-time deadline, five seconds after its first launch, in the
     /// net at `Desk`, on a net clock that moves with real time; its
     /// real-time limit is [`PATIENT`].
@@ -790,8 +794,8 @@ const DRYING_BY: Duration = Duration::from_secs(5);
 /// A net whose place `Desk` holds a kiln: its `Dry`, of 2 tries, declines
 /// its first call and waits at `gate` in its second, limited as `drying`
 /// says, real time read from `hand`, which a `load` that names a clock
-/// keeps. With [`Drying::Passive`], `Dry` waits for its launch; `Shelve`,
-/// once launched, passes the kiln on to `Shelf`, passive.
+/// keeps. With [`Drying::Driven`], `Dry` waits for its launch; `Shelve`,
+/// once launched, passes the kiln on to `Shelf`, a driven place.
 fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, LoadError> {
     let mut kiln = NetBuilder::new();
     let rack = kiln.place::<String>("Rack");
@@ -816,7 +820,7 @@ fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, 
         Drying::Limit => {
             dry.real_time_limit(LIMIT);
         }
-        Drying::Passive => {
+        Drying::Driven => {
             dry.real_time_limit(LIMIT).waits_for_launch();
         }
         Drying::Deadline => {
@@ -837,11 +841,12 @@ fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, 
     )
     .waits_for_launch();
     let mut net = b.build()?;
+    net.had_its_turn();
     net.set_autonomous(shelf.id(), false).unwrap();
     Ok(net)
 }
 
-/// The runner's timers cover a firing in flight in a net inside, a passive
+/// The runner's timers cover a firing in flight in a net inside, a driven
 /// place's net included, as they cover the loaded net's own, whether or not
 /// the net is started: with nothing more sent, its wake comes at the try's
 /// real-time limit, or at its net-time deadline on a clock that moves, and
@@ -851,7 +856,7 @@ fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, 
 /// the runner asks to be woken after, as its loop would wait.
 #[test]
 fn the_runner_wakes_for_the_limits_of_a_firing_in_flight_inside() {
-    for drying in [Drying::Limit, Drying::Passive, Drying::Deadline] {
+    for drying in [Drying::Limit, Drying::Driven, Drying::Deadline] {
         let gate = Gate::new();
         let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
         let (held, read) = (gate.clone(), hand.clone());
@@ -897,7 +902,7 @@ fn the_runner_wakes_for_the_limits_of_a_firing_in_flight_inside() {
         assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
 
         // Dry's first call declines.
-        let tried = if drying == Drying::Passive {
+        let tried = if drying == Drying::Driven {
             let reserved = send(&mut owner, "fire", json!({}));
             assert!(nested(&reserved, "reserved").is_some(), "{reserved:#?}");
             let shelved = send(&mut owner, "fire", json!({"transition": "Shelve"}));

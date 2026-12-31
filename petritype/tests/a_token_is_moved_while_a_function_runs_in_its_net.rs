@@ -19,7 +19,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary}
 use petritype::{
     Clock, DeadlinePassed, EndReason, Event, FailureKind, Firing, HeldBackBy, HolderState, Lent,
     Loan, ManualTime, Net, NetBuilder, NetError, Outcome, PassOn, PlaceId, PlaceRef, Reach,
-    ReadArc, ReadLoan, ResetArc, Stepping, SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder,
+    ReadArc, ReadLoan, ResetArc, SurveyArc, TakeArc, TimedOut, Timing, TransitionBuilder,
     TransitionId, WaitedFor, WaitedForKind, Waiting,
 };
 
@@ -72,7 +72,6 @@ fn deeper(inner: Net, depth: usize) -> Net {
         let mut b = NetBuilder::new();
         let seats = b.place_nested::<Net>("Seats");
         b.port(seats);
-        b.stepping(seats, Stepping::TakeTurns);
         b.seed(seats, [inner]);
         b.build().unwrap()
     })
@@ -457,8 +456,8 @@ fn a_run_moves_the_token_while_the_function_inside_runs() {
     for mode in MODES {
         let gate = Gate::new();
         let mut net = hall(vec![player(&gate)], |b, places| {
-            b.stepping(places.waiting, Stepping::TakeTurns);
-            b.stepping(places.lobby, Stepping::TakeTurns);
+            b.autonomous(places.waiting, true);
+            b.autonomous(places.lobby, true);
             assign(b, places, &Gate::opened());
         });
         opens_once_assigned(&mut net, &gate);
@@ -761,7 +760,7 @@ fn a_run_lands_the_work_that_returned_during_the_move_once_the_move_has_ended() 
         for before in [true, false] {
             let gate = Gate::new();
             let mut net = hall(vec![player(&gate)], |b, places| {
-                b.stepping(places.waiting, Stepping::TakeTurns);
+                b.autonomous(places.waiting, true);
                 assign(b, places, &gate);
             });
             // Each is through the gate only once both are at it.
@@ -860,7 +859,7 @@ fn an_inline_firing_of_a_round_whose_net_is_moved_in_that_round_lands_after_the_
             load.inline();
         })],
         |b, places| {
-            b.stepping(places.waiting, Stepping::TakeTurns);
+            b.autonomous(places.waiting, true);
             // Fired once before the run, so that its next turn is the player's.
             let go = b.place::<u32>("Go");
             b.seed(go, [1]);
@@ -992,7 +991,7 @@ fn out_of_time(
     });
     hall(vec![carried], |b, places| {
         b.clock(Clock::simulated(nine()).source(hand.clone()));
-        b.stepping(places.waiting, Stepping::TakeTurns);
+        b.autonomous(places.waiting, true);
         declare(assign(b, places, moves).real_time_limit(secs(10)));
     })
 }
@@ -1658,15 +1657,12 @@ fn a_try_that_failed_during_the_move_is_followed_by_the_next_at_the_new_place() 
 }
 
 #[test]
-fn the_stepping_rule_of_the_new_place_orders_the_net_from_then_on() {
+fn a_net_is_autonomous_or_driven_as_its_new_place_says_from_then_on() {
     for mode in MODES {
-        for (stepping, loads) in [
-            (Stepping::Passive, vec![1]),
-            (Stepping::TakeTurns, vec![1, 2]),
-        ] {
+        for (autonomous, loads) in [(false, vec![1]), (true, vec![1, 2])] {
             let gate = Gate::new();
             let mut net = hall(vec![player_with(&gate, &[1, 2], |_| {})], |b, places| {
-                b.stepping(places.lobby, stepping);
+                b.autonomous(places.lobby, autonomous);
                 assign(b, places, &Gate::opened()).inline();
             });
             load(&mut net, &["Waiting"]);
@@ -1676,7 +1672,11 @@ fn the_stepping_rule_of_the_new_place_orders_the_net_from_then_on() {
                 drivers::run(net, mode, Limits::default())
             })
             .unwrap();
-            assert_eq!(data(&mut net, &["Lobby"]), loads, "{mode:?}, {stepping:?}");
+            assert_eq!(
+                data(&mut net, &["Lobby"]),
+                loads,
+                "{mode:?}, autonomous {autonomous}"
+            );
         }
     }
 }
@@ -2357,8 +2357,8 @@ fn a_run_names_the_loan_that_holds_work_in_flight_wherever_that_is() {
     }
 }
 
-/// A hall whose player, at a place its step enters, has `Load` enabled.
-fn hall_stepping(gate: &Gate, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net {
+/// A hall whose player is autonomous and has `Load` enabled.
+fn hall_of_an_autonomous_player(gate: &Gate, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let places = Places {
@@ -2381,7 +2381,7 @@ fn a_loan_kept_holds_what_is_enabled_in_the_token_s_net_and_is_named() {
         for end in ENDS {
             let (gate, hand) = (Gate::opened(), ManualTime::new(nine()));
             let (keep, kept) = channel();
-            let mut net = hall_stepping(&gate, |b, places| {
+            let mut net = hall_of_an_autonomous_player(&gate, |b, places| {
                 b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
                 keeps_its_loan(b, (places.waiting, places.lobby), keep);
             });
@@ -2423,7 +2423,7 @@ fn a_loan_kept_holds_what_is_enabled_in_the_token_s_net_and_is_named() {
 fn a_read_loan_kept_past_its_firing_s_landing_is_named() {
     let (keep, kept) = channel();
     let keep = Mutex::new(keep);
-    let mut net = hall_stepping(&Gate::opened(), |b, places| {
+    let mut net = hall_of_an_autonomous_player(&Gate::opened(), |b, places| {
         let bell = b.place::<u32>("Bell");
         b.seed(bell, [1]);
         b.transition_async(

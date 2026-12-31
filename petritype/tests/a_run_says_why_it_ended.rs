@@ -331,7 +331,7 @@ fn r4_a_run_that_reached_its_instant_says_so() {
 }
 
 #[test]
-fn r5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire_it() {
+fn r5_what_is_due_in_a_driven_net_is_named_with_why_the_run_does_not_fire_it() {
     for mode in MODES {
         for minutes in [10, 4] {
             let mut net = still(|b| {
@@ -351,8 +351,8 @@ fn r5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire_it() 
                 _ => &[Waits],
             };
             let named = [
-                said("fire", "Ring", None, 4, &["Tills"], &["passive"]),
-                said("fire", "Chime", None, 4, &["Tills"], &["passive"]),
+                said("fire", "Ring", None, 4, &["Tills"], &["driven"]),
+                said("fire", "Chime", None, 4, &["Tills"], &["driven"]),
             ];
             assert_told(&net, &summary, reasons, &named);
         }
@@ -561,7 +561,7 @@ fn r10_what_came_due_after_the_instant_is_not_named_however_late_the_run_looks()
             .inline();
         });
         let summary = run(&mut net, mode, until(10));
-        let named = [said("fire", "Ring", None, 4, &["Tills"], &["passive"])];
+        let named = [said("fire", "Ring", None, 4, &["Tills"], &["driven"])];
         assert_told(&net, &summary, &[InstantReached, Waits], &named);
     }
 }
@@ -1119,7 +1119,7 @@ fn r27_a_later_timer_counts_as_waited_for_only_where_no_instant_was_given() {
     }
 }
 
-/// In the yard, in the car beside, and in a passive place of the car's own.
+/// In the yard, in the car beside, and in a driven place of the car's own.
 #[test]
 fn r27_at_something_due_around_everything_due_by_then_is_named() {
     use HorizonForRunsInside::{ToAnyInstant, UpTo};
@@ -1144,7 +1144,7 @@ fn r27_at_something_due_around_everything_due_by_then_is_named() {
             let named = [
                 said("fire", "Ring", None, 6, &[], &["around"]),
                 said("fire", "Polish", None, 6, &["Cars"], &["around"]),
-                said("fire", "Tune", None, 6, &["Cars", "Radios"], &["passive"]),
+                said("fire", "Tune", None, 6, &["Cars", "Radios"], &["driven"]),
             ];
             assert_told(&net, &summary, reasons, &named);
             for (number, each) in [1, 2].into_iter().zip(&summary.waits_for[1..]) {
@@ -1334,7 +1334,7 @@ fn a_firing_in_flight_around_is_named_whatever_else_kept_the_clock() {
         ..until(10)
     };
     let ring = said("fire", "Ring", None, 0, &[], &["around"]);
-    let tune = said("fire", "Tune", None, 0, &["Cars", "Radios"], &["passive"]);
+    let tune = said("fire", "Tune", None, 0, &["Cars", "Radios"], &["driven"]);
     for mode in MODES {
         type Case<'a> = (
             HorizonForRunsInside,
@@ -1657,10 +1657,10 @@ fn an_instant_between_two_milliseconds_is_reached() {
     }
 }
 
-/// `Tune`, in a passive place of the car's: the car itself has nothing to tell
+/// `Tune`, in a driven place of the car's: the car itself has nothing to tell
 /// the yard.
 #[test]
-fn what_is_due_in_a_passive_net_deeper_down_is_named() {
+fn what_is_due_in_a_driven_net_deeper_down_is_named() {
     for mode in MODES {
         let car = inner(|b| {
             let radios = b.place_nested::<Net>("Radios");
@@ -1675,7 +1675,7 @@ fn what_is_due_in_a_passive_net_deeper_down_is_named() {
             None,
             6,
             &["Cars", "Radios"],
-            &["passive"],
+            &["driven"],
         )];
         assert_told(&net, &summary, &[Waits], &named);
     }
@@ -2095,6 +2095,12 @@ fn naming_every_held_net_asks_each_guard_there_once_and_a_net_with_none_nothing_
             net.check_kept_answers(false);
             if held {
                 begin(&mut net, "Look");
+            } else {
+                // The cars are washed and waxed before `Look` is chosen.
+                let look = net.transition_named("Look").unwrap();
+                net.switch_off(look).unwrap();
+                run(&mut net, mode, Limits::default());
+                net.switch_on(look).unwrap();
             }
             let summary = run(&mut net, mode, Limits::default());
             let mut asked: Vec<String> = asked
@@ -2211,11 +2217,11 @@ fn a_kind_and_a_reason_are_told_by_name() {
     );
     let whys = [
         NotFiredHere::Around,
-        NotFiredHere::Passive,
+        NotFiredHere::Driven,
         NotFiredHere::HeldStill,
     ];
     assert_eq!(
         whys.map(NotFiredHere::name),
-        ["around", "passive", "held_still"]
+        ["around", "driven", "held_still"]
     );
 }

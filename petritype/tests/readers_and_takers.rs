@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
     Command, CommandError, Does, Event, Filter, Firing, HolderState, InhibitorArc, Inputs, Launch,
-    Lent, Net, NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping,
-    SurveyArc, TakeArc, TokenId, TokenUse, TransitionId, Waited,
+    Lent, Net, NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, SurveyArc,
+    TakeArc, TokenId, TokenUse, TransitionId, Waited,
 };
 
 use crate::support;
@@ -721,7 +721,6 @@ fn yard(gate: Gate) -> (Net, PlaceRef<Net>, TransitionId) {
     let tickets = b.place::<()>("Tickets");
     b.seed(yard, [worker(1, None)]);
     b.seed(tickets, [()]);
-    b.stepping(yard, Stepping::TakeTurns);
     let look = b
         .transition(
             "Look",
@@ -873,8 +872,6 @@ fn the_concurrent_driver_passes_over_a_net_a_reader_holds() {
     b.seed(yard, [worker(1, Some(Arc::clone(&yard_started)))]);
     b.seed(fields, [field]);
     b.seed(tickets, [()]);
-    b.stepping(yard, Stepping::TakeTurns);
-    b.stepping(fields, Stepping::TakeTurns);
     b.transition(
         "Look",
         (
@@ -1792,7 +1789,6 @@ fn each_round_cannot_start_a_reader_of_a_carrier_the_driver_works_in() {
     let yard = b.place_nested::<Net>("Yard");
     let tickets = b.place::<()>("Tickets");
     b.seed(yard, [worker]);
-    b.stepping(yard, Stepping::TakeTurns);
     let look = b
         .transition(
             "Look",

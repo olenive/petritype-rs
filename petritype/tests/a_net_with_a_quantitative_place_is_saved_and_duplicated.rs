@@ -94,12 +94,12 @@ fn a_save_gives_each_number_by_its_place() {
             "Cellar": [{
                 "template": "a cellar with a keg",
                 "marking": {"Keg": 0.8, "Orders": ["ale"], "Till": 4},
-                "params": {}, "switched_on": {}, "stepping": {}, "counts": {},
+                "params": {}, "switched_on": {}, "autonomous": {}, "counts": {},
                 "highest_firing": 0,
             }],
             "Takings": (1_i64 << 60) + 1,
         },
-        "params": {}, "switched_on": {}, "stepping": {"Cellar": "inner_first"}, "counts": {},
+        "params": {}, "switched_on": {}, "autonomous": {"Cellar": true}, "counts": {},
         "highest_firing": 0,
     });
     assert_eq!(form, expected);

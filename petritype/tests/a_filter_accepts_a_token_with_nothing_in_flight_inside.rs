@@ -12,7 +12,7 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     BuildError, Filter, FilterRefusal, Firing, Guard, HolderState, InhibitorArc, Lent, Net,
     NetBuilder, NetError, NotEnabledReason, Outcome, PathStep, PlaceId, PlaceRef, Query, ReadArc,
-    ResetArc, Stepping, SurveyArc, TakeArc, TransitionBuilder, TransitionStatus, WorkInside,
+    ResetArc, SurveyArc, TakeArc, TransitionBuilder, TransitionStatus, WorkInside,
 };
 
 use crate::support;
@@ -566,9 +566,10 @@ fn it_holds_no_net_still() {
 fn a_run_moves_the_token_once_the_work_inside_has_landed() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
         let mut net = hall(vec![player(&Gate::opened())], |b, places| {
-            b.stepping(places.waiting, Stepping::InnerFirst);
+            b.autonomous(places.waiting, true);
             assign(b, places, nothing());
         });
+        net.had_its_turn();
         patiently("the run", &mut net, move |net| {
             drivers::run(net, mode, Limits::default())
         })

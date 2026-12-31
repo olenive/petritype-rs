@@ -172,8 +172,8 @@ impl NetBuilder {
     ///      [minimum](NetBuilder::minimum) above the capacity, and
     ///      [`BuildError::QuantitativePlaceRefused`] for all that a
     ///      [quantitative place](NetBuilder::quantitative_place) declares wrongly;
-    ///    - its keys, [`BuildError::DuplicateKeyName`], and its stepping rule,
-    ///      [`BuildError::NotNested`];
+    ///    - its keys, [`BuildError::DuplicateKeyName`], and whether its
+    ///      nets are autonomous, [`BuildError::NotNested`];
     ///    - its ports: [`BuildError::NoSuchPort`] or
     ///      [`BuildError::PortTypeMismatch`] for a
     ///      [`port_of`](NetBuilder::port_of) that named no port or the wrong
@@ -1775,7 +1775,7 @@ impl NetBuilder {
             wake: None,
             wake_lent: None,
             last_pick: None,
-            ring_cursor: None,
+            last_turn: None,
             holds: Vec::new(),
             held_still: None,
             lent_by: None,

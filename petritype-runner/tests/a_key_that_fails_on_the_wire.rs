@@ -169,6 +169,7 @@ fn port(shared: &Shared, reserves: bool, inline: bool) -> Net {
         }
     }
     let mut net = b.build().expect("a port");
+    net.had_its_turn();
     net.check_kept_answers(false);
     net
 }

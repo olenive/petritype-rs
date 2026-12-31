@@ -9,8 +9,7 @@ use petritype::control::{Control, Pressed, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     Clock, Event, FailureKind, Firing, Launch, Lent, ManualTime, Net, NetBuilder, NetError,
-    NotEnabledReason, Outcome, PlaceRef, PressError, Stepping, TakeArc, TieBreak, TransitionId,
-    Waited,
+    NotEnabledReason, Outcome, PlaceRef, PressError, TakeArc, TieBreak, TransitionId, Waited,
 };
 
 use crate::support;
@@ -271,9 +270,9 @@ fn a_dropped_firing_still_lands() {
 
 // ----- the net's own choice, and a maximal step ----------------------------
 
-/// An unnamed `fire` takes turns as the stepping rules say, and returns at
-/// launch: an inner net's firing with the way down to its net, and the net's
-/// own; nothing to fire is `None`.
+/// An unnamed `fire` goes by the turns of the net and the nets inside it, and
+/// returns at launch: the net's own firing, and an inner net's with the way
+/// down to its net; nothing to fire is `None`.
 #[test]
 fn an_unnamed_fire_takes_turns_and_returns_at_launch() {
     let mut inner = NetBuilder::new();
@@ -296,16 +295,16 @@ fn an_unnamed_fire_takes_turns_and_returns_at_launch() {
     let forward = gated(&mut b, "Forward", inbox, outbox, held);
     let mut net = b.build().unwrap();
 
-    let first = net.fire(None).unwrap().expect("the inner net goes first");
+    let first = net.fire(None).unwrap().expect("the net itself goes first");
+    assert_eq!((first.transition(), first.path()), (forward, &[][..]));
+    assert!(first.outcome().is_none(), "in flight, the net's own");
+
+    let second = net.fire(None).unwrap().expect("then the net inside");
     assert_eq!(
-        (first.transition(), first.nested_ids()),
+        (second.transition(), second.nested_ids()),
         (work, &[cabin][..])
     );
-    assert!(first.outcome().is_none(), "in flight inside");
-
-    let second = net.fire(None).unwrap().expect("then Forward");
-    assert_eq!((second.transition(), second.path()), (forward, &[][..]));
-    assert!(second.outcome().is_none(), "beside it, the net's own");
+    assert!(second.outcome().is_none(), "beside it, in flight inside");
     gate.open();
     let waited = net.wait(&[first, second]).unwrap();
     assert!(waited.iter().all(Waited::landed));
@@ -334,7 +333,6 @@ fn a_step_is_a_maximal_step_of_the_nets_own_transitions() {
     b.seed(desk, [inner]);
     b.seed(left, [1]);
     b.seed(right, [2]);
-    b.stepping(desk, Stepping::TakeTurns);
     let one = b
         .transition(
             "One",
@@ -639,7 +637,6 @@ fn a_choice_refused_a_thread_is_the_next_one_offered() {
     let wheel = b.place::<u32>("Wheel");
     b.seed(desk, [inner]);
     b.seed(wheel, [0]);
-    b.stepping(desk, Stepping::TakeTurns);
     let spin = plain(&mut b, "Spin", wheel, wheel);
     let mut net = b.build().unwrap();
 

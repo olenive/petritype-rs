@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, Event, Lent, Net, NetBuilder, NetError, PlaceRef, ReadArc, Reservation, Stepping,
-    TakeArc, Timing,
+    Clock, Event, Lent, Net, NetBuilder, NetError, PlaceRef, ReadArc, Reservation, TakeArc, Timing,
 };
 use support::held::{MINUTE, nine};
 
@@ -125,7 +124,6 @@ fn mill(holds: Holds, deep: bool) -> Net {
         }
     } else {
         let place = b.subnet_place("Level", level(deep));
-        b.stepping(place, Stepping::TakeTurns);
         let door = b.port_of::<u32>(place, "Door");
         b.transition(
             "Watch",

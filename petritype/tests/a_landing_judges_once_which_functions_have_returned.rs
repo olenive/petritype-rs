@@ -17,7 +17,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, Event, FailureKind, Firing, Guard, Launch, Lent, ManualTime, Net, NetBuilder, Outcome,
-    Stepping, TakeArc, TransitionBuilder, TransitionId,
+    TakeArc, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -589,7 +589,6 @@ fn a_run_lands_what_returns_as_its_round_begins_at_its_next_landing_a_net_before
             does(&mut b, name, 1, move || gate.pass());
         }
         let ring = b.place_nested::<Net>("Ring A");
-        b.stepping(ring, Stepping::TakeTurns);
         b.seed(ring, [a.build().unwrap()]);
         let mut net = b.build().unwrap();
         let returns = Returns::of(&mut net);
@@ -636,7 +635,6 @@ fn what_returns_as_a_round_begins_makes_way_for_no_launch_of_that_round() {
         let gate = own.clone();
         does(&mut b, "Own", 2, move || gate.pass());
         let ring = b.place_nested::<Net>("Ring A");
-        b.stepping(ring, Stepping::TakeTurns);
         b.seed(ring, [a.build().unwrap()]);
         let mut net = b.build().unwrap();
         let returns = Returns::of(&mut net);

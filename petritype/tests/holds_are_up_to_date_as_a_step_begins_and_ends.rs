@@ -19,7 +19,7 @@ use petritype::priority::{Offered, Priority, Selector};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, Firing, Guard, InhibitorArc, Inside, Launch,
     Lent, Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, ReadArc,
-    ResetArc, Stepping, SurveyArc, TakeArc, Timing, TransitionBuilder, TransitionId,
+    ResetArc, SurveyArc, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -182,8 +182,6 @@ fn scrapyard(shape: &Shape) -> Yard {
         operators: b.place("Operators"),
         loads: b.place("Loads"),
     };
-    b.stepping(at.yard, Stepping::TakeTurns);
-    b.stepping(at.street, Stepping::TakeTurns);
     b.seed(at.operators, shape.operators.iter().copied());
     b.seed(at.loads, shape.loads.iter().copied());
     let car_2 = car(true, shape.async_radio, &gate);

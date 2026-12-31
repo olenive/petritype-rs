@@ -16,8 +16,8 @@ fn first<'a>(net: &'a Net, place: &str) -> &'a Net {
 /// `Helpers` of a team takes a team as well as a worker.
 #[test]
 fn a_team_s_own_places_know_the_template_team() {
-    let rules = nets::stepping_rules::stepping_rules(&Params::new()).expect("it builds");
-    let team = first(&rules, "Early");
+    let turns = nets::turns::turns(&Params::new()).expect("it builds");
+    let team = first(&turns, "Crew");
     for saved in [team, first(team, "Helpers")] {
         let saved = saved.to_json().expect("it saves");
         let restored = team
@@ -56,10 +56,7 @@ fn built(templates: &Templates, name: &str, params: Value) -> Net {
 #[test]
 fn a_whole_number_may_be_below_zero_or_beyond_32_bits() {
     let none = Params::new();
-    let (rules, levels) = (
-        nets::stepping_rules::templates(),
-        nets::levels_net::templates(),
-    );
+    let (turns, levels) = (nets::turns::templates(), nets::levels_net::templates());
     for n in [i64::MIN, -1, 1 << 32, i64::MAX] {
         keeps(
             nets::parcel_distribution(&none).unwrap(),
@@ -86,11 +83,7 @@ fn a_whole_number_may_be_below_zero_or_beyond_32_bits() {
             keeps(nets::shop(&none).unwrap(), place, token);
         }
         for place in ["Inbox", "Outbox"] {
-            keeps(
-                nets::stepping_rules::stepping_rules(&none).unwrap(),
-                place,
-                json!(n),
-            );
+            keeps(nets::turns::turns(&none).unwrap(), place, json!(n));
         }
         for (template, place) in [
             ("Worker", "Todo"),
@@ -98,7 +91,7 @@ fn a_whole_number_may_be_below_zero_or_beyond_32_bits() {
             ("Team", "Todo"),
             ("Team", "Done"),
         ] {
-            keeps(built(&rules, template, json!({})), place, json!(n));
+            keeps(built(&turns, template, json!({})), place, json!(n));
         }
         let hero = json!({"name": "Ada", "xp": n, "fought": false});
         keeps(nets::levels(&none).unwrap(), "Door", hero.clone());
@@ -201,10 +194,7 @@ fn a_net_registers_the_templates_its_twins_register() {
         .net;
     for (net, expected) in [
         (Ok(city), &["Cabin", "Deck", "Pod"][..]),
-        (
-            nets::stepping_rules::stepping_rules(&none),
-            &["Team", "Worker"],
-        ),
+        (nets::turns::turns(&none), &["Team", "Worker"]),
         (nets::harbour::harbour(&none), &["Hold", "Ship"]),
         (nets::roll_call::roll_call(&none), &["Squad"]),
         (nets::trays::trays(&none), &["Unit"]),

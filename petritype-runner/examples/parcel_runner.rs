@@ -30,7 +30,7 @@
 //! while the light is green through a reset arc, and whose own controls
 //! add a car and change the light (`press {"control": "car", "value":
 //! "Taxi"}`). It carries the rest of PROTOCOL.md §11's conformance nets too:
-//! `stepping-rules`, `levels`, `groups`, `workshop` (whose cracked pots
+//! `turns`, `levels`, `groups`, `workshop` (whose cracked pots
 //! fail their firings, which put them back),
 //! `cellar`, `harbour`, `odd-names`, `couriers` (whose orders and calls
 //! each choose the courier they name), `roll-call` (whose roll call reads

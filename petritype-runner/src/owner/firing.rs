@@ -1061,7 +1061,7 @@ impl Owner {
     /// unless a turn more would launch what a hold its choice ended kept
     /// back, when it takes that turn, once ([`a_turn_more`](Owner::a_turn_more)).
     /// With nothing to launch and something in flight anywhere in the
-    /// tree, a passive place's net included, it waits for a landing. What the
+    /// tree, a driven place's net included, it waits for a landing. What the
     /// tries due that a turn launches first change is told with what its own
     /// firing changes, one `enabled` for each net after the turn's last
     /// change (PROTOCOL.md §7.2). A turn that ended within its call, an inline
@@ -1240,7 +1240,7 @@ impl Owner {
             Ok(None) if at_until => self.ends_at_until(work, out),
             Ok(None) if self.loaded_ref().over => self.ends_past_until(out),
             Ok(None) => {
-                // A firing in flight anywhere in the tree, a passive place's
+                // A firing in flight anywhere in the tree, a driven place's
                 // net included, lands before the net is at rest, as the
                 // library's run waits for every firing in flight in its
                 // tree; its return wakes the runner. A firing between tries

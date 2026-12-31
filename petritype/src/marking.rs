@@ -37,7 +37,7 @@ use crate::template::in_a_save;
 /// A [subnet place](crate::NetBuilder::subnet_place)'s entry is a list of
 /// one: its subnet in the subnet's saved form (`Net`'s `Serialize`,
 /// `{"template", "marking", "params", "built_with"?, "switched_on",
-/// "stepping", "counts", "highest_firing"}`), whose `marking` is this form
+/// "autonomous", "counts", "highest_firing"}`), whose `marking` is this form
 /// again. A port's tokens are written once, in its subnet's marking, so the
 /// net around the subnet has no entry of its own for a port:
 ///
@@ -45,7 +45,7 @@ use crate::template::in_a_save;
 /// {"Door": ["Ada"],
 ///  "Level 3": [{"template": "Level",
 ///               "marking": {"Arena": [], "Exit Hall": [], "Lobby": ["Bram"]},
-///               "params": {}, "switched_on": {"Walk": true}, "stepping": {},
+///               "params": {}, "switched_on": {"Walk": true}, "autonomous": {},
 ///               "counts": {}, "highest_firing": 0}]}
 /// ```
 ///
@@ -257,7 +257,8 @@ impl Net {
     /// marking does not mention loads empty. Every token gets a **fresh
     /// id**: ids are not part of a marking, and this net's next ids are the
     /// ones it hands out. (A variant that keeps ids could follow.) Switches,
-    /// parameters, stepping rules, the in-flight set and the counters other than
+    /// parameters, whether each place's nets are autonomous, the in-flight set
+    /// and the counters other than
     /// [`state_counter`](Net::state_counter) are left as they are.
     ///
     /// It notices nothing of the net's firings: one whose time is up is in
@@ -276,7 +277,8 @@ impl Net {
     /// template that built this one, and from a net built with what this one
     /// was ([`param_built_with`](Net::param_built_with)), as its `built_with`
     /// says or, without one, its `params`, and its marking is imported into it
-    /// by these same rules, its saved parameters and stepping rules set, its
+    /// by these same rules, its saved parameters set, its nets made
+    /// autonomous or driven as saved, its
     /// saved switches thrown and its saved counts given back, each transition's
     /// launched the sum of its landed and failed and every count it does not
     /// save at zero; its next firing is numbered the larger of its own next
@@ -284,7 +286,7 @@ impl Net {
     /// ([`FiringId`](crate::FiringId)), and its round robin and its
     /// turns start afresh. A subnet place the marking does
     /// not mention has its subnet's marking loaded empty, its parameters,
-    /// switches, stepping rules and counts, its next number, its round robin
+    /// switches, driven places and counts, its next number, its round robin
     /// and its turns, as they were.
     /// A port's tokens come in with its subnet's marking.
     ///
@@ -349,8 +351,8 @@ impl Net {
     ///    ([`NetError::InvalidToken`]) and each part of a saved form that
     ///    is not of its shape ([`NetError::MalformedSave`]); then each key
     ///    that cannot be read; then what the nets the tokens carry are
-    ///    refused for; then a subnet's parameters, and its switches, stepping
-    ///    rules and counts;
+    ///    refused for; then a subnet's parameters, and its switches,
+    ///    which of its places are autonomous, and counts;
     /// 2. the net's definition: a subnet place whose subnet no template
     ///    built, whether or not the marking mentions it
     ///    ([`NetError::SubnetNotSaved`]); then each encapsulated net around,
@@ -415,7 +417,8 @@ impl Net {
     /// Loads a whole saved form, what [`to_json`](Net::to_json) gives, into
     /// this net: its marking, as [`import_marking`](Net::import_marking)
     /// does, and beside it the value of every parameter, the switch of every
-    /// transition, every stepping rule and every count, in this net and in
+    /// transition, whether the nets of each place are autonomous, and every
+    /// count, in this net and in
     /// every subnet.
     ///
     /// So a net that no template built is brought back: build it again by
@@ -524,8 +527,8 @@ impl Net {
 
     /// Sets all that `decoded` gives, here and in every subnet, telling
     /// nobody, and counts it as one change of each net: the marking, and,
-    /// where they are given, the parameters, switches, stepping rules and
-    /// counts. What was there is added to `replaced`. Nothing of a
+    /// where they are given, the parameters, the switches, which places
+    /// are autonomous, and the counts. What was there is added to `replaced`. Nothing of a
     /// designer's runs.
     fn set_form(&mut self, decoded: DecodedForm, replaced: &mut Vec<ErasedToken>) {
         // Every place is refilled, so the key index is rebuilt from nothing
@@ -564,8 +567,8 @@ impl Net {
         for (transition, switched_on) in decoded.switched_on {
             self.transitions[transition.0 as usize].switched_on = switched_on;
         }
-        for (place, stepping) in decoded.stepping {
-            self.places[place].meta.stepping = stepping;
+        for (place, autonomous) in decoded.autonomous {
+            self.places[place].meta.autonomous = autonomous;
         }
         if let Some(fired) = decoded.fired {
             for (slot, counts) in self.transitions.iter_mut().zip(fired.counts) {
@@ -577,9 +580,9 @@ impl Net {
             if after.0 > self.next_firing.0 {
                 self.next_firing = after;
             }
-            // A saved form keeps neither cursor.
+            // A saved form keeps neither.
             self.last_pick = None;
-            self.ring_cursor = None;
+            self.last_turn = None;
         }
         // Everything was replaced: every answer is worked out again.
         self.mark_all();

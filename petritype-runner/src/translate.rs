@@ -8,8 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use petritype::control::{ControlKind, Node};
 use petritype::{
     ArcInfo, BindingBound, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetError,
-    NetId, NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology,
-    TransitionId,
+    NetId, NotEnabledReason, PlaceId, PlacedToken, Query, TokenId, Topology, TransitionId,
 };
 use serde_json::Value;
 
@@ -874,8 +873,8 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 }
 
 /// The topology keyed by names (PROTOCOL.md §5.1): places with `nested`
-/// when true, `stepping` for every place that holds nets, the default rule
-/// included (§12.3), and `keys` with their kinds when they declare some;
+/// when true, `autonomous` for every place that holds nets (§12.3), and `keys`
+/// with their kinds when they declare some;
 /// arcs as their definitions declare them ([`input_arc`]), an output arc by
 /// its name and its ends alone, since a transition function's result is
 /// given per output arc by name; `detail: {params}`; and no `hints`.
@@ -913,7 +912,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             subnet: false,
             ports: None,
             port,
-            stepping: p.stepping.and_then(stepping),
+            autonomous: p.autonomous,
             keys: p
                 .keys
                 .iter()
@@ -1170,18 +1169,6 @@ fn limit(limit: petritype::Limit) -> protocol::Limit {
                 .and_then(|word| word.as_str().map(str::to_owned))
                 .unwrap_or_else(|| format!("{other:?}")),
         ),
-    }
-}
-
-/// A stepping rule by its protocol name (PROTOCOL.md §12.3), or `None` for a
-/// rule this runner does not know, which goes out as none.
-fn stepping(rule: Stepping) -> Option<protocol::Stepping> {
-    match rule {
-        Stepping::InnerFirst => Some(protocol::Stepping::InnerFirst),
-        Stepping::TakeTurns => Some(protocol::Stepping::TakeTurns),
-        Stepping::OuterFirst => Some(protocol::Stepping::OuterFirst),
-        Stepping::Passive => Some(protocol::Stepping::Passive),
-        _ => None,
     }
 }
 

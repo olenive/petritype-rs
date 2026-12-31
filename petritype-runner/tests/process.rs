@@ -250,13 +250,13 @@ fn a_heartbeat_names_the_transition_function_that_runs_and_the_inner_net_it_runs
 
     let fire = s.call("3", "fire", json!({"wait": true}));
     let fired = &fire["result"]["firings"][0];
-    assert_eq!(fired["transition"], "File");
-    assert_eq!(fired["path"], clerk["path"]);
+    assert_eq!(fired["transition"], "Tally");
+    assert!(fired.get("path").is_none(), "{fired}");
     assert_eq!(fired["status"], "landed");
     let fire = s.call("4", "fire", json!({"wait": true}));
     let fired = &fire["result"]["firings"][0];
-    assert_eq!(fired["transition"], "Tally");
-    assert!(fired.get("path").is_none(), "{fired}");
+    assert_eq!(fired["transition"], "File");
+    assert_eq!(fired["path"], clerk["path"]);
     assert_eq!(fired["status"], "landed");
     // A heartbeat that names nothing, once nothing runs.
     let after = s.heartbeat_where(nothing_in_flight);

@@ -10,7 +10,7 @@ use petritype::drivers::{Limits, Mode, run};
 use petritype::{
     BuildError, Event, FunctionRefusal, FunctionUse, Guard, InhibitorArc, Launch, Lent, Net,
     NetBuilder, NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc,
-    SelectionFault, Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
+    SelectionFault, Selector, TakeArc, TransitionId, TransitionStatus,
 };
 
 use crate::support;
@@ -1120,7 +1120,6 @@ fn a_transition_that_waits_for_a_restless_net_s_token_holds_that_net_still_until
     let harbour = b.place_nested::<Net>("Harbour");
     // Inner first would never let the net around a restless net take its
     // turn at all.
-    b.stepping(harbour, Stepping::TakeTurns);
     b.seed(harbour, [restless_ship(&deck)]);
     let desk = b.place::<u32>("Desk");
     let orders = b.place::<u32>("Orders");

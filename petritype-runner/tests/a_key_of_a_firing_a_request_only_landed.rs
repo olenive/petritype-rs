@@ -17,9 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
-use petritype::{
-    Clock, Event, Filter, Inside, Lent, ManualTime, Net, NetBuilder, Stepping, TakeArc, Timing,
-};
+use petritype::{Clock, Event, Filter, Inside, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -105,6 +103,8 @@ struct Declared {
     reads: bool,
     /// In how many of the bays `Pack` is reserved.
     packed: usize,
+    /// Whether the net around has its turn after them, and fires `Ring`.
+    rung: bool,
 }
 
 const DECLARED: Declared = Declared {
@@ -112,6 +112,7 @@ const DECLARED: Declared = Declared {
     on_a_thread: false,
     reads: false,
     packed: 2,
+    rung: false,
 };
 
 fn bays(declared: Declared, keys: &Keys, hand: &ManualTime) -> Result<Net, LoadError> {
@@ -144,7 +145,6 @@ fn bays(declared: Declared, keys: &Keys, hand: &ManualTime) -> Result<Net, LoadE
     b.seed(bays, [first, second]);
     let bells = b.place::<u32>("Bells");
     if declared.reads {
-        b.stepping(bays, Stepping::OuterFirst);
         b.transition(
             "Drain",
             (TakeArc::new(bays)
@@ -176,6 +176,10 @@ fn bays(declared: Declared, keys: &Keys, hand: &ManualTime) -> Result<Net, LoadE
     .waits_for_launch();
     b.control(Control::fire("ring", "Ring", ring));
     let mut net = b.build()?;
+    if !declared.reads {
+        // The first bay has the first turn.
+        net.had_its_turn();
+    }
     net.check_kept_answers(false);
     Ok(net)
 }
@@ -223,9 +227,20 @@ impl H {
             fired.extend(h.input(Input::Returned));
         }
         assert!(told(&fired).contains(&"nested try_failed".to_owned()));
+        // The turns of the net around fall to nobody meanwhile.
+        for each in ["Ring", "Wrap"] {
+            h.result("switch_off", json!({"transition": each}));
+        }
         for _ in 0..declared.packed {
             let reserved = h.result("fire", json!({}));
             assert_eq!(reserved["reserved"][0]["transition"], "Pack");
+        }
+        for each in ["Ring", "Wrap"] {
+            h.result("switch_on", json!({"transition": each}));
+        }
+        if declared.rung {
+            let rung = h.result("fire", json!({}));
+            assert_eq!(rung["firings"][0]["transition"], "Ring");
         }
         if !declared.reads {
             h.result("fire", json!({"transition": "Wrap"}));
@@ -471,11 +486,16 @@ fn each_answer_tells_the_key_its_own_change_failed() {
 }
 
 /// An unnamed `fire` lands `Load` in the first bay, then reserves `Pack` in
-/// the same bay, or in the second.
+/// the second, whose turn it is, or, where that and the net around have had
+/// their turns, in the first.
 #[test]
 fn an_unnamed_fire_tells_the_key_of_the_net_it_changed_itself() {
-    for (packed, named) in [(0, "first"), (1, "second")] {
-        let declared = Declared { packed, ..DECLARED };
+    for (packed, rung, named) in [(0, false, "second"), (1, true, "first")] {
+        let declared = Declared {
+            packed,
+            rung,
+            ..DECLARED
+        };
         let mut h = H::at_the_next_try(declared, true, false);
         h.keys.breaks(&["first", "second"]);
         let lines = h.send("fire", json!({}));
@@ -558,7 +578,8 @@ fn a_key_a_choice_read_is_told_by_the_answer_that_waits_for_the_firing_landed() 
 fn a_key_read_before_the_request_changed_its_net_is_no_failure_of_that_change() {
     let declared = Declared {
         reads: true,
-        packed: 0,
+        // The second bay has had its turn too, so that the next is the first's.
+        packed: 1,
         ..DECLARED
     };
     let mut h = H::at_the_next_try(declared, true, false);
@@ -595,13 +616,14 @@ fn a_key_a_request_failed_beside_an_error_of_its_own_is_told_by_a_notification()
         Ok(net)
     });
     h.send("fire", json!({}));
-    h.keys.breaks(&["first"]);
+    // The turn is the second bay's.
+    h.keys.breaks(&["second"]);
     let lines = h.send("fire", json!({}));
     let [.., notified, answer] = &lines[..] else {
         panic!("{lines:#?}");
     };
     assert_eq!(notified["method"], "key_failed", "{lines:#?}");
-    assert_eq!(notified["params"]["data"], data("first"));
+    assert_eq!(notified["params"]["data"], data("second"));
     let said = answer["error"]["message"].as_str().expect("words");
     assert!(
         said.starts_with("a firing met an error after 1 reservation: "),
@@ -708,7 +730,6 @@ fn an_answer_and_a_notification_each_name_the_innermost_of_the_keys_they_tell() 
             b.exposed();
             loads(&mut b, false, false);
             let bays = b.place_nested::<Net>("Bays");
-            b.stepping(bays, Stepping::OuterFirst);
             let asked = keys.clone();
             b.key(bays, "crates", move |bay: &Net| asked.of(bay, "second"));
             b.seed(bays, [bay]);
@@ -723,17 +744,18 @@ fn an_answer_and_a_notification_each_name_the_innermost_of_the_keys_they_tell() 
             b.seed(docks, [dock]);
             b.place::<u32>("Bells");
             let mut net = b.build()?;
+            net.had_its_turn();
             net.check_kept_answers(false);
             Ok(net)
         });
-        // The dock's `Load`, whose answer waits; the dock's `Pack`; then the
-        // bay's `Load`, answered at once.
+        // The dock's `Load`, whose answer waits; the bay's `Load`, answered at
+        // once; then the dock's `Pack`.
         h.send("fire", json!({"wait": true}));
-        let packed = h.result("fire", json!({}));
-        assert_eq!(packed["reserved"][0]["transition"], "Pack");
         let lines = h.send("fire", json!({}));
         let path = lines[0]["params"]["path"].as_array().map(Vec::len);
         assert_eq!(path, Some(2), "in the bay: {lines:#?}");
+        let packed = h.result("fire", json!({}));
+        assert_eq!(packed["reserved"][0]["transition"], "Pack");
         h.hand.move_on(WAIT);
         h.keys.breaks(&["first", "second"]);
         let lines = if by == "tick" {
@@ -792,6 +814,7 @@ fn a_key_of_a_firing_landed_while_a_request_waits_for_its_own_is_the_other_answe
             )
             .waits_for_launch();
             let mut dock = b.build()?;
+            dock.had_its_turn();
             dock.check_kept_answers(false);
             let mut b = NetBuilder::new();
             b.exposed();
@@ -801,14 +824,16 @@ fn a_key_of_a_firing_landed_while_a_request_waits_for_its_own_is_the_other_answe
             b.key(docks, "crates", move |dock: &Net| asked.of(dock, "first"));
             b.seed(docks, [dock]);
             let mut net = b.build()?;
+            net.had_its_turn();
             net.check_kept_answers(false);
             Ok(net)
         });
-        // The bay's `Load`, whose answer waits; its `Pack`; the dock's `Shift`.
+        // The bay's `Load`, whose answer waits; the dock's `Shift`; the bay's
+        // `Pack`.
         h.send("fire", json!({"wait": true}));
-        h.result("fire", json!({}));
         let shift = h.result("fire", json!({}))["reserved"][0].clone();
         assert_eq!(shift["transition"], "Shift");
+        h.result("fire", json!({}));
         let all: &[_] = &["first", "second"];
         h.keys.breaks(if dock_fails { all } else { &all[1..] });
         let params = json!({"transition": "Shift", "nested_id": shift["nested_id"], "wait": true});
@@ -862,6 +887,7 @@ fn a_key_that_a_firing_inside_failed_further_in_as_it_landed_is_told_by_a_notifi
         )
         .waits_for_launch();
         let mut dock = b.build()?;
+        dock.had_its_turn();
         dock.check_kept_answers(false);
         let mut b = NetBuilder::new();
         b.exposed();
@@ -869,6 +895,7 @@ fn a_key_that_a_firing_inside_failed_further_in_as_it_landed_is_told_by_a_notifi
         let docks = b.place_nested::<Net>("Docks");
         b.seed(docks, [dock]);
         let mut net = b.build()?;
+        net.had_its_turn();
         net.check_kept_answers(false);
         Ok(net)
     });

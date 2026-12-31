@@ -101,7 +101,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Reports",
@@ -1746,7 +1746,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Reports",
@@ -3007,6 +3007,222 @@
    },
    "expect": [
     {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Collect",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 6,
+          "transition": "Collect"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Change Order": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "removed",
+       "params": {
+        "place": "Shots Out",
+        "id": "<id:unit_shot_hold_the_line>",
+        "firing": 6,
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Collect",
+      "produced": [
+       {
+        "arc": "shots",
+        "place": "Reports",
+        "id": "<id:shot_hold_the_line>",
+        "label": "<label>"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change Order": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Collect",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "shots",
+          "place": "Reports",
+          "id": "<id:shot_hold_the_line>",
+          "label": "<label>"
+         },
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
      "method": "nested",
      "params": {
       "path": [
@@ -3045,12 +3261,6 @@
      "method": "enabled",
      "params": {
       "transitions": {
-       "Collect": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": true,
-        "firable": true,
-        "waiting_for_thread": false
-       },
        "Change Order": {
         "enabling_degree": 0,
         "waiting_for_free_token": false,
@@ -3160,7 +3370,7 @@
      }
     },
     {
-     "id": "23",
+     "id": "24",
      "result": {
       "firings": [
        {
@@ -3201,7 +3411,7 @@
    },
    "expect": [
     {
-     "id": "24",
+     "id": "25",
      "error": {
       "message": "<label>",
       "code": "not_enabled"

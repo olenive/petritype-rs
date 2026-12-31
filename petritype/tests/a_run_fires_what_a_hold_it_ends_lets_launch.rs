@@ -13,9 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{
-    Clock, Lent, ManualTime, Net, NetBuilder, PlaceRef, ReadArc, Stepping, TakeArc, Waiting,
-};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, PlaceRef, ReadArc, TakeArc, Waiting};
 
 use crate::support;
 use support::gate::{Gate, PATIENCE, patiently};
@@ -34,14 +32,15 @@ struct Lifting {
     noted: PlaceRef<u32>,
 }
 
-/// The box, on `Boxes` with `stepping`, has `Work` in flight on a thread,
+/// The box, on `Boxes`, has `Work` in flight on a thread,
 /// which waits at `gate`, and `Note`, enabled. `Ship` takes the box and the
 /// order that `Check`, reserved, reads; it waits for both, and a choice
 /// holds the box still. `Release`, inline, opens the gate and waits until
 /// `Work`'s function has returned, so that `Work` lands after the choice of
 /// the round that launched `Release`. The clock stands still, or moves on a
-/// source of real time no one moves.
-fn lifting(gate: &Gate, moving: bool, stepping: Stepping) -> Lifting {
+/// source of real time no one moves. The next turn is the box's where it is
+/// `box_first`.
+fn lifting(gate: &Gate, moving: bool, box_first: bool) -> Lifting {
     let mut inner = NetBuilder::new();
     inner.exposed();
     let jobs = inner.place::<u32>("Jobs");
@@ -89,7 +88,6 @@ fn lifting(gate: &Gate, moving: bool, stepping: Stepping) -> Lifting {
     let released = b.place::<u32>("Released");
     b.seed(orders, [7]);
     b.seed(boxes, [inner]);
-    b.stepping(boxes, stepping);
     let check = b
         .transition(
             "Check",
@@ -150,6 +148,9 @@ fn lifting(gate: &Gate, moving: bool, stepping: Stepping) -> Lifting {
         .nested_scope(boxes.id(), token, |nets| nets[0].1.put(notes, 1))
         .unwrap();
     outer.put(releases, 1);
+    if box_first {
+        outer.had_its_turn();
+    }
     Lifting {
         outer,
         boxes,
@@ -179,10 +180,10 @@ fn in_the_box(net: &Net, boxes: PlaceRef<Net>, place: PlaceRef<u32>) -> Vec<u32>
 /// `Check`'s launch.
 #[test]
 fn a_run_fires_in_a_net_whose_hold_its_round_ended_though_the_round_changed_nothing_else() {
-    for stepping in [Stepping::InnerFirst, Stepping::TakeTurns] {
-        for mode in [Mode::Sequential, Mode::Concurrent] {
-            for moving in [false, true] {
-                let case = format!("{stepping:?}, {mode:?}, the clock moving: {moving}");
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        for moving in [false, true] {
+            for box_first in [true, false] {
+                let case = format!("{mode:?}, the clock moving: {moving}, {box_first}");
                 let gate = Gate::new();
                 let Lifting {
                     mut outer,
@@ -190,7 +191,7 @@ fn a_run_fires_in_a_net_whose_hold_its_round_ended_though_the_round_changed_noth
                     released,
                     worked,
                     noted,
-                } = lifting(&gate, moving, stepping);
+                } = lifting(&gate, moving, box_first);
                 let summary = patiently("the run", &mut outer, move |net| {
                     drivers::run(net, mode, Limits::default())
                 });

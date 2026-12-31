@@ -10,8 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Event, Guard, Inside, Lent, ManualTime, Net, NetBuilder, Observing, Stepping, TakeArc,
-    Timing,
+    Clock, Event, Guard, Inside, Lent, ManualTime, Net, NetBuilder, Observing, TakeArc, Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -338,7 +337,6 @@ fn scrapyard(hand: &ManualTime, gate: &Gate, reserves: bool) -> Result<Net, Load
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let cars = b.place_nested::<Net>("Cars");
-    b.stepping(cars, Stepping::InnerFirst);
     b.seed(cars, [without_checks(car)?]);
     let operators = b.place::<u32>("Operators");
     b.seed(operators, [1, 2]);
@@ -366,7 +364,9 @@ fn scrapyard(hand: &ManualTime, gate: &Gate, reserves: bool) -> Result<Net, Load
     if reserves {
         lunch.waits_for_launch();
     }
-    without_checks(b)
+    let mut net = without_checks(b)?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Crush` waits for the car, in which `Remove radio` runs. `Lunch` takes operator

@@ -164,9 +164,6 @@ fn build(name: &str, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
         "inside" => {
             let shelf = b.place_nested::<Net>("Shelf");
             b.seed(shelf, [inside(2, &[false], None)?]);
-            mix(&mut b, None, |mix| {
-                mix.priority(-1.0);
-            });
         }
         "a key that fails" => {
             let shelf = b.place_nested::<Net>("Shelf");
@@ -197,7 +194,9 @@ fn build(name: &str, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
         }
         other => panic!("no net is named {other:?}"),
     }
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// The runner over one of the nets, on a clock that goes by `hand`, or

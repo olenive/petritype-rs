@@ -1311,7 +1311,6 @@ mod tests {
         b.key(desk, "net", move |net: &Net| net.id().get() as i64);
         b.key(desk, "todo", move |net: &Net| net.count(todo.id()) as i64);
         b.seed(desk, workers);
-        b.stepping(desk, crate::Stepping::TakeTurns);
         b.exposed();
         let mut net = b.build().unwrap();
         net.index_agrees().unwrap();

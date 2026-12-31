@@ -11,7 +11,7 @@
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, FiringId, HeldWaiting, HolderState, Lent, Net, NetBuilder, NetError, PlaceId, ReadArc,
-    Stepping, TakeArc, Timing, TokenId, Waiting,
+    TakeArc, Timing, TokenId, Waiting,
 };
 
 use crate::support;
@@ -470,7 +470,6 @@ fn it_goes_before_a_net_held_still_inside() {
             taking(&mut van, "Work");
         }
         let bay = van.place_nested::<Net>("Bay");
-        van.stepping(bay, Stepping::OuterFirst);
         van.seed(bay, [car.build().unwrap()]);
         let read = (ReadArc::new(bay).named("car"),);
         van.transition("Tow", read, (), |_: &Net| {

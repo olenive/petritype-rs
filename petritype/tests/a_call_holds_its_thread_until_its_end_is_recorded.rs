@@ -1750,7 +1750,6 @@ fn refusing() -> Refusing {
     let out = b.place::<u32>("Out");
     b.seed(desk, [inner.build().unwrap()]);
     b.seed(own_in, [3, 4]);
-    b.stepping(desk, petritype::Stepping::TakeTurns);
     let held = own_gate.clone();
     let own = b
         .transition(

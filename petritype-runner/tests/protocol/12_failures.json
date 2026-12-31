@@ -294,7 +294,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
@@ -1014,7 +1014,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
@@ -1946,7 +1946,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
@@ -3299,7 +3299,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",
@@ -4149,7 +4149,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Shelf",

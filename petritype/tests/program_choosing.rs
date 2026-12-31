@@ -1,5 +1,5 @@
 //! Choosing what fires and with which tokens: bindings, guards, filters, keys,
-//! binding functions, priorities and stepping rules, and how often each is asked.
+//! binding functions, priorities and turns, and how often each is asked.
 
 #[path = "support/binding_calls.rs"]
 mod binding_calls;
@@ -52,7 +52,6 @@ mod keys_and_queries;
 mod priority;
 mod same_key;
 mod selection_errors;
-mod stepping;
 mod taking_turns;
 mod the_first_binding_is_the_one_declaration_order_finds;
 mod the_library_asks_a_designers_function_these_questions;
@@ -62,6 +61,7 @@ mod the_standard_binding_functions_against_a_plain_reckoning;
 mod the_standard_binding_functions_give_amounts;
 mod the_standard_binding_functions_share_the_oldest_tokens;
 mod the_status_of_one_transition_asks_what_could_outrank_it;
+mod the_turns_of_nets_inside;
 mod what_a_binding_function_may_ask_for;
 mod what_a_net_asks_of_a_binding_function_that_picks;
 mod what_a_net_asks_of_its_binding_function;

@@ -36,7 +36,7 @@ use crate::error::{KeyRefused, PathStep};
 use crate::event::Event;
 use crate::firing::FunctionWatch;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
-use crate::nested::{At, Member, Stepping};
+use crate::nested::{At, Member};
 use crate::net::Net;
 use crate::observe::{Lifted, Panic, resume};
 use crate::place::{PlaceSlot, exclusive, is_read};
@@ -328,57 +328,24 @@ impl Busy {
     }
 }
 
-/// One net's round, as a pass of the concurrent driver takes it: the
-/// members of its inner-first places, then its ring, from where the cursor
-/// says, the net's own turn among them. The outer-first members are asked
-/// for afresh once the ring has gone ([`Net::outer_first`]), since the net's
-/// own turn may have moved the tokens they ride in.
-pub(crate) struct Round {
-    /// The nets in the inner-first places, in walk order.
-    pub(crate) inner_first: Vec<Member>,
-    /// The ring: the take-turns members after the cursor, the net's own
-    /// turn, then the rest.
-    pub(crate) ring: Vec<Turn>,
-}
-
-/// One turn of a [`Round`]'s ring.
+/// One turn of a net's round, as the concurrent driver gives it.
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Turn {
     /// The net's own: a launch sweep of its transitions.
     Own,
-    /// A take-turns member's: a round of that net.
+    /// A net's directly inside it: a round of that net.
     Member(Member),
 }
 
 impl Net {
-    /// This net's [`Round`] as it stands, the ring in the order a deep step
-    /// takes it ([`Stepping`]).
-    pub(crate) fn round(&self) -> Round {
+    /// The turns of this net's round ([turns](crate::Nested#turns)), in their
+    /// order as it stands.
+    pub(crate) fn round(&self) -> Vec<Turn> {
         let members = self.members();
-        let ring: Vec<Member> = members
-            .iter()
-            .copied()
-            .filter(|member| member.stepping == Stepping::TakeTurns)
-            .collect();
-        let start = self.ring_start(&ring);
-        let mut turns: Vec<Turn> = ring[start..].iter().copied().map(Turn::Member).collect();
-        turns.push(Turn::Own);
-        turns.extend(ring[..start].iter().copied().map(Turn::Member));
-        Round {
-            inner_first: members
-                .into_iter()
-                .filter(|member| member.stepping == Stepping::InnerFirst)
-                .collect(),
-            ring: turns,
-        }
-    }
-
-    /// The members of this net's outer-first places, in walk order, as they
-    /// stand.
-    pub(crate) fn outer_first(&self) -> Vec<Member> {
-        self.members()
-            .into_iter()
-            .filter(|member| member.stepping == Stepping::OuterFirst)
-            .collect()
+        let (behind, ahead) = members.split_at(self.round_goes_on_at(&members));
+        let ahead = ahead.iter().copied().map(Turn::Member);
+        let behind = behind.iter().copied().map(Turn::Member);
+        ahead.chain([Turn::Own]).chain(behind).collect()
     }
 
     /// Whether a transition of this net, or of a net inside it at any
@@ -786,7 +753,7 @@ impl Net {
         self.each_net_within(&mut |_, inner| inner.may_keep_tokens(found));
     }
 
-    /// The way down to the net whose id is `id`, at any depth, passive
+    /// The way down to the net whose id is `id`, at any depth, driven
     /// places included: where a completion lands whose way no longer leads
     /// to its net, because a firing or the program moved the token it rides
     /// in. `None` when the net is in no place of the tree any more.

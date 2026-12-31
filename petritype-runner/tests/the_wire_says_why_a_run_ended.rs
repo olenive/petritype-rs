@@ -226,8 +226,8 @@ fn something_due_that_the_run_does_not_fire_is_named_with_why() {
             ],
             ["clock", "fire", "Ping", at(4).as_str()]
         );
-        let passive = json!([{"kind": "not_fired_here", "why": "passive"}]);
-        assert_eq!(ping["held_back_by"], passive);
+        let driven = json!([{"kind": "not_fired_here", "why": "driven"}]);
+        assert_eq!(ping["held_back_by"], driven);
         assert_eq!(params["waiting"]["transition"], "Ping");
         assert_eq!(params["next_due"], at(4));
     }

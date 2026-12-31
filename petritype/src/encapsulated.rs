@@ -625,7 +625,7 @@ impl Net {
     /// outside the ports of an encapsulated net is
     /// [`NetError::EncapsulatedNet`], which says the three ways to make it
     /// land: mark the place as a port, start the net with the token in its
-    /// definition, or declare the net exposed. Reading, stepping and the
+    /// definition, or declare the net exposed. Reading, firing and the
     /// whole-state acts (importing a marking, restoring, duplicating,
     /// saving) stay allowed for the program.
     ///

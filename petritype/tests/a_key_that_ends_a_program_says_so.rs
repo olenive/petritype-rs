@@ -13,9 +13,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::Command;
 
-use petritype::{
-    KeyFault, KeyRefused, Lent, Net, NetBuilder, PlaceRef, Stepping, TakeArc, TokenId,
-};
+use petritype::{KeyFault, KeyRefused, Lent, Net, NetBuilder, PlaceRef, TakeArc, TokenId};
 
 /// The variable that asks this program for one case, by its name.
 const CASE: &str = "PETRITYPE_TEST_A_KEY_THAT_ENDS_A_PROGRAM";
@@ -52,7 +50,6 @@ fn tanks(tap_holds: i64) -> Tanks {
     let mut b = NetBuilder::new();
     b.exposed();
     let tanks = b.place_nested::<Net>("Tanks");
-    b.stepping(tanks, Stepping::InnerFirst);
     b.key(tanks, "level", |tank: &Net| {
         let level = tank.place_named("Level").expect("Level");
         let total: i64 = tank

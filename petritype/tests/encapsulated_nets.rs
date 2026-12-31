@@ -10,7 +10,7 @@
 //! `nested_scope`, `subnet_scope`, an erased `Command`), a net two levels
 //! down, an exposed net, a net with no port, a window of a net a function
 //! holds, the nets inside an encapsulated net, and each thing that stays
-//! allowed (reading, stepping, the whole-state acts, the program's knobs
+//! allowed (reading, firing, the whole-state acts, the program's knobs
 //! and firing by name, a net's own control, its seeds and its own firings),
 //! and a token a firing uses up, which is held by nothing when it drops.
 //! The Python cases Rust cannot express are those of a net reached outside
@@ -44,7 +44,7 @@ use support::{Waiting, timeless};
 struct Speed(u32);
 
 /// A unit, a net a token carries: `Orders In`, a port unless `port` is
-/// false, and `Notes` and `Bay` (a place of nets, for a stepping rule),
+/// false, and `Notes` and `Bay` (a place of nets, to be made driven),
 /// which are not; a `Speed` parameter, a transition `Fire` that takes an
 /// order, and a control `noop`. Declared exposed when `exposed` is.
 fn unit_with(port: bool, exposed: bool) -> Net {
@@ -540,7 +540,7 @@ fn an_encapsulated_net_s_own_control_writes_where_it_likes_and_only_while_it_run
     );
 }
 
-// ----- the program keeps its knobs, firing by name, reading and stepping -----
+// ----- the program keeps its knobs, firing by name, reading and firing -----
 
 #[test]
 fn the_program_keeps_every_knob_and_firing_by_name_on_an_encapsulated_net() {
@@ -551,7 +551,7 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_an_encapsulated_net() {
     net.switch_off(fire).expect("a switch");
     net.switch_on(fire).expect("a switch");
     assert_eq!(net.tie_break(), TieBreak::FirstDeclared, "read, as built");
-    net.set_autonomous(bay, false).expect("a stepping rule");
+    net.set_autonomous(bay, false).expect("it holds nets");
     order(&mut net);
     assert_eq!(
         net.press("noop", Value::None).expect("a press"),
@@ -567,7 +567,7 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_an_encapsulated_net() {
 }
 
 #[test]
-fn reading_and_stepping_an_encapsulated_net_are_allowed() {
+fn reading_and_firing_an_encapsulated_net_are_allowed() {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders In");
     let notes = b.place::<String>("Notes");
@@ -2135,7 +2135,7 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_a_net_that_marks_no_port()
         net.switch_off(fire).expect("a switch");
         net.switch_on(fire).expect("a switch");
         assert_eq!(net.tie_break(), TieBreak::FirstDeclared, "read, as built");
-        net.set_autonomous(bay, false).expect("a stepping rule");
+        net.set_autonomous(bay, false).expect("it holds nets");
         assert_eq!(
             net.press("noop", Value::None).expect("a press"),
             Pressed::Nothing("noop has nothing to do".into())

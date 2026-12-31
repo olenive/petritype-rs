@@ -1,7 +1,7 @@
-//! The stepping rules on the wire (PROTOCOL.md §12.3 and §12.5), by the nets
-//! of the conformance net `stepping-rules`: the saved form of a net a token
-//! carries gives its rules, which an `inject` sets; and a `step` is no turn
-//! among the nets that take turns.
+//! Which nets are driven, and the turns, on the wire (PROTOCOL.md §12.3 and
+//! §12.5), by the nets of the conformance net `turns`: the saved form of a net
+//! a token carries says whether the nets of each of its places are autonomous,
+//! which an `inject` sets; and a `step` is no turn.
 
 use std::time::Duration;
 
@@ -55,64 +55,66 @@ impl Wire {
         answer["result"].take()
     }
 
-    /// The ids of the teams in `Early`.
+    /// The ids of the teams in `Crew`.
     fn teams(&mut self) -> Vec<Value> {
         let state = self.result("get_state", json!({}));
-        let teams = state["marking"]["places"]["Early"]["tokens"].as_array();
+        let teams = state["marking"]["places"]["Crew"]["tokens"].as_array();
         let teams = teams.expect("tokens").iter();
         teams.map(|team| team["id"].clone()).collect()
     }
 }
 
-/// `Early` of `stepping-rules` alone, a port, holding one `Team`.
+/// `Crew` of `turns` alone, a port, holding one `Team`.
 fn yard(_: &Params) -> Result<Net, petritype_runner::LoadError> {
-    let templates = nets::stepping_rules::templates();
+    let templates = nets::turns::templates();
     let mut b = NetBuilder::new();
     b.templates(&templates);
-    let early = b.place_nested::<Net>("Early");
-    b.serializable(early);
-    b.port(early);
+    let crew = b.place_nested::<Net>("Crew");
+    b.serializable(crew);
+    b.port(crew);
     let team = templates.build("Team", &Params::new());
-    b.seed(early, [team.expect("a team")]);
+    b.seed(crew, [team.expect("a team")]);
     Ok(b.build()?)
 }
 
 #[test]
-fn a_token_goes_over_the_wire_with_the_rules_of_the_net_it_carries() {
+fn a_token_goes_over_the_wire_with_which_nets_are_driven_in_the_net_it_carries() {
     let mut wire = Wire::loaded(vec![NetEntry::new("yard", yard)], "yard");
     let first = wire.teams().remove(0);
     let mut team = wire.result("get_token", json!({"id": first}))["value"].take();
-    assert_eq!(team["stepping"], json!({"Helpers": "take_turns"}));
+    assert_eq!(team["autonomous"], json!({"Helpers": true}));
     let helper = &team["marking"]["Helpers"][0];
-    assert_eq!(helper["stepping"], json!({}), "a worker holds no nets");
+    assert_eq!(helper["autonomous"], json!({}), "a worker holds no nets");
 
-    team["stepping"]["Helpers"] = json!("passive");
-    let injected = wire.result("inject", json!({"place": "Early", "token": team}));
+    team["autonomous"]["Helpers"] = json!(false);
+    let injected = wire.result("inject", json!({"place": "Crew", "token": team}));
     assert_eq!(injected["status"], "injected");
     let second = wire.teams().remove(1);
-    let path = json!([{"place": "Early", "token": second, "net": ""}]);
+    let path = json!([{"place": "Crew", "token": second, "net": ""}]);
     let state = wire.result("get_state", json!({"path": path}));
     let places = state["topology"]["places"].as_array().expect("places");
     let helpers = places.iter().find(|place| place["name"] == "Helpers");
-    assert_eq!(helpers.expect("declared")["stepping"], "passive");
+    assert_eq!(helpers.expect("declared")["autonomous"], false);
 
-    team["stepping"] = json!({});
-    let refused = wire.answer("inject", json!({"place": "Early", "token": team}));
+    team["autonomous"] = json!({});
+    let refused = wire.answer("inject", json!({"place": "Crew", "token": team}));
     assert_eq!(refused["error"]["code"], "invalid_token", "{refused}");
     let words = refused["error"]["message"].as_str().expect("words");
     assert!(
-        words.contains("the saved net gives no stepping rule for place \"Helpers\""),
+        words.contains(
+            "the saved net does not say whether nets are autonomous in place \"Helpers\""
+        ),
         "{words}"
     );
     assert_eq!(wire.teams().len(), 2);
 }
 
-/// Only a `fire` that names no transition takes turns (§6.3): `Early` has
-/// had its three firings and the ring starts at the net itself, so were the
-/// step its turn, the next would be the worker's in `Ring`.
+/// Only a `fire` that names no transition is a turn (§6.3): the team has had
+/// one, so the next is the net's own, and the first worker's comes after it.
+/// Were the step the net's turn, the next would be the worker's.
 #[test]
 fn a_step_is_no_turn() {
-    let mut wire = Wire::loaded(nets::stepping_rules_registry(), "stepping-rules");
+    let mut wire = Wire::loaded(nets::turns_registry(), "turns");
     let mut fired = |method: &str| -> Vec<(String, usize)> {
         let lines = wire.send(method, json!({"wait": true}));
         assert!(lines.iter().all(|line| line.get("error").is_none()));
@@ -128,9 +130,10 @@ fn a_step_is_no_turn() {
         launched.collect()
     };
     let one = |name: &str, depth| vec![(name.to_owned(), depth)];
+    assert_eq!(fired("fire"), one("Forward", 0));
+    assert_eq!(fired("fire"), one("Work", 1));
+    assert_eq!(fired("fire"), one("Work", 1));
     assert_eq!(fired("fire"), one("Plan", 1));
-    assert_eq!(fired("fire"), one("Work", 2));
-    assert_eq!(fired("fire"), one("Work", 2));
     assert_eq!(fired("step"), one("Forward", 0));
     assert_eq!(fired("fire"), one("Forward", 0), "the net's own turn still");
     assert_eq!(fired("fire"), one("Work", 1), "and then the worker's");

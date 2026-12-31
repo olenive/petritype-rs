@@ -1109,23 +1109,21 @@ pub enum BuildError {
     /// `BuildError`, can make its controls with `?`.
     #[error(transparent)]
     Control(#[from] ControlError),
-    /// A place that holds no nets was given a
-    /// [`stepping`](crate::NetBuilder::stepping) rule.
+    /// A place that holds no nets was said to hold autonomous or driven ones
+    /// ([`autonomous`](crate::NetBuilder::autonomous)).
     ///
-    /// The rule says how the nets in a place take their turns beside the net around
-    /// them ([`Stepping`](crate::Stepping)), and an ordinary place has none, so the
-    /// rule would say nothing. Nor does a port of a subnet place
-    /// ([`port_of`](crate::NetBuilder::port_of)): the nets its tokens carry are the
-    /// subnet's to step, under the rule the subnet's definition gives the port.
+    /// Nor may a port of a subnet place
+    /// ([`port_of`](crate::NetBuilder::port_of)) be: the nets its tokens carry
+    /// have their turns in the subnet, whose definition says it of the port.
     /// Declare the place with [`place_nested`](crate::NetBuilder::place_nested),
-    /// give the rule to a [`subnet_place`](crate::NetBuilder::subnet_place), or
-    /// drop it.
+    /// say it of a [`subnet_place`](crate::NetBuilder::subnet_place), or
+    /// leave it out.
     #[error(
-        "place {place:?} is given a stepping rule but holds no nets{}",
+        "place {place:?} holds no nets, so it cannot say whether they are autonomous; autonomous applies to a place declared with place_nested or subnet_place{}",
         told_also(self)
     )]
     NotNested {
-        /// The place that was given the rule.
+        /// The place that was named.
         place: String,
         /// The other faults of the net, in the order declared: see
         /// [the faults of a net](BuildError#the-faults-of-a-net).
@@ -3705,10 +3703,11 @@ pub enum NetError {
         why: Box<str>,
         also: Box<Vec<NetError>>,
     },
-    /// [`Net::set_stepping`](crate::Net::set_stepping) was asked to change
-    /// the rule of a place that holds no nets, and so has none.
-    /// [`BuildError::NotNested`] is the same refusal in the builder.
-    #[error("place {name:?} ({place:?}) holds no nets, so it has no stepping rule")]
+    /// [`Net::set_autonomous`](crate::Net::set_autonomous) or
+    /// [`Net::nested_scope`](crate::Net::nested_scope) was given a place that
+    /// holds no nets. [`BuildError::NotNested`] is the refusal of
+    /// [`NetBuilder::autonomous`](crate::NetBuilder::autonomous).
+    #[error("place {name:?} ({place:?}) holds no nets")]
     NotNested {
         /// The place that was named.
         place: PlaceId,
@@ -3811,7 +3810,7 @@ pub enum NetError {
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
         /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"`,
-        /// `"stepping"`, `"counts"` or `"highest_firing"`, or the key that no
+        /// `"autonomous"`, `"counts"` or `"highest_firing"`, or the key that no
         /// saved form has; or `"a saved form"`, where the whole is no object.
         what: String,
         /// What it must be, and is not, in words.
@@ -3833,16 +3832,14 @@ pub enum NetError {
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
     },
-    /// A saved form gives a stepping rule to a place that has none
-    /// ([`Net::import_marking`](crate::Net::import_marking)): the net has no
-    /// such place, or it holds no nets. Told alone, with whatever else is
-    /// not there, one of these for each name. For a place that holds no nets,
-    /// [`NotNested`](NetError::NotNested) is the same refusal of
-    /// [`Net::set_stepping`](crate::Net::set_stepping).
+    /// A saved form says whether nets are autonomous in a place that holds
+    /// none ([`Net::import_marking`](crate::Net::import_marking)): the net has
+    /// no such place, or a place of another kind. Told alone, with whatever
+    /// else is not there, one of these for each name.
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
-    NoSteppingRule {
-        /// The name given a rule.
+    HoldsNoNets {
+        /// The name it gives.
         name: String,
         /// The other reasons the load is refused for, in their order: see
         /// [`Net::import_marking`](crate::Net::import_marking).
@@ -3859,7 +3856,7 @@ pub enum NetError {
         /// What the `missing` are: `"keys"` of the form, or else, under one
         /// of its keys, the parameters of `"params"` or `"built_with"`, the
         /// transitions of `"switched_on"`, the places that hold nets of
-        /// `"stepping"` or the subnet places of `"marking"`; or `"numbers"`,
+        /// `"autonomous"` or the subnet places of `"marking"`; or `"numbers"`,
         /// the quantitative places whose numbers a marking does not give.
         part: &'static str,
         /// Every name left out, in the order declared; the message says the
@@ -10083,8 +10080,8 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             vec![Piece::text(format!("no place named {name:?}"))]
         }
         #[cfg(feature = "serde")]
-        NetError::NoSteppingRule { name, .. } => vec![Piece::text(format!(
-            "the net has no stepping rule for place {name:?}"
+        NetError::HoldsNoNets { name, .. } => vec![Piece::text(format!(
+            "the net holds no nets in place {name:?}"
         ))],
         #[cfg(feature = "serde")]
         NetError::IncompleteSave { part, missing, .. } => {
@@ -10455,7 +10452,7 @@ impl NetError {
             | NetError::SavedFromAnotherTemplate { also, .. }
             | NetError::CannotLoadPart { also, .. }
             | NetError::UnknownPlace { also, .. }
-            | NetError::NoSteppingRule { also, .. }
+            | NetError::HoldsNoNets { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
@@ -10518,7 +10515,7 @@ impl NetError {
             | NetError::SavedFromAnotherTemplate { also, .. }
             | NetError::CannotLoadPart { also, .. }
             | NetError::UnknownPlace { also, .. }
-            | NetError::NoSteppingRule { also, .. }
+            | NetError::HoldsNoNets { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
@@ -10583,7 +10580,7 @@ impl NetError {
             }
             NetError::CannotLoadPart { source, .. } => return source.reason_kind(),
             NetError::UnknownPlace { .. }
-            | NetError::NoSteppingRule { .. }
+            | NetError::HoldsNoNets { .. }
             | NetError::IncompleteSave { .. }
             | NetError::SavedFromAnotherTemplate { .. }
             | NetError::BuiltOtherwise { .. } => return ReasonKind(KindOf::Absent),
@@ -10592,9 +10589,15 @@ impl NetError {
                 return ReasonKind(KindOf::Absent);
             }
             NetError::MalformedSave { what, .. } => {
-                let part = ["params", "built_with", "switched_on", "stepping", "counts"]
-                    .into_iter()
-                    .find(|part| part == what);
+                let part = [
+                    "params",
+                    "built_with",
+                    "switched_on",
+                    "autonomous",
+                    "counts",
+                ]
+                .into_iter()
+                .find(|part| part == what);
                 return ReasonKind(KindOf::Part(part.unwrap_or("")));
             }
             _ => {}
@@ -10631,7 +10634,10 @@ fn left_out_words(part: &str, missing: &[String]) -> String {
         "keys" => ("leaves out", missing.len()),
         "params" | "built_with" => ("gives no parameter", SAID_OF_A_KIND),
         "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
-        "stepping" => ("gives no stepping rule for place", SAID_OF_A_KIND),
+        "autonomous" => (
+            "does not say whether nets are autonomous in place",
+            SAID_OF_A_KIND,
+        ),
         "numbers" => ("gives no number for quantitative place", SAID_OF_A_KIND),
         _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
     };

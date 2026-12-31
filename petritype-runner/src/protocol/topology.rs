@@ -18,7 +18,7 @@ use super::{BindingFunction, Filter, Guard, Timing};
 /// sends, naming the field: its `tie_break`; a transition's `inline`,
 /// `waits_for_launch`, `real_time_limit`, `auto_concurrency`, `per_thread`
 /// and `priority`; a
-/// place's `serializable`, but on a subnet place, and `stepping` on a place
+/// place's `serializable`, but on a subnet place, and `autonomous` on a place
 /// that holds nets; a subnet place's `ports`; an input arc's `does`, an
 /// inhibitor arc's `count`, and the `at_least` of an arc whose `list_of`
 /// is `"all"`. It refuses too an output arc that carries neither `count`
@@ -262,7 +262,7 @@ impl ControlConfig {
 /// A place in [`Topology`].
 ///
 /// A subnet place (PROTOCOL.md §12.7) is `{name, type_name, subnet: true,
-/// ports, stepping, group?}`: its `type_name` the template that built its
+/// ports, autonomous, group?}`: its `type_name` the template that built its
 /// subnet, or `""`, and `ports` its subnet's port places in the subnet's
 /// declaration order, each as the subnet's own topology has it but without
 /// `port` and `group`. It is not serializable, holding no tokens of its
@@ -303,11 +303,11 @@ pub struct Place {
     /// `ports`, a list that holds ports alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port: bool,
-    /// The rule by which deep stepping fires the nets the place holds
-    /// (§5.1, §12.3): written exactly for a place that holds nets, the
-    /// default rule included.
+    /// Whether the nets the place holds launch in turn with the net around
+    /// them, or are driven, fired by the program alone (§5.1, §12.3): written
+    /// exactly for a place that holds nets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stepping: Option<Stepping>,
+    pub autonomous: Option<bool>,
     /// The keys the place derives from its tokens, each with its kind, in
     /// declaration order (§13.1); written only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -405,7 +405,7 @@ impl Place {
                     "capacity",
                     "minimum",
                     "keys",
-                    "stepping",
+                    "autonomous",
                     "style",
                     "group",
                 ],
@@ -450,7 +450,7 @@ impl Place {
             subnet: false,
             ports: None,
             port,
-            stepping: None,
+            autonomous: None,
             keys: Vec::new(),
             style: None,
             group,
@@ -463,7 +463,7 @@ impl Place {
     /// Each field the protocol always sends for a place like this one
     /// that it lacks, and each value it may not carry, the ports' included
     /// (§5.1, §12.7): `serializable` on any place but a subnet place,
-    /// `stepping` on one that holds nets, and `ports` on a subnet place; and
+    /// `autonomous` on one that holds nets, and `ports` on a subnet place; and
     /// a `capacity` of 0.
     fn lacks(&self) -> Vec<String> {
         let missing = |field: &str| {
@@ -479,8 +479,8 @@ impl Place {
         if !self.subnet && self.quantity.is_none() && self.serializable.is_none() {
             found.push(missing("serializable"));
         }
-        if (self.subnet || self.nested) && self.stepping.is_none() {
-            found.push(missing("stepping"));
+        if (self.subnet || self.nested) && self.autonomous.is_none() {
+            found.push(missing("autonomous"));
         }
         if self.capacity == Some(0) {
             found.push(format!(
@@ -519,26 +519,6 @@ pub enum KeyKind {
     Boolean,
     /// `"real"`: a number with a fraction, compared by order only.
     Real,
-}
-
-/// A [`Place`]'s `stepping` (PROTOCOL.md §12.3): when the nets in the place
-/// fire, measured against the net around them, by the protocol's four
-/// names. The core's rule is `petritype::Stepping`, and the runner writes it
-/// as this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stepping {
-    /// `"inner_first"`, the default: the nets fire until they have nothing
-    /// to launch before the net around them fires.
-    InnerFirst,
-    /// `"take_turns"`: the net around them and each net here fire in turn.
-    TakeTurns,
-    /// `"outer_first"`: the nets fire only when the net around them and its
-    /// turn-takers have nothing to fire.
-    OuterFirst,
-    /// `"passive"`: deep stepping never enters the place; the program or a
-    /// transition function steps its nets.
-    Passive,
 }
 
 /// A [`Place`]'s `style`: `{"fill": "token"}`, a rule the viewer
@@ -1959,7 +1939,7 @@ mod tests {
             subnet: false,
             ports: None,
             port: false,
-            stepping: None,
+            autonomous: None,
             keys: Vec::new(),
             style: Some(PlaceStyle { fill: Fill::Token }),
             group: None,
@@ -2489,7 +2469,7 @@ mod tests {
             subnet: false,
             ports: None,
             port: false,
-            stepping: None,
+            autonomous: None,
             keys: Vec::new(),
             style: None,
             group: Some("Sorting".into()),
@@ -3255,7 +3235,7 @@ mod tests {
     #[test]
     fn a_least_above_a_numeric_most_is_refused() {
         let place = json!([{"name": "Stop", "type_name": "Net", "serializable": false,
-                            "nested": true, "stepping": "inner_first"}]);
+                            "nested": true, "autonomous": true}]);
         let output = |at_least: u32, at_most: Value| {
             json!({"name": "shelf", "place": "Stop", "transition": "Board",
                    "direction": "out", "at_least": at_least, "at_most": at_most})
@@ -3313,7 +3293,7 @@ mod tests {
     #[test]
     fn a_reach_entry_is_an_object_in_an_output_arc_s_words() {
         let place = json!([{"name": "Stop", "type_name": "Net", "serializable": false,
-                            "nested": true, "stepping": "inner_first"}]);
+                            "nested": true, "autonomous": true}]);
         let arc = |reaches: Value| {
             json!([{"name": "bus", "place": "Stop", "transition": "Board", "direction": "in",
                     "does": "take", "reaches": reaches}])
@@ -3401,7 +3381,7 @@ mod tests {
     #[test]
     fn a_reach_entry_tells_what_its_transition_function_removes() {
         let place = json!([{"name": "Rank", "type_name": "Net", "serializable": false,
-                            "nested": true, "stepping": "inner_first"}]);
+                            "nested": true, "autonomous": true}]);
         let arc = |reaches: Value| {
             json!([{"name": "taxi", "place": "Rank", "transition": "Change shift",
                     "direction": "in", "does": "take", "reaches": reaches}])
@@ -3477,7 +3457,7 @@ mod tests {
             {"name": "Float", "type_name": "u32", "serializable": true, "capacity": 4,
              "minimum": 2},
             {"name": "Plain", "type_name": "u32", "serializable": true},
-            {"name": "Kiln", "type_name": "", "subnet": true, "stepping": "inner_first",
+            {"name": "Kiln", "type_name": "", "subnet": true, "autonomous": true,
              "ports": [{"name": "Hatch", "type_name": "u32", "serializable": true,
                         "capacity": 1}]},
         ]);
@@ -3506,16 +3486,16 @@ mod tests {
     /// A topology whose place leaves out what the protocol always sends for
     /// it is refused, naming the field and the place: `serializable` on a
     /// place that is not a subnet place, a port among a subnet place's
-    /// `ports` included; `stepping` on a place that holds nets; and a
+    /// `ports` included; `autonomous` on a place that holds nets; and a
     /// subnet place's `ports`.
     #[test]
     fn a_place_without_what_the_protocol_always_sends_for_it_is_refused() {
         let plain = json!({"name": "Lot", "type_name": "Car", "serializable": true});
         let nested = json!({"name": "Ships", "type_name": "Ship", "serializable": false,
-                            "nested": true, "stepping": "inner_first"});
+                            "nested": true, "autonomous": true});
         let subnet = json!({"name": "Kiln", "type_name": "", "subnet": true,
                             "ports": [{"name": "Hatch", "type_name": "String", "serializable": true}],
-                            "stepping": "inner_first"});
+                            "autonomous": true});
         let whole: Topology = serde_json::from_value(shaped(
             json!([plain.clone(), nested.clone(), subnet.clone()]),
             json!([]),
@@ -3524,8 +3504,8 @@ mod tests {
         assert_eq!(whole.places.len(), 3);
         for (place, field) in [
             (&plain, "serializable"),
-            (&nested, "stepping"),
-            (&subnet, "stepping"),
+            (&nested, "autonomous"),
+            (&subnet, "autonomous"),
             (&subnet, "ports"),
         ] {
             let mut lacking = place.clone();
@@ -3559,7 +3539,7 @@ mod tests {
                    "capacity": capacity})
         };
         let kiln = |capacity: u32| {
-            json!({"name": "Kiln", "type_name": "", "subnet": true, "stepping": "inner_first",
+            json!({"name": "Kiln", "type_name": "", "subnet": true, "autonomous": true,
                    "ports": [{"name": "Hatch", "type_name": "u32", "serializable": true,
                               "capacity": capacity}]})
         };

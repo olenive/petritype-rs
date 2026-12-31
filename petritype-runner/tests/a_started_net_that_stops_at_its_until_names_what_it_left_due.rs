@@ -155,7 +155,7 @@ fn stopped(lines: &[Value]) -> Value {
     crate::why::without_why(found[0])
 }
 
-/// `Ping`, every 4 seconds, in the net of the passive place `Lot`, which no
+/// `Ping`, every 4 seconds, in the net of the driven place `Lot`, which no
 /// run fires in.
 fn lot(b: &mut NetBuilder) {
     let lot = b.place_nested::<Net>("Lot");
@@ -181,7 +181,7 @@ fn moving_on<'b>(
     )
 }
 
-/// `Ping`, due 4 seconds past nine in a passive place's net, `until` ten
+/// `Ping`, due 4 seconds past nine in a driven place's net, `until` ten
 /// seconds past: on a clock that moves the net stopped `until_reached`,
 /// naming nothing; it stops `waiting`, as on one that stands still, with
 /// the same fields, a `"24/7"` net on either clock too.
@@ -405,7 +405,7 @@ fn a_started_net_with_a_firing_in_flight_and_nothing_left_due_names_nothing_at_u
     }
 }
 
-/// `Ping`, in a passive place's net, which `Work`'s landing would not
+/// `Ping`, in a driven place's net, which `Work`'s landing would not
 /// launch: the reason is `until_reached` still, since a firing is in
 /// flight.
 #[test]
@@ -937,7 +937,7 @@ fn unreadable<'a>(_: Candidates<'a, u32>) -> Option<(Vec<&'a u32>,)> {
 /// those answers: no question more, whether or not something is left due.
 #[test]
 fn a_stop_at_until_asks_nothing_its_last_turn_asked_again() {
-    for (ticks, expected) in [(None, [1, 1]), (Some(true), [1, 1]), (Some(false), [3, 2])] {
+    for (ticks, expected) in [(None, [1, 1]), (Some(true), [1, 1]), (Some(false), [3, 1])] {
         for left in [false, true] {
             let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
             let count = Arc::clone(&asked);

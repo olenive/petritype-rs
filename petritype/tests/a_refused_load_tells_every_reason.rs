@@ -192,8 +192,8 @@ fn reserve(net: &mut Net, transition: &str) {
     assert!(firing.expect("it may").expect("one").is_reserved());
 }
 
-/// `form` with every key, parameter, switch, stepping rule and subnet's
-/// entry that its template asks for and it does not give, at every depth,
+/// `form` with every key, parameter, switch, place that holds nets and
+/// subnet's entry that its template asks for and it does not give, at every depth,
 /// so that each test here writes what it is about: what a form leaves out
 /// is refused, which `a_saved_form_gives_every_parameter_and_switch.rs`
 /// holds.
@@ -210,17 +210,17 @@ fn complete(form: &mut Value) {
     let switches = switches.iter().map(|&name| (name, json!(true))).collect();
     let entry = json!([{"template": "Bay", "marking": {}}]);
     let entries = subnets.iter().map(|&name| (name, entry.clone())).collect();
-    let mut rules: Map<String, Value> = subnets
+    let mut autonomous: Map<String, Value> = subnets
         .iter()
-        .map(|&name| (name.to_owned(), json!("inner_first")))
+        .map(|&name| (name.to_owned(), json!(true)))
         .collect();
     if form["template"] == "Yard" {
-        rules.insert("Crates".to_owned(), json!("passive"));
+        autonomous.insert("Crates".to_owned(), json!(false));
     }
     for (key, whole) in [
         ("params", params),
         ("switched_on", switches),
-        ("stepping", Value::Object(rules)),
+        ("autonomous", Value::Object(autonomous)),
         ("marking", entries),
     ] {
         let form = form.as_object_mut().expect("a form");
@@ -696,7 +696,7 @@ fn a_malformed_part_is_told_beside_what_else_is_wrong() {
         (
             north(
                 json!({"template": 7, "marking": {}, "params": {"heat": 1, "share": 2.0},
-                         "switched_on": {"Lift": true}, "stepping": {}}),
+                         "switched_on": {"Lift": true}, "autonomous": {}}),
             ),
             "North > MalformedSave template",
             "a saved net names the template that rebuilds it",
@@ -778,7 +778,7 @@ fn malformed_switches_and_counts_are_two_reasons_in_the_words() {
             .collect()
     };
     let saved = json!({
-        "template": "Four", "marking": {}, "params": {}, "switched_on": each(json!("no")), "stepping": {}, "counts": each(json!(1)),
+        "template": "Four", "marking": {}, "params": {}, "switched_on": each(json!("no")), "autonomous": {}, "counts": each(json!(1)),
     });
     let words = templates.restore(saved).unwrap_err().to_string();
     let said: Vec<&str> = words.split("; also, ").collect();

@@ -1368,7 +1368,7 @@ mod tests {
                     place,
                     name: shelf(),
                 }),
-                "place \"Shelf\" holds no nets, so it has no stepping rule",
+                "place \"Shelf\" holds no nets",
             ),
             (
                 Box::new(NetError::NotSubnet {

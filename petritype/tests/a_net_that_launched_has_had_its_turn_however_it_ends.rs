@@ -12,7 +12,7 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::priority::{Offered, Priority, Selector};
 use petritype::{
     BindingFunction, Candidates, Event, Filter, Guard, Inside, Lent, Net, NetBuilder, Observing,
-    Stepping, TakeArc,
+    TakeArc,
 };
 
 /// What panics, once, in a net that has launched its first firing.
@@ -146,15 +146,14 @@ fn working(b: &mut NetBuilder, name: &str, fails: Fails, when: When) {
     }
 }
 
-/// `World`, whose own `Own` and the `Work` of its take-turns subnet `Ring`
-/// take turns, `own` panicking in the first and `ring` in the second, as
+/// `World`, whose own `Own` and the `Work` of its subnet `Ring` take turns,
+/// `own` panicking in the first and `ring` in the second, as
 /// `when` says.
 fn world(own: Fails, ring: Fails, when: When) -> Net {
     let mut inner = NetBuilder::new();
     working(&mut inner, "Work", ring, when);
     let mut b = NetBuilder::new();
-    let place = b.subnet_place("Ring", inner.build().unwrap());
-    b.stepping(place, Stepping::TakeTurns);
+    b.subnet_place("Ring", inner.build().unwrap());
     working(&mut b, "Own", own, when);
     b.build().unwrap()
 }
@@ -257,8 +256,7 @@ fn an_inner_first_net_whose_firing_an_observer_panics_at_moves_no_turn() {
     b.exposed();
     let desk = b.subnet_place("Desk", desk.build().unwrap());
     let tray = b.port_of::<u32>(desk, "Tray");
-    let ring = b.subnet_place("Ring", ring.build().unwrap());
-    b.stepping(ring, Stepping::TakeTurns);
+    b.subnet_place("Ring", ring.build().unwrap());
     working(&mut b, "Own", Fails::Nothing, When::Launched);
     let mut net = b.build().unwrap();
     assert!(own_is_next(&mut net), "the net around begins");

@@ -266,9 +266,8 @@ impl Net {
     /// filter, binding function, priority or timing of another that fails
     /// ends it only where that one could outrank it.
     ///
-    /// **Unnamed**, it fires one transition chosen as the stepping rules
-    /// take turns across this net and the nets inside it
-    /// ([`Stepping`](crate::Stepping)): this net's own choice is its
+    /// **Unnamed**, it fires one transition of this net or of a net inside
+    /// it, which have their [turns](crate::Nested#turns): this net's own choice is its
     /// [selector](crate::NetBuilder::selector)'s, or its [`TieBreak`](crate::TieBreak)'s,
     /// among the firable transitions that can launch now and whose
     /// transition function fits the thread limit, and it moves the round
@@ -290,7 +289,7 @@ impl Net {
     /// Either way, before anything else it lands every firing whose
     /// transition function has returned, fails every one whose time is up
     /// and tells the return of every function abandoned that has returned,
-    /// in this net and in every net inside it, at any depth, a passive
+    /// in this net and in every net inside it, at any depth, a driven
     /// place's included, so that it judges with the shares those free, and
     /// launches the tries due there. It looks for those once: a try that
     /// comes due, or free to launch, while the call works waits for the next
@@ -1496,7 +1495,7 @@ impl Net {
     }
 
     /// [`arm_flights`](Net::arm_flights) of every net inside this one that a
-    /// look lands in, at any depth: at rest, a passive place's included, and
+    /// look lands in, at any depth: at rest, a driven place's included, and
     /// carried by no token a firing reads.
     fn arm_flights_within(
         &self,
@@ -2911,7 +2910,7 @@ mod tests {
         earliest
     }
 
-    /// The next try of a firing inside, at any depth, in a passive place too,
+    /// The next try of a firing inside, at any depth, in a driven place too,
     /// wakes such a run, and then its deadline; but neither in a net a firing
     /// reads, where nothing launches or fails, so that the run does not go
     /// round for it.

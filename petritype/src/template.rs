@@ -24,7 +24,6 @@ use crate::error::{NetError, TemplateError};
 use crate::ids::FiringId;
 use crate::load::{BUILT_WITH, Form};
 use crate::marking::Marking;
-use crate::nested::Stepping;
 use crate::net::Net;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::ErasedToken;
@@ -199,7 +198,7 @@ impl Templates {
     }
 
     /// A net from its saved JSON (`Net`'s `Serialize` form, `{"template",
-    /// "marking", "params", "built_with"?, "switched_on", "stepping",
+    /// "marking", "params", "built_with"?, "switched_on", "autonomous",
     /// "counts", "highest_firing"}`), rebuilt from this registry:
     /// [`scope`](Templates::scope) around `serde_json::from_value`.
     ///
@@ -207,8 +206,8 @@ impl Templates {
     /// with, the saved `built_with` or, without one, the saved parameters,
     /// and must have been built with exactly that;
     /// then its marking is imported, every saved parameter set,
-    /// every saved switch thrown, every saved stepping rule set and every
-    /// saved count given back, each
+    /// every saved switch thrown, the nets of every place made autonomous or
+    /// driven as saved, and every saved count given back, each
     /// transition's launched the sum of its landed and failed. A subnet the
     /// factory builds is filled from its entry in the marking, checked
     /// against the template that built it and what it was built with
@@ -397,7 +396,7 @@ struct Saved<'a> {
     switched_on: BTreeMap<&'a str, bool>,
     /// Of each place that holds nets, in the order declared.
     #[serde(serialize_with = "in_order")]
-    stepping: Vec<(&'a str, Stepping)>,
+    autonomous: Vec<(&'a str, bool)>,
     counts: BTreeMap<&'a str, SavedCounts>,
     /// The highest number the net has given a firing, 0 for none.
     highest_firing: u64,
@@ -405,7 +404,7 @@ struct Saved<'a> {
 
 /// Writes `entries` as an object, in the order they are in.
 fn in_order<S: serde::Serializer>(
-    entries: &[(&str, Stepping)],
+    entries: &[(&str, bool)],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_map(entries.iter().copied())
@@ -587,11 +586,11 @@ impl Net {
                 .iter()
                 .map(|slot| (slot.name.as_str(), slot.switched_on))
                 .collect(),
-            stepping: self
+            autonomous: self
                 .places
                 .iter()
                 .filter(|slot| slot.meta.holds_nets())
-                .map(|slot| (slot.meta.name.as_str(), slot.meta.stepping))
+                .map(|slot| (slot.meta.name.as_str(), slot.meta.autonomous))
                 .collect(),
             // Landed work alone: a firing in flight is saved as not
             // launched, its tokens in their places.
@@ -624,7 +623,7 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 }
 
 /// A net in its saved form: `{"template": .., "marking": {..}, "params":
-/// {..}, "built_with": {..}, "switched_on": {..}, "stepping": {..},
+/// {..}, "built_with": {..}, "switched_on": {..}, "autonomous": {..},
 /// "counts": {..}, "highest_firing": ..}`
 /// (PROTOCOL.md §12.5 on the wire).
 ///
@@ -634,15 +633,16 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// by name; `built_with` the value each had as the net was built, every
 /// one, and written only where a template built the net and one differs from
 /// the present ([`Net::param_built_with`]); `switched_on` every transition's switch, by
-/// name; `stepping` the [`Stepping`] rule of every place that holds nets, a
-/// subnet place among them, by name, and `{}` for none; `counts` the
+/// name; `autonomous` whether the nets of every place that holds nets, a
+/// subnet place among them, are autonomous, true or false, by the place's
+/// name, and `{}` for none; `counts` the
 /// landed and failed firings of every transition with either above zero,
 /// `{"Sit": {"landed": 2, "failed": 0}}`, and `{}` for none: a save holds
 /// only landed work, so what is in flight is not in it; and `highest_firing`
 /// the highest number the net has given a firing, whatever became of that
 /// firing, 0 for none, so that no number is given again. Places, parameters
-/// and transitions print in name order, and the stepping rules in the order
-/// their places are declared; in a JSON value, as of a subnet or from
+/// and transitions print in name order, and the places of `autonomous` in the
+/// order they are declared; in a JSON value, as of a subnet or from
 /// [`Net::to_json`], all print in the order `serde_json` keeps, by name
 /// unless its `preserve_order` is on.
 ///
@@ -686,8 +686,8 @@ impl serde::Serialize for Net {
 /// have changed since the save: a form gives `template`, without which there
 /// is no net to build, and every other key but `built_with`, `counts` and
 /// `highest_firing`, every parameter, in `built_with` too where it gives that,
-/// every transition's switch, the stepping rule of every place that holds
-/// nets and an entry for every subnet place, or is refused with all it
+/// every transition's switch, whether the nets of every place that holds
+/// nets are autonomous, and an entry for every subnet place, or is refused with all it
 /// leaves out ([`NetError::IncompleteSave`]). Any other place left out of
 /// `marking` loads empty, a transition left out of `counts` has none, and
 /// `highest_firing` left out is the sum of `counts`. A key other than those

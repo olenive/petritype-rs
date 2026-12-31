@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Event, Lent, Net, NetBuilder, Stepping, TakeArc};
+use petritype::{Event, Lent, Net, NetBuilder, TakeArc};
 
 use crate::support;
 use support::gate::{Gate, patiently};
@@ -49,11 +49,7 @@ fn a_function_inside_that_returns_wakes_the_run_that_waits_for_its_own_firing() 
             middle.exposed();
             middle.subnet_place("Inner", inner.build().unwrap());
             let seat = b.subnet_place(format!("Shed {name}"), middle.build().unwrap());
-            if passive {
-                b.autonomous(seat, false);
-            } else {
-                b.stepping(seat, Stepping::OuterFirst);
-            }
+            b.autonomous(seat, !passive);
         }
         at(&mut b, "Mix", &mix, Some(&second));
         let mut net = b.build().unwrap();

@@ -131,7 +131,6 @@ fn a_net_counts_its_own_transitions_and_a_net_inside_counts_its_own() {
         (out.named("out").passing_on("inbox"),),
         |n: Lent<u32>| (n.pass_on(),),
     );
-    b.stepping(desks, petritype::Stepping::OuterFirst);
     let mut net = b.build().expect("builds");
 
     for _ in 0..3 {

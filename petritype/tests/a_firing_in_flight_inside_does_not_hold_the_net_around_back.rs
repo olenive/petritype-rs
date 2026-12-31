@@ -1,9 +1,8 @@
-//! The net around an inner-first place fires once the nets there have
-//! nothing to launch (`rules/nets-inside-nets.md` 23), in either mode: a
-//! firing in flight there that the program launched, before the run or as
-//! it goes, holds the net around back no more than it does in an unnamed
-//! fire. A firing a concurrent run launched there holds it back no more
-//! either (`a_concurrent_run_goes_through_nets_inside_by_rounds.rs`).
+//! A firing in flight in a net inside holds the net around back no more
+//! (`rules/nets-inside-nets.md` 23), in either mode: neither one that the
+//! program launched, before the run or as it goes, nor one that a concurrent
+//! run launched there
+//! (`a_concurrent_run_goes_through_nets_inside_by_rounds.rs`).
 //!
 //! In each net `Work`, in the box, waits at a gate that only `Release`
 //! opens, so a run that holds `Release` back until `Work` lands never ends.
@@ -13,9 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
-use petritype::{
-    Clock, Event, Launch, Lent, Net, NetBuilder, PlaceId, PlaceRef, Stepping, TakeArc, Timing,
-};
+use petritype::{Clock, Event, Launch, Lent, Net, NetBuilder, PlaceId, PlaceRef, TakeArc, Timing};
 
 use crate::support;
 use support::gate::{Gate, patiently};
@@ -75,12 +72,11 @@ fn boxed(gate: &Gate, tries: Option<Duration>, notes: bool, fired: &Fired) -> Ne
 }
 
 /// The net around, on a clock that stands still, with `inner` in `Boxes`.
-fn around(inner: Net, stepping: Stepping) -> (NetBuilder, PlaceRef<Net>) {
+fn around(inner: Net) -> (NetBuilder, PlaceRef<Net>) {
     let mut b = NetBuilder::new();
     b.exposed();
     b.clock(Clock::simulated(SystemTime::UNIX_EPOCH));
     let boxes = b.place_nested::<Net>("Boxes");
-    b.stepping(boxes, stepping);
     b.seed(boxes, [inner]);
     (b, boxes)
 }
@@ -98,16 +94,17 @@ fn work(net: &mut Net) {
 }
 
 /// `Work` launched before the run, with `Note` to launch in the box or not:
-/// the run fires `Note` first, then `Release`.
+/// the run fires `Note`, whose turn it is, and then `Release`.
 #[test]
 fn a_firing_launched_before_the_run_does_not_hold_the_net_around_back() {
     for notes in [false, true] {
         for mode in MODES {
             let (gate, fired) = (Gate::new(), Fired::default());
             let inner = boxed(&gate, None, notes, &fired);
-            let (mut b, boxes) = around(inner, Stepping::InnerFirst);
+            let (mut b, boxes) = around(inner);
             noting(&mut b, "Release", true, &fired, &gate);
             let mut net = b.build().unwrap();
+            net.had_its_turn();
             in_the_box(&mut net, boxes.id(), work);
             gate.arrivals(1);
             let summary = patiently(&format!("{mode:?}"), &mut net, move |net| {
@@ -133,10 +130,10 @@ fn nor_does_one_the_program_launches_as_a_run_goes() {
             let (gate, fired) = (Gate::new(), Fired::default());
             let inner = boxed(&gate, None, false, &fired);
             let (mut b, boxes) = if deeper {
-                let (yard, _) = around(inner, Stepping::InnerFirst);
-                around(yard.build().unwrap(), Stepping::InnerFirst)
+                let (yard, _) = around(inner);
+                around(yard.build().unwrap())
             } else {
-                around(inner, Stepping::InnerFirst)
+                around(inner)
             };
             noting(&mut b, "Release", false, &fired, &gate);
             let mut net = b.build().unwrap();
@@ -182,7 +179,7 @@ fn nor_does_a_later_try_the_run_launches() {
             let (gate, fired) = (Gate::new(), Fired::default());
             let wait = Duration::from_secs(if by_the_run { 0 } else { 5 });
             let inner = boxed(&gate, Some(wait), false, &fired);
-            let (mut b, boxes) = around(inner, Stepping::InnerFirst);
+            let (mut b, boxes) = around(inner);
             noting(&mut b, "Release", true, &fired, &gate);
             let mut net = b.build().unwrap();
             if !by_the_run {
@@ -202,35 +199,27 @@ fn nor_does_a_later_try_the_run_launches() {
     }
 }
 
-/// `Release` is in a net of an outer-first place, which fires once the net
-/// around has nothing to fire and nothing in flight, whatever is in flight
-/// in the box, inner first or taking turns.
+/// `Release` is in another net inside, which has its turn whatever is in
+/// flight in the box.
 #[test]
-fn nor_does_it_hold_back_an_outer_first_net() {
-    for stepping in [Stepping::InnerFirst, Stepping::TakeTurns] {
-        for mode in MODES {
-            let (gate, fired) = (Gate::new(), Fired::default());
-            let inner = boxed(&gate, None, true, &fired);
-            let (mut b, boxes) = around(inner, stepping);
-            let mut last = NetBuilder::new();
-            last.exposed();
-            noting(&mut last, "Release", true, &fired, &gate);
-            let lasts = b.place_nested::<Net>("Lasts");
-            b.stepping(lasts, Stepping::OuterFirst);
-            b.seed(lasts, [last.build().unwrap()]);
-            let mut net = b.build().unwrap();
-            in_the_box(&mut net, boxes.id(), work);
-            gate.arrivals(1);
-            let summary = patiently(&format!("{mode:?}"), &mut net, move |net| {
-                drivers::run(net, mode, Limits::default())
-            });
-            assert!(summary.unwrap().quiesced, "{stepping:?}, {mode:?}");
-            assert_eq!(
-                *fired.lock().unwrap(),
-                ["Note", "Release"],
-                "{stepping:?}, {mode:?}"
-            );
-        }
+fn nor_does_it_hold_back_another_net_inside() {
+    for mode in MODES {
+        let (gate, fired) = (Gate::new(), Fired::default());
+        let inner = boxed(&gate, None, true, &fired);
+        let (mut b, boxes) = around(inner);
+        let mut last = NetBuilder::new();
+        last.exposed();
+        noting(&mut last, "Release", true, &fired, &gate);
+        let lasts = b.place_nested::<Net>("Lasts");
+        b.seed(lasts, [last.build().unwrap()]);
+        let mut net = b.build().unwrap();
+        in_the_box(&mut net, boxes.id(), work);
+        gate.arrivals(1);
+        let summary = patiently(&format!("{mode:?}"), &mut net, move |net| {
+            drivers::run(net, mode, Limits::default())
+        });
+        assert!(summary.unwrap().quiesced, "{mode:?}");
+        assert_eq!(*fired.lock().unwrap(), ["Note", "Release"], "{mode:?}");
     }
 }
 
@@ -246,7 +235,7 @@ fn a_sequential_run_lands_its_own_firing_s_next_try_before_it_chooses_again() {
             let gate = Gate::opened();
             let inner = boxed(&gate, Some(Duration::ZERO), !boxed_in, &fired);
             let mut net = if boxed_in {
-                let (b, _) = around(inner, Stepping::InnerFirst);
+                let (b, _) = around(inner);
                 b.build().unwrap()
             } else {
                 inner

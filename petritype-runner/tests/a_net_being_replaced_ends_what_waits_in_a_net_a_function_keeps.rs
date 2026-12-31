@@ -86,7 +86,10 @@ fn depot(what: What) -> Net {
     )
     .inline()
     .waits_for_launch();
-    b.build().unwrap()
+    let mut net = b.build().unwrap();
+    // `Charge` is reserved before `Tow` takes the car.
+    net.had_its_turn();
+    net
 }
 
 /// The lines `method` gives as `Move`'s function runs in `City`, reading the
@@ -112,11 +115,13 @@ fn replaced(what: What, method: &str, params: Value) -> (Vec<Value>, Vec<Value>)
     };
     let clock = json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"});
     done("load", json!({"net": "city", "clock": clock}));
-    // Unnamed, each falls to the innermost net that can fire.
+    // Unnamed, `Move` off, each falls to the nets inside.
+    done("switch_off", json!({"transition": "Move"}));
     done("fire", json!({}));
     if what == What::Reserved {
         done("fire", json!({}));
     }
+    done("switch_on", json!({"transition": "Move"}));
     done("fire", json!({"transition": "Move"}));
     gate.arrivals(1);
     if what == What::Past {

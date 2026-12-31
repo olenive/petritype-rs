@@ -12,7 +12,7 @@
 //!    and `minimum`), mixing outer/inner inline & gated threaded functions,
 //!    `waits_for_launch`, `tries` + `wait_between_tries`,
 //!    `net_time_deadline`, `InhibitorArc` on a port, shared `ManualTime`,
-//!    `Stepping` changes, `subnet_scope`, `fire_with(None, ...)`,
+//!    `set_autonomous`, `subnet_scope`, `fire_with(None, ...)`,
 //!    `catch_up_deep`, and `cancel_in_flight`. Verifies port-window sync
 //!    (`lift_ports`), rule 5 subnet-hold enforcement, place limits,
 //!    `InFlightSummary`, event-log completeness/uniqueness, and kept
@@ -46,7 +46,7 @@ use petritype::control::Value;
 use petritype::{
     AskFiring, Clock, Event, FailureKind, Firing, FiringId, FiringInfo, InhibitorArc, Launch, Lent,
     ManualTime, Nested, Net, NetBuilder, NetError, NetId, Param, Parameter, PassOn, PathStep,
-    PlaceId, PlaceRef, Reach, ReadArc, Stepping, SubnetRef, TakeArc, Timing, TokenId, TransitionId,
+    PlaceId, PlaceRef, Reach, ReadArc, SubnetRef, TakeArc, Timing, TokenId, TransitionId,
 };
 
 use crate::common::{config, start_time};
@@ -292,15 +292,6 @@ impl ReturnChannel {
 }
 
 // ----- shared helpers --------------------------------------------------------
-
-fn stepping_from(choice: u8) -> Stepping {
-    match choice % 4 {
-        0 => Stepping::InnerFirst,
-        1 => Stepping::TakeTurns,
-        2 => Stepping::OuterFirst,
-        _ => Stepping::Passive,
-    }
-}
 
 fn u32_tokens(net: &Net, place: PlaceId) -> Vec<(TokenId, u32)> {
     net.tokens(place)
@@ -846,7 +837,7 @@ enum SubnetOp {
     },
     Advance,
     AdvanceBy(u16),
-    SetStepping(u8),
+    SetAutonomous(bool),
     SetInnerParam {
         retry_wait_ms: u16,
         fail_retry: bool,
@@ -877,7 +868,7 @@ fn arb_subnet_op() -> impl Strategy<Value = SubnetOp> {
         5 => (0u8..8, any::<bool>()).prop_map(|(slot, fail)| SubnetOp::ReleaseInner { slot, fail }),
         3 => Just(SubnetOp::Advance),
         4 => (1u16..5000).prop_map(SubnetOp::AdvanceBy),
-        2 => (0u8..4).prop_map(SubnetOp::SetStepping),
+        2 => prop::bool::weighted(0.75).prop_map(SubnetOp::SetAutonomous),
         2 => (200u16..4000, any::<bool>())
             .prop_map(|(retry_wait_ms, fail_retry)| SubnetOp::SetInnerParam {
                 retry_wait_ms,
@@ -1434,10 +1425,10 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
             SubnetOp::AdvanceBy(ms) => {
                 let _ = f.outer.advance_by(Duration::from_millis(u64::from(ms)));
             }
-            SubnetOp::SetStepping(choice) => {
+            SubnetOp::SetAutonomous(autonomous) => {
                 f.outer
-                    .set_stepping(f.sub.id(), stepping_from(choice))
-                    .expect("subnet place accepts stepping");
+                    .set_autonomous(f.sub.id(), autonomous)
+                    .expect("a subnet place holds a net");
             }
             SubnetOp::SetInnerParam {
                 retry_wait_ms,
@@ -1663,7 +1654,7 @@ enum CarriedOp {
     },
     Advance,
     AdvanceBy(u16),
-    SetStepping(u8),
+    SetAutonomous(bool),
     SetOuterParams {
         write_count: u8,
         cancel_fail: bool,
@@ -1699,7 +1690,7 @@ fn arb_carried_op() -> impl Strategy<Value = CarriedOp> {
         5 => (0u8..8, any::<bool>()).prop_map(|(slot, fail)| CarriedOp::ReleaseInner { slot, fail }),
         3 => Just(CarriedOp::Advance),
         4 => (1u16..5000).prop_map(CarriedOp::AdvanceBy),
-        2 => (0u8..4).prop_map(CarriedOp::SetStepping),
+        2 => prop::bool::weighted(0.75).prop_map(CarriedOp::SetAutonomous),
         3 => (0u8..3, any::<bool>()).prop_map(|(write_count, cancel_fail)| {
             CarriedOp::SetOuterParams {
                 write_count,
@@ -2672,10 +2663,10 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
             CarriedOp::AdvanceBy(ms) => {
                 let _ = f.outer.advance_by(Duration::from_millis(u64::from(ms)));
             }
-            CarriedOp::SetStepping(choice) => {
+            CarriedOp::SetAutonomous(autonomous) => {
                 f.outer
-                    .set_stepping(f.yard.id(), stepping_from(choice))
-                    .expect("nested place accepts stepping");
+                    .set_autonomous(f.yard.id(), autonomous)
+                    .expect("the yard holds nets");
             }
             CarriedOp::SetOuterParams {
                 write_count,
@@ -2882,7 +2873,7 @@ mod nested_serde {
     use petritype::serde_json::Value as JsonValue;
     use petritype::{
         BuildError, Firing, Launch, Lent, Net, NetBuilder, NetError, Param, Params, PassOn,
-        PathStep, PlaceId, Reach, Stepping, TakeArc, Templates,
+        PathStep, PlaceId, Reach, TakeArc, Templates,
     };
     use proptest::prelude::*;
 
@@ -3165,18 +3156,13 @@ mod nested_serde {
         fn nested_serde_round_trip(
             prefix in prop::collection::vec(arb_serde_op(), 4..18),
             suffix in prop::collection::vec(arb_serde_op(), 4..18),
-            outer_first in any::<bool>(),
+            autonomous in any::<bool>(),
         ) {
             let templates = build_templates();
             let mut original = templates.build("Hub", &Params::new()).expect("Hub builds");
             enable_checks_deep(&mut original);
             let station = original.place_named("Station").expect("Station");
-            let rule = if outer_first {
-                Stepping::OuterFirst
-            } else {
-                Stepping::InnerFirst
-            };
-            original.set_stepping(station, rule).expect("set_stepping");
+            original.set_autonomous(station, autonomous).expect("it holds a net");
 
             // Seed one initial pod and cargo so early fires are active.
             let entry = original.place_ref::<Net>("Entry").expect("Entry");
@@ -3196,11 +3182,11 @@ mod nested_serde {
             // Save, restore, duplicate, and export/import marking.
             let saved = original.to_json().expect("to_json");
             let mut restored = templates.restore(saved).expect("restore");
-            prop_assert_eq!(restored.stepping(station), Some(rule));
+            prop_assert_eq!(restored.autonomous(station), Some(autonomous));
             enable_checks_deep(&mut restored);
 
             let mut duplicated = original.duplicate().expect("duplicate");
-            prop_assert_eq!(duplicated.stepping(station), Some(rule));
+            prop_assert_eq!(duplicated.autonomous(station), Some(autonomous));
             enable_checks_deep(&mut duplicated);
 
             let marking = original.export_marking().expect("export_marking");
@@ -3226,6 +3212,12 @@ mod nested_serde {
             assert_port_sync(&imported, "post-import")?;
 
             // Lockstep execution across original, restored, and duplicated.
+            // None of them but the original knows whose turn was the last, so
+            // each goes on as after its own.
+            for net in [&mut original, &mut restored, &mut duplicated] {
+                net.had_its_turn();
+                net.subnet_scope(station, Net::had_its_turn).expect("the station");
+            }
             for (i, op) in suffix.iter().enumerate() {
                 let d_orig = apply_serde_op(&mut original, &templates, op)?;
                 let d_rest = apply_serde_op(&mut restored, &templates, op)?;

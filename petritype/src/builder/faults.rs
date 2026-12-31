@@ -45,7 +45,7 @@ pub(crate) enum OfPlace {
     Capacity,
     Minimum,
     Keys,
-    Stepping,
+    Autonomous,
     Port,
     Group,
     Tokens,

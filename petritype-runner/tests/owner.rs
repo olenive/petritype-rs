@@ -8,8 +8,8 @@ use petritype::control::{Control, ControlKind, Node, Value as Pressing};
 use petritype::style::{PlaceStyle, Rgb, Style};
 use petritype::{
     Command, Filter, Guard, Inputs, Lent, Nested, Net, NetBuilder, NetError, Offered, Param,
-    PassOn, PlaceRef, Priority, Reach, ReadArc, ResetArc, Selector, Stepping, SurveyArc, TakeArc,
-    Templates, TieBreak,
+    PassOn, PlaceRef, Priority, Reach, ReadArc, ResetArc, Selector, SurveyArc, TakeArc, Templates,
+    TieBreak,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{
@@ -1551,7 +1551,9 @@ fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> N
             (),
             move |_: Lent<u32>, _: &u64| look(),
         );
-        Ok(b.build()?)
+        let mut net = b.build()?;
+        net.had_its_turn();
+        Ok(net)
     })
 }
 
@@ -1639,7 +1641,7 @@ fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a
         assert_eq!(firings_launched(&lines), [transition], "one at a time");
         lines = h.let_one(&gate);
     }
-    assert_eq!(firings_launched(&lines), ["Tally"], "inner first");
+    assert_eq!(firings_launched(&lines), ["Tally"], "the net's own turn");
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines).last().unwrap(), "execution_stopped");
     let names: Vec<(String, bool)> = seen
@@ -2660,7 +2662,7 @@ impl Nested for Truck {
 }
 
 /// `depot`: `Lot` holds the truck T1 (token 0), its bin holding 1 and 2;
-/// `Gate` none; `Yard`, passive, one bare bin holding 5 (token 1); `Parcels`
+/// `Gate` none; `Yard`, its nets driven, one bare bin holding 5 (token 1); `Parcels`
 /// none. `Parcels` and `Gate` are its ports, where the tests inject. `Load`
 /// takes a parcel and the front truck, moves the parcel into the truck's
 /// bin and passes the truck on, where it stood; `Drive` moves a truck from
@@ -2691,8 +2693,6 @@ fn depot_at(held: Option<Gate>) -> Result<Net, LoadError> {
     b.serializable(yard);
     b.port(parcels);
     b.port(gate);
-    b.stepping(lot, Stepping::OuterFirst);
-    b.stepping(gate, Stepping::OuterFirst);
     b.autonomous(yard, false);
     b.seed(
         lot,
@@ -2744,8 +2744,8 @@ fn depot_at(held: Option<Gate>) -> Result<Net, LoadError> {
 
 /// `deep`, two levels down: `Shelf` holds a bare net (the middle one) with
 /// `In` holding 2 (token 0) and, in its `Box` (token 1), a bare bin
-/// holding 1. Nothing fires out here. `Shelf` and `Box` are outer first, so
-/// the middle net's own `Move` goes before its bin's. Both nets around the
+/// holding 1. Nothing fires out here, and the middle net's own `Move` has the
+/// first turn, before its bin's. Both nets around the
 /// bin are declared exposed, since the tests inject into it by path.
 fn deep(_: &Params) -> Result<Net, LoadError> {
     let mut templates = Templates::new();
@@ -2764,21 +2764,18 @@ fn deep(_: &Params) -> Result<Net, LoadError> {
     );
     let boxes = b.place_nested::<Net>("Box");
     b.seed(boxes, [filled(&templates, &[1])]);
-    b.stepping(boxes, Stepping::OuterFirst);
     b.exposed();
     let middle = b.build()?;
     let mut b = NetBuilder::new();
     let shelf = b.place_nested::<Net>("Shelf");
     b.seed(shelf, [middle]);
-    b.stepping(shelf, Stepping::OuterFirst);
     b.exposed();
     Ok(b.build()?)
 }
 
 /// `nursery`, two levels down: `Shelf` holds a bare net (the middle one)
 /// whose own `Spawn` takes a seed and puts a bin holding it into its own
-/// nested place `Box`, outer first, so the middle net spawns before the bin
-/// moves.
+/// nested place `Box`.
 fn nursery(_: &Params) -> Result<Net, LoadError> {
     let mut templates = Templates::new();
     templates.register("Bin", bin);
@@ -2786,7 +2783,6 @@ fn nursery(_: &Params) -> Result<Net, LoadError> {
     let seeds = b.place::<u32>("Seeds");
     let boxes = b.place_nested::<Net>("Box");
     b.seed(seeds, [4]);
-    b.stepping(boxes, Stepping::OuterFirst);
     let made = templates.clone();
     b.transition(
         "Spawn",
@@ -2798,7 +2794,6 @@ fn nursery(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let shelf = b.place_nested::<Net>("Shelf");
     b.seed(shelf, [middle]);
-    b.stepping(shelf, Stepping::OuterFirst);
     Ok(b.build()?)
 }
 
@@ -2862,14 +2857,13 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
         "a plain place says nothing of nesting"
     );
     assert_eq!(
-        (&places[1]["nested"], &places[1]["stepping"]),
-        (&json!(true), &json!("outer_first"))
+        (&places[1]["nested"], &places[1]["autonomous"]),
+        (&json!(true), &json!(true))
     );
     assert_eq!(
-        (&places[3]["nested"], &places[3]["stepping"]),
-        (&json!(true), &json!("passive"))
+        (&places[3]["nested"], &places[3]["autonomous"]),
+        (&json!(true), &json!(false))
     );
-    assert!(places[3].get("passive").is_none(), "passive is a rule now");
 
     let truck = held(&state, "Lot");
     assert!(truck["nested_id"].is_string());
@@ -2896,7 +2890,7 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
     assert_eq!(
         token["value"],
         json!({"name": "T1", "bin": {"template": "Bin", "marking": {"In": [1, 2], "Out": []},
-               "params": {"lid": false}, "switched_on": {"Move": true}, "stepping": {},
+               "params": {"lid": false}, "switched_on": {"Move": true}, "autonomous": {},
                "counts": {}, "highest_firing": 0}}),
         "the saved form of PROTOCOL.md §12.5"
     );
@@ -3273,8 +3267,6 @@ fn odd(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let bay = b.place_nested::<Crate>("#Bay/1");
     let bare = b.place_nested::<Net>("Bay/2");
-    b.stepping(bay, Stepping::OuterFirst);
-    b.stepping(bare, Stepping::OuterFirst);
     b.seed(
         bay,
         [Crate {
@@ -3583,7 +3575,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     assert_eq!(lines[3]["params"]["event"]["method"], "landed");
     assert_eq!(lines[3]["params"]["event"]["params"]["firing"], 2);
     assert_eq!(answered(&lines)["firing"], 2, "the inner net's own count");
-    // The yard's bin holds 5, but the yard is passive.
+    // The yard's bin holds 5, but the yard's nets are driven.
     assert_eq!(
         h.result("fire", json!({"wait": true})),
         json!({"firings": [], "marking_stamp": outer, "running": false, "running_stamp": 0})
@@ -3874,7 +3866,7 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
     h.send("fire", json!({"wait": true}));
     let truck = json!({"name": "T2", "bin": {"template": "Bin", "marking": {"In": [9]},
                                             "params": {"lid": false}, "switched_on": {"Move": true},
-                                            "stepping": {}}});
+                                            "autonomous": {}}});
     let lines = h.send("inject", json!({"place": "Gate", "token": truck}));
     assert_eq!(
         tags(&lines),
@@ -3943,7 +3935,8 @@ fn a_moved_token_keeps_its_nested_id_and_a_consumed_one_takes_it_away() {
     );
     assert_eq!(lines[0]["params"]["path"], moved["path"]);
 
-    let lines = h.send("fire", json!({"wait": true}));
+    let crush = json!({"transition": "Crush", "wait": true});
+    let lines = h.send("fire", crush);
     assert_eq!(find(&lines, "launched")["transition"], "Crush");
     assert_eq!(
         h.error("get_state", json!({"nested_id": truck["nested_id"]})),
@@ -3993,7 +3986,7 @@ fn a_run_fires_inner_nets_and_stops_only_when_nothing_is_enabled_anywhere() {
     assert_eq!(
         (told("launched"), told("landed")),
         (2, 2),
-        "both of the truck's numbers, none of the passive yard's"
+        "both of the truck's numbers, none of the yard's, which is driven"
     );
     let last = lines.last().unwrap();
     assert_eq!(last["method"], "execution_stopped");
@@ -5497,8 +5490,8 @@ fn rivals(_: &Params) -> Result<Net, LoadError> {
 
 /// `carousel`: `Spin` can always fire, putting back what it takes, and
 /// `Desk` holds one bare worker, `Todo` (two jobs) `-Work-> Done`. The load
-/// parameter `stepping` is the desk's rule, by its protocol name; the
-/// core's default, inner first, as built.
+/// parameter `autonomous` says whether the desk's nets are, true unless
+/// given.
 fn carousel(params: &Params) -> Result<Net, LoadError> {
     carousel_at(params, None)
 }
@@ -5533,25 +5526,16 @@ fn carousel_at(params: &Params, gate: Option<Gate>) -> Result<Net, LoadError> {
             (*n + 1,)
         },
     );
-    b.stepping(desk, rule(params.get("stepping").and_then(Value::as_str)));
+    let autonomous = params.get("autonomous").and_then(Value::as_bool);
+    b.autonomous(desk, autonomous.unwrap_or(true));
     Ok(b.build()?)
-}
-
-/// A stepping rule by its protocol name, inner first for none.
-fn rule(name: Option<&str>) -> Stepping {
-    match name {
-        Some("take_turns") => Stepping::TakeTurns,
-        Some("outer_first") => Stepping::OuterFirst,
-        Some("passive") => Stepping::Passive,
-        _ => Stepping::InnerFirst,
-    }
 }
 
 fn policies_registry() -> Vec<NetEntry> {
     vec![
         NetEntry::new("rivals", rivals),
         NetEntry::new("carousel", carousel)
-            .param(ParamSpec::new("stepping", "String").default("inner_first")),
+            .param(ParamSpec::new("autonomous", "bool").default(true)),
     ]
 }
 
@@ -5572,7 +5556,7 @@ fn firings(lines: &[Value]) -> Vec<String> {
 }
 
 #[test]
-fn a_fire_follows_the_loaded_net_s_tie_break_and_stepping_rules() {
+fn a_fire_goes_by_the_loaded_net_s_tie_break_and_its_turns() {
     // Round robin: the choice the runner launches moves the cursor.
     let mut h = H::over(policies_registry());
     h.send("load", json!({"net": "rivals", "threads": 4}));
@@ -5581,36 +5565,18 @@ fn a_fire_follows_the_loaded_net_s_tie_break_and_stepping_rules() {
         .collect();
     assert_eq!(chosen, ["Left", "Right", "Left", "Right"]);
 
-    // Inner first, the default: the worker until it is at rest, then the
-    // outer net's choice.
-    h.send("load", json!({"net": "carousel", "threads": 4}));
-    let first = fired(&mut h);
-    assert_eq!(
-        (&first["transition"], &first["path"]),
-        (&json!("Work"), &json!([step("Desk", "1", "")]))
-    );
-    let rest: Vec<Value> = (0..3)
-        .map(|_| fired(&mut h)["transition"].clone())
-        .collect();
-    assert_eq!(rest, ["Work", "Spin", "Spin"]);
-
-    // Outer first, and passive: the outer net's choice, every time.
-    for stepping in ["outer_first", "passive"] {
-        h.send(
-            "load",
-            json!({"net": "carousel", "params": {"stepping": stepping}, "threads": 4}),
-        );
-        let chosen: Vec<Value> = (0..4)
-            .map(|_| fired(&mut h)["transition"].clone())
-            .collect();
-        assert_eq!(chosen, ["Spin"; 4], "{stepping}");
-    }
-
-    // Take turns: the outer net, then the worker, in turn.
+    // A driven worker: the outer net's choice, every time.
     h.send(
         "load",
-        json!({"net": "carousel", "params": {"stepping": "take_turns"}, "threads": 4}),
+        json!({"net": "carousel", "params": {"autonomous": false}, "threads": 4}),
     );
+    let chosen: Vec<Value> = (0..4)
+        .map(|_| fired(&mut h)["transition"].clone())
+        .collect();
+    assert_eq!(chosen, ["Spin"; 4]);
+
+    // The outer net, then the worker, in turn.
+    h.send("load", json!({"net": "carousel", "threads": 4}));
     let first = fired(&mut h);
     assert_eq!(first["transition"], "Spin");
     assert!(first.get("path").is_none(), "an outer firing");
@@ -5627,7 +5593,7 @@ fn a_fire_follows_the_loaded_net_s_tie_break_and_stepping_rules() {
     // A reset is a new net, whose round starts at the outer net.
     h.send(
         "load",
-        json!({"net": "carousel", "params": {"stepping": "take_turns"}, "threads": 4}),
+        json!({"net": "carousel", "params": {"autonomous": true}, "threads": 4}),
     );
     assert_eq!(fired(&mut h)["transition"], "Spin");
     h.send("reset", json!({}));
@@ -5639,18 +5605,13 @@ fn a_fire_follows_the_loaded_net_s_tie_break_and_stepping_rules() {
 }
 
 #[test]
-fn a_run_follows_the_loaded_net_s_stepping_rules() {
-    for (stepping, expected) in [
+fn a_run_goes_by_the_loaded_net_s_turns() {
+    for (autonomous, expected) in [
         (
-            "inner_first",
-            vec!["inside/Work", "inside/Work", "Spin", "Spin", "Spin", "Spin"],
-        ),
-        (
-            "take_turns",
+            true,
             vec!["Spin", "inside/Work", "Spin", "inside/Work", "Spin", "Spin"],
         ),
-        ("outer_first", vec!["Spin"; 6]),
-        ("passive", vec!["Spin"; 6]),
+        (false, vec!["Spin"; 6]),
     ] {
         // The wheel spins for ever: each Spin is held until the test lets
         // it go, and the worker's firings, inside, return by themselves.
@@ -5660,19 +5621,17 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
             NetEntry::new("carousel", move |params: &Params| {
                 carousel_at(params, Some(held.clone()))
             })
-            .param(ParamSpec::new("stepping", "String").default("inner_first")),
+            .param(ParamSpec::new("autonomous", "bool").default(true)),
         ]);
         h.follow = false;
         h.send(
             "load",
-            json!({"net": "carousel", "params": {"stepping": stepping}, "threads": 4}),
+            json!({"net": "carousel", "params": {"autonomous": autonomous}, "threads": 4}),
         );
         let mut lines = h.send("start", json!({}));
-        if expected[0] == "Spin" {
-            assert_eq!(tags(&lines), ["#2", "launched", "enabled"], "{stepping}");
-        }
+        assert_eq!(tags(&lines), ["#2", "launched", "enabled"]);
         while firings(&lines).len() < expected.len() {
-            assert!(h.owner.functions_running(), "{stepping}: one runs");
+            assert!(h.owner.functions_running(), "{autonomous}: one runs");
             // The run waits for the firing it launched last, wherever it is.
             let last = firings_launched(&lines).pop().expect("a launch");
             let more = if last.starts_with("inside/") {
@@ -5683,40 +5642,44 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
             };
             lines.extend(more);
         }
-        assert_eq!(firings(&lines), expected, "{stepping}");
+        assert_eq!(firings(&lines), expected, "{autonomous}");
         h.send("stop", json!({}));
         let lines = h.let_go(&gate, 1);
-        assert_eq!(firings(&lines), ["Spin"], "{stepping}: the last one lands");
+        assert_eq!(
+            firings(&lines),
+            ["Spin"],
+            "{autonomous}: the last one lands"
+        );
         assert!(
             !h.owner.functions_running(),
-            "{stepping}: and nothing follows"
+            "{autonomous}: and nothing follows"
         );
     }
 }
 
-/// The carousel's topology says the desk's rule by its protocol name
-/// (PROTOCOL.md §5.1, §12.3), whichever it is, on the desk alone: a place
-/// that holds no nets has no rule, and no place has a `passive` field.
+/// The carousel's topology says whether the desk's nets are autonomous
+/// (PROTOCOL.md §5.1, §12.3), on the desk alone: a place that holds no nets
+/// says nothing of it.
 #[test]
-fn the_stepping_rule_is_written_on_every_place_that_holds_nets() {
-    for stepping in ["inner_first", "take_turns", "outer_first", "passive"] {
+fn whether_nets_are_autonomous_is_written_on_every_place_that_holds_nets() {
+    for autonomous in [true, false] {
         let mut h = H::over(policies_registry());
         h.send(
             "load",
-            json!({"net": "carousel", "params": {"stepping": stepping}, "threads": 4}),
+            json!({"net": "carousel", "params": {"autonomous": autonomous}, "threads": 4}),
         );
         let state = h.result("get_state", json!({}));
         let places = &state["topology"]["places"];
         assert_eq!(
             places[0],
             json!({"name": "Wheel", "type_name": "u32", "serializable": false}),
-            "{stepping}"
+            "{autonomous}"
         );
         assert_eq!(
             places[1],
             json!({"name": "Desk", "type_name": "petritype::net::Net", "serializable": false,
-                   "nested": true, "stepping": stepping}),
-            "{stepping}"
+                   "nested": true, "autonomous": autonomous}),
+            "{autonomous}"
         );
         let worker = held(&state, "Desk");
         let inner = h.result("get_state", json!({"path": worker["path"]}));
@@ -5725,16 +5688,16 @@ fn the_stepping_rule_is_written_on_every_place_that_holds_nets() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|place| place.get("stepping").is_none()),
+                .all(|place| place.get("autonomous").is_none()),
             "the worker's places hold no nets"
         );
     }
-    // A place built with no rule has the default, and says so.
+    // A place whose definition does not say it says that they are.
     let mut h = H::over(vec![NetEntry::new("hatchery", hatchery)]);
     h.result("load", json!({"net": "hatchery", "threads": 4}));
     let state = h.result("get_state", json!({}));
     assert_eq!(state["topology"]["places"][1]["name"], "Lot");
-    assert_eq!(state["topology"]["places"][1]["stepping"], "inner_first");
+    assert_eq!(state["topology"]["places"][1]["autonomous"], true);
 }
 
 // ----- controls and styles -------------------------------------------------------

@@ -1,6 +1,6 @@
 //! A whole saved form is loaded into a net that lives (`Net::load_saved`,
 //! `rules/from-outside.md` 10, 12, 13 and 14, `rules/time.md` 22): the
-//! marking, every parameter, switch, stepping rule and count, at every
+//! marking, every parameter, switch, driven place and count, at every
 //! depth, before anyone is told, or nothing, with every reason.
 
 use std::sync::{Arc, Mutex};
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use petritype::{
     CommandError, Counts, EncapsulatedRefusal, Event, Lent, Net, NetBuilder, NetError, Params,
-    PathStep, PlaceRef, Stepping, TakeArc, Templates, TieBreak, Timing,
+    PathStep, PlaceRef, TakeArc, Templates, TieBreak, Timing,
 };
 use serde_json::{Value, json};
 
@@ -130,8 +130,7 @@ fn a_save_comes_back_into_the_same_net_and_into_one_built_again_by_the_same_code
     let before: Vec<_> = net.tokens(visitors.id()).map(|(id, _)| id).collect();
     net.set_param("open", true).expect("declared");
     net.switch_on(welcome).expect("declared");
-    net.set_stepping(tower, Stepping::OuterFirst)
-        .expect("holds");
+    net.set_autonomous(tower, false).expect("holds");
     net.fire(welcome).expect("enabled");
     net.load_saved(&form).expect("it loads");
     let mut since = form.clone();
@@ -172,7 +171,7 @@ fn a_form_that_python_writes_loads_and_is_saved_as_python_saves_it_again() {
     b.param("p", 1_i64);
     let mut net = b.build().expect("it builds");
     let form = json!({
-        "marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "stepping": {},
+        "marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "autonomous": {},
         "counts": {},
     });
     net.load_saved(&form).expect("it loads");
@@ -199,11 +198,9 @@ fn the_round_robin_and_the_turns_start_afresh_at_every_depth() {
     net.load_saved(&form).expect("it loads");
     assert_eq!(rings(&mut net), "A", "in a subnet too");
 
-    // A ring of the net and its subnet, each with a turn: the net's own
+    // The net and its subnet, each with a turn: the net's own
     // turn is the first again.
     let mut net = church();
-    let tower = net.place_named("Tower").expect("declared");
-    net.set_stepping(tower, Stepping::TakeTurns).expect("holds");
     let form = saved(&net);
     let first = net.fire(None).expect("it may").expect("enabled");
     net.load_saved(&form).expect("it loads");
@@ -391,10 +388,10 @@ fn names_that_are_not_there_and_what_is_left_out_are_told_alone_all_at_once() {
     assert_eq!(
         reasons,
         [
-            "the saved net leaves out \"marking\", \"params\", \"switched_on\", \"stepping\"",
+            "the saved net leaves out \"marking\", \"params\", \"switched_on\", \"autonomous\"",
             "the saved net gives no parameter \"open\"",
             "the saved net gives no switch for transition \"Welcome\"",
-            "the saved net gives no stepping rule for place \"Tower\"",
+            "the saved net does not say whether nets are autonomous in place \"Tower\"",
             "the saved net gives no entry for subnet place \"Tower\"",
             "the saved net gives no number for quantitative place \"Oil\"",
         ],
@@ -443,7 +440,7 @@ fn what_is_no_object_is_refused_beside_what_holds_the_net() {
         assert_eq!(
             reasons[0],
             format!(
-                "a saved net is an object with marking, params, switched_on, stepping and counts, \
+                "a saved net is an object with marking, params, switched_on, autonomous and counts, \
                  not {kind}"
             )
         );

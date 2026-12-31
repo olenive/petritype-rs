@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     FailureKind, Holder, Lent, Loan, Net, NetBuilder, Outcome, PlaceId, PlaceRef, ReadArc,
-    ReadLoan, Stepping, TakeArc, Waiting,
+    ReadLoan, TakeArc, Waiting,
 };
 
 use crate::support;
@@ -83,8 +83,7 @@ fn dock(yard: Net, takes: bool) -> Net {
 fn harbour(dock: Net) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
-    let dock = b.subnet_place("Dock", dock);
-    b.stepping(dock, Stepping::TakeTurns);
+    b.subnet_place("Dock", dock);
     let bell = b.place::<u32>("Bell");
     b.seed(bell, [1, 2]);
     b.transition(
@@ -272,7 +271,6 @@ fn a_loan_handed_out_in_a_carried_net_is_found_dropped() {
             let mut b = NetBuilder::new();
             b.exposed();
             let stand = b.place_nested::<Net>("Stand");
-            b.stepping(stand, Stepping::TakeTurns);
             b.seed(stand, [inner]);
             let bell = b.place::<u32>("Bell");
             b.seed(bell, [1]);

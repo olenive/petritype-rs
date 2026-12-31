@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{
     BuildError, Clock, Event, Guard, Inside, Lent, Marking, Nested, Net, NetBuilder, NetError,
-    Observing, Params, PathStep, Stepping, TakeArc, Templates, Timing,
+    Observing, Params, PathStep, TakeArc, Templates, Timing,
 };
 use serde_json::{Value, json};
 
@@ -67,7 +67,7 @@ fn held<T: ?Sized>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// What every net here has, with `n` in its tray: a parameter, places, two
-/// transitions to switch and count, and a place with a stepping rule.
+/// transitions to switch and count, and a place that holds nets.
 fn parts(b: &mut NetBuilder, n: i64, params: &Params) {
     b.param("p", params.get("p").and_then(Value::as_i64).unwrap_or(1));
     let (tray, rack) = (b.place::<i64>("Tray"), b.place::<i64>("Rack"));
@@ -152,7 +152,8 @@ const TOLD: [&[&str]; 5] = [
 const CARRIED: [&[&str]; 2] = [&["Carts", "Shelf"], &["Carts"]];
 
 /// `yard` with everything a save keeps changed, in it and in every net
-/// inside it: another marking, parameter, switch, stepping rule and count.
+/// inside it: another marking, parameter, switch and count, and, in every
+/// second one, whether its box's nets are autonomous.
 fn alter(yard: &mut Net, by: i64) {
     for (number, way) in (0..).zip(TOLD.iter().chain(&CARRIED)) {
         within(yard, way, |net| alter_one(net, by + number));
@@ -165,14 +166,14 @@ fn alter_one(net: &mut Net, by: i64) {
     let tray = net.place_ref::<i64>("Tray").expect("declared");
     net.extend(tray, [by, by + 1]);
     net.set_param("p", by).expect("declared");
-    let (off, rule) = match by % 2 {
-        0 => ("A", Stepping::Passive),
-        _ => ("B", Stepping::OuterFirst),
+    let (off, autonomous) = match by % 2 {
+        0 => ("A", false),
+        _ => ("B", true),
     };
     let off = net.transition_named(off).expect("declared");
     net.switch_off(off).expect("declared");
     let bin = net.place_named("Box").expect("declared");
-    net.set_stepping(bin, rule).expect("it holds nets");
+    net.set_autonomous(bin, autonomous).expect("it holds nets");
 }
 
 fn saved(net: &Net) -> Value {
@@ -553,7 +554,7 @@ fn office(log: &Log<String>, fails: bool) -> (Net, Templates) {
 fn desk_form(n: i64) -> Value {
     json!([{
         "template": "Desk", "marking": {"Slips": [{"n": n}]}, "params": {"p": n},
-        "built_with": {"p": 1}, "switched_on": {"Go": true}, "stepping": {}, "counts": {},
+        "built_with": {"p": 1}, "switched_on": {"Go": true}, "autonomous": {}, "counts": {},
         "highest_firing": 0,
     }])
 }
@@ -561,7 +562,7 @@ fn desk_form(n: i64) -> Value {
 fn office_form() -> Value {
     json!({
         "template": "Office", "marking": {"One": desk_form(5), "Two": desk_form(6)},
-        "params": {}, "switched_on": {}, "stepping": {}, "counts": {},
+        "params": {}, "switched_on": {}, "autonomous": {}, "counts": {},
     })
 }
 
@@ -755,7 +756,7 @@ fn a_parameter_s_old_value_is_let_go_of_once_the_load_is_told() {
     net.observe(move |_, _, _| held(&told).push("told".into()));
     let form = json!({"marking": {"Meter": [{
         "template": "Meter", "marking": {}, "params": {"rate": {"n": 3}},
-        "built_with": {"rate": {"n": 1}}, "switched_on": {}, "stepping": {}, "counts": {},
+        "built_with": {"rate": {"n": 1}}, "switched_on": {}, "autonomous": {}, "counts": {},
     }]}});
     load(&mut net, &form);
     assert_eq!(taken(&log), ["told", "told", "let go of rate 2"]);

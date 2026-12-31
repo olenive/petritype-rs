@@ -566,10 +566,12 @@ fn reasons(lines: &[Value], named: [&str; 2]) -> Vec<Value> {
 #[test]
 fn what_holds_the_net_is_told_before_what_holds_its_subnet_and_what_is_read() {
     let mut net = Served::new(|| road(true));
-    // Inside first, as a deep step goes.
+    // The van's own two, `Watch` off.
+    net.ask("switch_off", json!({"transition": "Watch"}));
     for _ in 0..2 {
         net.ask("fire", json!({}));
     }
+    net.ask("switch_on", json!({"transition": "Watch"}));
     net.fire("Watch");
     let path = json!([{"place": "Van", "token": "0", "net": ""}]);
     let named = ["\"Watch\"", "\"Look\""];
@@ -921,7 +923,7 @@ fn a_saved_real_is_read_as_the_number_nearest_to_its_text() {
     ] {
         let mut net = Served::new(street);
         let saved = json!({"template": "a cellar", "params": {}, "switched_on": {},
-                           "stepping": {}, "counts": {}, "marking": {"Keg": "KEG", "Till": 1}});
+                           "autonomous": {}, "counts": {}, "marking": {"Keg": "KEG", "Till": 1}});
         let token = saved.to_string().replace("\"KEG\"", text);
         let line = format!(
             r#"{{"id": "1", "method": "inject", "params": {{"place": "Cellars", "token": {token}}}}}"#

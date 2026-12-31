@@ -896,7 +896,7 @@ impl Owner {
 
     /// How long until the earliest real-time limit or net-time deadline of
     /// a firing in flight in the loaded net or in any net inside it, a
-    /// passive place's included, when the caller feeds [`Input::Tick`] for
+    /// driven place's included, when the caller feeds [`Input::Tick`] for
     /// the owner to fail it; or, while a run goes, until the next thing due
     /// in the tree: the instant the net asks again what reads outside it or
     /// a timed transition comes due
@@ -1017,7 +1017,7 @@ impl Owner {
     }
 
     /// Whether a firing is in flight in the loaded net or in any net inside
-    /// it, a passive place's included, as the library counts them
+    /// it, a driven place's included, as the library counts them
     /// ([`Net::in_flight_summary`]), or a function the engine abandoned
     /// there has not returned: what calls the function given to
     /// [`wake_on_return`](Owner::wake_on_return) when it returns, unless it

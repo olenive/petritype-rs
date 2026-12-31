@@ -4,17 +4,18 @@
 //! `Level 2` are subnet places of the world, each holding a net that the
 //! registered template `Level` builds, with a net parameter, `reward`, of
 //! its own. The world reaches a level only through its ports: a hero enters
-//! by the `Lobby` and leaves by the `Exit Hall`, and the `Arena` is out of
+//! by the `Lobby` and leaves by the `Exit Hall`, the `Gate` holds one token
+//! while the level can let a hero in, and the `Arena` is out of
 //! the world's reach. The world's arcs on a port are ordinary arcs, so
 //! `Climb` takes a hero from one level's exit hall and puts it into the next
 //! level's lobby.
 //!
 //! The net is in [`net`], the file the runner and the viewer include too,
 //! and is the same net as the Python library's levels example: the tests
-//! below hold both to one stated run. Under the default stepping rule,
-//! inner first, a level moves its heroes until it is at rest before the
-//! world fires again, and one unnamed `fire`, the net's own choice, fires
-//! one transition somewhere in the whole world. Part of the way, the
+//! below hold both to one stated run. One unnamed `fire`, the net's own
+//! choice, fires one transition somewhere in the whole world, the world and
+//! its levels in turn, and the gates let each hero clear a level before the
+//! next one enters it. Part of the way, the
 //! world's marking is saved, each level written inside it as a list of one
 //! under its place, and loaded into a world built afresh, which carries on
 //! to the same end.
@@ -71,8 +72,8 @@ fn moved(net: &Net, event: &Event) -> Option<Hero> {
     }
 }
 
-/// Fires one transition somewhere in the world, as the stepping rules take
-/// turns, waits for it to land and prints it; `false` once the whole world
+/// Fires one transition somewhere in the world, the world and its levels in
+/// turn, waits for it to land and prints it; `false` once the whole world
 /// is at rest.
 fn fire_one(world: &mut Net, count: &mut usize) -> Result<bool, BoxedError> {
     let Some(fired) = world.fire_with(None, Launch::WAIT)? else {
@@ -220,8 +221,8 @@ mod tests {
     );
 
     /// The stated run, which the Python library holds its levels to as
-    /// well: the engine's own order, each level inner first and the world
-    /// trying its transitions in declared order.
+    /// well: the engine's own order, the world and its two levels in turn, the
+    /// world trying its transitions in declared order.
     const RUN: [Firing; 27] = [
         (
             None,
@@ -233,49 +234,49 @@ mod tests {
         (
             Some("Level 1"),
             "Walk In",
-            &["Enter", "Level 1: Walk In"],
+            &["Level 1: Walk In"],
             true,
             &[(L1_LOBBY, &[]), (L1_ARENA, &[ADA])],
         ),
         (
             Some("Level 1"),
             "Fight",
-            &["Enter", "Level 1: Fight"],
+            &["Level 1: Fight"],
             false,
             &[(L1_ARENA, &[("Ada", 1, true)])],
         ),
         (
             Some("Level 1"),
             "Win",
-            &["Enter", "Level 1: Win"],
+            &["Level 1: Win"],
             true,
             &[(L1_ARENA, &[]), (L1_HALL, &[("Ada", 1, true)])],
         ),
         (
             None,
             "Enter",
-            &["Enter", "Climb"],
+            &["Enter"],
             false,
             &[(DOOR, &[CATO]), (L1_LOBBY, &[BRAM])],
         ),
         (
             Some("Level 1"),
             "Walk In",
-            &["Enter", "Climb", "Level 1: Walk In"],
+            &["Level 1: Walk In"],
             true,
             &[(L1_LOBBY, &[]), (L1_ARENA, &[BRAM])],
         ),
         (
             Some("Level 1"),
             "Fight",
-            &["Enter", "Climb", "Level 1: Fight"],
+            &["Level 1: Fight"],
             false,
             &[(L1_ARENA, &[("Bram", 1, true)])],
         ),
         (
             Some("Level 1"),
             "Win",
-            &["Enter", "Climb", "Level 1: Win"],
+            &["Level 1: Win"],
             true,
             &[
                 (L1_ARENA, &[]),
@@ -285,28 +286,28 @@ mod tests {
         (
             None,
             "Enter",
-            &["Enter", "Climb"],
+            &["Enter"],
             false,
             &[(DOOR, &[]), (L1_LOBBY, &[CATO])],
         ),
         (
             Some("Level 1"),
             "Walk In",
-            &["Climb", "Level 1: Walk In"],
+            &["Level 1: Walk In"],
             true,
             &[(L1_LOBBY, &[]), (L1_ARENA, &[CATO])],
         ),
         (
             Some("Level 1"),
             "Fight",
-            &["Climb", "Level 1: Fight"],
+            &["Level 1: Fight"],
             false,
             &[(L1_ARENA, &[("Cato", 1, true)])],
         ),
         (
             Some("Level 1"),
             "Win",
-            &["Climb", "Level 1: Win"],
+            &["Level 1: Win"],
             true,
             &[
                 (L1_ARENA, &[]),
@@ -329,21 +330,21 @@ mod tests {
         (
             Some("Level 2"),
             "Walk In",
-            &["Climb", "Level 2: Walk In"],
+            &["Level 2: Walk In"],
             true,
             &[(L2_LOBBY, &[]), (L2_ARENA, &[("Ada", 1, false)])],
         ),
         (
             Some("Level 2"),
             "Fight",
-            &["Climb", "Level 2: Fight"],
+            &["Level 2: Fight"],
             false,
             &[(L2_ARENA, &[("Ada", 3, true)])],
         ),
         (
             Some("Level 2"),
             "Win",
-            &["Climb", "Level 2: Win"],
+            &["Level 2: Win"],
             true,
             &[(L2_ARENA, &[]), (L2_HALL, &[("Ada", 3, true)])],
         ),
@@ -360,26 +361,30 @@ mod tests {
         (
             Some("Level 2"),
             "Walk In",
-            &["Climb", "Leave", "Level 2: Walk In"],
+            &["Leave", "Level 2: Walk In"],
             true,
             &[(L2_LOBBY, &[]), (L2_ARENA, &[("Bram", 1, false)])],
         ),
         (
+            None,
+            "Leave",
+            &["Leave", "Level 2: Fight"],
+            false,
+            &[(L2_HALL, &[]), (OUTSIDE, &[("Ada", 3, true)])],
+        ),
+        (
             Some("Level 2"),
             "Fight",
-            &["Climb", "Leave", "Level 2: Fight"],
+            &["Level 2: Fight"],
             false,
             &[(L2_ARENA, &[("Bram", 3, true)])],
         ),
         (
             Some("Level 2"),
             "Win",
-            &["Climb", "Leave", "Level 2: Win"],
+            &["Level 2: Win"],
             true,
-            &[
-                (L2_ARENA, &[]),
-                (L2_HALL, &[("Ada", 3, true), ("Bram", 3, true)]),
-            ],
+            &[(L2_ARENA, &[]), (L2_HALL, &[("Bram", 3, true)])],
         ),
         (
             None,
@@ -396,44 +401,28 @@ mod tests {
             &[(L2_LOBBY, &[]), (L2_ARENA, &[("Cato", 1, false)])],
         ),
         (
+            None,
+            "Leave",
+            &["Leave", "Level 2: Fight"],
+            false,
+            &[
+                (L2_HALL, &[]),
+                (OUTSIDE, &[("Ada", 3, true), ("Bram", 3, true)]),
+            ],
+        ),
+        (
             Some("Level 2"),
             "Fight",
-            &["Leave", "Level 2: Fight"],
+            &["Level 2: Fight"],
             false,
             &[(L2_ARENA, &[("Cato", 3, true)])],
         ),
         (
             Some("Level 2"),
             "Win",
-            &["Leave", "Level 2: Win"],
+            &["Level 2: Win"],
             true,
-            &[
-                (L2_ARENA, &[]),
-                (
-                    L2_HALL,
-                    &[("Ada", 3, true), ("Bram", 3, true), ("Cato", 3, true)],
-                ),
-            ],
-        ),
-        (
-            None,
-            "Leave",
-            &["Leave"],
-            false,
-            &[
-                (L2_HALL, &[("Bram", 3, true), ("Cato", 3, true)]),
-                (OUTSIDE, &[("Ada", 3, true)]),
-            ],
-        ),
-        (
-            None,
-            "Leave",
-            &["Leave"],
-            false,
-            &[
-                (L2_HALL, &[("Cato", 3, true)]),
-                (OUTSIDE, &[("Ada", 3, true), ("Bram", 3, true)]),
-            ],
+            &[(L2_ARENA, &[]), (L2_HALL, &[("Cato", 3, true)])],
         ),
         (
             None,
@@ -531,6 +520,14 @@ mod tests {
         all
     }
 
+    /// What the gate of `level` holds.
+    fn gate<'a>(world: &'a Net, level: &str) -> Option<&'a str> {
+        let level = subnet(world, level);
+        let gate = level.place_ref::<String>("Gate").expect("a level's gate");
+        let (token, _) = level.tokens(gate.id()).next()?;
+        level.token(gate.id(), token).map(String::as_str)
+    }
+
     /// The marking at the start of the stated run.
     fn start() -> Vec<Vec<Written>> {
         let mut start = vec![Vec::new(); PLACES.len()];
@@ -539,10 +536,11 @@ mod tests {
     }
 
     /// Each transition of the stated run, fired by name in its own net,
-    /// leaves the stated marking. At most markings more than one transition
-    /// is enabled, the world's `Enter` or `Climb` beside a level's: the run
+    /// leaves the stated marking. At some markings more than one transition
+    /// is enabled, the world's `Leave` beside its `Climb` or a level's: the run
     /// fires them in the engine's own order, and the test checks which are
-    /// enabled before each firing. A hero passed on within its net keeps
+    /// enabled before each firing. The gate of a level is open while nobody is
+    /// in its lobby or its arena. A hero passed on within its net keeps
     /// its id; a new hero, or one passed on into another net, takes an id
     /// newer than any that net holds. Then nothing is enabled.
     #[test]
@@ -571,6 +569,14 @@ mod tests {
                 expected[*index] = heroes.to_vec();
             }
             assert_eq!(marking(&world), expected, "after firing {number}, {name}");
+            for (level, lobby) in [("Level 1", L1_LOBBY), ("Level 2", L2_LOBBY)] {
+                let nobody = expected[lobby].is_empty() && expected[lobby + 1].is_empty();
+                assert_eq!(
+                    gate(&world, level),
+                    nobody.then_some("open"),
+                    "after {name}"
+                );
+            }
             let landed = *ids(&world, to).last().expect("the hero it moved");
             if keeps_id {
                 assert_eq!(landed, taken, "{name} passes the hero on under its id");
@@ -629,8 +635,10 @@ mod tests {
         );
         assert_eq!(world.count(place(&world, "Door")), 0);
         for level in ["Level 1", "Level 2"] {
+            assert_eq!(gate(&world, level), Some("open"));
             let level = subnet(&world, level);
-            assert!(level.places().all(|(_, place)| place.count == 0));
+            let tokens: usize = level.places().map(|(_, place)| place.count).sum();
+            assert_eq!(tokens, 1, "nobody is left inside");
             assert_eq!(level.counts().landed, 9, "three transitions for each hero");
         }
     }
@@ -640,13 +648,13 @@ mod tests {
         let mut world = world();
         fire_choice(&mut world).expect("Ada enters");
         let hero = |name: &str| json!({"name": name, "xp": 0, "fought": false});
-        let level = |lobby: Vec<serde_json::Value>, reward: i64| {
+        let level = |lobby: Vec<serde_json::Value>, gate: &[&str], reward: i64| {
             json!([{
                 "template": "Level",
-                "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
+                "marking": {"Arena": [], "Exit Hall": [], "Gate": gate, "Lobby": lobby},
                 "params": {"reward": reward},
                 "switched_on": {"Fight": true, "Walk In": true, "Win": true},
-                "stepping": {},
+                "autonomous": {},
                 "counts": {},
                 "highest_firing": 0,
             }])
@@ -656,8 +664,8 @@ mod tests {
             json!({
                 "Door": [hero("Bram"), hero("Cato")],
                 "Outside": [],
-                "Level 1": level(vec![hero("Ada")], 1),
-                "Level 2": level(vec![], 2),
+                "Level 1": level(vec![hero("Ada")], &[], 1),
+                "Level 2": level(vec![], &["open"], 2),
             })
         );
     }

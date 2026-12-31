@@ -1169,7 +1169,9 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
             b.clock(Clock::real().source(source.clone()));
             let tills = b.place_nested::<Net>("Tills");
             b.seed(tills, [till(&[false, true], 2, false)?]);
-            Ok(b.build()?)
+            let mut net = b.build()?;
+            net.had_its_turn();
+            Ok(net)
         })],
         Default::default(),
         Duration::from_secs(30),
@@ -1300,7 +1302,9 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
                     (*job,)
                 },
             );
-            Ok(b.build()?)
+            let mut net = b.build()?;
+            net.had_its_turn();
+            Ok(net)
         })],
         Default::default(),
         Duration::from_secs(30),
@@ -1438,7 +1442,9 @@ fn retrying_tills(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
         },
     )
     .tries(2);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A wake lands what has returned in every net of the tree before it
@@ -1551,16 +1557,16 @@ fn a_wake_lands_in_every_net_before_it_launches_a_try_due() {
     );
 }
 
-/// A started net whose only work left is a firing in flight in a passive
+/// A started net whose only work left is a firing in flight in a driven
 /// place's net runs on until that firing lands, as the library's run waits
 /// for every firing in flight in its tree, and then stops at rest. `Charge`,
 /// of two tries, the second held at a gate, is reserved in the net at
-/// `Desk`, shelved with it into `Shelf`, passive, and launched there; its
+/// `Desk`, shelved with it into `Shelf`, a driven place, and launched there; its
 /// first call declines, the clock is advanced to its next try, and the
 /// runner's wake launches that try. Started then, the net launches nothing,
 /// and goes on until the try lands.
 #[test]
-fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() {
+fn a_started_net_runs_on_while_a_firing_in_a_driven_place_s_net_is_in_flight() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut owner = Owner::new(
@@ -1598,6 +1604,7 @@ fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() 
                 |till: Lent<Net>| (till.pass_on(),),
             );
             let mut net = b.build()?;
+            net.had_its_turn();
             net.set_autonomous(shelf.id(), false).unwrap();
             Ok(net)
         })],
@@ -1753,7 +1760,9 @@ fn busy_desk(held: &Gate, half: bool) -> Result<Net, LoadError> {
     if half {
         work.per_thread(2);
     }
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// An owner loaded with [`busy_desk`], with every line it has told and the
@@ -1801,6 +1810,8 @@ impl Desk {
             nested_methods(&fired).contains(&"try_failed".to_owned()),
             "{fired:#?}"
         );
+        // Off, so that each turn is the till's.
+        desk.send("switch_off", json!({"transition": "Work"}));
         for _ in 0..reservations {
             let reserved = desk.send("fire", json!({}));
             assert!(
@@ -1808,6 +1819,7 @@ impl Desk {
                 "{reserved:#?}"
             );
         }
+        desk.send("switch_on", json!({"transition": "Work"}));
         let worked = desk.send("fire", json!({"transition": "Work"}));
         assert_eq!(worked[0]["method"], "launched", "{worked:#?}");
         gate.arrivals(1);
@@ -2012,7 +2024,9 @@ fn paying_desk(second: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     b.seed(desk, [inner.build()?]);
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A try that a `cancel` or a `launch` addressed to a net inside launches

@@ -217,7 +217,7 @@ fn a_timer_due_at_the_rounded_instant_that_cannot_launch_is_named() {
             assert!(matches!(
                 named.held_back_by[..],
                 [HeldBackBy::NotFiredHere {
-                    why: NotFiredHere::Passive,
+                    why: NotFiredHere::Driven,
                     ..
                 }]
             ));

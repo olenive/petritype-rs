@@ -8,7 +8,7 @@
 //! included from its `net.rs` under `petritype/examples` as it is:
 //! `parcel-distribution`, `transit` (§12), `wildlife` (§13), `shop` and
 //! `traffic-light` (§5.1), and `levels` (§12.7). The rest are written here,
-//! from `stepping-rules` (§12.3) to `kiln`. Each is carried alone by its own
+//! from `turns` (§12.3) to `kiln`. Each is carried alone by its own
 //! registry ([`levels_registry`] and the rest) for the transcripts over it
 //! and by the example binary with the rest.
 
@@ -219,16 +219,17 @@ pub fn traffic_light_registry() -> Vec<NetEntry> {
     vec![traffic_light_entry()]
 }
 
-/// The protocol's conformance net `stepping-rules` (PROTOCOL.md §11, §12.3):
-/// places of nets under each of the four stepping rules, and a second level,
-/// so that a transcript shows which transition each `step` fires. Its
+/// The protocol's conformance net `turns` (PROTOCOL.md §11, §12.3): places
+/// that hold nets, whose nets launch in turn with the net around them, a
+/// second level, and a place whose nets are driven,
+/// so that a transcript shows which transition each `fire` fires. Its
 /// names, places, transitions, templates and seed match its Python twin's,
-/// `tests/protocol_nets/stepping_rules.py`. Every transition function
+/// `tests/protocol_nets/turns.py`. Every transition function
 /// passes its job on unchanged, and every token is an integer or a net.
-pub mod stepping_rules {
+pub mod turns {
     use std::error::Error;
 
-    use petritype::{Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The parameters that build a worker with `jobs` jobs.
@@ -263,8 +264,8 @@ pub mod stepping_rules {
     }
 
     /// The template `Team`: `Todo -Plan-> Done` as a worker's, holding `0`,
-    /// and `Helpers`, a place of nets that takes turns with the team,
-    /// holding one worker with two jobs. The net knows both templates, as
+    /// and `Helpers`, a place of nets, holding one worker with two jobs.
+    /// The net knows both templates, as
     /// the net around it does.
     fn team(_: &Params) -> Result<Net, Box<dyn Error + Send + Sync>> {
         let templates = templates();
@@ -276,7 +277,6 @@ pub mod stepping_rules {
         b.serializable(todo);
         b.serializable(done);
         b.serializable(helpers);
-        b.stepping(helpers, Stepping::TakeTurns);
         b.seed(todo, [0]);
         b.seed(helpers, [templates.build("Worker", &jobs(2))?]);
         b.transition(
@@ -296,12 +296,12 @@ pub mod stepping_rules {
         templates
     }
 
-    /// The net as loaded: `Late` (outer first) one worker with one
-    /// job, `Ring` (take turns) one with two, `Early` (inner first) one
-    /// team, `Shelf` (passive) one worker with five, `Inbox` `0`, `1` and
-    /// `2`, `Outbox` nothing, and `Forward` from `Inbox` to `Outbox`. A token
-    /// of a place of nets is a net, so its one inner net is named `""`.
-    pub fn stepping_rules(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    /// The net as loaded: `Pool` two workers, one with two jobs and one with
+    /// one, `Crew` one team, `Shelf`, whose nets are driven, one worker with
+    /// five, `Inbox` `0`, `1` and `2`, `Outbox` nothing, and `Forward` from
+    /// `Inbox` to `Outbox`. A token of a place of nets is a net, so its one
+    /// inner net is named `""`.
+    pub fn turns(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let build = |name: &str, params: &Params| {
             templates
@@ -310,26 +310,22 @@ pub mod stepping_rules {
         };
         let mut b = NetBuilder::new();
         b.templates(&templates);
-        let late = b.place_nested::<Net>("Late");
-        let ring = b.place_nested::<Net>("Ring");
-        let early = b.place_nested::<Net>("Early");
+        let pool = b.place_nested::<Net>("Pool");
+        let crew = b.place_nested::<Net>("Crew");
         let shelf = b.place_nested::<Net>("Shelf");
         let inbox = b.place::<i64>("Inbox");
         let outbox = b.place::<i64>("Outbox");
-        for (place, rule) in [
-            (late, Stepping::OuterFirst),
-            (ring, Stepping::TakeTurns),
-            (early, Stepping::InnerFirst),
-            (shelf, Stepping::Passive),
-        ] {
+        for place in [pool, crew, shelf] {
             b.serializable(place);
-            b.stepping(place, rule);
         }
+        b.autonomous(shelf, false);
         b.serializable(inbox);
         b.serializable(outbox);
-        b.seed(late, [build("Worker", &jobs(1))?]);
-        b.seed(ring, [build("Worker", &jobs(2))?]);
-        b.seed(early, [build("Team", &Params::new())?]);
+        b.seed(
+            pool,
+            [build("Worker", &jobs(2))?, build("Worker", &jobs(1))?],
+        );
+        b.seed(crew, [build("Team", &Params::new())?]);
         b.seed(shelf, [build("Worker", &jobs(5))?]);
         b.seed(inbox, 0..3);
         b.transition(
@@ -342,21 +338,20 @@ pub mod stepping_rules {
     }
 }
 
-/// The `stepping-rules` entry, named and described as its Python twin is.
-fn stepping_rules_entry() -> NetEntry {
-    NetEntry::new("stepping-rules", stepping_rules::stepping_rules)
-        .description("Nets under each stepping rule take their turns")
+/// The `turns` entry, named and described as its Python twin is.
+fn turns_entry() -> NetEntry {
+    NetEntry::new("turns", turns::turns)
+        .description("A net and the nets inside it launch in turn, but for a driven one")
         .hosting(Hosting::Manual)
 }
 
-/// The `stepping-rules` net alone, for the transcripts over it (PROTOCOL.md
-/// §11).
+/// The `turns` net alone, for the transcripts over it (PROTOCOL.md §11).
 #[allow(
     dead_code,
     reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
 )]
-pub fn stepping_rules_registry() -> Vec<NetEntry> {
-    vec![stepping_rules_entry()]
+pub fn turns_registry() -> Vec<NetEntry> {
+    vec![turns_entry()]
 }
 
 /// The protocol's conformance net `levels` (PROTOCOL.md §11, §12.7): a
@@ -373,7 +368,7 @@ pub fn stepping_rules_registry() -> Vec<NetEntry> {
 pub mod levels_net;
 
 /// The world as loaded: Ada, Bram and Cato at `Door`, `Level 1` and
-/// `Level 2` each holding a `Level`, inner first, and `Outside`. The world
+/// `Level 2` each holding a `Level`, and `Outside`. The world
 /// marks no port and is encapsulated, so a host's `inject` by the pair of
 /// a level's port on the world is refused (`encapsulated_net`). No
 /// parameters of either kind: a level's `reward` is fixed by its template.
@@ -456,7 +451,7 @@ pub mod groups {
 
     /// The net as loaded: `Inbox` holding `"Letter"`, in no group;
     /// `Sorted`, empty, in `Sorting`; and `Box`, a subnet place in
-    /// `Packing` holding a `Box`, inner first. `Sort`, in `Sorting`, takes
+    /// `Packing` holding a `Box`. `Sort`, in `Sorting`, takes
     /// the letter from `Inbox` into `Sorted`, and `Pack`, in `Packing`, from
     /// `Sorted` into the box's `Tray`.
     pub fn groups(_: &petritype_runner::Params) -> Result<Net, LoadError> {
@@ -682,7 +677,7 @@ pub mod workshop {
     }
 
     /// The net as loaded: `Bench`, `Kiln` (a subnet place holding a
-    /// `Kiln`, inner first), `Shelf`, `Clay`, `Rack`, `Crate`, `Rough` and
+    /// `Kiln`), `Shelf`, `Clay`, `Rack`, `Crate`, `Rough` and
     /// `Sent`, every place empty.
     /// `Dry` takes a pot from the rack, with a real-time limit of
     /// [`DRY_LIMIT`], and, since a pot that dries is waited for, not
@@ -889,7 +884,7 @@ pub mod cellar {
     }
 
     /// The net as loaded: `Table`, holding Claret at 4 years, and
-    /// `Cellar`, a subnet place holding a `Cellar`, inner first. `Age`
+    /// `Cellar`, a subnet place holding a `Cellar`. `Age`
     /// takes the bottle at the front of the cellar's `Rack` and puts back
     /// a new bottle a year older, the newest in the rack, so it is enabled
     /// whenever the rack holds a bottle. `Inspect` reads the bottle at the
@@ -970,7 +965,7 @@ pub fn cellar_registry() -> Vec<NetEntry> {
 pub mod harbour {
     use std::error::Error;
 
-    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
+    use petritype::{Filter, Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The template `Hold`: `Hatch -Settle-> Bay`, both of strings,
@@ -994,7 +989,7 @@ pub mod harbour {
     }
 
     /// The template `Ship`: `Deck`, of strings and serializable, holding
-    /// `"Crate"`, and `Hold`, a subnet place holding a `Hold`, inner first;
+    /// `"Crate"`, and `Hold`, a subnet place holding a `Hold`;
     /// `Stow` takes the crate from the deck into the hold's `Hatch`. No
     /// parameters.
     fn ship(holds: &Templates) -> Result<Net, Box<dyn Error + Send + Sync>> {
@@ -1025,10 +1020,22 @@ pub mod harbour {
         templates
     }
 
+    /// No crate is on the ship's deck, nor waits in the hatch of its hold.
+    fn ready(ship: &Net) -> bool {
+        let empty = |net: &Net, place: &str| {
+            let place = net.place_named(place).expect("a place of the ship's");
+            net.count(place) == 0
+        };
+        let hold = ship.place_named("Hold").expect("a ship has a hold");
+        let hold = ship.subnet(hold).expect("a subnet place");
+        empty(ship, "Deck") && empty(hold, "Hatch")
+    }
+
     /// The net as loaded: `Quay`, a place of nets holding one ship,
-    /// and `Sea`, a place of nets holding none, both inner first. `Sail`
+    /// and `Sea`, a place of nets holding none. `Sail`
     /// takes the ship from the quay and puts it to sea, its nets going with
-    /// it, and `Scrap` takes it from the sea and puts nothing back,
+    /// it, once the filter of its arc finds the ship [`ready`], and `Scrap`
+    /// takes it from the sea and puts nothing back,
     /// cancelling what is reserved in its nets. A token
     /// of a place of nets is a net, so its one inner net is named `""`.
     pub fn harbour(_: &petritype_runner::Params) -> Result<Net, LoadError> {
@@ -1045,7 +1052,9 @@ pub mod harbour {
         b.seed(quay, [the_ship]);
         b.transition(
             "Sail",
-            (TakeArc::new(quay).named("ship"),),
+            (TakeArc::new(quay)
+                .filter(Filter::function("ready", ready))
+                .named("ship"),),
             (sea.named("ship").passing_on("ship"),),
             |ship: Lent<Net>| (ship.pass_on(),),
         );
@@ -1130,7 +1139,7 @@ pub mod odd_names {
     }
 
     /// The net as loaded: [`INBOX`], holding `"Memo"`, and
-    /// [`CABINET`], a subnet place holding a cabinet, inner first;
+    /// [`CABINET`], a subnet place holding a cabinet;
     /// [`FILE_IT`] takes the memo from the inbox into the cabinet's
     /// [`TRAY`]. The inbox is the net's port, where a transcript `inject`s
     /// a note.
@@ -1579,7 +1588,7 @@ pub mod trays {
     }
 
     /// The net as loaded: `Orders`, `Reports` and `Changes` empty, and
-    /// `Field`, a place of nets holding one unit, empty, inner first. `Hand
+    /// `Field`, a place of nets holding one unit, empty. `Hand
     /// Over` takes an order and puts it into the front unit's `Orders In`;
     /// `Collect` takes every shot out of a unit's `Shots Out` into
     /// `Reports`, the first unit its guard accepts, one with a shot
@@ -3047,7 +3056,7 @@ pub mod kiln {
 
     /// The net as loaded: `Greenware`, a port, holding six pots at most;
     /// `Kiln`, three; `Shelf`, which keeps two and starts empty; `Crates`,
-    /// a place of nets holding two crates, inner first, the older's `Slots`
+    /// a place of nets holding two crates, the older's `Slots`
     /// holding `s1` and `s2`, the younger's empty; `Sold`; `Clay`, a port
     /// of lumps with no limits; `Wheel`, holding `"wheel"`; and
     /// `Inspectors`, a port, empty at first. `Load`
@@ -3424,7 +3433,7 @@ pub fn registry(steps: &executor::Steps) -> Vec<NetEntry> {
         wildlife_entry(),
         shop_entry(),
         traffic_light_entry(),
-        stepping_rules_entry(),
+        turns_entry(),
         levels_entry(),
         groups_entry(),
         workshop_entry(workshop::factory(steps.clone())),

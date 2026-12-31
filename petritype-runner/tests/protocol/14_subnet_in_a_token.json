@@ -92,14 +92,14 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sea",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -134,7 +134,10 @@
          "place": "Quay",
          "transition": "Sail",
          "direction": "in",
-         "does": "take"
+         "does": "take",
+         "filter": {
+          "function": "ready"
+         }
         },
         {
          "name": "ship",
@@ -160,10 +163,10 @@
       "transitions": {
        "Sail": {
         "switched_on": true,
-        "enabled": true,
-        "enabling_degree": 1,
+        "enabled": false,
+        "enabling_degree": 0,
         "waiting_for_free_token": false,
-        "firable": true,
+        "firable": false,
         "waiting_for_thread": false,
         "reserved": [],
         "in_flight": [],
@@ -173,8 +176,7 @@
          "launched": 0,
          "landed": 0,
          "failed": 0
-        },
-        "priority": 0.0
+        }
        },
        "Scrap": {
         "switched_on": true,
@@ -292,7 +294,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -604,7 +606,14 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {},
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "threads": {
        "limit": 4,
        "in_use": [
@@ -693,7 +702,14 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {},
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
       "threads": {
        "limit": 4,
        "in_use": []
@@ -798,14 +814,14 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sea",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -840,7 +856,10 @@
          "place": "Quay",
          "transition": "Sail",
          "direction": "in",
-         "does": "take"
+         "does": "take",
+         "filter": {
+          "function": "ready"
+         }
         },
         {
          "name": "ship",
@@ -866,10 +885,10 @@
       "transitions": {
        "Sail": {
         "switched_on": true,
-        "enabled": true,
-        "enabling_degree": 1,
+        "enabled": false,
+        "enabling_degree": 0,
         "waiting_for_free_token": false,
-        "firable": true,
+        "firable": false,
         "waiting_for_thread": false,
         "reserved": [],
         "in_flight": [],
@@ -879,8 +898,7 @@
          "launched": 0,
          "landed": 0,
          "failed": 0
-        },
-        "priority": 0.0
+        }
        },
        "Scrap": {
         "switched_on": true,
@@ -998,7 +1016,7 @@
            "serializable": true
           }
          ],
-         "stepping": "inner_first"
+         "autonomous": true
         }
        ],
        "transitions": [
@@ -1161,6 +1179,22 @@
         "marking_stamp": "<stamp>",
         "running": false,
         "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
        }
       },
       "marking_stamp": "<stamp>",
@@ -2221,7 +2255,14 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {},
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "threads": {
        "limit": 4,
        "in_use": [
@@ -2310,7 +2351,14 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {},
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
       "threads": {
        "limit": 4,
        "in_use": []
@@ -2429,6 +2477,22 @@
         "marking_stamp": "<stamp>",
         "running": false,
         "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
        }
       },
       "marking_stamp": "<stamp>",

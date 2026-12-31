@@ -25,10 +25,7 @@ fn conformance() -> Vec<(&'static str, Net)> {
         ("wildlife", nets::wildlife(&none)),
         ("shop", nets::shop(&none)),
         ("traffic-light", nets::traffic_light(&none)),
-        (
-            "stepping-rules",
-            nets::stepping_rules::stepping_rules(&none),
-        ),
+        ("turns", nets::turns::turns(&none)),
         ("levels", nets::levels(&none)),
         ("exposed-levels", nets::exposed_levels(&none)),
         ("groups", nets::groups::groups(&none)),
@@ -286,7 +283,10 @@ fn a_place_s_cells_are_the_cells_petritype_dot_draws() {
     let net = |wanted: &str| &nets.iter().find(|(name, _)| *name == wanted).unwrap().1;
     assert_eq!(cells_of(net("trays"), "Field"), ["Orders In", "Shots Out"]);
     for station in ["Depot", "Central", "Harbour", "Airport"] {
-        assert_eq!(cells_of(net("transit"), station), ["Door"]);
+        assert_eq!(
+            cells_of(net("transit"), station),
+            ["Door", "Departure Signal"]
+        );
     }
     assert_eq!(cells_of(net("post-office"), "Posts"), ["Inbox", "Ledger"]);
     assert_eq!(cells_of(net("kiln"), "Crates"), ["Slots"]);
@@ -464,8 +464,10 @@ fn without_reaches() -> Vec<(String, Vec<f32>)> {
 /// cells came to the layout: for each layout, how many numbers and their
 /// [`digest`]. The workshop's three are its own since it gained `Sent` and
 /// `Ship` (2026-12-18), the kitchen's since it gained `Line Up`
-/// (2026-12-19), and the depot's since it gained `pick`, `scan`,
-/// `consolidate` and `send_back` (2026-12-22), each as its Python twin did:
+/// (2026-12-19), the depot's since it gained `pick`, `scan`,
+/// `consolidate` and `send_back` (2026-12-22), and the levels' and the turns'
+/// since the first gained their gates and the second took the place of the net
+/// of the stepping rules (2026-12-31), each as its Python twin did:
 /// nets without a reach still.
 const BEFORE: [(&str, usize, u64); 59] = [
     ("parcel-distribution, down", 105, 0xcf9f940e3fa818a4),
@@ -488,22 +490,18 @@ const BEFORE: [(&str, usize, u64); 59] = [
         93,
         0x69ba43d0782c85fe,
     ),
-    ("stepping-rules, down", 99, 0x28fe6be277d2ffaf),
-    ("stepping-rules, right", 99, 0x6eaf2a3f84b1a69a),
-    (
-        "stepping-rules, down, labels not fitted",
-        99,
-        0x28fe6be277d2ffaf,
-    ),
-    ("levels, down", 193, 0x61e5c400ea495ebb),
-    ("levels, right", 193, 0x0b7a91944b94d775),
-    ("levels, down, labels not fitted", 193, 0x61e5c400ea495ebb),
-    ("exposed-levels, down", 193, 0x61e5c400ea495ebb),
-    ("exposed-levels, right", 193, 0x0b7a91944b94d775),
+    ("turns, down", 85, 0xc7205aa5a74e9a01),
+    ("turns, right", 85, 0x65592a470e9995f2),
+    ("turns, down, labels not fitted", 85, 0xc7205aa5a74e9a01),
+    ("levels, down", 235, 0x7f44c9a91cac8285),
+    ("levels, right", 235, 0xc025076422c1615a),
+    ("levels, down, labels not fitted", 235, 0x7f44c9a91cac8285),
+    ("exposed-levels, down", 235, 0x7f44c9a91cac8285),
+    ("exposed-levels, right", 235, 0xc025076422c1615a),
     (
         "exposed-levels, down, labels not fitted",
-        193,
-        0x61e5c400ea495ebb,
+        235,
+        0x7f44c9a91cac8285,
     ),
     ("groups, down", 109, 0x99e151c3d9facfb1),
     ("groups, right", 109, 0x3118fcabf80fcd15),

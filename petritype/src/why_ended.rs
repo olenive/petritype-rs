@@ -199,8 +199,8 @@ impl Eq for HeldBackBy {}
 pub enum NotFiredHere {
     /// The net is around the run's net, or beside it.
     Around,
-    /// It is inside a place whose [stepping](crate::Stepping) is passive.
-    Passive,
+    /// It is [driven](crate::NetBuilder::autonomous), or inside a net that is.
+    Driven,
     /// It is held still for a transition that waits for its token.
     HeldStill,
 }
@@ -210,7 +210,7 @@ impl NotFiredHere {
     pub fn name(self) -> &'static str {
         match self {
             NotFiredHere::Around => "around",
-            NotFiredHere::Passive => "passive",
+            NotFiredHere::Driven => "driven",
             NotFiredHere::HeldStill => "held_still",
         }
     }
@@ -309,8 +309,9 @@ struct Here<'a> {
     own_token: bool,
     /// Whether a firing has taken a token on the way.
     taken: bool,
-    /// Whether it is inside a passive place, and held still for a transition.
-    passive: bool,
+    /// Whether it is driven, or inside a net that is, and held still for a
+    /// transition.
+    driven: bool,
     still: bool,
     /// The nets that the nets around it hold still.
     above: &'a [NetId],
@@ -470,8 +471,8 @@ impl Names<'_> {
             if fires || matches!(kind, DueKind::Try(_)) {
                 by.extend(self.thread(here, index, firing_of_kind(kind)));
             }
-            let why = match (here.passive, here.still) {
-                (true, _) => Some(NotFiredHere::Passive),
+            let why = match (here.driven, here.still) {
+                (true, _) => Some(NotFiredHere::Driven),
                 (false, true) => Some(NotFiredHere::HeldStill),
                 (false, false) => None,
             };
@@ -571,7 +572,7 @@ impl Names<'_> {
             path.push(inside.step.clone());
             let mut stands = here.stands.clone();
             stands.extend(here.net.stand_of(&inside.step));
-            let passive = here.net.steps_past(inside.step.place());
+            let driven = here.net.drives(inside.step.place());
             self.walk(&Here {
                 net: inside.net,
                 path: &path,
@@ -581,7 +582,7 @@ impl Names<'_> {
                 at_port: here.at_port || as_held == HeldAs::AtPort,
                 own_token: by_token && inside.held && inside.at_rest,
                 taken: here.taken || !inside.at_rest,
-                passive: here.passive || passive,
+                driven: here.driven || driven,
                 still: here.still || above.contains(&inside.net.id),
                 above: &above,
             });
@@ -591,7 +592,7 @@ impl Names<'_> {
     /// What is due in `here` that the run waits for: by its instant and the
     /// reading; what waits in a held net; and, for a run given no instant,
     /// later, in a net it fires in, or, a try or a deadline between tries, in a
-    /// passive place's. What was named.
+    /// driven one. What was named.
     fn dues(&mut self, here: &Here<'_>) -> Vec<(usize, Option<FiringId>)> {
         let mut named = Vec::new();
         for due in here.net.own_dues_in_order(self.by.asks) {
@@ -621,7 +622,7 @@ impl Names<'_> {
                     let between = matches!(kind, DueKind::Try(_) | DueKind::Deadline(_));
                     if self.by.until.is_none()
                         && here.held == HeldAs::Free
-                        && (between || !here.passive)
+                        && (between || !here.driven)
                     {
                         let dated = self.dated(here, due, None);
                         named.push((index, firing_of_kind(kind)));
@@ -645,7 +646,7 @@ impl Names<'_> {
     /// What of `here` rests on what is enabled: each launch that waits for a
     /// thread; that the net is held with something enabled in it; and each
     /// transition that waits for a token in use, in a net the run fires in or
-    /// one held so. Nothing of a net in a passive place, whose token a firing
+    /// one held so. Nothing of a driven net, of one whose token a firing
     /// has taken, or that one holds at a port. What was named, with `named`.
     fn enabled(
         &mut self,
@@ -679,7 +680,7 @@ impl Names<'_> {
                 Some(_) => {}
             }
         }
-        if here.passive || here.taken || here.at_port {
+        if here.driven || here.taken || here.at_port {
             return named;
         }
         if !here.net.readiness().busy {
@@ -910,7 +911,7 @@ impl Net {
                     cancel_asked: false,
                 },
             });
-        // What is due by an instant may be in a passive place's net, which a
+        // What is due by an instant may be in a driven net, which a
         // net that has nothing else to tell does not tell the net around it.
         let passes_quiet = by.until.is_none() || self.due_as_noted().is_none_or(|due| due > now);
         let mut names = Names {
@@ -940,7 +941,7 @@ impl Net {
                 at_port: false,
                 own_token: false,
                 taken: false,
-                passive: false,
+                driven: false,
                 still: false,
                 above: &self.held_from_around(),
             });
@@ -1280,10 +1281,10 @@ impl Net {
         Some(crate::PlaceId(at as u32))
     }
 
-    /// Whether no step of this net enters the nets of its place `place`.
-    fn steps_past(&self, place: crate::PlaceId) -> bool {
+    /// Whether the nets of this net's place `place` are driven.
+    fn drives(&self, place: crate::PlaceId) -> bool {
         let slot = self.places.get(place.0 as usize);
-        slot.is_some_and(|slot| slot.meta.stepping == crate::Stepping::Passive)
+        slot.is_some_and(|slot| !slot.meta.autonomous)
     }
 }
 

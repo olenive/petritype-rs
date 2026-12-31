@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{
     AnyAmount, Clock, Command, ExternalState, Guard, Lent, Nested, Net, NetBuilder, NetError,
-    PathStep, PlaceId, PlaceRef, Stepping, TakeArc, Timing, TokenId, TransitionId,
+    PathStep, PlaceId, PlaceRef, TakeArc, Timing, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -89,7 +89,6 @@ fn world(count: usize) -> World {
     let mut b = NetBuilder::new();
     let nets = b.place_nested::<Carrier>("Nets");
     let numbers = b.place::<u32>("Numbers");
-    b.stepping(nets, Stepping::TakeTurns);
     b.seed(numbers, 0..100);
     b.exposed();
     let tick = b
@@ -613,7 +612,6 @@ fn turns_go_round_the_nets_with_something_to_do_in_their_order() {
 fn a_net_waiting_for_the_clock_takes_its_turn_when_it_is_due() {
     let mut b = NetBuilder::new();
     let nets = b.place_nested::<Net>("Nets");
-    b.stepping(nets, Stepping::TakeTurns);
     b.exposed();
     b.clock(Clock::simulated(SystemTime::UNIX_EPOCH));
     let mut net = b.build().unwrap();

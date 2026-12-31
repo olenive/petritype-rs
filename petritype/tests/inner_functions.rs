@@ -121,6 +121,7 @@ fn a_token_is_busy_while_a_firing_that_a_fire_launched_runs_in_its_net() {
         status.waiting_for_free_token
     };
     assert!(!waits(&net), "the desk is free");
+    net.had_its_turn();
     let firing = net.fire(None).unwrap().expect("the desk's work");
     assert_eq!(firing.path().len(), 1, "inside");
     assert!(waits(&net), "the desk is busy as the fire answers");

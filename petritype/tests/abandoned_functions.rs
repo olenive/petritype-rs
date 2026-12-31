@@ -246,7 +246,8 @@ fn the_refusal_covers_the_net_and_every_net_inside_it() {
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
 
-    // Inner first: the inner `Slow` fires, and runs out of time.
+    // The net inside has the turn: its `Slow` fires, and runs out of time.
+    net.had_its_turn();
     let firing = net.fire_with(None, Launch::WAIT).unwrap();
     let firing = firing.expect("the inner Slow");
     let failed = firing

@@ -153,7 +153,7 @@ fn a_net_no_template_built_is_shown_without_a_name_and_is_not_injected() {
         form,
         json!({
             "marking": {"Water": []}, "params": {"pumps": 2},
-            "switched_on": {"Pump 1": true, "Pump 2": true}, "stepping": {}, "counts": {},
+            "switched_on": {"Pump 1": true, "Pump 2": true}, "autonomous": {}, "counts": {},
             "highest_firing": 0,
         })
     );

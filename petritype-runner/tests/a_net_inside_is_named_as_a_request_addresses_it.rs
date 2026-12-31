@@ -113,7 +113,9 @@ fn carrying(place: &str, inner: Net) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     let place = b.place_nested::<Net>(place);
     b.seed(place, [inner]);
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Yard`, whose token carries `ship`, and `Unload`, which would take it.
@@ -128,7 +130,9 @@ fn yard(ship: Net) -> Result<Net, BuildError> {
         |_: Lent<Net>| {},
     )
     .inline();
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Quay`, a subnet place whose net's port `Dock` has a token that carries
@@ -148,7 +152,9 @@ fn quay(ship: Net) -> Result<Net, BuildError> {
         |_: Lent<Net>| {},
     )
     .inline();
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A subnet's net: its port `Inbox` holds a letter that its `Peek` reads in
@@ -191,7 +197,9 @@ fn office(desk: Net) -> Result<Net, BuildError> {
             .ok_or_else(|| "no letter".to_owned())?;
         Ok(Some(Command::remove(window, letter)))
     }));
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A subnet's net: `Desk`, a subnet place holding `desk`, and `Grab`,
@@ -207,10 +215,12 @@ fn floor_with(desk: Net) -> Result<Net, BuildError> {
         |_: Lent<u32>| {},
     )
     .inline();
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
-/// A subnet's net: `Desk`, a passive subnet place whose net's port `Inbox`
+/// A subnet's net: `Desk`, a driven subnet place whose net's port `Inbox`
 /// holds a letter its `File` would take, and `Glance`, which reads the
 /// letter through the port and waits for its launch.
 fn floor() -> Result<Net, BuildError> {
@@ -237,14 +247,18 @@ fn floor() -> Result<Net, BuildError> {
     )
     .inline()
     .waits_for_launch();
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Floor`, a subnet place holding `floor`.
 fn building(floor: Net) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     b.subnet_place("Floor", floor);
-    b.build()
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// A net whose `Ring` is timed ten seconds on.
@@ -329,7 +343,9 @@ fn keeper(gate: &Gate, template: Option<&'static str>) -> Result<Net, LoadError>
     )
     .inline()
     .waits_for_launch();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// Where the yard of a net held still is, and so the net around its ship:

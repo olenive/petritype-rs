@@ -466,7 +466,11 @@ fn a_change_at_a_port_moves_the_stamps_of_both_nets() {
 
 #[test]
 fn a_firing_of_the_subnet_at_its_port_moves_the_net_around() {
-    let mut net = Served::new(tavern);
+    let mut net = Served::new(|| {
+        let mut tavern = tavern();
+        tavern.had_its_turn();
+        tavern
+    });
     let lines = read(net.ask("fire", json!({})));
     let inner: Vec<&Value> = told(&lines, "nested")
         .into_iter()

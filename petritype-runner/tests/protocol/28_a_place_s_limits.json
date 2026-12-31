@@ -113,7 +113,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -1267,7 +1267,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -2119,7 +2119,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -2954,7 +2954,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -5189,7 +5189,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -6180,7 +6180,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -7192,7 +7192,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -8427,7 +8427,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -10015,7 +10015,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -11448,7 +11448,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -12454,7 +12454,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",
@@ -13795,7 +13795,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "inner_first"
+         "autonomous": true
         },
         {
          "name": "Sold",

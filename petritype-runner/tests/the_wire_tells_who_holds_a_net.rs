@@ -111,7 +111,9 @@ fn field_with(
         }
     }
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 fn field(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
@@ -156,7 +158,9 @@ fn readers(_: &Params, _: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
     )
     .inline();
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// `Yard` holds a cart, which holds a crate, a bare net, in its nested
@@ -184,7 +188,9 @@ fn carts(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
         },
     );
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// The loaded net's `Yard` holds a net whose `Lot` holds a net whose
@@ -219,12 +225,15 @@ fn chain(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
     )
     .inline();
     b.exposed();
-    let middle = b.build()?;
+    let mut middle = b.build()?;
+    middle.had_its_turn();
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
     b.seed(yard, [middle]);
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 /// The subnet `Harbour`, whose port `Bay` holds a 5 and whose own `Peek`
@@ -267,7 +276,9 @@ fn harbour(_: &Params, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError>
     )
     .real_time_limit(LIMIT);
     b.exposed();
-    Ok(b.build()?)
+    let mut net = b.build()?;
+    net.had_its_turn();
+    Ok(net)
 }
 
 // ----- the harness -----------------------------------------------------------------

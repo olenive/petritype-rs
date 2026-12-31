@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
     Clock, ClockWaiting, DueKind, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net,
-    NetBuilder, Outcome, Stepping, TakeArc, Timing, Waiting,
+    NetBuilder, Outcome, TakeArc, Timing, Waiting,
 };
 
 use crate::support;
@@ -143,7 +143,7 @@ fn placed(mut inner: NetBuilder, at: Where, clock: Clock) -> Net {
     } else {
         let tills = b.place_nested::<Net>("Tills");
         b.seed(tills, [inner.build().unwrap()]);
-        b.stepping(tills, Stepping::Passive);
+        b.autonomous(tills, false);
         let calls = b.place::<u32>("Calls");
         b.seed(calls, [1]);
         b.transition(

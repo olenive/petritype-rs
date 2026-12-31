@@ -129,7 +129,7 @@ fn shelf() -> Result<Net, LoadError> {
     let mut carried = NetBuilder::new();
     with_token(&mut carried, "Carried").timing(Timing::after(secs(20)));
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     b.seed(shelf, [carried.build()?]);
     with_token(&mut b, "Hold").waits_for_launch();
     Ok(b.build()?)
@@ -579,7 +579,7 @@ fn a_state_carries_no_waiting_where_a_try_is_due_in_a_passive_net() {
     let mut b = NetBuilder::new();
     b.clock(petritype::Clock::simulated(start()));
     let lot = b.place_nested::<Net>("Lot");
-    b.stepping(lot, Stepping::Passive);
+    b.autonomous(lot, false);
     b.seed(lot, [till().unwrap()]);
     let hold_id = with_token(&mut b, "Hold").waits_for_launch().id();
     let mut host = Host::new("lot", b.build().unwrap());

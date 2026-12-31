@@ -18,8 +18,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary}
 use petritype::{
     Clock, DueKind, EndReason, ExternalState, Guard, HeldBackBy, HolderState, HorizonForRunsInside,
     Lent, Loan, ManualTime, Net, NetBuilder, NotFiredHere, PassOn, PathStep, PlaceId, PlaceRef,
-    ReadArc, Stepping, SurveyArc, TakeArc, Timing, TransitionBuilder, WaitedFor, WaitedForKind,
-    Waiting,
+    ReadArc, SurveyArc, TakeArc, Timing, TransitionBuilder, WaitedFor, WaitedForKind, Waiting,
 };
 
 use EndReason::{
@@ -337,7 +336,7 @@ fn r5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire_it() 
         for minutes in [10, 4] {
             let mut net = still(|b| {
                 let tills = b.place_nested::<Net>("Tills");
-                b.stepping(tills, Stepping::Passive);
+                b.autonomous(tills, false);
                 b.seed(
                     tills,
                     [inner(|b| {
@@ -543,7 +542,7 @@ fn r10_what_came_due_after_the_instant_is_not_named_however_late_the_run_looks()
         let source = ManualTime::new(at(0));
         let mut net = net_of(1.0, &source, |b| {
             let tills = b.place_nested::<Net>("Tills");
-            b.stepping(tills, Stepping::Passive);
+            b.autonomous(tills, false);
             b.seed(
                 tills,
                 [inner(|b| {
@@ -1129,7 +1128,7 @@ fn r27_at_something_due_around_everything_due_by_then_is_named() {
             let beside = inner(|b| timed(b, "Polish", 6));
             let car = inner(|b| {
                 let radios = b.place_nested::<Net>("Radios");
-                b.stepping(radios, Stepping::Passive);
+                b.autonomous(radios, false);
                 b.seed(radios, [inner(|b| timed(b, "Tune", 6))]);
                 timed(b, "Strip", 4);
             });
@@ -1327,7 +1326,7 @@ fn a_firing_in_flight_around_is_named_whatever_else_kept_the_clock() {
     };
     let tunes = |b: &mut NetBuilder| {
         let radios = b.place_nested::<Net>("Radios");
-        b.stepping(radios, Stepping::Passive);
+        b.autonomous(radios, false);
         b.seed(radios, [inner(|b| timed(b, "Tune", 0))]);
     };
     let once = Limits {
@@ -1665,7 +1664,7 @@ fn what_is_due_in_a_passive_net_deeper_down_is_named() {
     for mode in MODES {
         let car = inner(|b| {
             let radios = b.place_nested::<Net>("Radios");
-            b.stepping(radios, Stepping::Passive);
+            b.autonomous(radios, false);
             b.seed(radios, [inner(|b| timed(b, "Tune", 6))]);
         });
         let mut net = yard(HorizonForRunsInside::default(), [car], |_| {});

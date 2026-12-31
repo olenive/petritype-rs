@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use petritype::{
     Clock, DeadlinePassed, Event, Firing, FiringId, Lent, Net, NetBuilder, ReadArc, Reservation,
-    Stepping, TakeArc,
+    TakeArc,
 };
 
 use crate::support;
@@ -121,7 +121,7 @@ fn of_two_firings_that_held_the_net_the_last_to_let_it_go_is_named() {
         b.exposed();
         b.clock(Clock::simulated(nine()));
         let bay = b.place_nested::<Net>("Bay");
-        b.stepping(bay, Stepping::Passive);
+        b.autonomous(bay, false);
         let carried = if deep {
             let mut middle = NetBuilder::new();
             middle.exposed();

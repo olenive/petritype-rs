@@ -2064,7 +2064,7 @@ mod tests {
     use crate::test_support::{Gate, Waiting};
     use crate::{
         Command, Counts, Event, FailureKind, Firing, FiringId, Launch, Lent, Net, NetBuilder,
-        Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, Stepping, SubnetRef, TakeArc, TokenId,
+        Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, SubnetRef, TakeArc, TokenId,
         TransitionId,
     };
 
@@ -2089,7 +2089,7 @@ mod tests {
         let mut b = NetBuilder::new();
         b.exposed();
         let desks = b.place_nested::<Net>("Desks");
-        b.stepping(desks, Stepping::Passive);
+        b.autonomous(desks, false);
         b.seed(desks, [desk(), desk()]);
         let (starts, started) = mpsc::channel();
         let (go, goes) = mpsc::channel::<()>();
@@ -2167,7 +2167,7 @@ mod tests {
         b.seed(inbox, [1, 2, 3]);
         b.seed(spare, [9]);
         b.seed(desks, [NetBuilder::new().build().expect("an empty net")]);
-        b.stepping(desks, Stepping::Passive);
+        b.autonomous(desks, false);
         let room = b.subnet_place("Room", NetBuilder::new().build().expect("an empty net"));
         let copy = b
             .transition(

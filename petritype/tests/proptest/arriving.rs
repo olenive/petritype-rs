@@ -16,8 +16,7 @@ use proptest::prelude::*;
 
 use petritype::control::Value;
 use petritype::{
-    Lent, Net, NetBuilder, NetError, NetId, PlaceId, PlaceRef, QuantityRef, Reach, Stepping,
-    TakeArc,
+    Lent, Net, NetBuilder, NetError, NetId, PlaceId, PlaceRef, QuantityRef, Reach, TakeArc,
 };
 
 use crate::common::seeded;
@@ -124,7 +123,7 @@ fn tavern() -> (Net, Tavern) {
     let jobs = b.port_of::<u32>(cellar, "Jobs");
     let keg = b.quantitative_port_of::<i64>(cellar, "Keg");
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     b.seed(shelf, [crate_of_bottles(), crate_of_bottles()]);
     draws(&mut b, "Pour", (jobs, keg), false, false);
     draws(&mut b, "Spill", (jobs, keg), true, false);
@@ -208,7 +207,7 @@ impl Town {
         let mut b = NetBuilder::new();
         b.exposed();
         let road = b.place_nested::<Net>("Road");
-        b.stepping(road, Stepping::Passive);
+        b.autonomous(road, false);
         let mut net = b.build().expect("a town");
         let notes = Arc::new(Mutex::new(Notebook::default()));
         let told = Arc::new(Mutex::new(Vec::new()));

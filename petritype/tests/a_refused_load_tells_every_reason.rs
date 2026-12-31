@@ -12,7 +12,7 @@ use std::cell::RefCell;
 
 use petritype::{
     BuildError, CommandError, EncapsulatedRefusal, Launch, Lent, Marking, Net, NetBuilder,
-    NetError, Params, PathStep, ReadArc, Stepping, TakeArc, Templates,
+    NetError, Params, PathStep, ReadArc, TakeArc, Templates,
 };
 use serde_json::{Map, Value, json};
 
@@ -139,7 +139,7 @@ fn yard(templates: &Templates) -> Result<Net, BuildError> {
     b.subnet_place("North", new("Bay"));
     let crates = b.place_nested::<Crate>("Crates");
     b.serializable(crates);
-    b.stepping(crates, Stepping::Passive);
+    b.autonomous(crates, false);
     let south = b.subnet_place("South", new("Bay"));
     let gate = b.port_of::<i64>(south, "Gate");
     b.param("speed", 3_i64);
@@ -1006,7 +1006,7 @@ fn the_firings_under_way_are_told_level_by_level() {
         b.subnet_place("West", new("Yard"));
         let garage = b.place_nested::<Net>("Garage");
         b.serializable(garage);
-        b.stepping(garage, Stepping::Passive);
+        b.autonomous(garage, false);
         b.seed(garage, [new("Town")]);
         b.subnet_place("East", new("Yard"));
         b.build()

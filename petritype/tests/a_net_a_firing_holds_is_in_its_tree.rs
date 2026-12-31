@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, ExternalState, Lent, Net, NetBuilder, NetError, PathStep, Reservation, Stepping,
-    TakeArc, Timing, Waiting,
+    Clock, ExternalState, Lent, Net, NetBuilder, NetError, PathStep, Reservation, TakeArc, Timing,
+    Waiting,
 };
 
 use crate::support;
@@ -124,7 +124,7 @@ impl Yard {
         b.exposed();
         let place = |b: &mut NetBuilder, name: &str| {
             let place = b.place_nested::<Net>(name);
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
             place
         };
         let bay = if at.port {

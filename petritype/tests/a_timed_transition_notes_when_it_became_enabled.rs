@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    Clock, Guard, Launch, Lent, ManualTime, Net, NetBuilder, NetError, PassOn, ReadArc, Stepping,
-    TakeArc, Timing, TransitionId,
+    Clock, Guard, Launch, Lent, ManualTime, Net, NetBuilder, NetError, PassOn, ReadArc, TakeArc,
+    Timing, TransitionId,
 };
 
 use crate::support;
@@ -951,7 +951,7 @@ fn a_net_entering_a_tree_with_another_clock_starts_over() {
     let mut b = still();
     let bay = b.subnet_place("Bay", inner).id();
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     let mut net = b.build().unwrap();
     let in_the_bay = net.subnet(bay).unwrap();
     let status = in_the_bay.transition_status(ping).unwrap();

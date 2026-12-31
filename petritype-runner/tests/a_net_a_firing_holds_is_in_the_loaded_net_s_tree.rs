@@ -260,9 +260,9 @@ fn quay(on_a_thread: bool, gate: &Gate) -> NetBuilder {
     yard.exposed();
     bay(&mut yard, "Box", papers(), false);
     let yards = bay(&mut b, "Yards", yard.build().unwrap(), false);
-    b.stepping(yards, petritype::Stepping::Passive);
+    b.autonomous(yards, false);
     let moved = b.place_nested::<Net>("Moved");
-    b.stepping(moved, petritype::Stepping::Passive);
+    b.autonomous(moved, false);
     let (held, tried) = (gate.clone(), AtomicBool::new(false));
     let mut mover = b.transition(
         "Move",
@@ -315,8 +315,8 @@ fn the_stamp_of_a_net_held_between_tries_goes_on() {
                     b.place_nested::<Net>("Chips"),
                     b.place_nested::<Net>("Tray"),
                 );
-                b.stepping(chips, petritype::Stepping::Passive);
-                b.stepping(tray, petritype::Stepping::Passive);
+                b.autonomous(chips, false);
+                b.autonomous(tray, false);
                 b.seed(chips, [papers(), papers()]);
                 b.transition(
                     "Tick",

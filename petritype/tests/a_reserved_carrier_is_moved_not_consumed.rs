@@ -15,8 +15,8 @@ use crate::support;
 use petritype::control::Value;
 use petritype::{
     FailureKind, Firing, FiringInfo, Launch, Lent, Net, NetBuilder, NetError, NetId, Outcome,
-    PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, TakeArc, TokenId,
-    TokenUse, TransitionId,
+    PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, TakeArc, TokenId, TokenUse,
+    TransitionId,
 };
 use support::gate::Gate;
 
@@ -81,8 +81,8 @@ fn around(
     let dock = b.place_nested::<Net>("Dock");
     let yard = b.place_nested::<Net>("Yard");
     let gone = b.place::<u32>("Gone");
-    b.stepping(dock, Stepping::Passive);
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(dock, false);
+    b.autonomous(yard, false);
     b.exposed();
     b.seed(dock, carriers);
     let t = declare(&mut b, dock, yard, gone);
@@ -434,8 +434,8 @@ fn boarding(reach: Reach, whole: bool) -> (Net, PlaceRef<Net>, PlaceRef<Net>, Tr
     let dock = b.place_nested::<Net>("Dock");
     let ferries = b.place_nested::<Net>("Ferries");
     let sunk = b.place::<u32>("Sunk");
-    b.stepping(dock, Stepping::Passive);
-    b.stepping(ferries, Stepping::Passive);
+    b.autonomous(dock, false);
+    b.autonomous(ferries, false);
     b.seed(dock, [worker()]);
     b.seed(ferries, [ferry()]);
     let arcs = (

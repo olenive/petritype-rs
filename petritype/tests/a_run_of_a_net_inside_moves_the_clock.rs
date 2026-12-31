@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
     Clock, ExternalState, Guard, HorizonForRunsInside, Lent, ManualTime, Nested, Net, NetBuilder,
-    NetError, NetId, PlaceRef, ReadArc, Stepping, TakeArc, Timing, Waiting,
+    NetError, NetId, PlaceRef, ReadArc, TakeArc, Timing, Waiting,
 };
 
 use crate::support::gate::{Gate, Returns};
@@ -250,7 +250,7 @@ fn a6_it_ends_at_what_is_due_in_a_passive_place_s_net_inside_its_own() {
     for mode in MODES {
         let mut b = car_builder(&[8]);
         let boot = b.place_nested::<Net>("Boot");
-        b.stepping(boot, Stepping::Passive);
+        b.autonomous(boot, false);
         b.seed(boot, [car(&[3])]);
         let mut net = yard(&[], vec![car(&[]), b.build().unwrap()]);
         let (summary, rung) = local_run(&mut net, 2, mode, until(10));

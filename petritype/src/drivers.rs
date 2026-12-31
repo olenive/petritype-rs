@@ -5105,7 +5105,7 @@ mod tests {
             b.clock(crate::Clock::real().source(hand.clone()));
             b.subnet_place("Inside", inside.build().unwrap());
             let shelf = b.subnet_place("Shelf", passive.build().unwrap());
-            b.stepping(shelf, crate::Stepping::Passive);
+            b.autonomous(shelf, false);
             let mut net = b.build().unwrap();
             net.set_thread_limit(NonZeroUsize::new(2).unwrap());
             let (returned, returns) = mpsc::channel();

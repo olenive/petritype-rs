@@ -154,7 +154,7 @@ fn every_reason_is_told_in_its_order_and_nothing_changes() {
 fn a_net_a_scope_lends_tells_the_encapsulated_nets_around() {
     let mut b = NetBuilder::new();
     let shops = b.place_nested::<Net>("Shops");
-    b.stepping(shops, petritype::Stepping::Passive);
+    b.autonomous(shops, false);
     let mut inner = NetBuilder::new();
     let shelf = inner.place::<i64>("Shelf");
     inner.serializable(shelf);

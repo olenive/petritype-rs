@@ -744,7 +744,7 @@ fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
         let looks = Arc::new(AtomicUsize::new(0));
         let mut b = NetBuilder::new();
         let vats = b.place_nested::<Carrier>("Vats");
-        b.stepping(vats, Stepping::Passive);
+        b.autonomous(vats, false);
         b.exposed();
         let mut net = b.build().unwrap();
         let tokens: Vec<TokenId> = (0..count)

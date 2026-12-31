@@ -757,6 +757,65 @@ impl NetBuilder {
         None
     }
 
+    /// Says whether the nets a place holds are *autonomous*, as they are
+    /// unless this says otherwise, or *driven*. [`Net::set_autonomous`]
+    /// changes it later. A second call replaces the first.
+    ///
+    /// An autonomous net fires on its own, in turn with the net around it
+    /// ([turns](crate::Nested#turns)), in an unnamed [`Net::fire`] of that net
+    /// and in every [run](crate::drivers) of it. A driven net fires only when
+    /// the program fires it, through [`Net::nested_scope`] or
+    /// [`Net::subnet_scope`], and so do the nets inside it.
+    ///
+    /// `place` is a place whose tokens carry nets
+    /// ([`place_nested`](NetBuilder::place_nested)), as a [`PlaceRef`], or
+    /// a [subnet place](NetBuilder::subnet_place), as a [`SubnetRef`].
+    ///
+    /// ```
+    /// use petritype::{Launch, Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut inner = NetBuilder::new();
+    /// let todo = inner.place::<u32>("Todo");
+    /// let done = inner.place::<u32>("Done");
+    /// inner.seed(todo, [1]);
+    /// inner.transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done").passing_on("todo"),), |n: Lent<u32>| (n.pass_on(),));
+    /// let inner = inner.build()?;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let desk = b.place_nested::<petritype::Net>("Desk");
+    /// b.seed(desk, [inner]);
+    /// b.autonomous(desk, false);
+    /// let mut net = b.build()?;
+    ///
+    /// assert!(net.fire(None)?.is_none(), "the desk's net is driven");
+    /// let (token, _) = net.tokens(desk.id()).next().unwrap();
+    /// let fired = net.nested_scope(desk.id(), token, |nets| nets[0].1.fire_with(None, Launch::WAIT))??;
+    /// assert!(fired.is_some(), "the program fires it");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::NotNested`] from [`build`](NetBuilder::build) if the
+    /// place holds no nets of this net's own: it was declared with
+    /// neither [`place_nested`](NetBuilder::place_nested) nor
+    /// [`subnet_place`](NetBuilder::subnet_place), or it is a port of a
+    /// subnet place, whose nets have their turns in the subnet, as the
+    /// subnet's definition says. The call itself is infallible, as the other
+    /// per-place options are.
+    ///
+    /// # Panics
+    ///
+    /// If `place` came from a different builder.
+    pub fn autonomous(&mut self, place: impl PlaceHandle, autonomous: bool) {
+        let rule = if autonomous {
+            Stepping::InnerFirst
+        } else {
+            Stepping::Passive
+        };
+        self.stepping(place, rule);
+    }
+
     /// Sets how the nets a place holds take their turns beside the net
     /// around them: [`Stepping::InnerFirst`] (the default),
     /// [`TakeTurns`](Stepping::TakeTurns),

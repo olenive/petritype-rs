@@ -1287,8 +1287,7 @@ fn a_wait_for_a_try_tells_the_return_of_a_function_abandoned_inside_that_holds_i
 fn office_with_a_return_untold_in_a_passive_net() -> Office {
     let mut office = office();
     let (net, desk, work, gate) = (&mut office.net, office.desk, office.work, &office.gate);
-    net.set_stepping(desk.id(), petritype::Stepping::Passive)
-        .unwrap();
+    net.set_autonomous(desk.id(), false).unwrap();
     inside(net, desk, |inner| {
         inner.fire_with(work, limited(1)).unwrap().expect("named");
     });

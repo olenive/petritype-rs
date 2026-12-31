@@ -18,8 +18,8 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder,
-    NotEnabledReason, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, SurveyArc, TakeArc,
-    Timing, TokenId, TransitionId,
+    NotEnabledReason, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc, Timing,
+    TokenId, TransitionId,
 };
 
 // ----- a carrier whose room another arc's number follows --------------------
@@ -67,7 +67,7 @@ fn loading(xs: &[u32], names: Names, timing: Option<Timing>) -> Loading {
     let x = b.place::<u32>("X");
     let carriers = b.place_nested::<Net>("Carriers");
     let goods = b.place::<u32>("Xs");
-    b.stepping(carriers, Stepping::Passive);
+    b.autonomous(carriers, false);
     b.seed(x, xs.iter().copied());
     b.seed(carriers, [bay(1), bay(2)]);
     b.seed(goods, [11, 12]);
@@ -601,7 +601,7 @@ impl Compared {
     fn bays(&mut self, rooms: &[u32], in_use: Option<u32>) -> PlaceRef<Net> {
         let at = self.places.len();
         let place = self.b.place_nested::<Net>(format!("P{at}"));
-        self.b.stepping(place, Stepping::Passive);
+        self.b.autonomous(place, false);
         self.b.seed(place, rooms.iter().map(|&room| bay(room)));
         if let Some(room) = in_use {
             let looked =

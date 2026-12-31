@@ -263,8 +263,7 @@ mod saved {
         assert_eq!(choice(&mut restored), Some(left), "the cursor is not saved");
 
         let desk = net.place_named("Desk").expect("Desk");
-        net.set_stepping(desk, Stepping::Passive)
-            .expect("Desk holds nets");
+        net.set_autonomous(desk, false).expect("Desk holds nets");
         let mut duplicate = net.duplicate().expect("a duplicate");
         assert_eq!(
             (duplicate.tie_break(), duplicate.stepping(desk)),
@@ -334,7 +333,7 @@ fn carousel_that(stepping: Stepping, workers: &[u32], inline: bool) -> Carousel 
     let desk = b.place_nested::<Net>("Desk");
     let shelf = b.place_nested::<Net>("Shelf");
     b.stepping(desk, stepping);
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     b.seed(wheel, [0]);
     b.seed(desk, workers.iter().map(|&jobs| worker(jobs)));
     b.seed(shelf, [worker(5)]);

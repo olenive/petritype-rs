@@ -1083,7 +1083,7 @@ fn recheck_in_counts_only_the_nets_a_step_enters() {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, petritype::Stepping::Passive);
+    b.autonomous(shelf, false);
     b.seed(shelf, [timed()]);
     assert_eq!(
         b.build().unwrap().recheck_in(),
@@ -1229,9 +1229,7 @@ fn set_stepping_forgets_kept_readiness() {
     assert_eq!(outer.waiting(), None);
 
     // Switching to Passive must forget the kept readiness summary.
-    outer
-        .set_stepping(sub.id(), petritype::Stepping::Passive)
-        .unwrap();
+    outer.set_autonomous(sub.id(), false).unwrap();
     assert!(outer.is_quiescent_deep());
     assert_eq!(outer.waiting(), None);
 

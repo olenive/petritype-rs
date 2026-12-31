@@ -278,8 +278,7 @@ fn towing(inner: Net, stepping: Stepping) -> Net {
 fn an_enabled_transition_in_a_driven_place_does_not_count() {
     let gate = Gate::new();
     let mut net = yard(vec![car_with(1, &gate, |_| {})]);
-    net.set_stepping(place(&net, "Cars"), Stepping::Passive)
-        .unwrap();
+    net.set_autonomous(place(&net, "Cars"), false).unwrap();
     assert_eq!(keys(&net, "Cars"), [true]);
     assert!(crushes(&net));
     let firing = at(&mut net, ("Cars", 0), |car| fire(car, "Drain oil"));
@@ -314,7 +313,7 @@ fn a_passive_place_further_out_does_not_change_the_key() {
     let mut b = still();
     b.exposed();
     let yards = b.place_nested::<Net>("Yards");
-    b.stepping(yards, Stepping::Passive);
+    b.autonomous(yards, false);
     // `Crush` finds no quiescent car, and a gate is enabled in the yard.
     let inner = yard_with(vec![car(1)], Some(quiescent()), |b, _| {
         b.transition("Open the gate", (), (), || ()).inline();
@@ -339,7 +338,7 @@ fn the_key_follows_a_place_that_changes_its_stepping_rule() {
     let cars = place(&net, "Cars");
     for _ in 0..2 {
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![false], false));
-        net.set_stepping(cars, Stepping::Passive).unwrap();
+        net.set_autonomous(cars, false).unwrap();
         assert_eq!((keys(&net, "Cars"), crushes(&net)), (vec![true], true));
         net.set_stepping(cars, Stepping::TakeTurns).unwrap();
     }
@@ -380,7 +379,7 @@ fn a_net_deeper_down_counts() {
     assert!(!crushes(&net));
     at(&mut net, ("Cars", 0), |car| {
         let engine = place(car, "Engine");
-        car.set_stepping(engine, Stepping::Passive).unwrap();
+        car.set_autonomous(engine, false).unwrap();
     });
     assert!(crushes(&net));
 }
@@ -513,7 +512,7 @@ fn the_key_is_not_worked_out_where_nothing_reads_it() {
     net.transition_statuses();
     assert_eq!(net.enabled().len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    net.set_stepping(cars, Stepping::Passive).unwrap();
+    net.set_autonomous(cars, false).unwrap();
     assert_eq!(net.step().unwrap().len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

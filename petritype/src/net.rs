@@ -327,6 +327,13 @@ pub struct PlaceInfo<'a> {
     /// place that holds no nets has no rule, and nor does a port of a
     /// subnet place, whose rule is its subnet's.
     pub stepping: Option<Stepping>,
+    /// Whether the nets the place holds are *autonomous*, so that they launch
+    /// in turn with this net, or *driven*, so that only the program fires
+    /// them, as [`Net::autonomous`] reads it. `Some` exactly for a place that
+    /// holds nets of this net's own: a `nested` place, or a subnet place
+    /// ([`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place)). A
+    /// port of a subnet place has `None` here: its subnet says it.
+    pub autonomous: Option<bool>,
     /// The keys the place derives from each of its tokens, each with its
     /// kind ([`KeyInfo`]), in the order
     /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; and last the
@@ -2286,6 +2293,10 @@ pub(crate) fn places_of<'a>(
             serializable: false,
             nested: slot.meta.nested.is_some(),
             stepping: slot.meta.holds_nets().then_some(slot.meta.stepping),
+            autonomous: slot
+                .meta
+                .holds_nets()
+                .then_some(slot.meta.stepping != Stepping::Passive),
             keys: match (&slot.meta.shows_quiescent, &slot.meta.keys) {
                 (Some(shown), _) => shown,
                 (None, Some(keys)) => &keys.declared,

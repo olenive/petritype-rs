@@ -10,8 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Event, Guard, Lent, ManualTime, Net, NetBuilder, Observing, Priority, Stepping, TakeArc,
-    Timing,
+    Clock, Event, Guard, Lent, ManualTime, Net, NetBuilder, Observing, Priority, TakeArc, Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -53,7 +52,7 @@ fn tanks(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.exposed();
     let tanks = b.place_nested::<Net>("Tanks");
-    b.stepping(tanks, Stepping::Passive);
+    b.autonomous(tanks, false);
     b.key(tanks, "level", move |tank: &Net| {
         let total: i64 = tank
             .tokens(level.id())

@@ -12,7 +12,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use petritype::{Filter, Lent, Net, NetBuilder, NetError, Reach, Stepping, TakeArc, Timing};
+use petritype::{Filter, Lent, Net, NetBuilder, NetError, Reach, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ fn tanks(shared: &Shared) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let tanks = b.place_nested::<Net>("Tanks");
-    b.stepping(tanks, Stepping::Passive);
+    b.autonomous(tanks, false);
     let noted = shared.clone();
     b.key(tanks, "level", move |tank: &Net| {
         let total: i64 = tank
@@ -237,7 +237,7 @@ fn yard() -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let sheds = b.place_nested::<Net>("Sheds");
-    b.stepping(sheds, Stepping::Passive);
+    b.autonomous(sheds, false);
     b.seed(sheds, [shed]);
     b.transition(
         "Weigh",

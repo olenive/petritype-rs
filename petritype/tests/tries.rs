@@ -2364,7 +2364,7 @@ fn a_run_launches_a_try_in_a_net_no_step_enters() {
         let mut b = NetBuilder::new();
         b.clock(Clock::simulated(nine()));
         let tills = b.place_nested::<Net>("Tills");
-        b.stepping(tills, petritype::Stepping::Passive);
+        b.autonomous(tills, false);
         b.seed(tills, [inner.net]);
         let mut net = b.build().unwrap();
         let token = net.tokens(tills.id()).next().unwrap().0;
@@ -2517,7 +2517,7 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
             Within::PassivePlace | Within::Place => {
                 let tills = b.place_nested::<Net>("Tills");
                 if within == Within::PassivePlace {
-                    b.stepping(tills, petritype::Stepping::Passive);
+                    b.autonomous(tills, false);
                 }
                 b.seed(tills, [till.net]);
                 tills.id()
@@ -2525,7 +2525,7 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
             Within::PassiveSubnet | Within::Subnet => {
                 let desk = b.subnet_place("Desk", till.net);
                 if within == Within::PassiveSubnet {
-                    b.stepping(desk, petritype::Stepping::Passive);
+                    b.autonomous(desk, false);
                 }
                 desk.id()
             }
@@ -2534,7 +2534,7 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
                 let tills = yard.place_nested::<Net>("Tills");
                 yard.seed(tills, [till.net]);
                 let shelf = b.place_nested::<Net>("Shelf");
-                b.stepping(shelf, petritype::Stepping::Passive);
+                b.autonomous(shelf, false);
                 b.seed(shelf, [yard.build().unwrap()]);
                 shelf.id()
             }
@@ -2659,7 +2659,7 @@ fn late_till(
                 b.subnet_place("Desk", till.net).id()
             } else {
                 let tills = b.place_nested::<Net>("Tills");
-                b.stepping(tills, petritype::Stepping::Passive);
+                b.autonomous(tills, false);
                 b.seed(tills, [till.net]);
                 tills.id()
             };
@@ -3080,7 +3080,7 @@ fn left_till(
                 Within::PassivePlace | Within::Place => {
                     let tills = b.place_nested::<Net>("Tills");
                     if within == Within::PassivePlace {
-                        b.stepping(tills, petritype::Stepping::Passive);
+                        b.autonomous(tills, false);
                     }
                     b.seed(tills, [till.net]);
                     tills.id()
@@ -3088,7 +3088,7 @@ fn left_till(
                 Within::PassiveSubnet | Within::Subnet => {
                     let desk = b.subnet_place("Desk", till.net);
                     if within == Within::PassiveSubnet {
-                        b.stepping(desk, petritype::Stepping::Passive);
+                        b.autonomous(desk, false);
                     }
                     desk.id()
                 }
@@ -3097,7 +3097,7 @@ fn left_till(
                     let tills = yard.place_nested::<Net>("Tills");
                     yard.seed(tills, [till.net]);
                     let shelf = b.place_nested::<Net>("Shelf");
-                    b.stepping(shelf, petritype::Stepping::Passive);
+                    b.autonomous(shelf, false);
                     b.seed(shelf, [yard.build().unwrap()]);
                     shelf.id()
                 }
@@ -3521,18 +3521,18 @@ fn a_try_due_in_a_net_held_for_a_waiting_transition_waits_until_the_hold_ends() 
             let mut desk = NetBuilder::new();
             let bay = desk.place_nested::<Net>("Bay");
             desk.port(bay);
-            desk.stepping(bay, petritype::Stepping::Passive);
+            desk.autonomous(bay, false);
             desk.seed(bay, [till.net]);
             let desk = b.subnet_place("Desk", desk.build().unwrap());
             b.port_of::<Net>(desk, "Bay")
         } else {
             let yard = b.place_nested::<Net>("Yard");
-            b.stepping(yard, petritype::Stepping::Passive);
+            b.autonomous(yard, false);
             b.seed(yard, [till.net]);
             yard
         };
         let moved = b.place_nested::<Net>("Moved");
-        b.stepping(moved, petritype::Stepping::Passive);
+        b.autonomous(moved, false);
         b.transition(
             "Move",
             (TakeArc::new(yard).named("till"),),
@@ -3647,7 +3647,7 @@ fn a_try_due_waits_while_a_function_is_abandoned_elsewhere_in_the_tree() {
             let mut b = NetBuilder::new();
             b.clock(Clock::simulated(nine()).source(hand.clone()));
             let tills = b.place_nested::<Net>("Tills");
-            b.stepping(tills, petritype::Stepping::Passive);
+            b.autonomous(tills, false);
             let slow_id = if slow == Slow::Beside {
                 let mut x = NetBuilder::new();
                 let slow_id = declare_slow(&mut x);

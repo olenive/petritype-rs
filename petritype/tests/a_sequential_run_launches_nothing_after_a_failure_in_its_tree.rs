@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Clock, Event, KeyRefused, Lent, ManualTime, Net, NetBuilder, PlaceRef, Stepping, TakeArc,
-    Timing, TransitionBuilder,
+    Clock, Event, KeyRefused, Lent, ManualTime, Net, NetBuilder, PlaceRef, TakeArc, Timing,
+    TransitionBuilder,
 };
 
 use crate::support;
@@ -91,7 +91,7 @@ fn a_failure_met_as_a_sequential_run_waits_for_its_own_firing_launches_no_due_tr
         b.exposed();
         b.clock(Clock::real().source(hand.clone()));
         let shed = b.subnet_place("Shed", shed.build().unwrap());
-        b.stepping(shed, Stepping::Passive);
+        b.autonomous(shed, false);
         doing(&mut b, "Charge", |call| call > 1)
             .inline()
             .tries(2)
@@ -198,7 +198,7 @@ fn bay(b: &mut NetBuilder, gate: &Gate) -> PlaceRef<Net> {
         true
     });
     let bays = b.place_nested::<Net>("Bays");
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     b.key(bays, "jobs", |bay: &Net| {
         let jobs = bay.place_named("In Mix").expect("declared");
         let left = bay.count(jobs) + bay.in_flight().len();

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use petritype::{
     Clock, Event, FailureKind, Firing, HolderState, Lent, Net, NetBuilder, PlaceId, ReadArc,
-    Stepping, TakeArc, Timing, TokenId, Waiting, WaitingHolder,
+    TakeArc, Timing, TokenId, Waiting, WaitingHolder,
 };
 
 use crate::support;
@@ -103,7 +103,7 @@ fn carried<'n>(net: &'n Net, place: &str) -> &'n Net {
 
 fn passive(b: &mut NetBuilder, name: &str, net: Net) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
-    b.stepping(place, Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, [net]);
     place
 }

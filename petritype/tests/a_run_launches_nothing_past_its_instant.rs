@@ -382,7 +382,7 @@ fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_fligh
                 b.exposed();
                 b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
                 let place = b.subnet_place("Lot", lot.build().unwrap());
-                b.stepping(place, Stepping::Passive);
+                b.autonomous(place, false);
                 let returns: Arc<Mutex<Option<Returns>>> = Arc::default();
                 let hears = Arc::clone(&returns);
                 doing(&mut b, "Tick", move || {
@@ -665,7 +665,7 @@ fn the_last_round_launches_only_a_try_that_was_due_by_the_instant() {
             b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
             let place = b.subnet_place("Till", till.build().unwrap());
             if passive {
-                b.stepping(place, Stepping::Passive);
+                b.autonomous(place, false);
             }
             let moves = hand.clone();
             looks(&mut b, move || move_to(&moves, 15));
@@ -739,7 +739,7 @@ fn a_recheck_that_passed_meanwhile_does_not_stand_in_for_what_was_due() {
         b.exposed();
         b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         let place = b.subnet_place("Lot", lot.build().unwrap());
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         mix(&mut b, &hand);
         timed_on_a_thread(&mut b, "Bake", 5);
         let mut net = b.build().unwrap();

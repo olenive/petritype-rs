@@ -71,7 +71,7 @@ fn field_reaching<E: std::error::Error + Send + Sync + 'static>(
     let field = b.place_nested::<Net>("Field");
     b.seed(orders, [1]);
     b.seed(field, [held]);
-    b.stepping(field, Stepping::Passive);
+    b.autonomous(field, false);
     b.exposed();
     b.transition(
         "Use",

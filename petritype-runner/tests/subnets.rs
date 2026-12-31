@@ -508,7 +508,7 @@ fn yard(_: &Params) -> Result<Net, LoadError> {
     let pool = b.place_nested::<Net>("Pool");
     let yard = b.subnet_place("Yard", inside);
     let bench = b.port_of::<Net>(yard, "Bench");
-    b.stepping(pool, Stepping::Passive);
+    b.autonomous(pool, false);
     b.seed(pool, [worker]);
     b.transition(
         "Hire",
@@ -560,7 +560,7 @@ fn arcs(_: &Params) -> Result<Net, LoadError> {
     let done = b.place::<u32>("Done");
     let lobby = b.port_of::<Hero>(level, "Lobby");
     let exit = b.port_of::<Hero>(level, "Exit Hall");
-    b.stepping(level, Stepping::Passive);
+    b.autonomous(level, false);
     b.seed(looks, [1]);
     b.seed(sweeps, [2]);
     b.transition(

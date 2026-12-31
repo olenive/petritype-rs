@@ -11,7 +11,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::{
-    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing, TransitionBuilder,
+    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing, TransitionBuilder,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -193,7 +193,7 @@ fn something_due_that_the_run_does_not_fire_is_named_with_why() {
             inner.exposed();
             one(&mut inner, "Ping").timing(Timing::after(secs(4)));
             let lot = b.place_nested::<Net>("Lot");
-            b.stepping(lot, Stepping::Passive);
+            b.autonomous(lot, false);
             b.seed(lot, [inner.build().unwrap()]);
         });
         let mut lines = h.send("start", json!({"until": at(until)}));

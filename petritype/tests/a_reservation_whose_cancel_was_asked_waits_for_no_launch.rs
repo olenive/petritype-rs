@@ -6,8 +6,7 @@
 //! function waits at a gate.
 
 use petritype::{
-    Clock, Firing, HolderState, Lent, Net, NetBuilder, PlaceId, ReadArc, Stepping, TakeArc, Timing,
-    Waiting,
+    Clock, Firing, HolderState, Lent, Net, NetBuilder, PlaceId, ReadArc, TakeArc, Timing, Waiting,
 };
 
 use crate::support;
@@ -32,7 +31,7 @@ fn taking<'b>(b: &'b mut NetBuilder, name: &str) -> petritype::TransitionBuilder
 
 fn passive(b: &mut NetBuilder, name: &str, net: NetBuilder) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
-    b.stepping(place, Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, [net.build().unwrap()]);
     place
 }

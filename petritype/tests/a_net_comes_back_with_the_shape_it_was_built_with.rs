@@ -11,8 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    BuildError, CommandError, Lent, Marking, Net, NetBuilder, NetError, Params, Stepping, TakeArc,
-    Templates,
+    BuildError, CommandError, Lent, Marking, Net, NetBuilder, NetError, Params, TakeArc, Templates,
 };
 use serde_json::{Value, json};
 
@@ -47,7 +46,7 @@ fn templates() -> Templates {
         b.subnet_place("Rack", built(&racks, 2));
         let bays = b.place_nested::<Net>("Bays");
         b.serializable(bays);
-        b.stepping(bays, Stepping::Passive);
+        b.autonomous(bays, false);
         b.build()
     });
     let racks = templates.clone();
@@ -476,7 +475,7 @@ fn a_token_whose_net_its_template_builds_otherwise_is_refused() {
     b.templates(&stubborn());
     let bays = b.place_nested::<Net>("Bays");
     b.serializable(bays);
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     let mut yard = b.build().expect("a yard");
     let mut carried = form(3, 2, None);
     carried["template"] = json!("Fixed");

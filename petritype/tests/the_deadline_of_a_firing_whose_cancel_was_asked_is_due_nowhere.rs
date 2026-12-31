@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    Clock, Event, FailureKind, Firing, Lent, Net, NetBuilder, NetError, ReadArc, Stepping, TakeArc,
-    Timing, Waiting,
+    Clock, Event, FailureKind, Firing, Lent, Net, NetBuilder, NetError, ReadArc, TakeArc, Timing,
+    Waiting,
 };
 
 use crate::support;
@@ -70,7 +70,7 @@ fn city(switched_off: bool, rings: Option<Duration>) -> City {
     let mut b = exposed();
     b.clock(Clock::simulated(nine()));
     let vans = b.place_nested::<Net>("Vans");
-    b.stepping(vans, Stepping::Passive);
+    b.autonomous(vans, false);
     b.seed(vans, [depot.build().unwrap()]);
     let gate = Gate::new();
     let held = gate.clone();

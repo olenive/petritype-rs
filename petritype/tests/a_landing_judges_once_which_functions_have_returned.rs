@@ -176,7 +176,7 @@ fn tree(clock: Clock) -> Tree {
     };
     let inner = |b: &mut NetBuilder, name: &str, net: Net| {
         let place = b.place_nested::<Net>(name);
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.seed(place, [net]);
     };
     let mut c = NetBuilder::new();

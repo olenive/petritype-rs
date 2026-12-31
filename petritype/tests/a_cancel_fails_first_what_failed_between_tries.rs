@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, FailureKind, Firing, Lent, ManualTime, Net, NetBuilder, NetError, ReadArc, Stepping,
-    TakeArc, Timing, TransitionId,
+    Clock, FailureKind, Firing, Lent, ManualTime, Net, NetBuilder, NetError, ReadArc, TakeArc,
+    Timing, TransitionId,
 };
 
 use crate::support;
@@ -248,7 +248,7 @@ fn what_failed_in_a_net_the_cancel_let_go_of_comes_in_the_order_launched() {
         b.exposed();
         b.clock(Clock::simulated(nine()));
         let bay = b.place_nested::<Net>("Bay");
-        b.stepping(bay, Stepping::Passive);
+        b.autonomous(bay, false);
         b.seed(bay, [inner.build().unwrap()]);
         if reads {
             b.transition("Move", (ReadArc::new(bay).named("till"),), (), |_: &Net| {})
@@ -308,7 +308,7 @@ fn a_firing_that_failed_between_tries_fails_in_the_call_whose_due_try_lets_its_n
             let hand = ManualTime::new(nine());
             b.clock(Clock::real().source(hand.clone()));
             let bay = b.place_nested::<Net>("Bay");
-            b.stepping(bay, Stepping::Passive);
+            b.autonomous(bay, false);
             b.seed(bay, [inner.build().unwrap()]);
             let looks = AtomicU32::new(0);
             let read = (ReadArc::new(bay).named("till"),);

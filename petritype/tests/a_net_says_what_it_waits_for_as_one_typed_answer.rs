@@ -870,7 +870,7 @@ fn harbour(b: &mut NetBuilder, reads: bool) -> Harbour {
         )
         .id();
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, [ship.build().unwrap()]);
     let waits = if reads {
         b.transition(
@@ -1017,7 +1017,7 @@ fn a_carrier_s_holder_is_the_firing_in_flight() {
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()));
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, [ship.build().unwrap()]);
     let unload = b
         .transition(
@@ -1071,7 +1071,7 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
     let mut dock = NetBuilder::new();
     let yard = dock.place_nested::<Net>("Yard");
     dock.port(yard);
-    dock.stepping(yard, Stepping::Passive);
+    dock.autonomous(yard, false);
     dock.seed(yard, [ship.build().unwrap()]);
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()));
@@ -1657,7 +1657,7 @@ fn a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_reservation(
         let mut b = NetBuilder::new();
         b.clock(Clock::simulated(nine()));
         let lots = b.place_nested::<Net>("Lot");
-        b.stepping(lots, Stepping::Passive);
+        b.autonomous(lots, false);
         b.seed(lots, [lot.build().unwrap()]);
         let hold = with_token(&mut b, "Hold").waits_for_launch().id();
         let mut net = b.build().unwrap();
@@ -1745,7 +1745,7 @@ fn a_run_given_until_that_cannot_bring_about_what_is_due_waits_for_it() {
                 .timing(Timing::after(secs(20)))
                 .id();
             let shelf = b.place_nested::<Net>("Shelf");
-            b.stepping(shelf, Stepping::Passive);
+            b.autonomous(shelf, false);
             b.seed(shelf, [carried.build().unwrap()]);
             let hold = with_token(&mut b, "Hold").waits_for_launch().id();
             let mut net = b.build().unwrap();

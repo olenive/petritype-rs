@@ -157,7 +157,7 @@ fn shed(label: &Label, boarding: bool) -> Net {
     let bays = b.place_nested::<Truck>("Bays");
     b.port(bays);
     b.capacity(bays, 2);
-    b.stepping(bays, petritype::Stepping::Passive);
+    b.autonomous(bays, false);
     b.subnet_place("Rack", rack.build().expect("a rack"));
     let turns = b.place::<i64>("Turns");
     b.seed(turns, [1, 2, 3]);
@@ -238,8 +238,8 @@ impl Yard {
         let sheds = b.place_nested::<Net>("Sheds");
         let jars = b.place::<i64>("Jars");
         let trucks = b.place_nested::<Truck>("Trucks");
-        b.stepping(sheds, petritype::Stepping::Passive);
-        b.stepping(trucks, petritype::Stepping::Passive);
+        b.autonomous(sheds, false);
+        b.autonomous(trucks, false);
         b.seed(sheds, [shed]);
         b.seed(jars, [jar]);
         b.seed(trucks, [truck]);

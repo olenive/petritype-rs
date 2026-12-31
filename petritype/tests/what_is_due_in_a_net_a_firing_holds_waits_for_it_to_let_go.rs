@@ -200,7 +200,7 @@ fn a_deadline_in_a_net_let_go_as_a_call_launches_the_tries_due_fails_in_that_cal
         let bay = b.place_nested::<Net>("Bay");
         let moved = b.place_nested::<Net>("Moved");
         for place in [bay, moved] {
-            b.stepping(place, petritype::Stepping::Passive);
+            b.autonomous(place, false);
         }
         b.seed(bay, [till(What::Deadline)]);
         let mover = b

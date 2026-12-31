@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::{
     BindingFunction, Candidates, Clock, ExternalState, Filter, Guard, Lent, ManualTime, Net,
-    NetBuilder, Priority, ResetArc, Stepping, TakeArc, Timing,
+    NetBuilder, Priority, ResetArc, TakeArc, Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -160,7 +160,7 @@ fn stopped(lines: &[Value]) -> Value {
 fn lot(b: &mut NetBuilder) {
     let lot = b.place_nested::<Net>("Lot");
     b.seed(lot, [pinging()]);
-    b.stepping(lot, Stepping::Passive);
+    b.autonomous(lot, false);
 }
 
 /// `name`, which takes the one token of `from` into `into`, handed back to
@@ -532,20 +532,20 @@ fn a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took() {
                 hall.exposed();
                 let jobs = hall.place_nested::<Net>("Jobs");
                 hall.port(jobs);
-                hall.stepping(jobs, Stepping::Passive);
+                hall.autonomous(jobs, false);
                 hall.seed(jobs, [pinging()]);
                 ring(&mut hall);
                 let hall = b.subnet_place("Hall", hall.build().unwrap());
                 b.port_of::<Net>(hall, "Jobs")
             } else {
                 let jobs = b.place_nested::<Net>("Jobs");
-                b.stepping(jobs, Stepping::Passive);
+                b.autonomous(jobs, false);
                 b.seed(jobs, [pinging()]);
                 ring(b);
                 jobs
             };
             let done = b.place_nested::<Net>("Done");
-            b.stepping(done, Stepping::Passive);
+            b.autonomous(done, false);
             let held = held.clone();
             b.transition(
                 "Mix",

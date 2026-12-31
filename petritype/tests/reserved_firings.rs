@@ -15,7 +15,7 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     AskFiring, BuildError, Counts, Event, FailureKind, Firing, FiringId, FiringInfo, Launch, Lent,
     Net, NetBuilder, NetError, NotEnabledReason, Outcome, Param, PlaceRef, PressError, ReadArc,
-    Reservation, Stepping, TakeArc, TransitionId, Waited, Waiting,
+    Reservation, TakeArc, TransitionId, Waited, Waiting,
 };
 #[cfg(feature = "serde")]
 use petritype::{CommandError, Marking, Params, Templates};
@@ -2064,7 +2064,7 @@ fn a_cancel_is_not_refused_for_what_starting_a_transition_function_needs() {
     let inner = inner.build().unwrap();
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
-    b.stepping(desk, Stepping::Passive);
+    b.autonomous(desk, false);
     b.seed(desk, [inner]);
     b.transition(
         "Ship",
@@ -2142,7 +2142,7 @@ fn a_hold_ends_once_its_transition_waits_only_for_a_firing_reserved() {
     let inner = inner.build().unwrap();
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
-    b.stepping(desk, Stepping::Passive);
+    b.autonomous(desk, false);
     b.seed(desk, [inner]);
     let ship = b
         .transition(

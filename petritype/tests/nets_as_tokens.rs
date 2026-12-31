@@ -264,7 +264,7 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
     let other = b.place::<u32>("Other");
     let desks = b.place_nested::<Net>("Desks");
     b.stepping(desks, Stepping::TakeTurns);
-    b.stepping(plain, Stepping::Passive);
+    b.autonomous(plain, false);
     b.stepping(other, Stepping::InnerFirst);
     let error = b.build().expect_err("Plain holds no nets");
     assert!(
@@ -283,7 +283,7 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
     let desks = b.place_nested::<Net>("Desks");
     let mut net = b.build().expect("builds");
     let error = net
-        .set_stepping(plain.id(), Stepping::Passive)
+        .set_autonomous(plain.id(), false)
         .expect_err("Plain holds no nets");
     assert!(
         matches!(&error, petritype::NetError::NotNested { place, name }
@@ -298,7 +298,7 @@ fn a_stepping_rule_on_a_place_that_holds_no_nets_is_a_build_error() {
         )
     );
     assert!(matches!(
-        net.set_stepping(PlaceId::new(9), Stepping::Passive),
+        net.set_autonomous(PlaceId::new(9), false),
         Err(petritype::NetError::NoSuchPlace { .. })
     ));
     net.set_stepping(desks.id(), Stepping::OuterFirst)
@@ -495,7 +495,7 @@ fn quiescence_is_deep_and_enabled_stays_shallow() {
 fn a_passive_place_is_stepped_only_by_the_program() {
     let mut b = NetBuilder::new();
     let machines = b.place_nested::<Net>("Machines");
-    b.stepping(machines, Stepping::Passive);
+    b.autonomous(machines, false);
     let Worker {
         net: inner,
         todo,
@@ -805,7 +805,7 @@ fn an_unnamed_fire_fires_an_inner_first_net_before_the_outer_one_and_never_a_pas
     let done = b.place::<u32>("Done");
     let shelf = b.place_nested::<Net>("Shelf");
     let lazy = b.place_nested::<Net>("Lazy");
-    b.stepping(lazy, Stepping::Passive);
+    b.autonomous(lazy, false);
     b.seed(ready, [1]);
     b.seed(shelf, [bin(&[1])]);
     b.seed(lazy, [bin(&[2])]);
@@ -1397,7 +1397,7 @@ mod wire {
         let _plain = b.place::<u32>("Plain");
         let depot = b.place_nested::<Bus>("Depot");
         let _yard = b.place_nested::<Bus>("Yard");
-        b.stepping(depot, Stepping::Passive);
+        b.autonomous(depot, false);
         let net = b.build().expect("builds");
         let bus = std::any::type_name::<Bus>();
         assert_eq!(

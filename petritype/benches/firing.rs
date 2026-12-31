@@ -52,7 +52,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
     AmountArc, BindingFunction, Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, NetError,
-    PlaceRef, ReadArc, Spawner, Stepping, TakeArc, TransitionBuilder, TransitionId,
+    PlaceRef, ReadArc, Spawner, TakeArc, TransitionBuilder, TransitionId,
 };
 
 /// The one token of `Settings`, which `Scale` reads.
@@ -872,7 +872,7 @@ fn holding(inner: Net) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let hold = b.place_nested::<Net>("Hold");
-    b.stepping(hold, Stepping::Passive);
+    b.autonomous(hold, false);
     b.seed(hold, [inner]);
     b.build().expect("the net around builds")
 }
@@ -915,7 +915,7 @@ fn step_net(stepped: Stepped, finish: &Finish) -> Net {
     let busy = stepped != Stepped::AtRest;
     let cars = ["Lot", "Bay"].map(|name| b.place_nested::<Net>(name));
     for place in cars {
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
     }
     b.seed(cars[0], (0..lot).map(|_| car(None)));
     b.seed(cars[1], [bay]);

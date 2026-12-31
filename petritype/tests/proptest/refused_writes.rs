@@ -24,7 +24,7 @@ use proptest::test_runner::TestCaseError;
 
 use petritype::{
     Command, CommandError, EncapsulatedRefusal, Lent, Net, NetBuilder, NetError, PathStep, PlaceId,
-    PlaceRef, ReadArc, Stepping, TakeArc, TokenId,
+    PlaceRef, ReadArc, TakeArc, TokenId,
 };
 
 use crate::common::seeded;
@@ -283,7 +283,7 @@ impl Scene {
         b.seed(door, [0; 9]);
         if self.nested {
             let p = b.place_nested::<Net>("P");
-            b.stepping(p, Stepping::Passive);
+            b.autonomous(p, false);
             b.seed(p, self.busy.iter().map(|_| cargo(0)));
             self.limit(&mut b, p);
             let arcs = (

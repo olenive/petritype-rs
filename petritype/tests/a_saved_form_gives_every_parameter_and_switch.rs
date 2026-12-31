@@ -11,8 +11,8 @@
 #![cfg(feature = "serde")]
 
 use petritype::{
-    BuildError, CommandError, Lent, Marking, Net, NetBuilder, NetError, Params, PlaceRef, Stepping,
-    TakeArc, Templates,
+    BuildError, CommandError, Lent, Marking, Net, NetBuilder, NetError, Params, PlaceRef, TakeArc,
+    Templates,
 };
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ fn pottery(templates: &Templates) -> Result<Net, BuildError> {
     b.subnet_place("Kiln", built(templates, "Kiln"));
     let crates = b.place_nested::<Net>("Crates");
     b.serializable(crates);
-    b.stepping(crates, Stepping::Passive);
+    b.autonomous(crates, false);
     pump(&mut b, "Throw", inbox);
     pump(&mut b, "Glaze", inbox);
     b.param("clay", "red".to_owned());

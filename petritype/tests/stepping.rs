@@ -282,7 +282,7 @@ fn bands() -> Bands {
     b.stepping(late, Stepping::OuterFirst);
     b.stepping(ring, Stepping::TakeTurns);
     b.stepping(early, Stepping::InnerFirst);
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     b.exposed();
     Bands {
         net: b.build().expect("one net, four rules"),

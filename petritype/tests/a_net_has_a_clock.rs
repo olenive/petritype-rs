@@ -884,7 +884,7 @@ fn set_clock_waits_for_every_firing_in_the_tree() {
     let mut b = NetBuilder::new();
     b.exposed();
     let ships = b.place_nested::<Net>("Ships");
-    b.stepping(ships, petritype::Stepping::Passive);
+    b.autonomous(ships, false);
     let mut net = b.build().unwrap();
     net.put(ships, held("Sail").build().unwrap());
     let (ship, _) = net.tokens(ships.id()).next().unwrap();

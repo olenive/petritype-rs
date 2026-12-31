@@ -3,7 +3,7 @@
 //! of before comes back, which nets are to be read again (PROTOCOL.md §7, §12.4;
 //! `rules/from-outside.md` 8).
 
-use petritype::{Lent, Net, NetBuilder, NetError, PlaceRef, Reach, Stepping, TakeArc};
+use petritype::{Lent, Net, NetBuilder, NetError, PlaceRef, Reach, TakeArc};
 use petritype_runner::Host;
 use serde_json::Value;
 
@@ -66,7 +66,7 @@ fn tavern(case: Case) -> Net {
     b.seed(till, [7]);
     if case.carried {
         let cellars = b.place_nested::<Net>("Cellar");
-        b.stepping(cellars, Stepping::Passive);
+        b.autonomous(cellars, false);
         b.seed(cellars, [cellar(case.amount)]);
         if !case.amount {
             let taken = TakeArc::new(cellars).reaching([Reach::new("Jobs").removes(1)]);
@@ -121,7 +121,7 @@ fn town() -> (Host, PlaceRef<Net>) {
     let mut b = NetBuilder::new();
     b.exposed();
     let road = b.place_nested::<Net>("Road");
-    b.stepping(road, Stepping::Passive);
+    b.autonomous(road, false);
     let mut host = Host::new("town", b.build().expect("a town"));
     host.set_listening(true);
     (host, road)

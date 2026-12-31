@@ -1598,8 +1598,7 @@ fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() 
                 |till: Lent<Net>| (till.pass_on(),),
             );
             let mut net = b.build()?;
-            net.set_stepping(shelf.id(), petritype::Stepping::Passive)
-                .unwrap();
+            net.set_autonomous(shelf.id(), false).unwrap();
             Ok(net)
         })],
         Default::default(),

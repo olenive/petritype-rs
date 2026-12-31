@@ -9,7 +9,7 @@
 
 use petritype::{
     Event, Inside, Lent, Net, NetBuilder, NetError, NetId, Observing, PlaceId, PlaceRef, Reach,
-    Stepping, TakeArc, TransitionId,
+    TakeArc, TransitionId,
 };
 
 use super::a_net_that_arrives_is_told_as_it_stands::{
@@ -108,7 +108,7 @@ fn town() -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let road = b.place_nested::<Net>("Road");
-    b.stepping(road, Stepping::Passive);
+    b.autonomous(road, false);
     b.port(road);
     b.build().expect("a town")
 }
@@ -122,7 +122,7 @@ fn world(
     let town = b.subnet_place("Town", town);
     let other = b.subnet_place("Elsewhere", elsewhere);
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     let spots = Spots {
         road: b.port_of(town, "Road"),
         elsewhere: b.port_of(other, "Road"),

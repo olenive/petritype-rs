@@ -53,7 +53,7 @@ fn a_nested_place_empty_at_build_is_stepped_into_once_a_net_arrives() {
 fn a_passive_place_made_inner_first_later_is_stepped_into() {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<petritype::Net>("Desk");
-    b.stepping(desk, Stepping::Passive);
+    b.autonomous(desk, false);
     b.seed(desk, [worker(1)]);
     let mut net = b.build().expect("a passive desk");
     assert_eq!(

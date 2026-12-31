@@ -19,8 +19,8 @@
 use petritype::control::Value;
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Filter, Firing, Lent, Net, NetBuilder, NetError, PlaceId, PlaceRef, ReadArc, ResetArc,
-    Stepping, TakeArc, TokenId, TokenUse, TransitionId,
+    Filter, Firing, Lent, Net, NetBuilder, NetError, PlaceId, PlaceRef, ReadArc, ResetArc, TakeArc,
+    TokenId, TokenUse, TransitionId,
 };
 
 use crate::support;
@@ -127,11 +127,11 @@ fn depot(carried: Vec<Net>, sweeping: Sweeping, bench: Option<Net>, look: Option
     b.exposed();
     let yard = b.place_nested::<Net>("Yard");
     let swept = b.place::<u32>("Swept");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, carried);
     let bench = bench.map(|benched| {
         let place = b.place_nested::<Net>("Bench");
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.seed(place, [benched]);
         place
     });

@@ -2693,7 +2693,7 @@ fn depot_at(held: Option<Gate>) -> Result<Net, LoadError> {
     b.port(gate);
     b.stepping(lot, Stepping::OuterFirst);
     b.stepping(gate, Stepping::OuterFirst);
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(
         lot,
         [Truck {

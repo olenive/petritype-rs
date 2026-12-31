@@ -2873,7 +2873,7 @@ mod tests {
     use std::sync::{Mutex, mpsc};
     use std::time::{Duration, SystemTime};
 
-    use crate::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing};
+    use crate::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -2925,7 +2925,7 @@ mod tests {
         b.exposed();
         b.clock(Clock::real().source(hand.clone()));
         let bay = b.place_nested::<Net>("Bay");
-        b.stepping(bay, Stepping::Passive);
+        b.autonomous(bay, false);
         b.seed(bay, [middle.build().unwrap()]);
         let look = b
             .transition("Look", (ReadArc::new(bay).named("net"),), (), |_: &Net| {})
@@ -2983,7 +2983,7 @@ mod tests {
             b.clock(Clock::real().source(hand.clone()));
             let waiting = b.place_nested::<Net>("Waiting");
             let lobby = b.place_nested::<Net>("Lobby");
-            b.stepping(waiting, Stepping::Passive);
+            b.autonomous(waiting, false);
             b.seed(waiting, [player]);
             let assign = b
                 .transition(

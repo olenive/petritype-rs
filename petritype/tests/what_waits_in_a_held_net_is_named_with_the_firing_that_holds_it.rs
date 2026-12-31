@@ -15,7 +15,7 @@ use std::time::Duration;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, ClockWaiting, DueKind, FiringId, HolderState, Launch, Lent, Net, NetBuilder, PathStep,
-    PlaceId, ReadArc, Reservation, Stepping, TakeArc, Timing, TransitionId, Waiting, WaitingHolder,
+    PlaceId, ReadArc, Reservation, TakeArc, Timing, TransitionId, Waiting, WaitingHolder,
 };
 
 use crate::support;
@@ -302,7 +302,7 @@ fn yard_beside(looks: u32, rings: Option<u64>) -> (Net, TransitionId) {
     b.exposed();
     b.clock(Clock::simulated(nine()));
     let bay = b.place_nested::<Net>("Bay");
-    b.stepping(bay, Stepping::Passive);
+    b.autonomous(bay, false);
     b.seed(bay, [till(What::Timed)]);
     let go = b.place::<u32>("Go");
     b.seed(go, 0..looks);
@@ -398,7 +398,7 @@ fn of_two_held_nets_the_first_due_is_named() {
                 .source(petritype::ManualTime::new(nine())),
         );
         let bay = b.place_nested::<Net>("Bay");
-        b.stepping(bay, Stepping::Passive);
+        b.autonomous(bay, false);
         let nets = ["First", "Second"].into_iter().zip(seconds);
         let nets: Vec<Net> = nets
             .map(|(name, seconds)| {
@@ -453,7 +453,7 @@ fn inside_the_held_net(what: What) {
     b.exposed();
     b.clock(Clock::simulated(nine()));
     let bay = b.place_nested::<Net>("Bay");
-    b.stepping(bay, Stepping::Passive);
+    b.autonomous(bay, false);
     b.seed(bay, [middle.build().unwrap()]);
     let look = b
         .transition("Look", (ReadArc::new(bay).named("till"),), (), |_: &Net| {})

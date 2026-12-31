@@ -3,9 +3,7 @@
 //! template has (`rules/from-outside.md` 10). A net inside a token or in a
 //! subnet place still needs one, since no restore could build it.
 
-use petritype::{
-    CommandError, Lent, Net, NetBuilder, NetError, Params, Stepping, TakeArc, Templates,
-};
+use petritype::{CommandError, Lent, Net, NetBuilder, NetError, Params, TakeArc, Templates};
 use serde_json::{Value, json};
 
 /// A token that carries a net.
@@ -68,7 +66,7 @@ fn bakery() -> Net {
     let flour = b.quantitative_place::<f64>("Flour");
     b.seed_amount(flour, 1.5);
     b.seed(dough, [1, 2, 3]);
-    b.stepping(buses, Stepping::Passive);
+    b.autonomous(buses, false);
     let hall = templates.build("Cabin", &Params::new());
     b.subnet_place("Hall", hall.expect("it builds"));
     b.param("heat", 200_u32);

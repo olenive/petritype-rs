@@ -18,7 +18,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, DueKind, Event, ExternalState,
     FailureKind, FiringFailed, FiringId, FiringInfo, FunctionUse, Guard, Launch, Lent, Loan,
-    ManualTime, Net, NetBuilder, NetError, Outcome, Parameter, Stepping, TakeArc, TimedOut, Timing,
+    ManualTime, Net, NetBuilder, NetError, Outcome, Parameter, TakeArc, TimedOut, Timing,
     TimingRefusal, TransitionId, Waiting, control::Value,
 };
 
@@ -1355,7 +1355,7 @@ fn a_deadline_comes_before_another_firing_s_try_due_at_the_same_instant() {
         let mut b = still();
         let [shop, moved] = ["Shop", "Moved"].map(|name| {
             let place = b.place_nested::<Net>(name);
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
             place
         });
         b.seed(shop, [inner.build().unwrap()]);

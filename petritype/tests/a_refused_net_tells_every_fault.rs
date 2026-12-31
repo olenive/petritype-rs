@@ -13,8 +13,8 @@ use petritype::control::{Control, Value};
 use petritype::{
     AmountArc, BindingFunction, BuildError, Candidates, Clock, ExternalState, Filter, Guard,
     InhibitorArc, Lent, Net, NetBuilder, NetError, Offered, Param, Parameter, PassOn, PlaceRef,
-    Placement, PlacementFunction, Priority, Reach, ReadArc, ResetArc, Selector, Stepping,
-    SurveyArc, SystemTime, TakeArc, Timing,
+    Placement, PlacementFunction, Priority, Reach, ReadArc, ResetArc, Selector, SurveyArc,
+    SystemTime, TakeArc, Timing,
 };
 
 use crate::support::Waiting;
@@ -326,7 +326,7 @@ fn every_kind(b: &mut NetBuilder) {
     b.key(small, "", |n: &i64| *n);
     b.key(small, "size", |n: &i64| *n);
     b.key(small, "size", |n: &i64| *n);
-    b.stepping(small, Stepping::Passive);
+    b.autonomous(small, false);
     b.in_group(kitchen, small);
     b.in_group(cellar, small);
     b.seed(small, [1, 2]);
@@ -785,7 +785,7 @@ fn nothing_is_judged_by_a_port_that_is_not_there() {
     alone("subnet place \"Cellar\" has no port \"Keg\"", |b| {
         let cellar = b.subnet_place("Cellar", NetBuilder::new().build().expect("an empty net"));
         let keg = b.port_of::<Leaf>(cellar, "Keg");
-        b.stepping(keg, Stepping::Passive);
+        b.autonomous(keg, false);
         b.key(keg, "a", |_: &Leaf| 1_i64);
         b.key(keg, "a", |_: &Leaf| 2_i64);
         b.seed(keg, [Leaf(1)]);

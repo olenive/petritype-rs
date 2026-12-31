@@ -4,8 +4,8 @@
 //! (`Net::level`).
 
 use petritype::{
-    BuildError, Launch, Lent, Level, Net, NetBuilder, Outcome, PlaceId, QuantityRef, Stepping,
-    SubnetRef, TakeArc,
+    BuildError, Launch, Lent, Level, Net, NetBuilder, Outcome, PlaceId, QuantityRef, SubnetRef,
+    TakeArc,
 };
 
 struct Cellar {
@@ -205,7 +205,7 @@ fn a_transition_function_reads_the_level_of_a_net_it_takes() {
     let mut b = NetBuilder::new();
     let taverns = b.place_nested::<Net>("Taverns");
     let seen = b.place::<i64>("Seen");
-    b.stepping(taverns, Stepping::Passive);
+    b.autonomous(taverns, false);
     b.seed(taverns, [net]);
     b.transition(
         "Count",

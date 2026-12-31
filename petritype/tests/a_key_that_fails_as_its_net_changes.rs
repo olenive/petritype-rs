@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use petritype::{
     Event, Filter, KeyFault, KeyRefused, KeyValue, Lent, Net, NetBuilder, NetId, PathStep, PlaceId,
-    PlaceRef, Query, Stepping, TakeArc, TokenId,
+    PlaceRef, Query, TakeArc, TokenId,
 };
 
 /// What the key functions were asked, in order.
@@ -79,7 +79,7 @@ fn tanks() -> Tanks {
     let tanks = b.place_nested::<Net>("Tanks");
     let drained = b.place_nested::<Net>("Drained");
     let scrapped = b.place_nested::<Net>("Scrapped");
-    b.stepping(tanks, Stepping::Passive);
+    b.autonomous(tanks, false);
     let noted = asked.clone();
     b.key(tanks, "level", move |tank: &Net| {
         let total = sum(tank, level);
@@ -344,7 +344,7 @@ fn a_token_without_keys_passed_back_to_its_place_has_them_worked_out_as_it_lands
     let mut b = NetBuilder::new();
     b.exposed();
     let tanks = b.place_nested::<Net>("Tanks");
-    b.stepping(tanks, Stepping::Passive);
+    b.autonomous(tanks, false);
     let noted = asked.clone();
     b.key(tanks, "level", move |tank: &Net| {
         let total = sum(tank, level);

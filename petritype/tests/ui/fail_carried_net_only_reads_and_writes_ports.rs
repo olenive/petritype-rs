@@ -8,7 +8,7 @@
 //! it either.
 
 use petritype::{
-    Command, Firing, Lent, Net, NetBuilder, PlaceRef, ReadArc, Stepping, TakeArc, TokenId,
+    Command, Firing, Lent, Net, NetBuilder, PlaceRef, ReadArc, TakeArc, TokenId,
     TransitionId,
 };
 
@@ -36,7 +36,7 @@ fn knobs(unit: Lent<Net>, transition: TransitionId, place: PlaceRef<Net>) {
     let net = unit.net();
     let _ = net.set_param("speed", 2_u32);
     let _ = net.switch_off(transition);
-    let _ = net.set_stepping(place.id(), Stepping::Passive);
+    let _ = net.set_autonomous(place.id(), false);
     let _ = net.drain_events();
     net.set_thread_limit(std::num::NonZeroUsize::MIN);
 }

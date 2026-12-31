@@ -97,8 +97,8 @@ fn hall(players: Vec<Net>, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net
         lobby: b.place_nested::<Net>("Lobby"),
         out: b.place::<u32>("Out"),
     };
-    b.stepping(places.waiting, Stepping::Passive);
-    b.stepping(places.lobby, Stepping::Passive);
+    b.autonomous(places.waiting, false);
+    b.autonomous(places.lobby, false);
     #[cfg(feature = "serde")]
     {
         b.serializable(places.waiting);
@@ -334,11 +334,11 @@ fn a_token_moves_through_a_port_with_the_work_inside() {
         room.exposed();
         let door = room.place_nested::<Net>("Door");
         room.port(door);
-        room.stepping(door, Stepping::Passive);
+        room.autonomous(door, false);
         let mut b = NetBuilder::new();
         b.exposed();
         let hall = b.place_nested::<Net>("Hall");
-        b.stepping(hall, Stepping::Passive);
+        b.autonomous(hall, false);
         if into {
             b.seed(hall, [player(&gate)]);
         } else {
@@ -381,7 +381,7 @@ fn boarding(load: &Gate, pay: &Gate) -> Net {
     let mut bus = NetBuilder::new();
     let seats = bus.place_nested::<Net>("Seats");
     bus.port(seats);
-    bus.stepping(seats, Stepping::Passive);
+    bus.autonomous(seats, false);
     let fares = bus.place::<u32>("Fares");
     bus.port(fares);
     bus.seed(fares, [1]);
@@ -395,7 +395,7 @@ fn boarding(load: &Gate, pay: &Gate) -> Net {
     let bus = bus.build().unwrap();
     hall(vec![player(load)], |b, places| {
         let buses = b.place_nested::<Net>("Buses");
-        b.stepping(buses, Stepping::Passive);
+        b.autonomous(buses, false);
         b.seed(buses, [bus]);
         b.transition(
             "Assign",
@@ -593,7 +593,7 @@ fn an_arc_that_cancels_what_is_reserved_waits_beside_one_that_moves_its_token() 
     let busy = player(&gate);
     let mut net = hall(vec![player(&gate)], |b, places| {
         let bench = b.place_nested::<Net>("Bench");
-        b.stepping(bench, Stepping::Passive);
+        b.autonomous(bench, false);
         b.seed(bench, [busy]);
         b.transition(
             "Assign",
@@ -1185,7 +1185,7 @@ fn a_net_that_waits_for_a_thread_names_the_first_that_has_one_as_the_tree_now_is
         let exit = b.place_nested::<Net>("Exit");
         let mall = b.place_nested::<Net>("Mall");
         for place in [booth, exit, mall] {
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
         }
         b.seed(booth, [second]);
         b.seed(mall, [shop]);

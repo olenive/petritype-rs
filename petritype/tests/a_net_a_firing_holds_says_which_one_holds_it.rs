@@ -117,7 +117,7 @@ fn city(depot: NetBuilder) -> (Net, PlaceId, Gate) {
     let mut b = exposed();
     b.clock(Clock::simulated(nine()));
     let vans = b.place_nested::<Net>("Vans");
-    b.stepping(vans, Stepping::Passive);
+    b.autonomous(vans, false);
     b.seed(vans, [depot.build().unwrap()]);
     let gate = Gate::new();
     let held = gate.clone();
@@ -197,7 +197,7 @@ fn held_by(van: NetBuilder, by: By) -> (Net, PlaceId, Option<TokenId>, Gate) {
         vans.id()
     } else {
         let vans = b.place_nested::<Net>("Vans");
-        b.stepping(vans, Stepping::Passive);
+        b.autonomous(vans, false);
         b.seed(vans, [van]);
         if by == By::Reading {
             let read = (ReadArc::new(vans).named("van"),);

@@ -810,7 +810,7 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_duplicate
         let yard = b.place_nested::<Net>("Yard");
         b.serializable(yard);
         b.seed(yard, [inner.build("Worker", &Params::new())?]);
-        b.stepping(yard, Stepping::Passive);
+        b.autonomous(yard, false);
         let shop = b.subnet_place("Workshop", inner.build("Workshop", &Params::new())?);
         let bench = b.port_of::<Net>(shop, "Bench");
         b.transition(
@@ -995,7 +995,7 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         b.serializable(queue);
         b.seed(depot, [inner.build("Cabin", &Params::new())?]);
         b.seed(queue, [1, 2]);
-        b.stepping(depot, Stepping::Passive);
+        b.autonomous(depot, false);
         b.transition(
             "Serve",
             (TakeArc::new(queue).named("queue"),),

@@ -396,7 +396,7 @@ fn hall() -> Result<(NetBuilder, PlaceRef<Cart>, SubnetRef, Handles, Handles), N
     let mut b = NetBuilder::new();
     let carts = b.place_nested::<Cart>("Carts");
     b.serializable(carts);
-    b.stepping(carts, Stepping::Passive);
+    b.autonomous(carts, false);
     let (desk_in_place, in_place) = desk();
     let (desk_in_cart, in_cart) = desk();
     let office = b.subnet_place("Office", desk_in_place);

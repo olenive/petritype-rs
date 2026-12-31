@@ -12,8 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use petritype::{
-    Event, FailureKind, Firing, Lent, Loan, Net, NetBuilder, Outcome, Stepping, TakeArc, Timing,
-    TransitionId,
+    Event, FailureKind, Firing, Lent, Loan, Net, NetBuilder, Outcome, TakeArc, Timing, TransitionId,
 };
 use support::executors::{ByHand, Signal};
 use support::gate::{Gate, Returns};
@@ -199,7 +198,7 @@ fn cancelled(way: Way) -> (Net, Firing) {
             let mut b = NetBuilder::new();
             let dock = b.place_nested::<Net>("Dock");
             let gone = b.place::<u32>("Gone");
-            b.stepping(dock, Stepping::Passive);
+            b.autonomous(dock, false);
             b.seed(dock, [inner]);
             let eat = b
                 .transition(

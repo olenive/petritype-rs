@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     Clock, Event, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, PathStep,
-    ReadArc, Stepping, TakeArc, Timing, TransitionBuilder, TransitionId, Waiting,
+    ReadArc, TakeArc, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 use crate::support;
@@ -237,7 +237,7 @@ fn next_due_looks_across_the_tree() {
     with_token(&mut b, "Send").timing(Timing::after(secs(40)));
     b.subnet_place("Bay", timed_net("Inner", secs(30)));
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     let lamp = b.place::<u32>("Lamp");
     b.seed(lamp, [1]);
     b.transition(
@@ -563,7 +563,7 @@ fn a_run_that_ends_does_not_sleep_for_a_net_no_step_enters() {
         let hand = ManualTime::new(nine());
         let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         let shelf = b.place_nested::<Net>("Shelf");
-        b.stepping(shelf, Stepping::Passive);
+        b.autonomous(shelf, false);
         b.seed(shelf, [timed_net("Carried", secs(20))]);
         let mut net = b.build().unwrap();
         assert_eq!(net.next_due(), Some(nine() + secs(20)));
@@ -784,7 +784,7 @@ fn what_is_due_where_no_step_goes_holds_a_run_given_until() {
         let build = || {
             let mut b = still();
             let shelf = b.place_nested::<Net>("Shelf");
-            b.stepping(shelf, Stepping::Passive);
+            b.autonomous(shelf, false);
             b.seed(shelf, [timed_net("Carried", secs(20))]);
             with_token(&mut b, "Post");
             b.build().unwrap()
@@ -1217,7 +1217,7 @@ fn a_function_past_its_limit_at_until_fails_on_either_clock() {
                         let mut kiln = NetBuilder::new();
                         let id = dry(&mut kiln);
                         let kilns = b.place_nested::<Net>("Kilns");
-                        b.stepping(kilns, Stepping::Passive);
+                        b.autonomous(kilns, false);
                         b.seed(kilns, [kiln.build().unwrap()]);
                         let mut net = b.build().unwrap();
                         let token = net.tokens(kilns.id()).next().unwrap().0;

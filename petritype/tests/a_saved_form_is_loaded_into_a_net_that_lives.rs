@@ -116,8 +116,7 @@ fn a_save_comes_back_into_the_same_net_and_into_one_built_again_by_the_same_code
     net.set_param("open", false).expect("declared");
     net.switch_off(welcome).expect("declared");
     let tower = net.place_named("Tower").expect("declared");
-    net.set_stepping(tower, Stepping::Passive)
-        .expect("holds nets");
+    net.set_autonomous(tower, false).expect("holds nets");
     let within = |tower: &mut Net| {
         tower.fire(named(tower, "B")).expect("enabled");
         tower.set_param("loud", 9_u32).expect("declared");

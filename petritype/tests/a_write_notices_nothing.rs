@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use petritype::control::{Control, Value};
 use petritype::{
     Clock, Command, Event, FailureKind, Firing, Launch, Lent, ManualTime, Net, NetBuilder,
-    NetError, Outcome, PlaceRef, Stepping, SubnetRef, TakeArc, Timing, TokenId, TransitionId,
+    NetError, Outcome, PlaceRef, SubnetRef, TakeArc, Timing, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -103,7 +103,7 @@ fn kitchen(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> Kitchen
     let inside = inside.then(|| {
         let desks = b.place_nested::<Net>("Desks");
         b.seed(desks, [NetBuilder::new().build().expect("an empty net")]);
-        b.stepping(desks, Stepping::Passive);
+        b.autonomous(desks, false);
         let room = b.subnet_place("Room", NetBuilder::new().build().expect("an empty net"));
         (desks, room)
     });

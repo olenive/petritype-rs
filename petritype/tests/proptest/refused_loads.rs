@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use petritype::{
     BuildError, CommandError, Launch, Lent, Marking, Net, NetBuilder, NetError, Params, PathStep,
-    Stepping, TakeArc, Templates,
+    TakeArc, Templates,
 };
 
 use crate::common::seeded;
@@ -270,7 +270,7 @@ fn net(sides: &[Side; 3], depth: usize, asked: &Asked) -> Result<Net, BuildError
     }
     let held = b.place_nested::<Net>("Bins");
     b.serializable(held);
-    b.stepping(held, Stepping::Passive);
+    b.autonomous(held, false);
     b.seed(
         held,
         [bins.build("Plain Bin", &Params::new()).expect("a bin")],
@@ -681,7 +681,7 @@ fn around(inner: Net, carried: bool, exposed: bool) -> Net {
     }
     if carried {
         let nets = b.place_nested::<Net>("Net");
-        b.stepping(nets, Stepping::Passive);
+        b.autonomous(nets, false);
         b.seed(nets, [inner]);
     } else {
         b.subnet_place("Net", inner);

@@ -203,7 +203,7 @@ fn placed(
             };
             let tokens = b.place_nested::<Net>(name);
             if place == Where::Passive {
-                b.stepping(tokens, Stepping::Passive);
+                b.autonomous(tokens, false);
             }
             b.seed(tokens, [held]);
         }

@@ -57,7 +57,7 @@ error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
   --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:39:13
    |
-39 |     let _ = net.set_stepping(place.id(), Stepping::Passive);
+39 |     let _ = net.set_autonomous(place.id(), false);
    |             ^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`

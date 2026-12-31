@@ -823,7 +823,7 @@ fn two_readers_of_one_carrier_overlap() {
             .id(),
         );
     }
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     let mut net = b.build().expect("a yard");
     let firings: Vec<Firing> = readers
         .iter()
@@ -949,8 +949,8 @@ fn harbour(gate: &Gate) -> Harbour {
     let yard = b.place_nested::<Net>("Yard");
     let docked = b.place_nested::<Net>("Docked");
     b.seed(yard, [ship]);
-    b.stepping(yard, Stepping::Passive);
-    b.stepping(docked, Stepping::Passive);
+    b.autonomous(yard, false);
+    b.autonomous(docked, false);
     let unload = b
         .transition(
             "Unload",
@@ -1113,8 +1113,8 @@ fn arcs_that_read_and_one_that_says_how_many_it_passes_on_pass_over_a_carrier_at
     let swept = b.place_nested::<Net>("Swept");
     b.seed(yard, [held_worker(1, &gate), worker(2, None)]);
     b.seed(tickets, [(), (), ()]);
-    b.stepping(yard, Stepping::Passive);
-    b.stepping(swept, Stepping::Passive);
+    b.autonomous(yard, false);
+    b.autonomous(swept, false);
     let look = b
         .transition(
             "Look",
@@ -1235,8 +1235,8 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
                 held_worker(2, &gate),
             ],
         );
-        b.stepping(yard, Stepping::Passive);
-        b.stepping(swept, Stepping::Passive);
+        b.autonomous(yard, false);
+        b.autonomous(swept, false);
         let sweep = b
             .transition(
                 "Sweep",
@@ -1362,7 +1362,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_reserved_carrier_saying_why(
     let yard = b.place_nested::<Net>("Yard");
     let swept = b.place::<u32>("Swept");
     b.seed(yard, [reserving(1), reserving(3), reserving(2)]);
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     let sweep = b
         .transition(
             "Sweep",
@@ -1461,7 +1461,7 @@ fn post_room(
     let posts = b.place_nested::<Net>("Posts");
     let g = b.place::<u32>("G");
     let out = b.place::<u32>("Out");
-    b.stepping(posts, Stepping::Passive);
+    b.autonomous(posts, false);
     b.seed(posts, (0..count).map(|_| letter_post(release.clone())));
     if look {
         b.seed(g, [1]);
@@ -1717,7 +1717,7 @@ fn a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_
     let mut b = NetBuilder::new();
     let posts = b.place_nested::<Net>("Posts");
     let out = b.place::<u32>("Out");
-    b.stepping(posts, Stepping::Passive);
+    b.autonomous(posts, false);
     b.seed(posts, [letter_post(Gate::opened())]);
     let grab = b
         .transition(

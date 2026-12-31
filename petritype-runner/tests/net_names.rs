@@ -17,7 +17,7 @@ use std::time::Duration;
 use petritype::control::Control;
 use petritype::{
     Command, Guard, Launch, Lent, Net, NetBuilder, NetError, Offered, Outcome, Params, PassOn,
-    Placement, PlacementFunction, Priority, Reach, Selector, Stepping, TakeArc, Templates,
+    Placement, PlacementFunction, Priority, Reach, Selector, TakeArc, Templates,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner};
@@ -259,7 +259,7 @@ fn unit() -> Result<Net, petritype::BuildError> {
 fn berth() -> Result<Net, petritype::BuildError> {
     let mut b = NetBuilder::new();
     let cabins = b.place_nested::<Net>("Cabins");
-    b.stepping(cabins, Stepping::Passive);
+    b.autonomous(cabins, false);
     b.seed(cabins, [post(true)?]);
     b.build()
 }
@@ -387,7 +387,7 @@ fn holding_reaching<E: std::error::Error + Send + Sync + 'static>(
     b.serializable(orders);
     b.seed(orders, ["Hold".to_owned(), "Hold".to_owned()]);
     b.seed(field, [held]);
-    b.stepping(field, Stepping::Passive);
+    b.autonomous(field, false);
     b.exposed();
     b.transition(
         "Use",
@@ -421,7 +421,7 @@ fn panel() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sacks = b.place_nested::<Net>("Sacks");
     let orders = b.place::<String>("Orders");
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     b.seed(sacks, [post(false)?]);
     b.seed(orders, ["IOU".to_owned()]);
     b.exposed();
@@ -485,7 +485,7 @@ fn cart(templated: bool) -> Result<Net, LoadError> {
 fn office() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sacks = b.place_nested::<Net>("Sacks");
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     b.seed(sacks, [post(false)?]);
     let inbox = b.place::<String>("Inbox");
     b.serializable(inbox);

@@ -21,7 +21,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary}
 use petritype::{
     Clock, Command, Counts, Does, EndReason, Event, FailureKind, Firing, FiringId, InputToken,
     Launch, Lent, ManualTime, Net, NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef,
-    PlacedToken, ReadArc, SelectionFault, Selector, Stepping, TakeArc, Timing, TransitionId,
+    PlacedToken, ReadArc, SelectionFault, Selector, TakeArc, Timing, TransitionId,
 };
 
 use crate::support;
@@ -2726,7 +2726,7 @@ fn ship(cargo: &[u32], reserved: bool) -> (Net, TransitionId) {
 fn holding(name: &str, inner: Net) -> (Net, PlaceRef<Net>) {
     let mut b = NetBuilder::new();
     let place = b.place_nested::<Net>(name);
-    b.stepping(place, Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, [inner]);
     (b.build().unwrap(), place)
 }
@@ -2737,7 +2737,7 @@ fn breakers(vessel: Net) -> (Net, PlaceRef<Net>, PlaceRef<u32>) {
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
     let scrap_heap = b.place::<u32>("Scrap heap");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, [vessel]);
     b.transition(
         "Scrap",

@@ -248,7 +248,7 @@ fn it_has_nothing_of_a_token_place() {
 fn a_stepping_rule_on_one_is_refused() {
     let mut b = NetBuilder::new();
     let keg = b.quantitative_place::<f64>("Keg");
-    b.stepping(keg, petritype::Stepping::Passive);
+    b.autonomous(keg, false);
     let refused = b.build().expect_err("it holds no nets");
     assert!(matches!(refused, BuildError::NotNested { place, .. } if place == "Keg"));
 }

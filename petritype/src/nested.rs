@@ -125,6 +125,13 @@ use crate::transition::UnderWay;
 /// [`Net`] implements it as one unnamed inner net, `("", net)`, so a place of
 /// bare nets is a place of nested tokens with no wrapper type at all.
 ///
+/// # Turns
+///
+/// A net shares turns with the nets directly inside it whose places have not
+/// made them *driven*
+/// ([`NetBuilder::autonomous`](crate::NetBuilder::autonomous)), in the order
+/// that their places' [`Stepping`] rules give.
+///
 /// # Copies
 ///
 /// A `Net` cannot be cloned (its transition functions are closures), so
@@ -1780,6 +1787,51 @@ impl Net {
     fn holds_after_fire(&mut self, watch: &Watch) -> Result<(), crate::SelectionFailed> {
         // Each offer after the first is of some of what that was of.
         self.update_holds_at_end(watch.looks_at_holds, &[])
+    }
+
+    /// Says whether the nets in a place that holds nets are *autonomous*, or
+    /// *driven*, so that only the program fires them
+    /// ([`NetBuilder::autonomous`](crate::NetBuilder::autonomous)), from the
+    /// next choice on. This net keeps which net last took a turn, so that its
+    /// round goes on after that net if its place's nets are made driven and
+    /// then autonomous again before another turn is taken.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let desk = b.place_nested::<petritype::Net>("Desk");
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let mut net = b.build()?;
+    ///
+    /// assert_eq!(net.autonomous(desk.id()), Some(true), "unless told otherwise");
+    /// net.set_autonomous(desk.id(), false)?;
+    /// assert_eq!(net.autonomous(desk.id()), Some(false));
+    /// assert!(net.set_autonomous(inbox.id(), false).is_err(), "Inbox holds no nets");
+    /// assert_eq!(net.autonomous(inbox.id()), None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NoSuchPlace`] for a place this net does not have, and
+    /// [`NetError::NotNested`] for one that holds no nets.
+    pub fn set_autonomous(&mut self, place: PlaceId, autonomous: bool) -> Result<(), NetError> {
+        let stepping = match self.stepping(place) {
+            Some(Stepping::Passive) if autonomous => Stepping::InnerFirst,
+            Some(stepping) if autonomous => stepping,
+            _ => Stepping::Passive,
+        };
+        self.set_stepping(place, stepping)
+    }
+
+    /// Whether the nets in a place that holds nets are autonomous, or
+    /// driven, as built or as last set with
+    /// [`set_autonomous`](Net::set_autonomous); `None` for a place that holds
+    /// none, or that this net does not have.
+    pub fn autonomous(&self, place: PlaceId) -> Option<bool> {
+        self.stepping(place)
+            .map(|stepping| stepping != Stepping::Passive)
     }
 
     /// Changes the [`Stepping`] rule of a place that holds nets. Takes effect

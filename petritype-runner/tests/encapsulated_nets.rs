@@ -14,8 +14,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use petritype::{
-    Clock, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Params, PassOn, Stepping, TakeArc,
-    Templates,
+    Clock, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Params, PassOn, TakeArc, Templates,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
@@ -270,7 +269,7 @@ fn sorting_office(exposed: bool) -> Result<Net, LoadError> {
     b.templates(&templates);
     let sacks = b.place_nested::<Net>("Sacks");
     b.serializable(sacks);
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     b.seed(sacks, [build()?]);
     b.subnet_place("Branch", build()?);
     if exposed {
@@ -382,7 +381,7 @@ fn field(exposed: bool) -> Result<Net, LoadError> {
     b.serializable(field);
     b.seed(orders, ["Hold".to_owned()]);
     b.seed(field, [unit]);
-    b.stepping(field, Stepping::Passive);
+    b.autonomous(field, false);
     if exposed {
         b.exposed();
     }
@@ -516,7 +515,7 @@ fn shed(exposed: bool) -> Result<Net, LoadError> {
     };
     let mut b = NetBuilder::new();
     let sacks = b.place_nested::<Net>("Sacks");
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     b.seed(sacks, [build("Post")?, bare_post()?, build("NetId(0)")?]);
     b.subnet_place("Branch", bare_post()?);
     if exposed {
@@ -530,7 +529,7 @@ fn shed(exposed: bool) -> Result<Net, LoadError> {
 fn ship(exposed: bool) -> Result<Net, petritype::BuildError> {
     let mut b = NetBuilder::new();
     let cabins = b.place_nested::<Net>("Cabins");
-    b.stepping(cabins, Stepping::Passive);
+    b.autonomous(cabins, false);
     b.seed(cabins, [bare_post()?]);
     if exposed {
         b.exposed();
@@ -549,7 +548,7 @@ fn wharf(exposed: bool) -> Result<Net, LoadError> {
         .map_err(|error| LoadError::Other(error.to_string()))?;
     let mut b = NetBuilder::new();
     let ships = b.place_nested::<Net>("Ships");
-    b.stepping(ships, Stepping::Passive);
+    b.autonomous(ships, false);
     b.seed(ships, [built, ship(false)?, ship(true)?]);
     if exposed {
         b.exposed();
@@ -910,7 +909,7 @@ fn late_field(gate: &Gate, hand: &ManualTime, tries: u32) -> Result<Net, LoadErr
     b.serializable(field);
     b.seed(orders, ["Hold".to_owned()]);
     b.seed(field, [unit]);
-    b.stepping(field, Stepping::Passive);
+    b.autonomous(field, false);
     let gate = gate.clone();
     let mut used = b.transition(
         "Use",

@@ -158,7 +158,7 @@ fn street(shops: impl IntoIterator<Item = Net>, exposed: bool) -> Net {
         b.exposed();
     }
     let place = b.place_nested::<Net>("Shops");
-    b.stepping(place, petritype::Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, shops);
     let days = b.place::<i64>("Days");
     b.seed(days, [1, 2]);

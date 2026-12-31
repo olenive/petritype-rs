@@ -500,7 +500,7 @@ fn the_thread_limit_counts_the_functions_of_the_nets_inside() {
 
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
-    b.stepping(desk, Stepping::Passive);
+    b.autonomous(desk, false);
     let inbox = b.place::<u32>("Inbox");
     let outbox = b.place::<u32>("Outbox");
     b.seed(desk, [inner]);
@@ -826,7 +826,7 @@ fn yard(held: Gate) -> Yard {
 
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
-    b.stepping(desk, Stepping::Passive);
+    b.autonomous(desk, false);
     let pots = b.place::<u32>("Pots");
     let painted = b.place::<u32>("Painted");
     b.seed(desk, [inner]);
@@ -972,7 +972,7 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         let mut b = NetBuilder::new();
         let dock = b.place_nested::<Net>("Dock");
         let bay = b.place::<u32>("Bay");
-        b.stepping(dock, Stepping::Passive);
+        b.autonomous(dock, false);
         b.seed(dock, [inner]);
         b.seed(bay, [1]);
         let eat = b

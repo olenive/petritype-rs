@@ -5,7 +5,7 @@
 //! not the loaded net. The words name that net as a request addresses it. The
 //! function of the firing waits at a gate.
 
-use petritype::{Lent, Net, NetBuilder, NetId, ReadArc, Stepping, TakeArc};
+use petritype::{Lent, Net, NetBuilder, NetId, ReadArc, TakeArc};
 use petritype_runner::Host;
 use serde_json::{Value, json};
 
@@ -36,12 +36,12 @@ fn work(b: &mut NetBuilder, reserves: bool) {
 fn city(depot: Net, gate: &Gate, takes: bool, reserved: bool) -> NetBuilder {
     let mut b = exposed();
     let depots = b.place_nested::<Net>("Depots");
-    b.stepping(depots, Stepping::Passive);
+    b.autonomous(depots, false);
     b.seed(depots, [depot]);
     let held = gate.clone();
     let mut moves = if takes {
         let moved = b.place_nested::<Net>("Moved");
-        b.stepping(moved, Stepping::Passive);
+        b.autonomous(moved, false);
         b.transition(
             "Move",
             (TakeArc::new(depots).named("depot"),),

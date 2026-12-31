@@ -14,8 +14,8 @@
 use std::time::Duration;
 
 use petritype::{
-    BuildError, CommandError, Launch, Lent, Marking, Net, NetBuilder, NetError, Params, Stepping,
-    TakeArc, Templates, Timing,
+    BuildError, CommandError, Launch, Lent, Marking, Net, NetBuilder, NetError, Params, TakeArc,
+    Templates, Timing,
 };
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ fn templates() -> Templates {
         b.subnet_place("Corner", new());
         let place = b.place_nested::<Net>("Shops");
         b.serializable(place);
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.seed(place, [new()]);
         let days = b.place::<i64>("Days");
         b.serializable(days);
@@ -219,7 +219,7 @@ fn yard(gate: &Gate) -> Templates {
         b.subnet_place("Corner", new());
         let place = b.place_nested::<Net>("Shops");
         b.serializable(place);
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.seed(place, [new()]);
         b.build()
     });

@@ -1777,7 +1777,7 @@ fn a_step_that_waits_goes_by_its_own_net_s_async_transitions() {
     b.seed(desks, [desk(&signal)]);
     b.seed(jobs, [1]);
     // Only the program steps the desk, so `Tidy` need not wait for it.
-    b.stepping(desks, petritype::Stepping::Passive);
+    b.autonomous(desks, false);
     b.exposed();
     b.transition(
         "Tidy",

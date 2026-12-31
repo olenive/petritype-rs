@@ -2069,7 +2069,7 @@ mod tests {
     use super::*;
     use crate::protocol::Request;
     use crate::registry::{NetEntry, Params};
-    use petritype::{NetBuilder, Stepping};
+    use petritype::NetBuilder;
     use serde_json::{Value, json};
     use std::time::Duration;
 
@@ -2085,7 +2085,7 @@ mod tests {
             let mut b = NetBuilder::new();
             b.exposed();
             let tanks = b.place_nested::<Net>("Tanks");
-            b.stepping(tanks, Stepping::Passive);
+            b.autonomous(tanks, false);
             b.key(tanks, "level", move |tank: &Net| {
                 let total: i64 = tank
                     .tokens(level.id())

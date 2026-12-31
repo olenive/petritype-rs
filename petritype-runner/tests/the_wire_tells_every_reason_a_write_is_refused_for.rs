@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use petritype::control::Control;
-use petritype::{Command, Lent, Net, NetBuilder, NetError, ReadArc, Stepping, TakeArc, Timing};
+use petritype::{Command, Lent, Net, NetBuilder, NetError, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::{ErrorCode, OtherReason, RefusedWrite, Request};
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ fn library(name: &'static str) -> Net {
 fn town() -> Net {
     let mut b = NetBuilder::new();
     let libraries = b.place_nested::<Net>("Libraries");
-    b.stepping(libraries, Stepping::Passive);
+    b.autonomous(libraries, false);
     b.seed(libraries, [library("Library")]);
     let days = b.place::<i64>("Days");
     b.seed(days, [1, 2]);
@@ -131,7 +131,7 @@ fn van() -> Net {
     let inner = inner.build().expect("a library");
     let mut b = NetBuilder::new();
     let libraries = b.place_nested::<Net>("Libraries");
-    b.stepping(libraries, Stepping::Passive);
+    b.autonomous(libraries, false);
     b.seed(libraries, [inner]);
     b.transition(
         "Donate",

@@ -2705,7 +2705,7 @@ fn a_carried_net_runs_on_the_pool_of_the_run_around_it() {
         let crates = b.place_nested::<Net>("Crates");
         let hauled = b.place_nested::<Net>("Hauled");
         b.seed(crates, [office_of(&owned, together)]);
-        b.stepping(crates, Stepping::Passive);
+        b.autonomous(crates, false);
         // Taken and passed on: a carried net runs on its own turns, never
         // in a transition function's, and the run of the net around it
         // drives it on the run's own pool.

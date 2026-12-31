@@ -18,8 +18,8 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{
-    Clock, Event, Firing, Launch, Lent, Net, NetBuilder, Outcome, PassOn, PlaceRef, Stepping,
-    TakeArc, TransitionId,
+    Clock, Event, Firing, Launch, Lent, Net, NetBuilder, Outcome, PassOn, PlaceRef, TakeArc,
+    TransitionId,
 };
 
 use crate::support;
@@ -556,7 +556,7 @@ fn a_round_lands_from_the_outermost_net_down() {
         let out = b.place::<u32>("Out");
         b.seed(desk, [inner]);
         b.seed(spin_in, [7]);
-        b.stepping(desk, Stepping::Passive);
+        b.autonomous(desk, false);
         let spin = gated(&mut b, "Spin", spin_in, out, &gate);
         let mut net = b.build().unwrap();
         // The run's own choice would fire `Spin`: switched off until the

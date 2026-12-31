@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::{
     AnyAmount, EncapsulatedRefusal, Filter, Guard, Inside, Lent, Net, NetBuilder, NetError,
-    Observing, QuantityRef, Stepping, TakeArc,
+    Observing, QuantityRef, TakeArc,
 };
 
 type Write<Q> = fn(&mut Net, QuantityRef<Q>, Q) -> Result<(), NetError>;
@@ -305,7 +305,7 @@ fn a_guard_that_reads_an_amount_in_a_carried_net_is_asked_again_and_so_is_a_key(
     } = cellar(true);
     let mut b = NetBuilder::new();
     let cellars = b.place_nested::<Net>("Cellars");
-    b.stepping(cellars, Stepping::Passive);
+    b.autonomous(cellars, false);
     b.key(cellars, "hundredths", move |cellar: &Net| {
         (cellar.level(keg).amount * 100.0) as i64
     });

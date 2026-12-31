@@ -14,7 +14,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, Event, FailureKind, Firing, Lent, Loan, ManualTime, Net, NetBuilder, NetError, PlaceId,
-    ReadArc, ReadLoan, Reservation, Stepping, TakeArc, Timing, TokenId, TransitionId,
+    ReadArc, ReadLoan, Reservation, TakeArc, Timing, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -99,7 +99,7 @@ fn exposed() -> NetBuilder {
 /// A place of nets, passive, holding `nets`.
 fn nets(b: &mut NetBuilder, name: &str, nets: Vec<Net>) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
-    b.stepping(place, Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, nets);
     place
 }

@@ -10,7 +10,7 @@
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, UNIX_EPOCH};
 
-use petritype::{Clock, Lent, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing};
+use petritype::{Clock, Lent, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::Host;
 use serde_json::{Value, json};
 
@@ -71,7 +71,7 @@ impl City {
         let mut b = exposed();
         b.clock(Clock::simulated(UNIX_EPOCH));
         let vans = b.place_nested::<Net>("Vans");
-        b.stepping(vans, Stepping::Passive);
+        b.autonomous(vans, false);
         b.seed(vans, [depot(reserved)]);
         let gate = Gate::new();
         let held = gate.clone();

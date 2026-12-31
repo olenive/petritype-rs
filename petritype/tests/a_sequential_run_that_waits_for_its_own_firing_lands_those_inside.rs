@@ -50,7 +50,7 @@ fn a_function_inside_that_returns_wakes_the_run_that_waits_for_its_own_firing() 
             middle.subnet_place("Inner", inner.build().unwrap());
             let seat = b.subnet_place(format!("Shed {name}"), middle.build().unwrap());
             if passive {
-                b.stepping(seat, Stepping::Passive);
+                b.autonomous(seat, false);
             } else {
                 b.stepping(seat, Stepping::OuterFirst);
             }

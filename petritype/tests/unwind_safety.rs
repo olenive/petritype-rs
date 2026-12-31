@@ -21,8 +21,8 @@
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
     Event, Filter, Guard, InhibitorArc, KeyFault, KeyRefused, Lent, Nested, Net, NetBuilder,
-    Offered, Param, PlaceRef, Priority, Query, Selector, Stepping, SubnetRef, SurveyArc, TakeArc,
-    TokenId, TransitionId,
+    Offered, Param, PlaceRef, Priority, Query, Selector, SubnetRef, SurveyArc, TakeArc, TokenId,
+    TransitionId,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -169,7 +169,7 @@ fn a_launch_that_panics_takes_none_of_its_tokens() {
                 let net = NetBuilder::new().build().expect("an empty net");
                 b.seed(crates, [Crate { net, breaks }]);
                 // So that an unnamed fire asks nothing of the crate's net.
-                b.stepping(crates, Stepping::Passive);
+                b.autonomous(crates, false);
                 b.transition(
                     "Use",
                     (

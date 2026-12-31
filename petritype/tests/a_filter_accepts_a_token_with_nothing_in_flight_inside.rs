@@ -75,8 +75,8 @@ fn hall(players: Vec<Net>, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net
         lobby: b.place_nested::<Net>("Lobby"),
         out: b.place::<u32>("Out"),
     };
-    b.stepping(places.waiting, Stepping::Passive);
-    b.stepping(places.lobby, Stepping::Passive);
+    b.autonomous(places.waiting, false);
+    b.autonomous(places.lobby, false);
     b.seed(places.waiting, players);
     declare(&mut b, places);
     b.build().unwrap()
@@ -586,7 +586,7 @@ fn at_a_port_the_status_names_the_token_by_the_pair() {
     room.exposed();
     let door = room.place_nested::<Net>("Door");
     room.port(door);
-    room.stepping(door, Stepping::Passive);
+    room.autonomous(door, false);
     room.seed(door, [player(&gate)]);
     let mut b = NetBuilder::new();
     b.exposed();

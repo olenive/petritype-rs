@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Parameter, Stepping,
-    TakeArc, Timing,
+    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Parameter, TakeArc,
+    Timing,
 };
 
 use crate::support;
@@ -455,7 +455,7 @@ fn a_recheck_where_no_step_goes_is_due_too() {
     b.clock(Clock::simulated(start()));
     b.exposed();
     let shelf = b.place_nested::<Net>("Shelf");
-    b.stepping(shelf, Stepping::Passive);
+    b.autonomous(shelf, false);
     let desk = b.place_nested::<Net>("Desk");
     let study = b
         .transition(

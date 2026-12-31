@@ -18,8 +18,7 @@ use std::time::Duration;
 
 use petritype::control::Control;
 use petritype::{
-    BuildError, Command, Lent, Net, NetBuilder, Params, ReadArc, Stepping, TakeArc, Templates,
-    Timing,
+    BuildError, Command, Lent, Net, NetBuilder, Params, ReadArc, TakeArc, Templates, Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
@@ -228,7 +227,7 @@ fn floor() -> Result<Net, BuildError> {
     .inline();
     let mut b = NetBuilder::new();
     let seat = b.subnet_place("Desk", desk.build()?);
-    b.stepping(seat, Stepping::Passive);
+    b.autonomous(seat, false);
     let window = b.port_of::<u32>(seat, "Inbox");
     b.transition(
         "Glance",

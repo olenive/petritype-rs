@@ -84,7 +84,7 @@ fn placed(mut inner: NetBuilder, at: Where, moving: bool) -> Net {
     } else {
         let tills = b.place_nested::<Net>("Tills");
         b.seed(tills, [inner.build().unwrap()]);
-        b.stepping(tills, Stepping::Passive);
+        b.autonomous(tills, false);
     }
     b.build().unwrap()
 }
@@ -588,7 +588,7 @@ fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
             b.clock(clock_of(moving));
             let tills = b.place_nested::<Net>("Tills");
             b.seed(tills, [inner.build().unwrap()]);
-            b.stepping(tills, Stepping::Passive);
+            b.autonomous(tills, false);
             let hook = Hook::declare(&mut b, mode, &gate);
             let mut net = b.build().unwrap();
             let charging = inside(&mut net, Where::Passive, |inner| inner.fire(charge))

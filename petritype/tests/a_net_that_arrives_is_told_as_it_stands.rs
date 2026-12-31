@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use petritype::{
     Event, Lent, Net, NetBuilder, NetError, ObserverId, PlaceId, PlaceRef, QuantityRef, Reach,
-    Stepping, SubnetRef, TakeArc, TransitionId,
+    SubnetRef, TakeArc, TransitionId,
 };
 
 use crate::support::notebook::{Notebook, label, nets_inside};
@@ -139,7 +139,7 @@ pub(super) fn around(inside: Net, kind: Kind, how: How) -> (Net, Tavern) {
         }
         How::Carried => {
             let cellars = b.place_nested::<Net>("Cellar");
-            b.stepping(cellars, Stepping::Passive);
+            b.autonomous(cellars, false);
             b.seed(cellars, [inside]);
             let pour = (kind == Kind::Tokens).then(|| {
                 let taken = TakeArc::new(cellars)
@@ -258,7 +258,7 @@ fn town() -> Town {
     let mut b = NetBuilder::new();
     b.exposed();
     let road = b.place_nested::<Net>("Road");
-    b.stepping(road, Stepping::Passive);
+    b.autonomous(road, false);
     b.port(road);
     let mut net = b.build().expect("a town");
     let (_, log) = observed(&mut net);
@@ -392,7 +392,7 @@ fn one_a_firing_puts_out_is_told_as_one_put_there() {
         let mut b = NetBuilder::new();
         b.exposed();
         let road = b.place_nested::<Net>("Road");
-        b.stepping(road, Stepping::Passive);
+        b.autonomous(road, false);
         let orders = b.place::<String>("Orders");
         b.seed(orders, ["a tavern".to_owned()]);
         let order = (TakeArc::new(orders).named("order"),);
@@ -433,7 +433,7 @@ fn a_change_two_nets_down_is_told_the_first_time_and_as_it_comes_back() {
             How::Subnet => b.subnet_place("Tavern", inner).id(),
             How::Carried => {
                 let taverns = b.place_nested::<Net>("Tavern");
-                b.stepping(taverns, Stepping::Passive);
+                b.autonomous(taverns, false);
                 b.seed(taverns, [inner]);
                 taverns.id()
             }
@@ -664,7 +664,7 @@ fn one_on_a_road_no_one_watched_is_told_whole_once_someone_does() {
         let mut quiet = NetBuilder::new();
         quiet.exposed();
         let lane = quiet.place_nested::<Net>("Lane");
-        quiet.stepping(lane, Stepping::Passive);
+        quiet.autonomous(lane, false);
         let mut quiet = quiet.build().expect("a quiet town");
         let there = quiet.put(lane, net);
         quiet
@@ -721,7 +721,7 @@ fn one_a_firing_took_out_of_the_observed_net_is_told_as_one_taken_out() {
             let place = b.subnet_place("Town", inner);
             let port = b.port_of::<Net>(place, "Road");
             let yard = b.place_nested::<Net>("Yard");
-            b.stepping(yard, Stepping::Passive);
+            b.autonomous(yard, false);
             let out = (TakeArc::new(port).named("tavern"),);
             let on = (yard.named("same").passing_on("tavern"),);
             let leave = b
@@ -832,7 +832,7 @@ fn world(
     let place = b.subnet_place("Town", town.net);
     let port = b.port_of::<Net>(place, "Road");
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     let on = (port.named("same").passing_on("brought"),);
     let come = b
         .transition("Come", (taken(yard).named("brought"),), on, {
@@ -992,8 +992,8 @@ fn one_a_function_moves_into_a_carried_net_is_told_as_it_stands() {
                 b.exposed();
                 let yard = b.place_nested::<Net>("Yard");
                 let towns = b.place_nested::<Net>("Towns");
-                b.stepping(yard, Stepping::Passive);
-                b.stepping(towns, Stepping::Passive);
+                b.autonomous(yard, false);
+                b.autonomous(towns, false);
                 b.seed(yard, [net]);
                 b.seed(towns, [carried]);
                 let taken = (
@@ -1062,7 +1062,7 @@ fn a_record_holds_what_an_observer_would_be_told() {
         let mut b = NetBuilder::new();
         b.exposed();
         let road = b.place_nested::<Net>("Road");
-        b.stepping(road, Stepping::Passive);
+        b.autonomous(road, false);
         let mut town = b.build().expect("a town");
         town.record_events(true);
         town.put(road, net);

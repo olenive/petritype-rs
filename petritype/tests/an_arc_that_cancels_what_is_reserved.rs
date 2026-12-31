@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use petritype::control::Value;
 use petritype::{
     ArcInfo, BuildError, Event, FailureKind, Firing, Launch, Lent, Net, NetBuilder, NetError,
-    Outcome, PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, TakeArc,
-    TokenId, TransitionId,
+    Outcome, PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, TakeArc, TokenId,
+    TransitionId,
 };
 use support::gate::Gate;
 
@@ -74,8 +74,8 @@ fn around(
     let dock = b.place_nested::<Net>("Dock");
     let yard = b.place_nested::<Net>("Yard");
     let gone = b.place::<u32>("Gone");
-    b.stepping(dock, Stepping::Passive);
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(dock, false);
+    b.autonomous(yard, false);
     b.exposed();
     b.seed(dock, carriers);
     let t = declare(&mut b, dock, yard, gone);

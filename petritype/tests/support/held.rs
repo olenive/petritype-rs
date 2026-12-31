@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{
     Clock, ExternalState, Firing, Lent, ManualTime, Net, NetBuilder, PlaceId, ReadArc, Reservation,
-    Stepping, TakeArc, Timing, TokenId, TransitionId,
+    TakeArc, Timing, TokenId, TransitionId,
 };
 
 use super::gate::{Gate, Returns};
@@ -171,7 +171,7 @@ impl Yard {
         b.clock(Clock::simulated(nine()).source(hand.clone()));
         let place = |b: &mut NetBuilder, name: &str| {
             let place = b.place_nested::<Net>(name);
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
             place
         };
         let go = b.place::<u32>("Go");

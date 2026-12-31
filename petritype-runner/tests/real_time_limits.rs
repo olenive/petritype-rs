@@ -837,8 +837,7 @@ fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, 
     )
     .waits_for_launch();
     let mut net = b.build()?;
-    net.set_stepping(shelf.id(), petritype::Stepping::Passive)
-        .unwrap();
+    net.set_autonomous(shelf.id(), false).unwrap();
     Ok(net)
 }
 

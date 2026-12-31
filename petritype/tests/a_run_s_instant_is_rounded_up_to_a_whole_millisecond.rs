@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSummary};
 use petritype::{
     Clock, EndReason, HeldBackBy, HorizonForRunsInside, Lent, ManualTime, Net, NetBuilder,
-    NotFiredHere, ReadArc, Stepping, TakeArc, Timing, TransitionBuilder,
+    NotFiredHere, ReadArc, TakeArc, Timing, TransitionBuilder,
 };
 
 use EndReason::{AtRest, HorizonReached, InstantReached, LaunchLimitReached, Waiting};
@@ -202,7 +202,7 @@ fn a_timer_due_at_the_rounded_instant_that_cannot_launch_is_named() {
         for moving in [false, true] {
             let mut net = on(moving, |b| {
                 let lot = b.place_nested::<Net>("Lot");
-                b.stepping(lot, Stepping::Passive);
+                b.autonomous(lot, false);
                 b.seed(lot, [inner(ring)]);
             });
             let summary = run(&mut net, mode);

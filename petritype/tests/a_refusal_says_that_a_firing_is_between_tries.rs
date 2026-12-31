@@ -10,8 +10,7 @@ use std::time::Duration;
 use petritype::control::Value;
 use petritype::{
     Clock, FailureKind, FiringId, HolderState, Lent, ManualTime, Net, NetBuilder, NetError, NetId,
-    PlaceId, QuantityRef, ReadArc, ResetArc, Stepping, SubnetRef, TakeArc, Timing, TokenId,
-    Waiting,
+    PlaceId, QuantityRef, ReadArc, ResetArc, SubnetRef, TakeArc, Timing, TokenId, Waiting,
 };
 
 use crate::support;
@@ -95,7 +94,7 @@ fn dock(work: Net, deeper: bool, eat: Eat) -> (Net, PlaceId, Gate) {
     let work = if deeper {
         let mut middle = exposed();
         let seats = middle.place_nested::<Net>("Seats");
-        middle.stepping(seats, Stepping::Passive);
+        middle.autonomous(seats, false);
         middle.seed(seats, [work]);
         middle.build().unwrap()
     } else {
@@ -104,7 +103,7 @@ fn dock(work: Net, deeper: bool, eat: Eat) -> (Net, PlaceId, Gate) {
     let mut b = exposed();
     b.clock(still());
     let dock = b.place_nested::<Net>("Dock");
-    b.stepping(dock, Stepping::Passive);
+    b.autonomous(dock, false);
     b.seed(dock, [work]);
     match eat {
         Eat::Takes => {
@@ -715,7 +714,7 @@ fn abandoned_look(takes: bool) -> (Net, (PlaceId, TokenId, NetId), Gate, Returns
     let mut b = exposed();
     b.clock(still().source(hand.clone()));
     let dock = b.place_nested::<Net>("Dock");
-    b.stepping(dock, Stepping::Passive);
+    b.autonomous(dock, false);
     b.seed(dock, [work.build().unwrap()]);
     let gate = Gate::new();
     let held = gate.clone();

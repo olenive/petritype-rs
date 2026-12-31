@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use petritype::control::Value;
 use petritype::{
     Event, Filter, Firing, KeyRefused, KeyValue, Lent, Nested, Net, NetBuilder, NetError, PathStep,
-    PlaceId, PlaceRef, Query, Reach, Stepping, TakeArc, TokenId, TransitionId,
+    PlaceId, PlaceRef, Query, Reach, TakeArc, TokenId, TransitionId,
 };
 
 /// What the key functions were asked, in order, and the calls of theirs
@@ -142,7 +142,7 @@ fn port(bays_held: Vec<Net>, act: Act, cancels: bool) -> Port {
     let mut b = NetBuilder::new();
     b.exposed();
     let bays = b.place_nested::<Net>("Bays");
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     b.key(bays, "crates", keys.counted("Bays"));
     b.seed(bays, bays_held);
     let mut yard = b.build().expect("a yard");
@@ -156,7 +156,7 @@ fn port(bays_held: Vec<Net>, act: Act, cancels: bool) -> Port {
     let ships = b.place::<u32>("Ships");
     let sailed = b.place::<u32>("Sailed");
     for (place, name) in [(yards, "Yards"), (moved, "Moved")] {
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.key(place, "crates", keys.counted(name));
     }
     b.seed(yards, [yard]);
@@ -468,7 +468,7 @@ fn docks(keys: &Keys) -> Net {
     };
     let carrying = |b: &mut NetBuilder, name: &'static str, net: Net| {
         let place = b.place_nested::<Net>(name);
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
         b.key(place, "crates", keys.counted(name));
         b.seed(place, [net]);
         place.id()
@@ -725,7 +725,7 @@ fn a_carrier_whose_net_went_on_in_another_token_has_what_is_inside_it_asked() {
         let mut b = NetBuilder::new();
         b.exposed();
         let bays = b.place_nested::<Net>("Bays");
-        b.stepping(bays, Stepping::Passive);
+        b.autonomous(bays, false);
         b.key(bays, "crates", keys.counted("Bays"));
         b.seed(bays, [bay(3, cancels)]);
         let mut yard = b.build().expect("a yard");
@@ -736,7 +736,7 @@ fn a_carrier_whose_net_went_on_in_another_token_has_what_is_inside_it_asked() {
         let quay = b.place_nested::<Barge>("Quay");
         let barges = b.place_nested::<Barge>("Barges");
         for (place, name) in [(quay, "Quay"), (barges, "Barges")] {
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
             let counted = keys.counted(name);
             b.key(place, "crates", move |barge: &Barge| counted(&barge.0));
         }
@@ -792,13 +792,13 @@ fn nothing_inside_a_used_up_carrier_is_asked_at_any_depth() {
     let mut b = NetBuilder::new();
     b.exposed();
     let ports = b.place_nested::<Net>("Ports");
-    b.stepping(ports, Stepping::Passive);
+    b.autonomous(ports, false);
     b.seed(ports, [f.net]);
     let dock = b.build().expect("a dock");
     let mut b = NetBuilder::new();
     b.exposed();
     let docks = b.place_nested::<Net>("Docks");
-    b.stepping(docks, Stepping::Passive);
+    b.autonomous(docks, false);
     b.seed(docks, [dock]);
     let scrap = b
         .transition(
@@ -868,7 +868,7 @@ fn harbour(keys: &Keys, cancels: bool, inline: bool) -> (Net, TransitionId) {
     let mut b = NetBuilder::new();
     let bays = b.place_nested::<Net>("Bays");
     b.port(bays);
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     b.key(bays, "crates", keys.counted("Bays"));
     let dock = b.build().expect("a dock");
 
@@ -878,7 +878,7 @@ fn harbour(keys: &Keys, cancels: bool, inline: bool) -> (Net, TransitionId) {
     let docks = b.place_nested::<Net>("Docks");
     let full = b.place_nested::<Net>("Full");
     for place in [quay, docks, full] {
-        b.stepping(place, Stepping::Passive);
+        b.autonomous(place, false);
     }
     b.key(full, "crates", keys.counted("Full"));
     b.seed(quay, [bay(3, cancels)]);
@@ -966,7 +966,7 @@ fn the_carrier_around_them_both_is_asked_last() {
     let mut b = NetBuilder::new();
     b.exposed();
     let harbours = b.place_nested::<Net>("Harbours");
-    b.stepping(harbours, Stepping::Passive);
+    b.autonomous(harbours, false);
     b.key(harbours, "crates", keys.counted("Harbours"));
     b.seed(harbours, [harbour]);
     let mut sea = b.build().expect("a sea");
@@ -996,7 +996,7 @@ fn what_is_inside_a_carrier_a_firing_holds_is_asked_as_the_call_ends() {
     let mut b = NetBuilder::new();
     b.exposed();
     let ports = b.place_nested::<Net>("Ports");
-    b.stepping(ports, Stepping::Passive);
+    b.autonomous(ports, false);
     b.seed(ports, [f.net]);
     let hold = b
         .transition(
@@ -1090,7 +1090,7 @@ fn a_carrier_put_back_by_a_later_call_is_asked_as_that_call_ends() {
     let mut b = NetBuilder::new();
     b.exposed();
     let bays = b.place_nested::<Net>("Bays");
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     b.key(bays, "crates", keys.counted("Bays"));
     b.seed(bays, [bay(3, false)]);
     let gate = gate::Gate::new();
@@ -1132,8 +1132,8 @@ fn in_a_firing_s_hold(fails: bool) {
     b.exposed();
     let bays = b.place_nested::<Net>("Bays");
     let gone = b.place_nested::<Net>("Gone");
-    b.stepping(bays, Stepping::Passive);
-    b.stepping(gone, Stepping::Passive);
+    b.autonomous(bays, false);
+    b.autonomous(gone, false);
     b.key(bays, "crates", keys.counted("Bays"));
     b.seed(bays, [bay(3, false)]);
     let gate = gate::Gate::new();
@@ -1218,8 +1218,8 @@ fn a_read_in_the_middle_of_the_call_works_the_keys_out_for_it_once() {
             b.exposed();
             let bays = b.place_nested::<Net>("Bays");
             let shipped = b.place_nested::<Net>("Shipped");
-            b.stepping(bays, Stepping::Passive);
-            b.stepping(shipped, Stepping::Passive);
+            b.autonomous(bays, false);
+            b.autonomous(shipped, false);
             b.key(bays, "crates", keys.counted("Bays"));
             b.seed(bays, [bay]);
             let filter = if equality {
@@ -1393,7 +1393,7 @@ fn a_key_that_fails_as_a_cancelled_carrier_moves_into_a_port_is_met() {
         let mut b = NetBuilder::new();
         let berth = b.place_nested::<Net>("Berth");
         b.port(berth);
-        b.stepping(berth, Stepping::Passive);
+        b.autonomous(berth, false);
         b.key(berth, "crates", keys.counted("Berth"));
         let mut dock = b.build().expect("a dock");
         dock.check_kept_answers(false);
@@ -1404,7 +1404,7 @@ fn a_key_that_fails_as_a_cancelled_carrier_moves_into_a_port_is_met() {
         let docks = b.place_nested::<Net>("Docks");
         let full = b.place_nested::<Net>("Full");
         for place in [bays, docks, full] {
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
         }
         b.seed(bays, [bay(3, true)]);
         b.seed(docks, [dock]);
@@ -1488,7 +1488,7 @@ fn a_key_that_fails_once_a_transition_function_s_write_is_made_is_met() {
         let bays = b.place_nested::<Net>("Bays");
         let moved = b.place_nested::<Net>("Moved");
         for (place, name) in [(bays, "Bays"), (moved, "Moved")] {
-            b.stepping(place, Stepping::Passive);
+            b.autonomous(place, false);
             b.key(place, "crates", keys.counted(name));
         }
         b.seed(bays, [bay(1, false)]);
@@ -1547,7 +1547,7 @@ fn a_search_in_the_middle_of_the_call_finds_the_changed_among_the_others() {
     b.exposed();
     let bays = b.place_nested::<Net>("Bays");
     let ships = b.place::<u32>("Ships");
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     b.key(bays, "crates", keys.counted("Bays"));
     b.seed(bays, [3, 2, 3, 4, 2].map(|crates| bay(crates, false)));
     b.seed(ships, [1]);

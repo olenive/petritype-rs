@@ -828,7 +828,7 @@ fn where_the_landing_fails_a_key_the_step_s_own_failure_goes_on() {
     let (depot, at) = harbour(Fails::Guard, Runs::Inline, (&asked, &First::default()));
     let mut b = NetBuilder::new();
     let depots = b.place_nested::<Net>("Depots");
-    b.stepping(depots, petritype::Stepping::Passive);
+    b.autonomous(depots, false);
     b.key(depots, "shipped", move |depot: &Net| {
         let shipped = depot.count(at.shipped.id()) as i64;
         assert_eq!(shipped, 0, "a depot that shipped is not counted");

@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Clock, Firing, Launch, Lent, Loan, Net, NetBuilder, NetError, PathStep, Stepping, TakeArc,
-    Timing, TransitionId, Waited,
+    Clock, Firing, Launch, Lent, Loan, Net, NetBuilder, NetError, PathStep, TakeArc, Timing,
+    TransitionId, Waited,
 };
 
 use crate::support;
@@ -155,7 +155,7 @@ fn a_try_due(at: Where, lack: Lack) -> (Net, Firing, Firing, Pool) {
             } else {
                 let tills = b.place_nested::<Net>("Tills");
                 b.seed(tills, [retried(lack).build().unwrap()]);
-                b.stepping(tills, Stepping::Passive);
+                b.autonomous(tills, false);
             }
             b
         }

@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::{
     BuildError, CommandError, KeyFault, KeyRefused, KeyValue, Launch, Lent, Net, NetBuilder,
-    NetError, Params, PlaceRef, Query, Stepping, TakeArc, Templates,
+    NetError, Params, PlaceRef, Query, TakeArc, Templates,
 };
 
 thread_local! {
@@ -93,7 +93,7 @@ fn cabin() -> Result<Net, BuildError> {
 fn nets_at(b: &mut NetBuilder, name: &str, nets: Vec<Net>) -> PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
     b.serializable(place);
-    b.stepping(place, Stepping::Passive);
+    b.autonomous(place, false);
     b.seed(place, nets);
     place
 }
@@ -121,7 +121,7 @@ fn harbour(templates: &Templates) -> Result<Net, BuildError> {
     b.key(quay, "waiting", at_the_door);
     let vans = b.place_nested::<Van>("Vans");
     b.serializable(vans);
-    b.stepping(vans, Stepping::Passive);
+    b.autonomous(vans, false);
     b.seed(
         vans,
         [Van {

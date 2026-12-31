@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use petritype::{
     BuildError, FailureKind, Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Net,
     NetBuilder, NetError, NetId, NotEnabledReason, Outcome, OutputFault, PassOn, PlaceRef, Reach,
-    ReachRefused, ResetArc, Stepping, TakeArc, TransitionId,
+    ReachRefused, ResetArc, TakeArc, TransitionId,
 };
 
 /// A taxi: `Driver` holding `drivers`, of capacity 1 and minimum
@@ -81,7 +81,7 @@ fn rank(taxis: Vec<Net>, entries: Vec<Reach>, acts: &'static [Act]) -> Rank {
     let mut b = NetBuilder::new();
     let rank = b.place_nested::<Net>("Rank");
     let depot = b.place::<String>("Depot");
-    b.stepping(rank, Stepping::Passive);
+    b.autonomous(rank, false);
     b.seed(rank, taxis);
     b.seed(depot, ["Bo".to_owned()]);
     let told = Arc::new(Mutex::new(Vec::new()));
@@ -622,7 +622,7 @@ fn a_token_out_with_an_inner_firing_is_not_there_to_remove() {
     let (ann_id, _) = ann.tokens(driver).next().unwrap();
     let mut b = NetBuilder::new();
     let rank = b.place_nested::<Net>("Rank");
-    b.stepping(rank, Stepping::Passive);
+    b.autonomous(rank, false);
     b.seed(rank, [ann]);
     let told = Arc::new(Mutex::new(None));
     let kept = Arc::clone(&told);
@@ -753,7 +753,7 @@ fn an_arc_of_all_an_entry_follows_takes_the_room_and_the_least_removed() {
     let mut b = NetBuilder::new();
     let rank = b.place_nested::<Net>("Rank");
     let queue = b.place::<String>("Queue");
-    b.stepping(rank, Stepping::Passive);
+    b.autonomous(rank, false);
     b.seed(rank, [three]);
     b.seed(queue, (1..=5).map(|rider| format!("rider {rider}")));
     let board = b
@@ -817,7 +817,7 @@ fn a_taxi_the_reach_passes_over_is_not_left_behind() {
         let mut b = NetBuilder::new();
         let rank = b.place_nested::<Net>("Rank");
         let staffed = b.place::<u32>("Staffed");
-        b.stepping(rank, Stepping::Passive);
+        b.autonomous(rank, false);
         b.minimum(rank, minimum);
         b.seed(
             rank,

@@ -29,7 +29,7 @@ use petritype::{
     CarriedNet, Command, CommandError, Does, EncapsulatedRefusal, Event, FailureKind, Filter,
     FiringFailed, FiringId, InhibitorArc, InputToken, Lent, Nested, Net, NetBuilder, NetError,
     NetId, PassOn, PathStep, PlaceRef, PlacedToken, PlacementFunction, Reach, ReadArc, ResetArc,
-    Stepping, TakeArc, TieBreak, TransitionId, Waited,
+    TakeArc, TieBreak, TransitionId, Waited,
 };
 
 use crate::support;
@@ -551,8 +551,7 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_an_encapsulated_net() {
     net.switch_off(fire).expect("a switch");
     net.switch_on(fire).expect("a switch");
     assert_eq!(net.tie_break(), TieBreak::FirstDeclared, "read, as built");
-    net.set_stepping(bay, Stepping::Passive)
-        .expect("a stepping rule");
+    net.set_autonomous(bay, false).expect("a stepping rule");
     order(&mut net);
     assert_eq!(
         net.press("noop", Value::None).expect("a press"),
@@ -2136,8 +2135,7 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_a_net_that_marks_no_port()
         net.switch_off(fire).expect("a switch");
         net.switch_on(fire).expect("a switch");
         assert_eq!(net.tie_break(), TieBreak::FirstDeclared, "read, as built");
-        net.set_stepping(bay, Stepping::Passive)
-            .expect("a stepping rule");
+        net.set_autonomous(bay, false).expect("a stepping rule");
         assert_eq!(
             net.press("noop", Value::None).expect("a press"),
             Pressed::Nothing("noop has nothing to do".into())
@@ -2554,7 +2552,7 @@ fn driven(mode: Mode) -> Vec<u32> {
     b.seed(field, [workshop()]);
     // The field's own run leaves the workshop alone until a take passes it
     // on to `Parked`, where it runs on its own turns.
-    b.stepping(field, Stepping::Passive);
+    b.autonomous(field, false);
     b.transition(
         "Drive",
         (
@@ -2860,7 +2858,7 @@ fn office(unit: Net, reach: &[&str], act: fn(&CarriedNet<'_>), exposed: bool) ->
     let done = b.place::<String>("Done");
     b.seed(letters, ["Letter".to_owned()]);
     b.seed(posts, [unit]);
-    b.stepping(posts, Stepping::Passive);
+    b.autonomous(posts, false);
     if exposed {
         b.exposed();
     }
@@ -2896,7 +2894,7 @@ fn holding(sack: Net, exposed: bool) -> Net {
     let sacks = b.place_nested::<Net>("Sacks");
     b.port(inbox);
     b.seed(sacks, [sack]);
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     if exposed {
         b.exposed();
     }
@@ -3064,7 +3062,7 @@ fn a_window_of_a_held_net_takes_no_token_its_firing_took() {
     let posts = b.place_nested::<Net>("Posts");
     b.seed(letters, ["Letter".to_owned()]);
     b.seed(posts, [branch_office(post_of(true, true, &[]), true)]);
-    b.stepping(posts, Stepping::Passive);
+    b.autonomous(posts, false);
     b.transition(
         "Use",
         (
@@ -3366,7 +3364,7 @@ fn sorting_office(exposed: bool) -> Net {
     b.subnet_place("Branch", waiting());
     b.port(desk);
     b.port(sacks);
-    b.stepping(sacks, Stepping::Passive);
+    b.autonomous(sacks, false);
     b.seed(sacks, [waiting()]);
     if exposed {
         b.exposed();
@@ -3460,7 +3458,7 @@ fn two_levels_down_every_net_around_must_be_declared_exposed() {
         let mut b = NetBuilder::new();
         let floors = b.place_nested::<Net>("Floors");
         b.seed(floors, [middle]);
-        b.stepping(floors, Stepping::Passive);
+        b.autonomous(floors, false);
         if top_exposed {
             b.exposed();
         }
@@ -3579,8 +3577,8 @@ fn a_net_a_firing_moves_to_another_place_of_the_encapsulated_net_is_still_inside
     let sacks = b.place_nested::<Net>("Sacks");
     let sent = b.place_nested::<Net>("Sent");
     b.seed(sacks, [post()]);
-    b.stepping(sacks, Stepping::Passive);
-    b.stepping(sent, Stepping::Passive);
+    b.autonomous(sacks, false);
+    b.autonomous(sent, false);
     b.transition(
         "Send",
         (TakeArc::new(sacks).named("sacks"),),
@@ -3605,7 +3603,7 @@ fn a_net_a_firing_moves_into_another_net_is_judged_by_that_net() {
     let mut vault = NetBuilder::new();
     let bay = vault.place_nested::<Net>("Bay");
     vault.port(bay);
-    vault.stepping(bay, Stepping::Passive);
+    vault.autonomous(bay, false);
     let vault = vault.build().expect("a vault");
     let vault_name = name(&vault);
     let mut b = NetBuilder::new();
@@ -3732,7 +3730,7 @@ fn a_function_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_
         let orders = b.place::<String>("Orders");
         let built = b.place_nested::<Net>("Built");
         b.seed(orders, ["Letter".to_owned()]);
-        b.stepping(built, Stepping::Passive);
+        b.autonomous(built, false);
         b.transition(
             "Build",
             (TakeArc::new(orders).named("orders"),),
@@ -3825,7 +3823,7 @@ fn a_new_net_a_function_puts_out_for_one_it_took_is_shielded_as_the_old_one_was(
     let mut b = NetBuilder::new();
     let posts = b.place_nested::<Net>("Posts");
     b.seed(posts, [post()]);
-    b.stepping(posts, Stepping::Passive);
+    b.autonomous(posts, false);
     b.transition(
         "Use",
         (TakeArc::new(posts).named("posts"),),
@@ -3972,7 +3970,7 @@ mod imports {
             sacks,
             [templates.build("Test Post", &Params::new()).unwrap()],
         );
-        b.stepping(sacks, Stepping::Passive);
+        b.autonomous(sacks, false);
         let mut office = b.build().expect("an encapsulated office");
         let mut duplicate = in_token(&mut office, "Sacks", |sack| {
             let refused = put_at(sack, "Inbox").expect_err("shielded");

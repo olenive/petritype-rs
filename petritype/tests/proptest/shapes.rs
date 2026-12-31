@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use petritype::{BuildError, Lent, Marking, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
+use petritype::{BuildError, Lent, Marking, Net, NetBuilder, Params, TakeArc, Templates};
 
 use crate::common::seeded;
 
@@ -95,7 +95,7 @@ fn templates() -> Templates {
         b.subnet_place("Rack", rack);
         let bays = b.place_nested::<Net>("Bays");
         b.serializable(bays);
-        b.stepping(bays, Stepping::Passive);
+        b.autonomous(bays, false);
         b.build()
     });
     templates

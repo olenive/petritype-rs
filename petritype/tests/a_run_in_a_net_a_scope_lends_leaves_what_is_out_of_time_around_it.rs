@@ -75,7 +75,7 @@ fn around(in_a_subnet: bool, holds: Holds) -> Net {
         }
     } else {
         let bay = b.place_nested::<Net>("Bay");
-        b.stepping(bay, petritype::Stepping::Passive);
+        b.autonomous(bay, false);
         b.seed(bay, [jobs()]);
         match holds {
             Holds::Nothing => b.transition("Charge", (order,), (), move |_: Lent<u32>| declined()),

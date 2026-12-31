@@ -192,7 +192,7 @@ fn scrapyard(shape: &Shape) -> Yard {
         b.seed(at.yard, [car(false, false, &gate)]);
     }
     if shape.busy_on_the_street {
-        b.stepping(at.street, Stepping::Passive);
+        b.autonomous(at.street, false);
         b.seed(at.street, [car_2]);
     } else {
         b.seed(at.yard, [car_2]);

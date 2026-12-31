@@ -249,8 +249,7 @@ fn a_duplicate_keeps_a_changed_rule_and_its_own() {
 fn a_duplicate_of_a_token_keeps_the_rules_of_the_net_it_carries() {
     let mut show = built(&templates(), "Theatre");
     let stage = show.place_named("Stage").expect("declared");
-    show.set_stepping(stage, Stepping::Passive)
-        .expect("a subnet");
+    show.set_autonomous(stage, false).expect("a subnet");
     let copy = Cart { show }.duplicate().expect("a duplicate");
     assert_eq!(copy.show.stepping(stage), Some(Stepping::Passive));
 }
@@ -289,7 +288,7 @@ fn a_loaded_rule_is_the_one_the_next_fire_goes_by() {
     templates.register("Hall", move |_: &Params| {
         let mut b = NetBuilder::new();
         let stage = b.subnet_place("Stage", built(&inner, "Stage"));
-        b.stepping(stage, Stepping::Passive);
+        b.autonomous(stage, false);
         b.build()
     });
     let mut b = NetBuilder::new();

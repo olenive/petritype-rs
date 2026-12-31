@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{
     Clock, Event, FailureKind, Firing, KeyFault, KeyRefused, Lent, ManualTime, Net, NetBuilder,
-    NetError, PassOnFault, PassOnRefused, PlaceRef, Reach, Stepping, TakeArc, Timing,
+    NetError, PassOnFault, PassOnRefused, PlaceRef, Reach, TakeArc, Timing,
 };
 
 /// How a function writes.
@@ -101,7 +101,7 @@ impl Yard {
         let mut b = NetBuilder::new();
         b.exposed();
         let sheds = b.place_nested::<Net>("Sheds");
-        b.stepping(sheds, Stepping::Passive);
+        b.autonomous(sheds, false);
         b.seed(sheds, [shed]);
         let weights = b.place::<f64>("Weights");
         b.seed(weights, making.weights.iter().copied());
@@ -333,7 +333,7 @@ fn a_refused_put_into_a_net_the_function_built_is_its_own_to_handle() {
     let turns = b.place::<u32>("Turns");
     b.seed(turns, [1]);
     let made = b.place_nested::<Net>("Made");
-    b.stepping(made, Stepping::Passive);
+    b.autonomous(made, false);
     b.transition(
         "Make",
         (TakeArc::new(turns).named("turn"),),
@@ -376,7 +376,7 @@ fn one_past_its_deadline_is_told_by_that_alone() {
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine).rate(1.0).source(hand.clone()));
     let sheds = b.place_nested::<Net>("Sheds");
-    b.stepping(sheds, Stepping::Passive);
+    b.autonomous(sheds, false);
     b.seed(sheds, [shed]);
     b.transition(
         "Weigh",
@@ -411,7 +411,7 @@ fn a_stand_in_is_asked_no_key() {
     let garage = b.build().unwrap();
     let mut b = NetBuilder::new();
     let garages = b.place_nested::<Net>("Garages");
-    b.stepping(garages, Stepping::Passive);
+    b.autonomous(garages, false);
     b.seed(garages, [garage]);
     b.transition(
         "Park",

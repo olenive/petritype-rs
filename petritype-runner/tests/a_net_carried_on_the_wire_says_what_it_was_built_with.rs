@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use petritype::{BuildError, Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
+use petritype::{BuildError, Lent, Net, NetBuilder, Params, TakeArc, Templates};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ fn yard() -> Result<Net, BuildError> {
     b.templates(&templates);
     let bays = b.place_nested::<Net>("Bays");
     b.serializable(bays);
-    b.stepping(bays, Stepping::Passive);
+    b.autonomous(bays, false);
     let mut rack = templates.build("Rack", &Params::new()).expect("a rack");
     rack.set_param("pumps", 3_u64).expect("a parameter");
     let trailer = templates.build("Trailer", &Params::new());
@@ -136,7 +136,7 @@ fn a_net_no_template_built_is_shown_without_a_name_and_is_not_injected() {
         b.exposed();
         let bays = b.place_nested::<Net>("Bays");
         b.serializable(bays);
-        b.stepping(bays, Stepping::Passive);
+        b.autonomous(bays, false);
         b.seed(bays, [rack(params)?]);
         Ok(b.build()?)
     });

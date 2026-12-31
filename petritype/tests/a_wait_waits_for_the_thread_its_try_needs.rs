@@ -433,7 +433,7 @@ fn a_wait_on_a_net_held_still_whose_try_is_due_answers_at_once() {
     b.clock(Clock::simulated(nine()).source(hand.clone()));
     let desk = b.place_nested::<Net>("Desk");
     b.seed(desk, [inner.build().unwrap()]);
-    b.stepping(desk, petritype::Stepping::Passive);
+    b.autonomous(desk, false);
     b.transition(
         "Take",
         (TakeArc::new(desk).named("desk"),),

@@ -1742,7 +1742,7 @@ fn a_port_may_hold_tokens_that_carry_nets() {
         |n: Lent<Net>| (n.pass_on(),),
     );
     // The yard's worker waits for the hire: the yard is passive.
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     let mut net = b.build().expect("a world");
     net.record_events(true);
     assert_eq!(

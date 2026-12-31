@@ -12,7 +12,7 @@
 
 use petritype::{
     FailureKind, Firing, FiringFailed, Launch, Lent, Net, NetBuilder, NetError, NetId, Outcome,
-    PassOn, PlaceRef, Reach, Stepping, TakeArc, TransitionId,
+    PassOn, PlaceRef, Reach, TakeArc, TransitionId,
 };
 
 /// One write of the transition function, in order.
@@ -70,7 +70,7 @@ struct Yard {
 fn yard(carried: Net, acts: &'static [Act], most: u32, cancels: bool) -> Yard {
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, [carried]);
     let reach = [
         Reach::new("Driver").at_most(most).removes_at_most_any(),
@@ -325,7 +325,7 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
 fn a_put_over_the_capacity_fails_a_try_and_the_next_may_land() {
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
-    b.stepping(yard, Stepping::Passive);
+    b.autonomous(yard, false);
     b.seed(yard, [truck(&[1], Some(2), false)]);
     let reach = Reach::new("Driver").at_most(1).removes_at_most_any();
     let calls = std::sync::atomic::AtomicU32::new(0);

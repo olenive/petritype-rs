@@ -1292,10 +1292,10 @@ impl Net {
     pub(crate) fn mark_transition(&mut self, transition: TransitionId) {
         self.kept.mark(transition);
         // Where it reads a subnet whole or changes it at a port, its firings keep others
-        // waiting there.
+        // waiting there, and a criterion of the subnet may count what they are to put.
         for at in 0..self.transitions[transition.0 as usize].apart.len() {
             let place = self.transitions[transition.0 as usize].apart[at];
-            self.kept.mark_on_place(place);
+            self.whole_subnet_changed(place);
         }
     }
 

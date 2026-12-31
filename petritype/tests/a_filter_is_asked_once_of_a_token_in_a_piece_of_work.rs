@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use petritype::{
-    Clock, ExternalState, Filter, InhibitorArc, Launch, Lent, Net, NetBuilder, PlaceRef, ResetArc,
-    SurveyArc, TakeArc, Timing, TransitionId,
+    Clock, ExternalState, Filter, InhibitorArc, Launch, Lent, Net, NetBuilder, PlaceRef, ReadArc,
+    ResetArc, SurveyArc, TakeArc, Timing, TransitionId,
 };
 
 use call_counts::{Calls, nine};
@@ -459,4 +459,62 @@ fn a_token_of_a_port_is_asked_of_once_from_either_side() {
     let launch = net.fire_with(None, Launch::WAIT).expect("not refused");
     assert!(launch.is_none(), "nothing accepts 2");
     assert_eq!(asked(&calls), "", "the subnet's own reads the answer too");
+}
+
+/// So does a change of a subnet that an arc reads whole: a crate put at a port of it, one
+/// put inside it, and a firing reserved that is to put one there, which a completion
+/// criterion counts.
+#[test]
+fn a_subnet_that_changed_is_asked_of_again() {
+    let calls = Calls::new();
+    let record = calls.clone();
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let hatch = b.place::<u32>("Hatch");
+    b.port(hatch);
+    b.completion_criterion(hatch).at_most(2);
+    let hold = b.build().expect("a hold");
+    let light = Filter::function("light", move |hold: &Net| {
+        let crates = hold.count(hold.place_named("Hatch").expect("Hatch"));
+        let there = u32::from(hold.completed() == Some(true)) * 10 + crates as u32;
+        record.record("filter", there);
+        true
+    });
+    let mut b = NetBuilder::new();
+    let hold = b.subnet_place("Hold", hold);
+    let port = b.port_of::<u32>(hold, "Hatch");
+    let lorry = place(&mut b, &[1]);
+    for name in ["Sail", "Inspect"] {
+        let arc = ReadArc::new(hold).filter(light.clone()).named("hold");
+        b.transition(name, (arc,), (), |_: &Net| ()).inline();
+    }
+    let load = b
+        .transition(
+            "Load",
+            (TakeArc::new(lorry).named("crate"),),
+            (port.named("hatch"),),
+            |crate_: Lent<u32>| (*crate_,),
+        )
+        .inline()
+        .waits_for_launch()
+        .id();
+    let mut net = built(b, &calls);
+    let _work = net.piece_of_work();
+    net.transition_statuses();
+    assert_eq!(asked(&calls), "filter(10)", "the hold, once for both");
+    net.put(port, 7);
+    net.transition_statuses();
+    assert_eq!(asked(&calls), "filter(11)", "a crate put at its port");
+    net.subnet_scope(hold.id(), |hold| {
+        hold.put(hatch, 7);
+    })
+    .expect("nothing holds it");
+    net.transition_statuses();
+    assert_eq!(asked(&calls), "filter(12)", "a crate put inside it");
+    let reserved = net.fire(load).expect("enabled").expect("reserved");
+    net.transition_statuses();
+    assert_eq!(asked(&calls), "filter(2)", "a crate that is coming");
+    net.cancel(reserved.id()).expect("it was reserved");
+    net.transition_statuses();
+    assert_eq!(asked(&calls), "filter(12)", "and is not");
 }

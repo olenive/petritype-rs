@@ -718,7 +718,6 @@ impl Net {
                 kept.changed();
                 kept.from_around.push((firing, window.port, from));
             }
-            self.whole_subnet_changed(window.subnet);
         }
     }
 
@@ -732,10 +731,7 @@ impl Net {
             if let Some(mut kept) = self.subnet_completion(place) {
                 kept.changed();
                 kept.from_around.retain(|(by, _, _)| *by != firing);
-            } else {
-                continue;
             }
-            self.whole_subnet_changed(place);
         }
     }
 

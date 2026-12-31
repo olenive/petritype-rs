@@ -1054,7 +1054,7 @@ fn every_other_arc_on_a_subnet_place_must_name_a_port() {
 #[test]
 fn a_kept_answer_misses_no_change_in_a_subnet_that_is_read() {
     type Change = (&'static str, fn() -> Filter, bool, fn(&mut Net));
-    let changes: [Change; 8] = [
+    let changes: [Change; 9] = [
         ("a crate put at a port", quiescent, true, |net| {
             let hatch = net.port_ref::<String>(at(net, "Hold"), "Hatch").unwrap();
             net.put(hatch, "tea".to_owned());
@@ -1070,6 +1070,11 @@ fn a_kept_answer_misses_no_change_in_a_subnet_that_is_read() {
         ("a reservation", quiescent, true, |net| {
             in_hold(net, &mut |hold| {
                 begun(hold, "Tie");
+            });
+        }),
+        ("a cancel", quiescent, false, |net| {
+            in_hold(net, &mut |hold| {
+                hold.cancel_in_flight();
             });
         }),
         ("a switch", quiescent, false, |net| {
@@ -1109,7 +1114,7 @@ fn a_kept_answer_misses_no_change_in_a_subnet_that_is_read() {
                 _ => &["tea", "tea", "tea"],
             };
             let quay: &[&str] = if busy { &["silk"] } else { &[] };
-            let reserves = *what == "a reservation";
+            let reserves = ["a reservation", "a cancel"].contains(what);
             let inner = hold_with([&[], quay, stowed], |b, places| {
                 let boxes = b.place_nested::<Net>("Boxes");
                 b.seed(boxes, [hold([&[], &[], &[]])]);
@@ -1136,6 +1141,11 @@ fn a_kept_answer_misses_no_change_in_a_subnet_that_is_read() {
                 load(b, at, Some(&Held::new(Way::Reserved)));
                 b.autonomous(at.hold, !reserves);
             });
+            if *what == "a cancel" {
+                in_hold(&mut net, &mut |hold| {
+                    begun(hold, "Tie");
+                });
+            }
             net.check_kept_answers(checks);
             assert_eq!(status(&net, "Sail").enabled, *before, "{what}");
             change(&mut net);

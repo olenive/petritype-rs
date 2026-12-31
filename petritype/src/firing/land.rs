@@ -688,7 +688,7 @@ impl Net {
         drop(taken);
         drop(reads);
         drop(flight.shares);
-        self.touch_all(&flight.reading);
+        self.freed(&flight.reading);
         let firing = Landing {
             transition,
             id,

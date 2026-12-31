@@ -269,6 +269,10 @@ fn a_subnet_stays_held_while_an_abandoned_function_still_reads_it() {
         .adrift();
         let sail = adrift.sail().clone();
         assert!(sail.outcome().is_some(), "its firing has ended");
+        assert!(
+            adrift.net.lands_nothing_in(the_hold(&adrift.net).id()),
+            "{ends:?}"
+        );
         let refused = adrift.scope();
         assert_eq!(
             held_by(&refused),
@@ -350,18 +354,20 @@ fn a_write_at_a_port_through_the_net_around_is_refused_while_an_abandoned_functi
     }
 }
 
-/// A load of the net around replaces the tokens of the subnet too.
+/// A load of the net around replaces the tokens of the subnet too. A save meanwhile holds
+/// the crate that `Sail` took from the quay where it was.
 #[cfg(feature = "serde")]
 #[test]
 fn a_load_of_the_net_around_and_a_scope_wait_for_an_abandoned_function_that_reads_the_subnet() {
     let mut templates = petritype::Templates::new();
     templates.register("hold", |_: &petritype::Params| {
-        Ok::<_, petritype::BuildError>(hold([&["tea"], &[], &[]]))
+        Ok::<_, petritype::BuildError>(hold([&["tea"], &["silk", "rice"], &[]]))
     });
     let inner = templates.build("hold", &petritype::Params::new()).unwrap();
     let mut adrift = Adrift::new(
         inner,
         Declared {
+            unloads: true,
             more: &|b, places| {
                 let places = places.unwrap();
                 b.serializable(places.orders);
@@ -370,9 +376,13 @@ fn a_load_of_the_net_around_and_a_scope_wait_for_an_abandoned_function_that_read
             ..Declared::default()
         },
     );
-    let saved = serde_json::to_value(adrift.net.export_marking().unwrap()).unwrap();
+    let save = |net: &Net| serde_json::to_value(net.export_marking().unwrap()).unwrap();
+    let saved = save(&adrift.net);
     let marking = || serde_json::from_value::<petritype::Marking>(saved.clone()).unwrap();
     adrift = adrift.adrift();
+    assert_eq!(crates(&adrift.net, "Quay"), ["rice"]);
+    assert_eq!(save(&adrift.net), saved);
+    assert!(saved.to_string().contains("silk"), "{saved}");
     let refused = adrift
         .net
         .import_marking(&marking())
@@ -1024,6 +1034,67 @@ fn a_loan_of_a_subnet_keeps_it_held_until_it_is_dropped() {
     net.catch_up().unwrap();
     assert!(firable(&net, "Load"));
     net.subnet_scope(place.id(), |_| {}).unwrap();
+}
+
+/// A loan is no firing. A deadline that passes in the hold is said to wait for the firing
+/// that reads the hold, though a loan that is older keeps it too.
+#[test]
+fn what_is_due_beside_a_loan_names_the_firing_that_reads_the_subnet() {
+    let kept = Arc::new(Mutex::new(None));
+    let keeps = Arc::clone(&kept);
+    let inner = hold_with([&[], &[], &[]], |b, _| {
+        let tears = b.place::<u32>("Tears");
+        b.seed(tears, [1]);
+        b.transition(
+            "Mend",
+            (TakeArc::new(tears).named("tear"),),
+            (),
+            |_: Lent<u32>| Err::<(), _>(NobodyAtHome),
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(5 * MINUTE))
+        .net_time_deadline(Timing::after(HALF));
+    });
+    let mut b = still();
+    let place = b.subnet_place("Hold", inner);
+    b.transition_async(
+        "Sail",
+        (ReadArc::new(place).named("hold"),),
+        (),
+        move |hold: petritype::ReadLoan<Net>| {
+            let keeps = Arc::clone(&keeps);
+            async move {
+                *keeps.lock().unwrap() = Some(hold);
+            }
+        },
+    );
+    b.transition(
+        "Survey",
+        (ReadArc::new(place).named("hold"),),
+        (),
+        |_: &Net| {},
+    )
+    .inline()
+    .waits_for_launch();
+    let mut net = b.build().unwrap();
+    let pool = support::executors::Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    in_hold(&mut net, &mut |hold| {
+        fire(hold, "Mend");
+    });
+    let sail = net.transition_named("Sail").unwrap();
+    net.fire_with(sail, petritype::Launch::WAIT).unwrap();
+    net.switch_off(sail).unwrap();
+    let survey = fire(&mut net, "Survey");
+    net.advance_by(HALF).unwrap();
+    let clock = match net.waiting() {
+        Some(Waiting::Launch(waiting)) => waiting.clock.expect("beside Survey"),
+        other => panic!("{other:?}"),
+    };
+    let holder = clock.holder.expect("who holds the hold");
+    assert_eq!((&*clock.name, holder.firing), ("Mend", survey.id()));
+    drop(kept.lock().unwrap().take());
 }
 
 /// What such a function took from a port, or puts there, would land while its loan may

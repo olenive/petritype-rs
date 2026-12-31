@@ -1401,10 +1401,7 @@ impl Net {
         {
             // The tokens it held are free from here, and no sooner.
             drop(shares);
-            for (place, _) in held {
-                self.touch(place);
-            }
-            self.put_back_what_waits();
+            self.freed(&held);
             // What its late error said goes beside it, for a caller that
             // names nets its own way.
             self.emit_said(|| {
@@ -1503,7 +1500,7 @@ impl Net {
             return HeldBy::Thread;
         }
         drop(shares);
-        self.touch_all(&reading);
+        self.freed(&reading);
         HeldBy::Nothing
     }
 
@@ -1522,9 +1519,8 @@ impl Net {
         self.observation.freed_untold();
         for Unreleased { held, shares, .. } in done {
             drop(shares);
-            self.touch_all(&held);
+            self.freed(&held);
         }
-        self.put_back_what_waits();
     }
 
     /// Watches the loans of the try `watch` watches, of `firing` of
@@ -1583,9 +1579,8 @@ impl Net {
         self.observation.freed_untold();
         for crate::transition::Loaned { held, shares, .. } in back {
             drop(shares);
-            self.touch_all(&held);
+            self.freed(&held);
         }
-        self.put_back_what_waits();
     }
 
     /// Adds to what still holds the tokens of `firing`, `held_by` or any
@@ -1644,11 +1639,18 @@ impl Net {
         }
     }
 
-    /// Marks what a token taken or read, or free again, in each place of
-    /// `held` reaches.
-    pub(crate) fn touch_all(&mut self, held: &[(PlaceId, TokenId)]) {
+    /// Marks what each token of `held`, free again now that its shares are let go of,
+    /// reaches; and where one was a subnet read whole, puts back what waited at its ports
+    /// for that, once nothing else reads it.
+    pub(crate) fn freed(&mut self, held: &[(PlaceId, TokenId)]) {
         for &(place, _) in held {
             self.touch(place);
+        }
+        if held
+            .iter()
+            .any(|&(_, token)| crate::place::is_whole_subnet(token))
+        {
+            self.put_back_what_waits();
         }
     }
 
@@ -3750,6 +3752,120 @@ mod tests {
         net.catch_up().unwrap();
         assert!(!in_use(&net));
         assert_eq!(values(net.subnet(yard).unwrap(), inbox.id()), [7]);
+    }
+
+    /// A thread not done with a firing that read a whole subnet and has failed keeps the
+    /// subnet held, and what the firing took from a port of it goes back there, once a call
+    /// finds the thread done and no other firing reads the subnet. `Inspect` does, reserved
+    /// meanwhile, and is then cancelled or lands.
+    #[test]
+    fn a_thread_not_done_with_a_firing_that_read_a_whole_subnet_keeps_it_held() {
+        for inspects in [None, Some("cancelled"), Some("lands")] {
+            a_thread_not_done_beside(inspects);
+        }
+    }
+
+    fn a_thread_not_done_beside(inspects: Option<&str>) {
+        let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+        let mut b = NetBuilder::new();
+        let quay = b.place::<u32>("Quay");
+        b.port(quay);
+        b.seed(quay, [7, 8]);
+        let hold = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(crate::Clock::real().source(hand.clone()));
+        let hold = b.subnet_place("Hold", hold);
+        let quay = b.port_of::<u32>(hold, "Quay");
+        let moves_on = hand.clone();
+        let sail = b
+            .transition(
+                "Sail",
+                (
+                    ReadArc::new(hold).named("hold"),
+                    TakeArc::new(quay).named("crate"),
+                ),
+                (),
+                move |_: &Net, _: Lent<u32>| moves_on.move_on(Duration::from_secs(61)),
+            )
+            .real_time_limit(Duration::from_secs(60))
+            .id();
+        let inspect = b
+            .transition(
+                "Inspect",
+                (ReadArc::new(hold).named("hold"),),
+                (),
+                |_: &Net| {},
+            )
+            .inline()
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        let (tell, way) = mpsc::channel();
+        let (came, landed) = mpsc::channel();
+        let held = Gate::default();
+        let on_its_way = held.clone();
+        let launched = net.launch_by_hand(sail).expect("enabled");
+        let end = std::sync::Arc::clone(&launched.end);
+        end.mind();
+        launched.start(move |completed| {
+            tell.send(()).unwrap();
+            on_its_way.pass();
+            end.home(completed);
+            came.send(()).unwrap();
+        });
+        way.recv_timeout(Duration::from_secs(20))
+            .expect("the function returns");
+        assert_eq!(net.catch_up().unwrap().len(), 1, "it failed late");
+        assert!(net.abandoned().is_empty());
+        let refused = net.subnet_scope(hold.id(), |_| {}).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                crate::NetError::SubnetHeld {
+                    kept: Some(crate::KeptBy::Thread),
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+        assert!(
+            refused.to_string().contains(
+                "firing 1 of transition \"Sail\" has ended, and its thread keeps the whole subnet \
+                 of \"Hold\", until it lets go of it"
+            ),
+            "{refused}"
+        );
+        assert!(net.transition_status(sail).unwrap().waiting_for_free_token);
+        assert_eq!(values(&net, quay.id()), [8], "its thread reads the hold");
+        let beside = inspects.map(|_| net.fire(inspect).unwrap().expect("it only reads"));
+
+        let done = net.unreleased[0].watch.clone();
+        held.open();
+        landed
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the result comes");
+        let (tell, heard) = mpsc::channel();
+        if !done.arm_return(&tell) {
+            heard
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the thread is done");
+        }
+        net.catch_up().unwrap();
+        if let Some(beside) = beside {
+            assert_eq!(values(&net, quay.id()), [8], "Inspect reads the hold");
+            match inspects {
+                Some("lands") => {
+                    net.launch(beside.id(), Value::None).unwrap();
+                }
+                _ => {
+                    net.cancel(beside.id()).unwrap();
+                }
+            }
+        }
+        assert_eq!(values(&net, quay.id()), [7, 8], "{inspects:?}");
+        net.subnet_scope(hold.id(), |_| {}).unwrap();
+        assert!(net.transition_status(sail).unwrap().enabling_degree > 0);
     }
 
     /// What ends a firing of [`placing_pen`] from outside it.

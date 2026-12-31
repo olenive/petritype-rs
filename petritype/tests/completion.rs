@@ -683,6 +683,173 @@ fn a_firing_that_passes_one_parcel_on_and_exchanges_another_counts_the_most_that
     }
 }
 
+/// Whether a parcel is lost, which fails for one that is smudged.
+fn unreadable() -> Filter {
+    Filter::function("is lost", |parcel: &Parcel| {
+        assert!(parcel.mark != "smudged", "the label cannot be read");
+        parcel.mark == "lost"
+    })
+}
+
+/// At least 1 lost parcel and at most 2. With 2 parcels in all, `at_most` is met whatever
+/// the filter says, also where the filter fails. `at_least` still asks it.
+#[test]
+fn if_all_the_tokens_there_can_be_are_no_more_than_at_most_it_is_met() {
+    for (marks, answer) in [
+        (&["lost", "refused"][..], true),
+        (&["lost", "lost"], true),
+        (&["refused", "refused"], false),
+        (&["lost", "refused", "refused"], true),
+        (&["lost", "lost", "lost"], false),
+        (&["lost", "smudged"], true),
+        (&["smudged", "refused"], false),
+    ] {
+        let depot = depot([van_with(0, 0, marks, |b, places| {
+            b.completion_criterion(places.returned)
+                .at_least(1)
+                .at_most(2)
+                .filter(unreadable());
+        })]);
+        assert_eq!(both(&depot), Some(answer), "{marks:?}");
+    }
+}
+
+/// At least 1 lost parcel present, and at most `most` of those present, out and coming. A
+/// firing takes the first parcel and puts one back, brings one, or takes the whole van.
+#[test]
+fn if_all_the_tokens_there_can_be_once_a_firing_has_ended_are_no_more_than_at_most_it_is_met() {
+    for (does, marks, most, during) in [
+        ("exchanges one", &["refused", "lost"][..], 2, true),
+        ("exchanges one", &["refused", "lost"], 1, false),
+        ("exchanges one", &["refused", "refused"], 2, false),
+        ("exchanges one", &["refused", "lost", "refused"], 2, true),
+        ("brings one", &["lost", "refused"], 3, true),
+        ("brings one", &["lost", "refused"], 1, false),
+        ("removes one and may put one", &["lost", "refused"], 2, true),
+        (
+            "removes one and may put one",
+            &["lost", "refused"],
+            1,
+            false,
+        ),
+        ("removes one and may put one", &["lost", "lost"], 2, true),
+        (
+            "removes one and may put one",
+            &["lost", "lost", "refused"],
+            2,
+            false,
+        ),
+    ] {
+        for (way, filter) in WAYS
+            .into_iter()
+            .flat_map(|way| [(way, lost()), (way, unreadable())])
+        {
+            let case = format!("{does} {marks:?} {most} {way:?} {filter:?}");
+            let held = Held::new(way);
+            let van = van_with(0, 0, marks, |b, places| {
+                let returned = places.returned;
+                b.completion_criterion(returned)
+                    .at_least(1)
+                    .at_most(most)
+                    .filter(filter);
+                let orders = b.place::<Parcel>("Orders");
+                b.seed(orders, [parcel("")]);
+                let kept = held.clone();
+                held.declare(
+                    b.transition(
+                        "Collect",
+                        (TakeArc::new(if does == "exchanges one" {
+                            returned
+                        } else {
+                            orders
+                        })
+                        .named("parcel"),),
+                        (returned.named("returned"),),
+                        move |_: Lent<Parcel>| {
+                            kept.pass()?;
+                            Ok::<_, NobodyAtHome>((parcel("lost"),))
+                        },
+                    ),
+                );
+            });
+            if does != "removes one and may put one" {
+                let mut depot = depot([van]);
+                while_under_way(&mut depot, ("Collect", &held), |depot| {
+                    assert_eq!(both(depot), Some(during), "{case}");
+                });
+                continue;
+            }
+            let mut depot = depot_with(vec![van], None, |b, vans, parked| {
+                let kept = held.clone();
+                let reach = Reach::new("Returned").removes(1).at_least(0).at_most(1);
+                held.declare(b.transition(
+                    "Sort",
+                    (TakeArc::new(vans).reaching([reach]).named("van"),),
+                    (parked.named("parked"),),
+                    move |van: Lent<Net>| {
+                        kept.pass()?;
+                        let returned = van.place_ref::<Parcel>("Returned").unwrap();
+                        let (first, _) = van.tokens(returned.id()).next().unwrap();
+                        van.net().remove(returned, first).unwrap();
+                        Ok::<_, NobodyAtHome>((1_u32,))
+                    },
+                ));
+            });
+            let (vans, token) = (place(&depot, "Vans"), ids(&depot, "Vans")[0]);
+            let firing = held.begin(&mut depot, "Sort");
+            let taken = depot.taken_token(vans, token).unwrap();
+            assert_eq!(
+                taken.nested().unwrap()[0].1.completed(),
+                Some(during),
+                "{case}"
+            );
+            held.end(&mut depot, |net, f| f(net), &firing);
+        }
+    }
+}
+
+/// A garage is completed while no van in it is loaded. `Wash` takes an empty van and
+/// passes it back, and with a reach it may have loaded it.
+#[test]
+fn a_token_passed_back_counts_as_unchanged_only_where_no_reach_could_change_it() {
+    for way in WAYS {
+        for reaches in [false, true] {
+            let held = Held::new(way);
+            let mut b = still();
+            let boxes = b.place::<u32>("Boxes");
+            b.port(boxes);
+            let van = b.build().unwrap();
+            let mut b = still();
+            let vans = b.place_nested::<Net>("Vans");
+            b.seed(vans, [van]);
+            let loaded = Filter::function("is loaded", |van: &Net| {
+                van.count(van.place_named("Boxes").unwrap()) > 0
+            });
+            b.completion_criterion(vans).at_most(0).filter(loaded);
+            let mut arc = TakeArc::new(vans);
+            if reaches {
+                arc = arc.reaching([Reach::new("Boxes").at_least(0).at_most(1)]);
+            }
+            let kept = held.clone();
+            held.declare(b.transition(
+                "Wash",
+                (arc.named("van"),),
+                (vans.named("washed").passing_on("van"),),
+                move |van: Lent<Net>| {
+                    kept.pass()?;
+                    Ok::<_, NobodyAtHome>((van.pass_on(),))
+                },
+            ));
+            let mut garage = b.build().unwrap();
+            assert_eq!(garage.completed(), Some(true));
+            let firing = held.begin(&mut garage, "Wash");
+            assert_eq!(garage.completed(), Some(!reaches), "{way:?} {reaches}");
+            held.end(&mut garage, |net, f| f(net), &firing);
+            assert_eq!(garage.completed(), Some(true));
+        }
+    }
+}
+
 /// `Load` took the van. It removes one parcel of `Returned` and puts one there. With
 /// two lost, one that it removes is lost.
 #[test]

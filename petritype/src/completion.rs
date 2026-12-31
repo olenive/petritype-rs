@@ -276,8 +276,8 @@ struct FromFiring {
     /// The most new tokens, or tokens from elsewhere, that it puts there; `None`
     /// for any number.
     brings: Option<u64>,
-    /// The tokens it took there that an output arc passes on to the same place,
-    /// each arc's with the most of them that it does.
+    /// The tokens it took there, along an arc without a reach, that an output arc passes
+    /// on to the same place, each arc's with the most of them that it does.
     back: Vec<(Vec<TokenId>, u64)>,
 }
 
@@ -305,7 +305,10 @@ impl FromFiring {
                 Amount::Number(most) => u64::from(most).saturating_mul(flight.times.unwrap_or(1)),
                 Amount::Took(arc) => by_arc(arc).count() as u64,
             });
-            let passes_back = rule.passes_on.filter(|&arc| slot.inputs[arc].0 == place);
+            // A token of an arc that reaches may come back changed, so it counts as another.
+            let unchanged =
+                |arc: &usize| slot.inputs[*arc].0 == place && slot.reaches[*arc].is_empty();
+            let passes_back = rule.passes_on.filter(unchanged);
             match (passes_back, most) {
                 (Some(arc), Some(most)) => {
                     let tokens = by_arc(arc).map(|((_, token), _)| *token).collect();

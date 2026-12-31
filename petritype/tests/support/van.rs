@@ -170,6 +170,12 @@ impl From<usize> for Stock<'_> {
     }
 }
 
+impl<'a> From<&'a [&'a str]> for Stock<'a> {
+    fn from(marks: &'a [&'a str]) -> Self {
+        Stock::Marked(marks)
+    }
+}
+
 impl<'a, const N: usize> From<&'a [&'a str; N]> for Stock<'a> {
     fn from(marks: &'a [&'a str; N]) -> Self {
         Stock::Marked(marks)

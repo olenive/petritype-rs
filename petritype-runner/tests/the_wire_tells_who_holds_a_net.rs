@@ -8,11 +8,12 @@
 //! them.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::{
-    Clock, Lent, ManualTime, Net, NetBuilder, Params as NetParams, Reach, ReadArc, TakeArc,
-    Templates,
+    Clock, Lent, ManualTime, Net, NetBuilder, Params as NetParams, PlaceRef, Reach, ReadArc,
+    TakeArc, Templates, Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -282,6 +283,52 @@ fn harbour(_: &Params, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError>
 }
 
 // ----- the harness -----------------------------------------------------------------
+
+/// Which net has the `Sail` of [`dock_with`]: the one whose port the ship is in, or the one
+/// around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Around,
+    Inside,
+}
+
+/// `Dock` is a subnet with a ship in its port `Ships`, which `Sail`, of the net on `side`,
+/// reads or, with `takes`, takes. Its first try fails, and its second begins a minute later.
+fn dock_with(side: Side, takes: bool) -> Result<Net, LoadError> {
+    let sail = |b: &mut NetBuilder, ships: PlaceRef<u32>| {
+        let calls = AtomicU32::new(0);
+        let sails = move || match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(std::io::Error::other("no wind")),
+            _ => Ok(()),
+        };
+        let mut sail = if takes {
+            let arc = (TakeArc::new(ships).named("ship"),);
+            b.transition("Sail", arc, (), move |_: Lent<u32>| sails())
+        } else {
+            let arc = (ReadArc::new(ships).named("ship"),);
+            b.transition("Sail", arc, (), move |_: &u32| sails())
+        };
+        sail.inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(Duration::from_secs(60)));
+    };
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let ships = b.place::<u32>("Ships");
+    b.port(ships);
+    b.seed(ships, [7]);
+    if side == Side::Inside {
+        sail(&mut b, ships);
+    }
+    let dock = b.build()?;
+    let mut b = NetBuilder::new();
+    let dock = b.subnet_place("Dock", dock);
+    if side == Side::Around {
+        let ships = b.port_of::<u32>(dock, "Ships");
+        sail(&mut b, ships);
+    }
+    Ok(b.build()?)
+}
 
 struct H {
     owner: Owner,
@@ -936,6 +983,82 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
         outer + 2,
         "the net around moved with each"
     );
+}
+
+/// The method of each line that tells firing 1 of `Sail`, with the stamps that the line gives
+/// of `Dock` and of the net around it, `null` for one that it does not name.
+fn stamps_of_sail(lines: &[Value], side: Side) -> Vec<Value> {
+    let event = |line: &Value| match side {
+        Side::Around => line.clone(),
+        Side::Inside => line["params"]["event"].clone(),
+    };
+    let of_sail = |event: &Value| event["params"]["firing"] == 1;
+    let told = lines.iter().map(event).filter(of_sail).map(|event| {
+        let params = &event["params"];
+        let (dock, around) = match side {
+            Side::Around => {
+                let across = params.get("subnet_marking_stamps");
+                let dock = across.map(|stamps| &stamps["Dock"]);
+                (dock, params.get("marking_stamp"))
+            }
+            Side::Inside => (
+                params.get("marking_stamp"),
+                params.get("outer_marking_stamp"),
+            ),
+        };
+        json!([event["method"], dock, around])
+    });
+    told.collect()
+}
+
+/// Who holds a token at a port changes as a try of a firing that reads the token fails, since
+/// the firing is then between tries, and as its next try launches: each line tells the new
+/// stamp of the net across the port. A firing that took the token holds nothing at the port,
+/// so neither moment changes the port.
+#[test]
+fn a_try_at_a_port_moves_the_stamp_of_the_net_across_it() {
+    // By how much each line has raised the stamps of `Dock` and of the net around it.
+    let both = json!([[1, 1], [2, 2], [3, 3], [4, 4]]);
+    let nets: [(Side, Factory, Value); 4] = [
+        (
+            Side::Around,
+            |_, _, _| dock_with(Side::Around, false),
+            both.clone(),
+        ),
+        (Side::Inside, |_, _, _| dock_with(Side::Inside, false), both),
+        (
+            Side::Around,
+            |_, _, _| dock_with(Side::Around, true),
+            json!([[1, 1], [null, 2], [null, 3], [null, 4]]),
+        ),
+        (
+            Side::Inside,
+            |_, _, _| dock_with(Side::Inside, true),
+            json!([[1, 1], [2, null], [3, null], [4, null]]),
+        ),
+    ];
+    for (side, factory, raised) in nets {
+        let mut h = H::with("harbour", factory);
+        let still = json!({"kind": "simulated", "start": "2026-12-31T09:00:00.000Z", "rate": 0});
+        h.result("load", json!({"net": "harbour", "clock": still}));
+        let state = h.result("get_state", json!({}));
+        let around = state["marking_stamp"].as_u64().unwrap();
+        let dock_id = &state["marking"]["places"]["Dock"]["subnet"]["nested_id"];
+        let dock = h.state(dock_id)["marking_stamp"].as_u64().unwrap();
+        let mut told = stamps_of_sail(&h.send("fire", json!({})), side);
+        told.extend(stamps_of_sail(&h.send("advance", json!({"by": 60})), side));
+        told.extend(stamps_of_sail(&h.send("fire", json!({})), side));
+        let methods = ["launched", "try_failed", "try_launched", "landed"];
+        let expected: Vec<Value> = methods
+            .iter()
+            .zip(raised.as_array().unwrap())
+            .map(|(method, by)| {
+                let stamp = |before: u64, by: &Value| by.as_u64().map(|by| before + by);
+                json!([method, stamp(dock, &by[0]), stamp(around, &by[1])])
+            })
+            .collect();
+        assert_eq!(told, expected, "{side:?}");
+    }
 }
 
 // ----- rule 6: the `enabled` of every net whose entries changed -------------------

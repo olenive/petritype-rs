@@ -241,6 +241,12 @@ pub enum Notification {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         abandoned: bool,
         /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_marking_stamp: Option<u64>,
+        /// See the type's documentation.
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
@@ -257,6 +263,12 @@ pub enum Notification {
         try_number: u32,
         /// When it was launched: its real-time limit counts from here.
         launched_at: String,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
+        /// See the type's documentation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
         marking_stamp: u64,
         /// See the type's documentation.
@@ -1346,6 +1358,16 @@ impl Notification {
                 outer_marking_stamp,
                 ..
             }
+            | Notification::TryFailed {
+                subnet_marking_stamps,
+                outer_marking_stamp,
+                ..
+            }
+            | Notification::TryLaunched {
+                subnet_marking_stamps,
+                outer_marking_stamp,
+                ..
+            }
             | Notification::FunctionReturned {
                 subnet_marking_stamps,
                 outer_marking_stamp,
@@ -2252,6 +2274,8 @@ mod tests {
             error: "too slow".into(),
             next_try_at: "2027-01-15T08:00:01.000Z".into(),
             abandoned: true,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
             marking_stamp: 5,
             running: true,
             running_stamp: 1,
@@ -2261,6 +2285,8 @@ mod tests {
             transition: "Charge".into(),
             try_number: 2,
             launched_at: "2027-01-15T08:00:01.000Z".into(),
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
             marking_stamp: 6,
             running: true,
             running_stamp: 1,
@@ -2283,8 +2309,20 @@ mod tests {
                 "try_number": 2, "launched_at": "2027-01-15T08:00:01.000Z",
                 "marking_stamp": 6, "running": true, "running_stamp": 1}})
         );
-        for line in [failed, launched] {
+        for mut line in [failed, launched] {
             let back: Notification = serde_json::from_value(to_value(&line)).unwrap();
+            assert_eq!(back, line);
+            // Of a firing that reads a token at a port, each tells the stamp across it.
+            line.across(Some(BTreeMap::from([("Dock".to_owned(), 5)])), Some(9));
+            let written = to_value(&line);
+            assert_eq!(
+                (
+                    &written["params"]["subnet_marking_stamps"],
+                    &written["params"]["outer_marking_stamp"]
+                ),
+                (&json!({"Dock": 5}), &json!(9))
+            );
+            let back: Notification = serde_json::from_value(written).unwrap();
             assert_eq!(back, line);
         }
         let quiet: Notification = serde_json::from_value(json!({"method": "try_failed",

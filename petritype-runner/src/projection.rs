@@ -42,6 +42,15 @@ pub(crate) struct Projection {
     /// as of the last line written. A token keeps its place for as long as
     /// it keeps its id, so the pair names it.
     shown: HashSet<(PlaceId, TokenId)>,
+    /// Each of the library's keys that the filter names, as the two queries that tell
+    /// whether a token has it true, and whether it has it at all.
+    net_keys: Vec<[Query; 2]>,
+    /// Those keys of each token, as last looked at: what tells that one has turned,
+    /// which no line tells. Empty for a filter that names none.
+    known: HashMap<(PlaceId, TokenId), Vec<Option<bool>>>,
+    /// The tokens whose keys are to be looked at as the batch under way ends: each that
+    /// arrived, changed or was put back in it.
+    to_look_at: Pairs,
 }
 
 /// What a token that changed in place is to the connection.
@@ -80,11 +89,66 @@ impl Projection {
     /// say.
     pub(crate) fn new(query: Query, net: &Net) -> Projection {
         let mut projection = Projection {
+            net_keys: query.filter.as_ref().map_or_else(Vec::new, net_keys_of),
             query: own_places(query, net),
             shown: HashSet::new(),
+            known: HashMap::new(),
+            to_look_at: Vec::new(),
         };
         projection.shown = projection.kept(net).into_iter().collect();
+        if !projection.net_keys.is_empty() {
+            let places = net.places().filter(|(_, info)| info.nested);
+            let tokens = places.flat_map(|(place, _)| {
+                let tokens = net.tokens(place);
+                tokens.map(move |(token, _)| (place, token))
+            });
+            projection.to_look_at = tokens.collect();
+            projection.look(net);
+        }
         projection
+    }
+
+    /// Looks at the library's keys of the tokens that the batch now ending brought,
+    /// changed or put back.
+    pub(crate) fn look(&mut self, net: &Net) {
+        for pair in std::mem::take(&mut self.to_look_at) {
+            let keys = self.keys_now(net, pair);
+            self.known.insert(pair, keys);
+        }
+    }
+
+    /// Whether a token waits to be looked at ([`look`](Projection::look)).
+    pub(crate) fn looks(&self) -> bool {
+        !self.to_look_at.is_empty()
+    }
+
+    /// The library's keys of the token, those that the filter names.
+    fn keys_now(&self, net: &Net, (place, token): (PlaceId, TokenId)) -> Vec<Option<bool>> {
+        let has = |query: &Query| keeps(query, net, place, token);
+        let one = |[yes, there]: &[Query; 2]| {
+            let yes = has(yes);
+            (yes || has(there)).then_some(yes)
+        };
+        self.net_keys.iter().map(one).collect()
+    }
+
+    /// Whether one of the library's keys of the token, which the filter names, has turned
+    /// since it was last looked at: then it comes into view or goes out of it with no
+    /// line (PROTOCOL.md §13.4).
+    fn turned(&mut self, net: &Net, pair: (PlaceId, TokenId)) -> bool {
+        if self.net_keys.is_empty() {
+            return false;
+        }
+        let now = self.keys_now(net, pair);
+        let before = self.known.insert(pair, now.clone());
+        before.is_some_and(|before| before != now)
+    }
+
+    /// Has the library's keys of the token looked at as the batch ends.
+    fn note(&mut self, pair: (PlaceId, TokenId)) {
+        if !self.net_keys.is_empty() {
+            self.to_look_at.push(pair);
+        }
     }
 
     /// Every token the query keeps now, in place order then token order,
@@ -150,6 +214,7 @@ impl Projection {
         judged: Option<bool>,
     ) -> bool {
         let kept = judged.unwrap_or_else(|| self.keeps(net, place, token));
+        self.note((place, token));
         if kept {
             self.shown.insert((place, token));
         }
@@ -159,6 +224,7 @@ impl Projection {
     /// A token left from outside (`removed`): whether the connection is
     /// told of it, which is whether it had been shown.
     pub(crate) fn left(&mut self, place: PlaceId, token: TokenId) -> bool {
+        self.known.remove(&(place, token));
         self.shown.remove(&(place, token))
     }
 
@@ -174,6 +240,7 @@ impl Projection {
         judged: Option<bool>,
     ) -> Seen {
         let was = self.shown.contains(&(place, token));
+        self.note((place, token));
         let now = match (judged, net) {
             (Some(kept), _) => kept,
             (None, Some(_)) => self.keeps(net, place, token),
@@ -203,12 +270,14 @@ impl Projection {
     /// A firing took this token (`launched`): whether the connection was
     /// shown it, and so is told of it.
     pub(crate) fn took(&mut self, place: PlaceId, token: TokenId) -> bool {
+        self.known.remove(&(place, token));
         self.shown.remove(&(place, token))
     }
 
     /// A firing failed (`failed`) and put back this token, which its
     /// `launched` told of: it is shown again.
     pub(crate) fn put_back(&mut self, place: PlaceId, token: TokenId) {
+        self.note((place, token));
         self.shown.insert((place, token));
     }
 
@@ -218,7 +287,8 @@ impl Projection {
     /// connection was shown with what the filter keeps now: over every
     /// token, or over `only` those. Out of view first, then into view, each
     /// in id order, as the Python runner tells them; the projection is
-    /// brought up to date.
+    /// brought up to date. A token one of whose library's keys has turned
+    /// ([`turned`](Projection::turned)) is among neither.
     pub(crate) fn reconcile(
         &mut self,
         net: &Net,
@@ -257,11 +327,11 @@ impl Projection {
                 (gone, came)
             }
         };
-        let gone: Pairs = gone
+        let mut gone: Pairs = gone
             .into_iter()
             .map(|(token, place)| (place, token))
             .collect();
-        let came: Pairs = came
+        let mut came: Pairs = came
             .into_iter()
             .map(|(token, place)| (place, token))
             .collect();
@@ -274,8 +344,39 @@ impl Projection {
         // left without an event the projection saw is among the gone, and
         // told of.
         self.shown.extend(came.iter().copied());
+        if !self.net_keys.is_empty() {
+            let looked_at: Pairs = match only {
+                Some(only) => only.to_vec(),
+                None => self.known.keys().copied().collect(),
+            };
+            let turned: HashSet<_> = looked_at
+                .into_iter()
+                .filter(|pair| self.turned(net, *pair))
+                .collect();
+            gone.retain(|pair| !turned.contains(pair));
+            came.retain(|pair| !turned.contains(pair));
+        }
         (gone, came)
     }
+}
+
+/// Each of the library's keys that `filter` names, as [`Projection::net_keys`] has it.
+fn net_keys_of(filter: &Filter) -> Vec<[Query; 2]> {
+    fn names(filter: &Filter, key: &str) -> bool {
+        match filter {
+            Filter::Compare { key: named, .. }
+            | Filter::OneOf { key: named, .. }
+            | Filter::Absent { key: named }
+            | Filter::Present { key: named } => named == key,
+            Filter::AllOf { filters } => filters.iter().any(|each| names(each, key)),
+            _ => false,
+        }
+    }
+    ["quiescent", "completed"]
+        .into_iter()
+        .filter(|key| names(filter, key))
+        .map(|key| [Filter::equal(key, true), Filter::present(key)].map(Query::from))
+        .collect()
 }
 
 /// `query` kept to `net`'s own places: the places `net` has for the ports

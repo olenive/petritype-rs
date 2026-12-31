@@ -242,6 +242,96 @@ fn a_state_shows_the_key_completed_only_where_an_arc_filters_on_it() {
     assert_eq!(values["result"]["values"], json!([true, false]));
 }
 
+/// The `added`, `removed` and `hidden` lines of the loaded net's own.
+fn told(lines: &[Value]) -> Vec<(String, Value)> {
+    let own = lines.iter().filter(|line| {
+        let method = line["method"].as_str().unwrap_or_default();
+        ["added", "removed", "hidden"].contains(&method)
+            && line["params"].get("nested_id").is_none()
+    });
+    own.map(|line| {
+        let method = line["method"].as_str().unwrap().to_owned();
+        (method, line["params"]["id"].clone())
+    })
+    .collect()
+}
+
+/// A depot whose vans deliver what is put into `To deliver`, and have a key of the
+/// depot's own, `waiting`: whether more than one parcel waits there. `Arrive` brings
+/// another van.
+fn depot_that_waits() -> Made {
+    let delivering = || {
+        let mut b = exposed();
+        let to_deliver = b.place::<String>("To deliver");
+        b.serializable(to_deliver);
+        b.transition(
+            "Deliver",
+            (TakeArc::new(to_deliver).named("parcel"),),
+            (),
+            |_: Lent<String>| (),
+        );
+        b.completion_criterion(to_deliver).at_most(0);
+        b.build()
+    };
+    let (first, second) = (delivering()?, delivering()?);
+    depot(vec![first], |b, vans| {
+        b.key(vans, "waiting", |van: &Net| {
+            let on = van.place_named("To deliver").unwrap();
+            van.count(on) > 1
+        });
+        let road = b.place_nested::<Net>("Road");
+        b.seed(road, [second]);
+        b.transition(
+            "Arrive",
+            (TakeArc::new(road).named("van"),),
+            (vans.named("van").passing_on("van"),),
+            |van: Lent<Net>| (van.pass_on(),),
+        )
+        .inline();
+        Ok(())
+    })
+}
+
+/// A token that comes into a view, or goes out of it, because one of the library's keys
+/// has turned is told by no line, and each read lists what matches as it is answered
+/// (PROTOCOL.md §13.4). One that a key of the net's own takes out of the view is told.
+#[test]
+fn no_line_tells_that_one_of_the_library_s_keys_has_turned() {
+    let is_true = |key| json!({"function": "equal", "key": key, "value": true});
+    for (part, stays) in [
+        (is_true("completed"), false),
+        (is_true("quiescent"), false),
+        (json!({"function": "present", "key": "completed"}), true),
+    ] {
+        let mut h = H::of(depot_that_waits);
+        let calm = json!({"function": "equal", "key": "waiting", "value": false});
+        let asks = json!({"function": "all_of", "filters": [part, calm]});
+        h.ask("set_filter", json!({"filter": asks}));
+        // The second van arrives once the view is set.
+        h.ask("fire", json!({"transition": "Arrive", "wait": true}));
+        let page = h.ask("get_place_tokens", json!({"place": "Vans"}));
+        let ids: Vec<Value> = page["result"]["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|token| token["id"].clone())
+            .collect();
+        assert_eq!(ids.len(), 2, "{part}");
+        for (at, id) in ids.iter().enumerate() {
+            let path = json!([{"place": "Vans", "token": id, "net": ""}]);
+            let to = json!({"path": path, "place": "To deliver", "token": "a book"});
+            assert_eq!(told(&h.lines("inject", to.clone())), [], "{part}");
+            let page = h.ask("get_place_tokens", json!({"place": "Vans"}));
+            let left = if stays { 2 - at } else { 1 - at };
+            assert_eq!(page["result"]["matching"], left, "{part}");
+            // With a second parcel the van waits.
+            let expected = stays.then(|| ("removed".to_owned(), id.clone()));
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(told(&h.lines("inject", to)), expected, "{part}");
+        }
+    }
+}
+
 #[test]
 fn the_wire_names_a_criterion_that_could_not_be_judged() {
     let mut h = H::of(|| depot(vec![van(4, &["smudged"], true)?], |_, _| Ok(())));

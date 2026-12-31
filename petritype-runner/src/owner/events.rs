@@ -1020,7 +1020,9 @@ impl Loaded {
     /// parameter a filter names, every token is compared;
     /// after inner events, the tokens they were lifted through, whose keys
     /// may read the nets they hold. The outer net's first, then each inner
-    /// net's, `nested`; each line a state notification of its own net.
+    /// net's, `nested`; each line a state notification of its own net. A token that
+    /// comes into view or goes out of it as one of the library's keys has turned is
+    /// told by no line.
     fn reproject(
         &mut self,
         outer_stamp: &mut u64,
@@ -1028,9 +1030,30 @@ impl Loaded {
         lifted_through: &[(Option<NetId>, PlaceId, TokenId)],
         out: &mut Vec<Outgoing>,
     ) {
-        if params_changed.is_empty() && lifted_through.is_empty() {
-            return;
+        if !params_changed.is_empty() || !lifted_through.is_empty() {
+            self.reproject_changed(outer_stamp, params_changed, lifted_through, out);
         }
+        if let Some(projection) = &mut self.projection {
+            projection.look(&self.net);
+        }
+        for (id, inner) in &mut self.inner {
+            let projection = inner.projection.as_mut();
+            if let Some(projection) = projection.filter(|projection| projection.looks())
+                && let Some((_, net)) = find(&self.net, |net| net.id() == *id)
+            {
+                projection.look(net);
+            }
+        }
+    }
+
+    /// [`reproject`](Loaded::reproject) of the nets that changed so.
+    fn reproject_changed(
+        &mut self,
+        outer_stamp: &mut u64,
+        params_changed: &[Option<NetId>],
+        lifted_through: &[(Option<NetId>, PlaceId, TokenId)],
+        out: &mut Vec<Outgoing>,
+    ) {
         let running = self.running;
         let mut nets: Vec<Option<NetId>> = vec![None];
         for which in params_changed

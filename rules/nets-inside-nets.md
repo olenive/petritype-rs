@@ -47,7 +47,7 @@ and the outside at its ports.
 
 ### 5. Reaching a subnet through its ports
 
-The net around a subnet reaches the subnet only at its ports. An arc
+The net around a subnet changes the subnet only at its ports. An arc
 names a port by the subnet place and the port's name. The arc acts at
 the port as it would at a place of its own net.
 
@@ -60,6 +60,55 @@ While the subnet is held:
 - nothing from outside changes the subnet or a net inside it. A write,
   a setting, a fire, a step, a run, a launch, a cancel, a catch-up, a
   control's press and a load there are refused until that firing ends.
+
+**Reading the whole subnet.** A read arc can name a subnet place without
+a port. The arc then reads the subnet itself, as a read arc at a place
+of nets reads a token that carries one net. Its filter can ask for the
+keys `quiescent` and `completed` of the subnet (rules 24 and 25). The
+arc always reads exactly one net, so it declares no number. Every other
+kind of arc must name a port.
+
+**What the reading firing holds.** A firing that reads the subnet holds
+it while the firing is reserved, in flight or between tries. Until that
+firing ends, only the firing itself can change the subnet or a net
+inside it, at any depth:
+
+- nothing from outside changes them, as for a firing at a port;
+- no other firing takes a token from a port of the subnet or puts one
+  there;
+- nothing there launches, lands or fails. A firing that is reserved
+  there stays reserved. A firing that is between tries there launches no
+  try. If its next try or its deadline comes due meanwhile, the library
+  acts on it once the subnet is let go.
+
+So what the firing read is still true when it lands, except for what the
+firing itself has changed at the ports.
+
+**What a reading transition waits for.** A transition that reads the
+subnet waits while:
+
+- a firing is in flight in the subnet, or in a net inside it, at any
+  depth. The library holds the subnet still for the waiting transition,
+  as rule 21 says for a carried net;
+- another firing that takes from a port of the subnet, or puts into one,
+  is reserved, in flight or between tries.
+
+It does not wait for a firing that is only reserved or between tries in
+the subnet, because that firing changes nothing while the subnet is
+read.
+
+Several firings can read the subnet at the same time. A firing that only
+reads at a port, and an inhibitor arc on a port, can go on beside them.
+
+**Reading the subnet and using its ports.** A transition that reads the
+subnet can also take from its ports and put into them. The filter of the
+read arc is judged before the firing takes anything. Such a transition
+also waits until no other firing reads the subnet, because it would
+change what the other firing has read. While its firing is under way, no
+other firing reads the subnet.
+
+**Drawn:** a read arc on the whole subnet ends at the head of the
+subnet's box, where its name is.
 
 **The subnet does not hold the net around.** A firing in the subnet
 holds nothing back in the net around. A transition with an arc on a
@@ -534,7 +583,7 @@ and the places deeper down. A driven place further out changes nothing.
 
 **Quiescence and completion.** A quiescent net has not necessarily
 reached its goal. A net that is stuck because it lacks a required token
-can also be quiescent.
+can also be quiescent. Rule 25 says when a net is completed.
 
 **When the key is worked out.** The library works the key out only when
 it is read by an arc filter, a query or a reader of the net's state.
@@ -559,3 +608,77 @@ false because of such a failure, it names the failure.
 The library names the failure only if the key would otherwise be true.
 If another transition that counts is enabled, or a firing is under way,
 the key is false whatever the function would have answered.
+
+### 25. Completion criteria and the key `completed`
+
+A net can declare completion criteria. They say what some of its places
+hold when the net has reached its goal. The declaration is optional.
+
+**A criterion.** Each criterion names one place of the net, or a port of
+one of its subnets. It declares `at least`, `at most` or both, for the
+number of tokens in the place or, at a quantitative place, for the
+amount. `at most` 0 says that the place is empty.
+
+A criterion on a place that holds tokens can have a filter. It then
+counts only the tokens that the filter accepts, so `at most` 0 says that
+the place holds no such token, even if other tokens remain. Several
+criteria can name the same place.
+
+A place that no criterion names has no effect on completion. The nets
+inside have no effect either, unless the filter of a criterion asks for
+one of their keys.
+
+**When a net is completed.** A net is completed while it has declared
+completion criteria and all of them are met. The criteria use the three
+counts of `places.md` 4:
+
+- `at least` is met if the tokens present are enough on their own.
+- `at most` is met if the tokens present, out and coming, added up, are
+  not more than it allows. A token that is coming cannot be shown to a
+  filter yet, so it counts as if the filter accepted it.
+
+A quantitative place counts the same three things as amounts
+(`quantitative-places.md` 23).
+
+A token that a firing only reads is still present. A transition that is
+enabled changes no count until a firing of it is reserved or launched.
+
+Completion does not last. If the net changes so that a criterion is no
+longer met, the net is no longer completed.
+
+**Completed and quiescent.** The two are independent. A completed net
+can have work outstanding, and a quiescent net need not be completed.
+Declaring criteria does not stop the net or restrict what can be done
+with a token that carries it. A transition that needs a completed net
+filters on the key.
+
+**The key.** Every place declared to hold nets gives each of its tokens
+a key named `completed`:
+
+| The nets that the token carries | The key |
+| --- | --- |
+| at least one declares criteria, and every one that does is completed | true |
+| at least one that declares criteria is not completed | false |
+| none declares criteria | absent (`nets-and-tokens.md` 10) |
+
+An absent key is equal to neither true nor false. If a filter needs the
+key and it is absent, the library says so where it tells why the
+transition is not enabled: the token's nets declare no completion
+criteria.
+
+What rule 24 says about the reserved name, about when the key is worked
+out and about external state holds for this key too. If the filter of a
+criterion fails, the key is false, and the library names the failure as
+rule 24 describes.
+
+The program can also ask any net directly whether it is completed. For
+a net without criteria, the answer is that it declares none.
+
+**Refused when the net is built.** A criterion is refused if:
+
+- it names neither a place of the net nor a port of one of its subnets;
+- it declares neither `at least` nor `at most`;
+- its `at least` is above its `at most`.
+
+**Drawn:** at each place that a criterion names, what it declares, as
+`completed: at least 4` or `completed: at most 0`.

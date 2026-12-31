@@ -25,6 +25,8 @@ An input arc that takes or reads declares:
 - how many tokens or, at a quantitative place, how much;
 - which tokens: any, or those that its filter accepts.
 
+A read arc can also name a whole subnet (`nets-inside-nets.md` 5).
+
 An arc that takes can also declare that it cancels what is reserved in
 the nets its tokens carry (`nets-inside-nets.md` 20). When the net is
 built, the library refuses that declaration on any other kind of arc,

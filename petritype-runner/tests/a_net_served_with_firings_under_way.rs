@@ -790,3 +790,45 @@ fn a_function_taken_on_before_its_net_was_served_keeps_its_transition_s_name() {
         assert_eq!(event["params"].get("generation"), None);
     }
 }
+
+/// A net that a program puts into the net served may have a function abandoned
+/// before, of which the runner heard nothing: it is told what the function let go
+/// of, whether it returns in the change that puts the net in or in a later one.
+#[test]
+fn a_net_put_in_with_an_abandoned_function_is_told_what_the_function_let_go_of() {
+    for at_once in [false, true] {
+        let gate = Gate::new();
+        let net = abandoned(&gate, at_once, false);
+        let mut b = exposed();
+        b.clock(Clock::real().source(ManualTime::new(UNIX_EPOCH)));
+        let inside = b.place_nested::<Net>("Inside");
+        let mut host = Host::new("net", b.build().expect("a net"));
+        let (tell, heard) = channel();
+        let (_, mut lines) = host.change(|around| {
+            around.wake_on_return(move || {
+                let _ = tell.send(());
+            });
+            around.put(inside, net);
+            if at_once {
+                around.catch_up_deep().expect("a landing");
+            }
+        });
+        if !at_once {
+            let held = lines.iter().any(|line| line.contains(r#""method":"held""#));
+            assert!(!held, "{lines:?}");
+            gate.let_one();
+            heard.recv_timeout(PATIENCE).expect("its function");
+            (_, lines) = host.change(|net| net.catch_up_deep().map(drop).expect("a landing"));
+        }
+        let told = lines.iter().map(|line| {
+            let line: Value = serde_json::from_str(line).expect("JSON");
+            line["params"]["event"].clone()
+        });
+        let told: Vec<Value> = told
+            .skip_while(|event| event["method"] != "function_returned")
+            .collect();
+        assert_eq!(told[0]["params"]["transition"], "Look", "{lines:?}");
+        assert_eq!(told[1]["method"], "held", "at once: {at_once}: {lines:?}");
+        assert_eq!(told[1]["params"]["held_by"], json!([]));
+    }
+}

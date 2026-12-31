@@ -4,15 +4,16 @@
 //! takes from the net then, so that the net is told from there on as one whose
 //! firings it saw begin.
 
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::time::Duration;
 
 use petritype::{Does, FiringStage, FiringUnderWay, Net, NetId, PlaceId, TransitionId};
 
-use super::address::{Way, path_of, walk_all_held};
-use super::events::{ancestors, taken};
+use super::address::{around_of, descend, find_live, path_of, walk_all_held};
+use super::events::taken;
 use super::held::Reading;
-use super::placed;
+use super::placed::{self, Arrived};
 use super::room::Room;
 use super::{Around, Carried, Flight, Inner, InnerFlight, Loaded, ReservedFlight};
 
@@ -62,6 +63,43 @@ impl Loaded {
         returned
     }
 
+    /// Makes a record for each net of `arrived`, those that came into the loaded
+    /// net in the change to be told and that the marking does not hold now: a
+    /// firing took it, or it is gone. Then takes on what each had under way,
+    /// beside `under_way`, of the nets that came and are at rest.
+    pub(super) fn meet(
+        &mut self,
+        arrived: HashMap<NetId, Arrived>,
+        mut under_way: Vec<(NetId, FiringUnderWay)>,
+    ) {
+        for (id, came) in arrived {
+            if !self.inner.contains_key(&id) {
+                let around = came.around.map(Around::Inner);
+                let shape = Some(*came.shape);
+                let record = match find_live(&self.net, id) {
+                    Some(found) => {
+                        let net = descend(&self.net, &found.levels);
+                        let room = Room::of(&self.net);
+                        Inner::shaped(shape, net, found.path, Some(&room), around)
+                    }
+                    None => Inner::shaped(shape, None, Vec::new(), None, around),
+                };
+                self.keep_record(id, record);
+            }
+            under_way.extend(came.under_way.into_iter().map(|each| (id, each)));
+        }
+        for (id, each) in under_way {
+            self.takes_on(Some(id), each);
+        }
+    }
+
+    /// Keeps `record` of the net `id`, which the marking may not hold.
+    pub(super) fn keep_record(&mut self, id: NetId, record: Inner) {
+        self.roster.keeps(id);
+        placed::look(&self.watched).knows([id]);
+        self.inner.insert(id, record);
+    }
+
     /// Makes a record for each net that a firing took with its token, which
     /// the marking does not hold, as [`know_new`](Loaded::know_new) does for
     /// each that it holds.
@@ -70,11 +108,7 @@ impl Loaded {
         let (outer, records, roster) = (&self.net, &mut self.inner, &mut self.roster);
         walk_all_held(outer, &mut |levels, way, _, net| {
             if let Entry::Vacant(vacant) = records.entry(net.id()) {
-                let subnet = matches!(way.last(), Some(Way::Subnet { .. }));
-                let around = subnet.then(|| {
-                    let around = ancestors(outer, levels).last().copied();
-                    around.map_or(Around::Loaded, Around::Inner)
-                });
+                let around = around_of(outer, levels);
                 vacant.insert(Inner::new(Some(net), path_of(way), Some(&room), around));
                 roster.keeps(net.id());
             }

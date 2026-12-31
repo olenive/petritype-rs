@@ -193,6 +193,8 @@ enum Act {
     Minute,
     PutInDepot,
     PutInBay,
+    /// Puts another town in `Field`.
+    PutATown,
 }
 
 fn acts() -> impl Strategy<Value = Act> {
@@ -236,6 +238,7 @@ fn acts() -> impl Strategy<Value = Act> {
         1 => Just(Act::Minute),
         2 => Just(Act::PutInDepot),
         2 => Just(Act::PutInBay),
+        2 => Just(Act::PutATown),
     ]
 }
 
@@ -303,6 +306,10 @@ fn does(country: &mut Net, act: Act) {
         Act::PutInBay => in_town(&mut |town| {
             in_the_garage(town, |garage| puts_a_bus(garage, "Bay"));
         }),
+        Act::PutATown => {
+            let field = country.place_ref::<Net>("Field").expect("a field");
+            country.put(field, town());
+        }
         Act::InTheCountry(name) => fires(country, name),
         Act::Minute => {
             let _ = country.advance_by(MINUTE);
@@ -524,6 +531,26 @@ fn told(lines: &[Value], served: NetId) -> Vec<Change> {
     changes
 }
 
+/// Each name that `said`, a line, a state or a log entry, gives as a number: of a place, a
+/// port, a transition or an arc. None is one here.
+fn names_that_are_numbers(said: &Value) -> Vec<String> {
+    match said {
+        Value::Object(fields) => {
+            let each = fields.iter().flat_map(|(key, value)| {
+                let names = ["place", "port", "transition", "arc"].contains(&key.as_str());
+                let number = value.as_str().filter(|name| name.parse::<u64>().is_ok());
+                match number.filter(|_| names) {
+                    Some(name) => vec![format!("{key} {name}")],
+                    None => names_that_are_numbers(value),
+                }
+            });
+            each.collect()
+        }
+        Value::Array(items) => items.iter().flat_map(names_that_are_numbers).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The changes in their order, those of one event in the order of their nets.
 fn ordered(changes: Vec<Change>) -> Vec<Change> {
     let mut each: Vec<Vec<Change>> = Vec::new();
@@ -606,6 +633,10 @@ fn told_as_it_was(before: &[Act], changes: &[Vec<Act>]) -> Result<(), TestCaseEr
     for change in changes {
         let all = |net: &mut Net| change.iter().for_each(|&act| does(net, act));
         let lines = parsed(heard.change(all).1);
+        for line in &lines {
+            let numbers = names_that_are_numbers(line);
+            prop_assert!(numbers.is_empty(), "{:?} in {}", numbers, line);
+        }
         prop_assert_eq!(unheard.change(all).1, Vec::<String>::new());
         let expected = ordered(std::mem::take(&mut found.lock().unwrap().changes));
         let told = ordered(told(&lines, served));
@@ -791,6 +822,45 @@ fn a_change_of_who_holds_a_net_is_told_though_the_net_has_moved_on_or_is_gone() 
         let told = told_in_one_change(story);
         if told != expected {
             wrong.push(format!("{what}: {told:#?}\nand not {expected:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A town that is put in, used and taken for good, all in one change, is in no place once its
+/// lines are written. Each line, and the log, names its places and transitions all the same, and
+/// so do those of a net in it that is used alone, which are told by a way through the town.
+#[test]
+fn a_net_put_in_used_and_taken_for_good_in_one_change_keeps_its_names() {
+    use Act::{InTheCountry, InTheGarage, InTheTown, Launch, PutATown};
+    let (tow, sink) = (InTheCountry("Tow"), InTheCountry("Sink"));
+    let stories: [(&str, &[Act]); 4] = [
+        ("Look", &[InTheTown("Look")]),
+        ("Haul Bay", &[InTheTown("Haul Bay"), Launch]),
+        ("Look Inside", &[InTheGarage("Look Inside")]),
+        ("Drive Inside", &[InTheGarage("Drive Inside")]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, uses) in stories {
+        for heard in [true, false] {
+            let mut host = Host::new("country", country());
+            host.set_listening(heard);
+            host.change(|net| [tow, sink].iter().for_each(|&act| does(net, act)));
+            let story = [&[PutATown], uses, &[tow, sink]].concat();
+            let (towns, lines) = host.change(|net| {
+                story.iter().for_each(|&act| does(net, act));
+                ["Field", "Yard"].map(|place| net.count(net.place_named(place).unwrap()))
+            });
+            assert_eq!(towns, [0, 0], "{name}: the town is gone");
+            let ask = json!({"id": "1", "method": "get_log", "params": {}});
+            let log = parsed(host.request(&ask.to_string()));
+            for (what, said) in [("the lines", parsed(lines)), ("the log", log)] {
+                let named = json!(said).to_string().contains(&format!("{name:?}"));
+                let numbers = names_that_are_numbers(&json!(said));
+                if named != (heard || what == "the log") || !numbers.is_empty() {
+                    wrong.push(format!("{name}, {what}, heard: {heard}: {numbers:?}"));
+                }
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

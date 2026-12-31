@@ -536,6 +536,18 @@ impl Inner {
         silent: Option<&Room>,
         around: Option<Around>,
     ) -> Inner {
+        Inner::shaped(net.map(Shape::of), net, path, silent, around)
+    }
+
+    /// [`new`](Inner::new), the shape of the net known, which is told by its
+    /// names though the net is gone, `net` then `None`.
+    fn shaped(
+        shape: Option<Shape>,
+        net: Option<&Net>,
+        path: Vec<PathStep>,
+        silent: Option<&Room>,
+        around: Option<Around>,
+    ) -> Inner {
         let mut inner = Inner {
             marking_stamp: 0,
             topology: None,
@@ -550,12 +562,12 @@ impl Inner {
             holding: Vec::new(),
             around,
         };
-        if let Some(net) = net {
-            inner.see(net);
-            if let Some(room) = silent {
-                let asked = (net, &inner.last_path[..]);
-                inner.last_enabled = enablings(asked, &inner.names, room);
-            }
+        if let Some(shape) = shape {
+            inner.take_shape(shape);
+        }
+        if let (Some(net), Some(room)) = (net, silent) {
+            let asked = (net, &inner.last_path[..]);
+            inner.last_enabled = enablings(asked, &inner.names, room);
         }
         inner
     }
@@ -563,12 +575,37 @@ impl Inner {
     /// Takes the shape of a net heard of before it was seen.
     fn see(&mut self, net: &Net) {
         if self.topology.is_none() {
-            let topology = net.topology();
-            self.names = Names::new(&topology);
-            self.holding = holding(&topology);
-            self.topology = Some(topology);
-            self.template = net.template().map(str::to_owned);
-            self.seats = seats_of(net);
+            self.take_shape(Shape::of(net));
+        }
+    }
+
+    fn take_shape(&mut self, shape: Shape) {
+        self.names = shape.names;
+        self.holding = holding(&shape.topology);
+        self.topology = Some(shape.topology);
+        self.template = shape.template;
+        self.seats = shape.seats;
+    }
+}
+
+/// What a net was built as, which never changes, read off it once: its lines
+/// are told by these names whether or not the net is there still.
+#[derive(Debug)]
+struct Shape {
+    topology: Topology,
+    names: Names,
+    template: Option<String>,
+    seats: Vec<Seat>,
+}
+
+impl Shape {
+    fn of(net: &Net) -> Shape {
+        let topology = net.topology();
+        Shape {
+            names: Names::new(&topology),
+            topology,
+            template: net.template().map(str::to_owned),
+            seats: seats_of(net),
         }
     }
 }

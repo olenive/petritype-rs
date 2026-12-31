@@ -809,8 +809,7 @@ impl Loaded {
                 let room = Room::of(&self.net);
                 Inner::new(net, path, Some(&room), None)
             };
-            self.roster.keeps(id);
-            self.inner.insert(id, record);
+            self.keep_record(id, record);
         }
         let record = self.inner.get_mut(&id)?;
         record.marking_stamp += 1;

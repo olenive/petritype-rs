@@ -4,17 +4,19 @@
 //! taken again, or replaced, and an inner net may be held by a transition
 //! function, passed on or gone.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::{Discriminant, discriminant};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use petritype::{Event, FiringId, Net, NetId, PlaceId, Query, TokenId};
+use petritype::{Event, FiringId, FiringUnderWay, Net, NetId, PlaceId, Query, TokenId};
 
 use crate::projection;
 use crate::translate::{self, AsPlaced};
 
+use super::address::{around_of, walk_all};
 use super::held::{HeldNote, Holds};
+use super::{Around, Shape, holding};
 
 /// A token as an observer read it at a `Landed`, `Added` or `Mutated`: as
 /// the line tells it, and whether the connection's filter kept it then.
@@ -42,7 +44,24 @@ pub(super) struct Watched {
     /// Who holds each net a token carries directly, as of the last event,
     /// whether or not anyone reads the lines.
     pub(super) holds: Holds,
+    /// Each net inside that the runner has a record of, or is to make one of
+    /// for `arrived`.
+    known: HashSet<NetId>,
+    /// Each net that came into the loaded net since the runner last looked, as
+    /// it came: by the time the runner looks it may be gone.
+    arrived: HashMap<NetId, Arrived>,
     placed: Placed,
+}
+
+/// A net that came into the loaded net, as it came.
+#[derive(Debug)]
+pub(super) struct Arrived {
+    pub(super) shape: Box<Shape>,
+    /// For a subnet, the net around it.
+    pub(super) around: Option<NetId>,
+    /// The functions abandoned in it before: a net that has a firing under way
+    /// comes into no other.
+    pub(super) under_way: Vec<FiringUnderWay>,
 }
 
 /// What the observer read at each event of a batch: each token a `Landed`,
@@ -76,6 +95,17 @@ impl Watched {
 
     /// Notes what `event`, an event of `net`, names, as `net` stands at it.
     fn note(&mut self, event: &Event, net: &Net) {
+        match event {
+            Event::Landed { produced, .. } => {
+                for token in produced {
+                    self.meet(net, token.place, token.id);
+                }
+            }
+            Event::Added { place, token, .. } | Event::Mutated { place, token, .. } => {
+                self.meet(net, *place, *token);
+            }
+            _ => {}
+        }
         let held = self.holds.note(event, net, self.noting);
         if let Some(firing) = firing_of(event)
             && (!held.is_empty() || happens_again(event))
@@ -103,6 +133,72 @@ impl Watched {
             }
             _ => {}
         }
+    }
+
+    /// Keeps what the lines tell by of each net that the token `token`, placed
+    /// in `place` of `net`, brought into the loaded net, at any depth.
+    fn meet(&mut self, net: &Net, place: PlaceId, token: TokenId) {
+        for (_, came) in net.nested(place, token).into_iter().flatten() {
+            if self.known.contains(&came.id()) {
+                continue;
+            }
+            if !self.arrives(came, None) {
+                continue;
+            }
+            walk_all(came, &mut |levels, _, _, inner| {
+                let around = around_of(came, levels).map(|around| match around {
+                    Around::Loaded => came.id(),
+                    Around::Inner(id) => id,
+                });
+                self.arrives(inner, around);
+                None::<()>
+            });
+        }
+    }
+
+    /// Keeps it of `net`, a subnet of the net `around` or a token's: whether a
+    /// place of it holds nets.
+    fn arrives(&mut self, net: &Net, around: Option<NetId>) -> bool {
+        if !self.known.insert(net.id()) {
+            return true;
+        }
+        let under_way = if net.abandoned().is_empty() {
+            Vec::new()
+        } else {
+            net.firings_under_way()
+        };
+        for each in &under_way {
+            self.holds.take_on(net, each);
+        }
+        let shape = Box::new(Shape::of(net));
+        let holds_nets = !holding(&shape.topology).is_empty();
+        let arrived = Arrived {
+            shape,
+            around,
+            under_way,
+        };
+        self.arrived.insert(net.id(), arrived);
+        holds_nets
+    }
+
+    /// Notes that the runner has a record of each of `nets`.
+    pub(super) fn knows(&mut self, nets: impl IntoIterator<Item = NetId>) {
+        self.known.extend(nets);
+    }
+
+    /// Notes that the runner has dropped its record of the net `id`.
+    pub(super) fn forgets(&mut self, id: NetId) {
+        self.known.remove(&id);
+    }
+
+    /// The nets that came since the runner last looked, taken out of the record.
+    pub(super) fn arrived(&mut self) -> HashMap<NetId, Arrived> {
+        std::mem::take(&mut self.arrived)
+    }
+
+    /// Whether a net came since the runner last looked.
+    pub(super) fn has_arrived(&self) -> bool {
+        !self.arrived.is_empty()
     }
 
     fn note_token(&mut self, net: &Net, place: PlaceId, token: TokenId) {

@@ -889,6 +889,7 @@ impl Owner {
         // A function that returned before the net had this runner's wake to
         // call is told at the next input, which only a wake brings.
         let returned = loaded.take_on_under_way();
+        placed::look(&loaded.watched).knows(loaded.inner.keys().copied());
         if let Some(wake) = self.wake.as_ref().filter(|_| returned && !self.hosted) {
             wake();
         }

@@ -2,6 +2,7 @@
 //! request names one, and the records the owner keeps of the live ones.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use petritype::{Does, Event, InputToken, Net, NetId, NetInTree, PlaceId, TokenId};
 
@@ -15,7 +16,7 @@ use super::args::{Args, optional};
 use super::lifted::Lifted;
 use super::room::Room;
 use super::roster::Roster;
-use super::{Around, Inner, InnerAddress, Loaded, RpcError};
+use super::{Around, Inner, InnerAddress, Loaded, RpcError, Shape, placed};
 
 /// One step down from a net to one of its inner nets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,7 +469,7 @@ pub(super) fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)>
 /// The net around the net `levels` lead to from `outer`, when the last
 /// level is into a subnet; `None` for the loaded net and for a net a token
 /// carries.
-fn around_of(outer: &Net, levels: &[Level]) -> Option<Around> {
+pub(super) fn around_of(outer: &Net, levels: &[Level]) -> Option<Around> {
     let (last, above) = levels.split_last()?;
     if !matches!(last, Level::Subnet { .. }) {
         return None;
@@ -717,13 +718,30 @@ impl Loaded {
         if self.holding.is_empty() {
             return;
         }
+        // As the observer met each net that came; one that it did not is of a
+        // marking that was loaded, whose tokens are told by no event.
+        let mut arrived = placed::look(&self.watched).arrived();
+        let (mut under_way, mut unmet) = (Vec::new(), Vec::new());
         let (outer, room) = (&self.net, &Room::of(&self.net));
         let records = &mut self.inner;
         self.roster.look(outer, &mut |way, around, net| {
-            records
-                .entry(net.id())
-                .or_insert_with(|| Inner::new(Some(net), path_of(way), Some(room), around));
+            if let Entry::Vacant(vacant) = records.entry(net.id()) {
+                let shape = if let Some(came) = arrived.remove(&net.id()) {
+                    let each = came.under_way.into_iter();
+                    under_way.extend(each.map(|each| (net.id(), each)));
+                    *came.shape
+                } else {
+                    unmet.push(net.id());
+                    Shape::of(net)
+                };
+                let (path, room) = (path_of(way), Some(room));
+                vacant.insert(Inner::shaped(Some(shape), Some(net), path, room, around));
+            }
         });
+        if !unmet.is_empty() {
+            placed::look(&self.watched).knows(unmet);
+        }
+        self.meet(arrived, under_way);
     }
 
     /// The net a request's `path` or `nested_id` names (PROTOCOL.md §12.1):
@@ -798,11 +816,8 @@ impl Loaded {
             None => {
                 let around = around_of(&self.net, &found.levels);
                 let room = Room::of(&self.net);
-                self.roster.keeps(found.nested_id);
-                self.inner.insert(
-                    found.nested_id,
-                    Inner::new(net, found.path.clone(), Some(&room), around),
-                );
+                let record = Inner::new(net, found.path.clone(), Some(&room), around);
+                self.keep_record(found.nested_id, record);
             }
         }
     }
@@ -817,7 +832,7 @@ impl Loaded {
     /// command. The host program's may have drained events of its own, so it
     /// is followed by a look whatever its events are.
     pub(super) fn know_new_after(&mut self, events: &[Event]) -> bool {
-        let moved = self.moves_nets(events);
+        let moved = self.moves_nets(events) || placed::look(&self.watched).has_arrived();
         if moved {
             self.know_new();
         }
@@ -883,10 +898,13 @@ impl Loaded {
         if gone.is_empty() {
             return;
         }
+        let mut watched = placed::look(&self.watched);
         for id in gone {
             self.inner.remove(&id);
             self.touched.remove(id);
+            watched.forgets(id);
         }
+        drop(watched);
         let roster = &self.roster;
         self.inner_flights.retain(|(id, _), _| roster.holds(*id));
     }

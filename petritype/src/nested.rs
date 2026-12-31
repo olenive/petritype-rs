@@ -1797,30 +1797,29 @@ impl Net {
 
     /// The first value `find` gives of this net, or of a net at rest in a
     /// place a deep step enters, held still by no firing here, at any depth,
-    /// in the order a deep step comes to them: the turns ahead of this net's
-    /// own, its own, the turns behind, each net with every
-    /// net inside it before the next; then, in walk order, a net those turns
-    /// pass over for now, one held for a transition that waits for its token.
+    /// in the order a deep step comes to them, each net with every net inside it
+    /// before the next: the turns ahead of this net's own, its own, those ahead
+    /// that it holds still and that its offer would let go, and the turns
+    /// behind. Asked with nothing in flight, so that its next offer ends every
+    /// hold.
     /// With the way down to the net that gave it, empty for this one.
     pub(crate) fn first_in_turns<T>(
         &self,
         find: &mut dyn FnMut(&Net) -> Option<T>,
     ) -> Option<(Vec<PathStep>, T)> {
-        let ahead = self.turns(Part::Ahead);
-        let behind = self.turns(Part::Behind);
-        let passed_over: Vec<Member> = self
-            .members()
-            .into_iter()
-            .filter(|member| {
-                !self.held(member) && !ahead.iter().chain(&behind).any(|turn| turn.id == member.id)
-            })
-            .collect();
+        let members = self.members();
+        let (behind, ahead) = members.split_at(self.round_goes_on_at(&members));
+        let free = |member: &&Member| !self.held(member);
+        let ahead = ahead.iter().filter(free);
+        let (let_go, ahead): (Vec<&Member>, Vec<&Member>) =
+            ahead.partition(|member| self.holds_member(member.id));
+        let behind = behind.iter().filter(free);
         let inside = |member: &Member, find: &mut dyn FnMut(&Net) -> Option<T>| {
             let (mut path, found) = self.member(*member)?.first_in_turns(find)?;
             path.insert(0, self.member_step(member));
             Some((path, found))
         };
-        for member in &ahead {
+        for member in ahead {
             if let Some(found) = inside(member, find) {
                 return Some(found);
             }
@@ -1828,7 +1827,7 @@ impl Net {
         if let Some(found) = find(self) {
             return Some((Vec::new(), found));
         }
-        for member in behind.iter().chain(&passed_over) {
+        for member in let_go.into_iter().chain(behind) {
             if let Some(found) = inside(member, find) {
                 return Some(found);
             }
@@ -1931,19 +1930,14 @@ impl Net {
     }
 
     /// The members whose turn is in `part` of this net's round, in the order
-    /// they are tried ([turns](Nested#turns)).
+    /// they are tried ([turns](Nested#turns)), among `members`, this net's
+    /// [`members`](Net::members) as they stand, and passing over the nets
+    /// `above` names, which the nets around hold still.
     ///
     /// After this net's own turn, every other member comes before its next;
     /// after that of the member at `k`, those after `k` come before it and
     /// those up to `k` after it; with no turn taken, or with the one that took
     /// it gone, all of them come after it.
-    fn turns(&self, part: Part) -> Vec<Member> {
-        self.turns_among(&self.members(), part, &[])
-    }
-
-    /// [`turns`](Net::turns), among `members`, this net's
-    /// [`members`](Net::members) as they stand, and passing over the nets
-    /// `above` names, which the nets around hold still.
     fn turns_among(&self, members: &[Member], part: Part, above: &[NetId]) -> Vec<Member> {
         let start = self.round_goes_on_at(members);
         let turns = match part {

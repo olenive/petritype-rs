@@ -655,6 +655,70 @@ fn a_net_let_go_launches_before_the_nets_behind_the_net_around_it() {
     }
 }
 
+/// Van 1 had the last turn, and `Load` is due in both vans at one instant. The
+/// next offer of the depot lets go of van 2, whose turn then comes before van
+/// 1's: the depot waits for van 2's `Load`, the one that a run fires first, or
+/// for `Close`, its own, where that is due then too.
+#[test]
+fn a_net_waits_first_for_what_is_due_in_the_net_that_its_next_offer_lets_go() {
+    for (way, closes) in [
+        (Way::Fires, false),
+        (Way::ARun, false),
+        (Way::Fires, true),
+        (Way::ARun, true),
+    ] {
+        let timed = |load: &mut TransitionBuilder<'_>| {
+            load.inline().timing(Timing::after(MINUTE));
+        };
+        let mut van_1 = loading(MANY, timed);
+        let horn = van_1.place::<u32>("Horn");
+        van_1.seed(horn, [1]);
+        let arcs = (TakeArc::new(horn).named("horn"),);
+        van_1
+            .transition("Hoot", arcs, (), |_: Lent<u32>| {})
+            .inline();
+        let van_2 = refuelling(MANY, timed);
+        let vans = vec![
+            vehicle("van 1", van_1.build().unwrap()),
+            vehicle("van 2", van_2.net),
+        ];
+        let Depot { mut net, vans, .. } = depot(vans, vec![], 1, |b, [vans, _]| {
+            takes_the_van(b, vans, "Scrap", "van 2");
+            if closes {
+                let door = b.place::<u32>("Door");
+                b.seed(door, [1]);
+                let arcs = (TakeArc::new(door).named("door"),);
+                let mut close = b.transition("Close", arcs, (), |_: Lent<u32>| {});
+                close.inline().timing(Timing::after(MINUTE));
+            }
+        });
+        let held = (vans, "van 2");
+        hold(
+            &mut net,
+            None,
+            held,
+            (van_2.refuel, &van_2.gate),
+            "Scrap",
+            2,
+        );
+        let words = net
+            .waiting()
+            .expect("both are due later")
+            .words()
+            .to_owned();
+        let (first, says) = if closes {
+            ("Depot", "Close")
+        } else {
+            ("van 2", "van 2")
+        };
+        assert!(words.contains(says), "{words}");
+        net.advance_by(MINUTE).unwrap();
+        let heard = listening(&mut net);
+        way.go(&mut net, 1);
+        assert_eq!(told(&heard), [first], "{way:?}");
+    }
+}
+
 #[test]
 fn nets_let_go_by_one_offer_launch_in_the_order_of_the_round() {
     for way in ONE_AT_A_TIME {

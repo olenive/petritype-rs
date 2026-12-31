@@ -623,6 +623,14 @@ impl Loaded {
         placed: &Placed,
     ) -> Moment {
         let net_id = of.unwrap_or_else(|| self.net.id());
+        let seats = match of {
+            None => &self.seats[..],
+            Some(id) => self
+                .inner
+                .get(&id)
+                .map(|record| &record.seats[..])
+                .unwrap_or_default(),
+        };
         let Some(grasp) = self.holds.firings.remove(&(of, firing)) else {
             return Moment::default();
         };
@@ -645,10 +653,14 @@ impl Loaded {
                 held.taken = None;
             }
             // Where the token rests now: where a landing passed it on to
-            // within the net, or where it was, found by a walk otherwise.
+            // within the net that held it, under the id it had there, or
+            // where it was, found by a walk otherwise.
             let passed_on = produced
                 .iter()
-                .find(|&&(_, id)| id == carried.token)
+                .find(|&&(place, id)| {
+                    id == carried.token
+                        && subnet_place(seats, place) == subnet_place(seats, carried.place)
+                })
                 .map(|&(place, _)| place);
             let mut guess = held.path.clone();
             let own_step = guess.len() == path.len() + 1;
@@ -995,6 +1007,13 @@ fn window(seats: &[Seat], place: PlaceId) -> Option<(PlaceId, PlaceId)> {
     })
 }
 
+/// The subnet place that `place` of a net is a window for, by the net's `seats`; `None` for a
+/// place of the net's own. A token's id names it among the places that share this answer: each
+/// subnet counts the ids of its tokens apart from the net around it.
+fn subnet_place(seats: &[Seat], place: PlaceId) -> Option<PlaceId> {
+    window(seats, place).map(|(subnet, _)| subnet)
+}
+
 /// The places of `room`, each once, in its order.
 fn places_of(room: &[(PlaceId, u32)]) -> Vec<PlaceId> {
     let mut places: Vec<PlaceId> = Vec::new();
@@ -1031,8 +1050,8 @@ pub(super) fn token_nets<'a>(
 }
 
 /// The nets `token`, of a firing of `net`, carries directly, where it is
-/// now ([`token_nets`]), or passed on within the net under the id it had.
-/// `None` when the net no longer has it.
+/// now ([`token_nets`]), or passed on, within the net that held it, under
+/// the id it had. `None` when that net no longer has it.
 fn carried_by(
     net: &Net,
     holding: &[PlaceId],
@@ -1046,9 +1065,10 @@ fn carried_by(
             .map(|(index, (name, inner))| (name.to_owned(), inner.id(), index))
             .collect()
     };
+    let subnet = subnet_place(seats, token.place);
     let found = |nets, taken| Carrying {
         nets,
-        through: window(seats, token.place).map(|(seat, _)| names.place(seat)),
+        through: subnet.map(|subnet| names.place(subnet)),
         place_name: names.place(token.place),
         taken,
     };
@@ -1056,10 +1076,11 @@ fn carried_by(
     if let Some(nets) = token_nets(net, seats, token.place, token.id) {
         return Some(found(listed(nets), taken));
     }
-    // Passed on within the net, under the id it had, by a landing in the
-    // same batch: told where it was taken from all the same.
+    // Passed on by a landing in the same batch: told where it was taken
+    // from all the same.
     holding
         .iter()
+        .filter(|&&place| subnet_place(seats, place) == subnet)
         .find_map(|&place| net.nested(place, token.id))
         .map(|nets| found(listed(nets), false))
 }

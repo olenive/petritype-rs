@@ -16,7 +16,7 @@ use petritype::{
     TakeArc, Templates, Timing,
 };
 use petritype_runner::protocol::Request;
-use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
 use crate::gate;
@@ -1162,4 +1162,249 @@ fn a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_the_net_acros
         "let go"
     );
     assert_eq!(h.state(&dock)["marking_stamp"], v + 3);
+}
+
+/// Where the bus is that a transition of [`depots`] takes or reads: in `Depot`, or at the port
+/// `Bay` of `Garage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bus {
+    InDepot,
+    InBay,
+}
+
+/// A bus, a net, is in the nested place `Depot`, and one in `Bay`, a port, of each of the
+/// subnets `Garage` and `Shed`. A net gives its tokens ids from 0 in the order they are seeded,
+/// so that `before_depot` and `before_bay`, the tickets seeded before each bus, are the ids of
+/// the buses in their own nets.
+///
+/// Each of these is inline and acts on the bus in `Depot`, or, by a name that ends in `Bay`, on
+/// the one in `Garage`: `Look` reads it, `Scrap` takes it for good, `Break` takes it and fails,
+/// `Drive` passes it on within its net, and `Cross` passes it on into the other net. `Drive`
+/// first puts a slip into the net that the bus is not in.
+fn depots(before_depot: u32, before_bay: u32) -> Net {
+    fn bus() -> Net {
+        let mut b = NetBuilder::new();
+        b.place::<u32>("Seats");
+        b.build().expect("a bus")
+    }
+    let garage = || {
+        let mut b = NetBuilder::new();
+        let tickets = b.place::<u32>("Tickets");
+        b.seed(tickets, 0..before_bay);
+        let bay = b.place_nested::<Net>("Bay");
+        b.seed(bay, [bus()]);
+        b.port(bay);
+        let ramp = b.place_nested::<Net>("Ramp");
+        b.port(ramp);
+        let slips = b.place::<u32>("Slips");
+        b.port(slips);
+        b.build().expect("a garage")
+    };
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let tickets = b.place::<u32>("Tickets");
+    b.seed(tickets, 0..before_depot);
+    let depot = b.place_nested::<Net>("Depot");
+    b.seed(depot, [bus()]);
+    let road = b.place_nested::<Net>("Road");
+    let slips = b.place::<u32>("Slips");
+    let [garage, _] = ["Garage", "Shed"].map(|name| b.subnet_place(name, garage()));
+    let bay = b.port_of::<Net>(garage, "Bay");
+    let ramp = b.port_of::<Net>(garage, "Ramp");
+    let garage_slips = b.port_of::<u32>(garage, "Slips");
+    for (end, from, within, across, slips) in [
+        ("", depot, road, bay, garage_slips),
+        (" Bay", bay, ramp, depot, slips),
+    ] {
+        let named = |name: &str| format!("{name}{end}");
+        let takes = || (TakeArc::new(from).named("bus"),);
+        let reads = (ReadArc::new(from).named("bus"),);
+        b.transition(named("Look"), reads, (), |_: &Net| ())
+            .inline();
+        b.transition(named("Scrap"), takes(), (), |_: Lent<Net>| ())
+            .inline();
+        b.transition(named("Break"), takes(), (), |_: Lent<Net>| {
+            Err::<(), _>(std::io::Error::other("a flat tyre"))
+        })
+        .inline();
+        let puts = (slips.named("slip"), within.named("bus").passing_on("bus"));
+        b.transition(named("Drive"), takes(), puts, |bus: Lent<Net>| {
+            (0, bus.pass_on())
+        })
+        .inline();
+        let puts = (across.named("bus").passing_on("bus"),);
+        b.transition(named("Cross"), takes(), puts, |bus: Lent<Net>| {
+            (bus.pass_on(),)
+        })
+        .inline();
+    }
+    b.build().expect("the depots")
+}
+
+/// A subnet counts the ids of its tokens apart from the net around it, so that a token of each
+/// may have the same id. The `held` lines of a firing name the net that its own token carries,
+/// at the place where that token is, whatever the ids of the tokens in the other nets are.
+#[test]
+fn a_held_line_never_names_the_net_of_another_token_with_the_same_id() {
+    let place = |bus: Bus, outer: &str, inner: &str, id: u32| match bus {
+        Bus::InDepot => format!("{outer} {id}"),
+        Bus::InBay => format!("Garage/{inner} {id}"),
+    };
+    let mut wrong = Vec::new();
+    for (before_depot, before_bay) in [(0, 0), (1, 1), (0, 1), (1, 0)] {
+        for bus in [Bus::InDepot, Bus::InBay] {
+            let (id, other, before_other, end) = match bus {
+                Bus::InDepot => (before_depot, Bus::InBay, before_bay, ""),
+                Bus::InBay => (before_bay, Bus::InDepot, before_depot, " Bay"),
+            };
+            let was = &place(bus, "Depot", "Bay", id);
+            let driven = &place(bus, "Road", "Ramp", id);
+            let crossed = &place(other, "Depot", "Bay", before_other + 1);
+            // The firings of each story, made in one change so that its lines are written once
+            // the last has ended, and where each `held` line has the bus, and held by which.
+            for (story, expected) in [
+                (&["Look"][..], &[(was, &[1][..]), (was, &[])][..]),
+                (&["Break"], &[(was, &[1]), (was, &[])]),
+                (&["Drive"], &[(was, &[1]), (driven, &[])]),
+                (&["Cross"], &[(was, &[1]), (crossed, &[])]),
+                (&["Scrap"], &[(was, &[1])]),
+                (&["Look", "Scrap"], &[(was, &[1]), (was, &[2])]),
+                (&["Break", "Scrap"], &[(was, &[1]), (was, &[]), (was, &[2])]),
+            ] {
+                let story: Vec<String> = story.iter().map(|name| format!("{name}{end}")).collect();
+                for within in ["", "Town/"] {
+                    let expected: Vec<String> = expected
+                        .iter()
+                        .map(|(at, holders)| format!("the bus at {within}{at}: {holders:?}"))
+                        .collect();
+                    let depots = depots(before_depot, before_bay);
+                    let told = told_in_one_change(depots, !within.is_empty(), &story, bus);
+                    if told != expected {
+                        wrong.push(format!(
+                            "{story:?} in {within:?}, ids {before_depot} and {before_bay}: \
+                             told {told:?} and not {expected:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the `held` lines say ([`held_buses`]) as a program fires each of `story` in `depots` in
+/// one change, `depots` the net that is served or, `in_town`, a subnet of that net.
+fn told_in_one_change(depots: Net, in_town: bool, story: &[String], bus: Bus) -> Vec<String> {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let (net, address, town) = if in_town {
+        let town = b.subnet_place("Town", depots);
+        let net = b.build().expect("a town");
+        (net, json!({"path": [{"place": "Town"}]}), Some(town.id()))
+    } else {
+        (depots, json!({}), None)
+    };
+    let mut host = Host::new("depots", net);
+    let ask = json!({"id": "1", "method": "get_state", "params": address});
+    let state = parsed(host.request(&ask.to_string()))[0]["result"].clone();
+    let fires = |net: &mut Net| {
+        for name in story {
+            let transition = net.transition_named(name).expect("a transition");
+            net.fire(transition).expect("a firing");
+        }
+    };
+    let ((), lines) = host.change(|net| match town {
+        Some(town) => net.subnet_scope(town, fires).expect("the town"),
+        None => fires(net),
+    });
+    let places = &state["marking"]["places"];
+    let place = match bus {
+        Bus::InDepot => &places["Depot"],
+        Bus::InBay => &places["Garage"]["ports"]["Bay"],
+    };
+    let of = place["tokens"][0]["nets"][0]["nested_id"].as_str();
+    held_buses(&parsed(lines), of.expect("a bus is there"))
+}
+
+/// A bus that is put in and driven on within one change is told held where it was taken from,
+/// though it is elsewhere by the time that the lines are written.
+#[test]
+fn a_net_put_in_and_passed_on_in_one_change_is_told_held_where_it_was_taken_from() {
+    for (bus, was, rests) in [
+        (Bus::InDepot, "Depot 1", "Road 1"),
+        (Bus::InBay, "Garage/Bay 1", "Garage/Ramp 1"),
+    ] {
+        let mut host = Host::new("depots", depots(0, 0));
+        let (of, lines) = host.change(|net| {
+            let place = |net: &Net, outer: &str, inner: &str| match bus {
+                Bus::InDepot => net.place_ref::<Net>(outer),
+                Bus::InBay => net.port_ref::<Net>(net.place_named("Garage").unwrap(), inner),
+            };
+            let from = place(net, "Depot", "Bay").expect("a place");
+            let to = place(net, "Road", "Ramp").expect("a place");
+            let end = if bus == Bus::InBay { " Bay" } else { "" };
+            let fire = |net: &mut Net, name: &str| {
+                let transition = net.transition_named(&format!("{name}{end}"));
+                net.fire(transition.expect("a transition"))
+                    .expect("a firing");
+            };
+            fire(net, "Scrap");
+            let token = net.put(from, NetBuilder::new().build().expect("a bus"));
+            fire(net, "Drive");
+            let nets = net.nested(to.id(), token).expect("the bus was driven");
+            nets[0].1.id().to_string()
+        });
+        let told = held_buses(&parsed(lines), &of);
+        let of_the_bus: Vec<&String> = told
+            .iter()
+            .filter(|line| line.starts_with("the bus"))
+            .collect();
+        assert_eq!(
+            of_the_bus,
+            [
+                &format!("the bus at {was}: [2]"),
+                &format!("the bus at {rests}: []")
+            ]
+        );
+    }
+}
+
+fn parsed(lines: Vec<String>) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect()
+}
+
+/// What each `held` line among `lines` says: whether it is about the bus whose nested id is
+/// `of`, the path of the net it is about, and the firings that hold that net.
+fn held_buses(lines: &[Value], of: &str) -> Vec<String> {
+    let held = lines
+        .iter()
+        .map(|line| &line["params"])
+        .filter(|params| params["event"]["method"] == "held");
+    held.map(|params| {
+        let which = if params["nested_id"] == of {
+            "the bus"
+        } else {
+            "another"
+        };
+        let steps = params["path"].as_array().expect("a path").iter();
+        let steps: Vec<String> = steps
+            .map(
+                |step| match (step["place"].as_str(), step["token"].as_str()) {
+                    (Some(place), Some(token)) => format!("{place} {token}"),
+                    (place, _) => place.expect("a place").to_owned(),
+                },
+            )
+            .collect();
+        let holders = params["event"]["params"]["held_by"].as_array();
+        let holders: Vec<u64> = holders
+            .expect("holders")
+            .iter()
+            .map(|by| by["firing"].as_u64().expect("a firing"))
+            .collect();
+        format!("{which} at {}: {holders:?}", steps.join("/"))
+    })
+    .collect()
 }

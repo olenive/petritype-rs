@@ -87,7 +87,7 @@ impl Grip {
 }
 
 /// What one firing holds.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Grasp {
     /// The nets its tokens carry directly, in the order of its tokens and
     /// of the nets in each.
@@ -98,6 +98,8 @@ struct Grasp {
     reads: Vec<PlaceId>,
     put_back: Vec<PlaceId>,
     launched_at: Option<SystemTime>,
+    /// Whether it is between tries.
+    between_tries: bool,
     /// Whether it failed, its function abandoned: its function's return
     /// lets go of what it holds. The return of the function of a try that
     /// failed before, the firing still kept, lets go of nothing.
@@ -397,15 +399,18 @@ impl Loaded {
                 // room it reserved in the nets it took comes back now
                 // (PROTOCOL.md §5.3): a `held` for each net where it held
                 // room, its holders unchanged, and for each net if it was
-                // between tries, which it is no more. The library lists an
-                // abandoned function by its launch.
-                let Some(grasp) = self.holds.firings.get_mut(&(of, *firing)) else {
-                    return Moment::default();
-                };
+                // between tries, which it is no more. The `held_by` of a
+                // token it read at a port loses that too, which changes the
+                // port (§12.7). The library lists an abandoned function by its
+                // launch.
+                let grasp = self.holds.firings.entry((of, *firing)).or_default();
                 grasp.put_back = put_back.iter().map(|token| token.place).collect();
                 grasp.failed = true;
                 let since = grasp.launched_at;
                 let mut moment = Moment::default();
+                if std::mem::take(&mut grasp.between_tries) {
+                    moment.ports.clone_from(&grasp.reads);
+                }
                 for carried in &mut grasp.nets {
                     let places = places_of(&carried.room);
                     carried.room.clear();
@@ -466,9 +471,10 @@ impl Loaded {
     /// Marks firing `firing` of the net `of` between tries, or not, in each
     /// net it holds: a `held` for each.
     fn mark_between(&mut self, of: Option<NetId>, firing: FiringId, between: bool) -> Moment {
-        let Some(grasp) = self.holds.firings.get(&(of, firing)) else {
+        let Some(grasp) = self.holds.firings.get_mut(&(of, firing)) else {
             return Moment::default();
         };
+        grasp.between_tries = between;
         let mut moment = Moment {
             nets: Vec::new(),
             ports: grasp.reads.clone(),
@@ -511,11 +517,8 @@ impl Loaded {
             .map(|token| token.place)
             .collect();
         let mut grasp = Grasp {
-            nets: Vec::new(),
             reads,
-            put_back: Vec::new(),
-            launched_at: None,
-            failed: false,
+            ..Grasp::default()
         };
         let mut moment = Moment {
             nets: Vec::new(),

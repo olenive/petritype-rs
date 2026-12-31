@@ -294,11 +294,22 @@ enum Side {
 
 /// `Dock` is a subnet with a ship in its port `Ships`, which `Sail`, of the net on `side`,
 /// reads or, with `takes`, takes. Its first try fails, and its second begins a minute later.
-fn dock_with(side: Side, takes: bool) -> Result<Net, LoadError> {
+/// With `waits`, that try fails as it runs out of its limit, `LIMIT` by that source of real
+/// time, its function at that gate.
+fn dock_with(
+    side: Side,
+    takes: bool,
+    waits: Option<(&Gate, &ManualTime)>,
+) -> Result<Net, LoadError> {
     let sail = |b: &mut NetBuilder, ships: PlaceRef<u32>| {
         let calls = AtomicU32::new(0);
-        let sails = move || match calls.fetch_add(1, Ordering::SeqCst) {
-            0 => Err(std::io::Error::other("no wind")),
+        let gate = waits.map(|(gate, _)| gate.clone());
+        let sails = move || match (&gate, calls.fetch_add(1, Ordering::SeqCst)) {
+            (Some(gate), 0) => {
+                gate.pass();
+                Ok(())
+            }
+            (None, 0) => Err(std::io::Error::other("no wind")),
             _ => Ok(()),
         };
         let mut sail = if takes {
@@ -308,9 +319,13 @@ fn dock_with(side: Side, takes: bool) -> Result<Net, LoadError> {
             let arc = (ReadArc::new(ships).named("ship"),);
             b.transition("Sail", arc, (), move |_: &u32| sails())
         };
-        sail.inline()
-            .tries(2)
+        sail.tries(2)
             .wait_between_tries(Timing::after(Duration::from_secs(60)));
+        if waits.is_some() {
+            sail.real_time_limit(LIMIT);
+        } else {
+            sail.inline();
+        }
     };
     let mut b = NetBuilder::new();
     b.exposed();
@@ -322,6 +337,9 @@ fn dock_with(side: Side, takes: bool) -> Result<Net, LoadError> {
     }
     let dock = b.build()?;
     let mut b = NetBuilder::new();
+    if let Some((_, hand)) = waits {
+        b.clock(Clock::real().source(hand.clone()));
+    }
     let dock = b.subnet_place("Dock", dock);
     if side == Side::Around {
         let ships = b.port_of::<u32>(dock, "Ships");
@@ -400,13 +418,12 @@ impl H {
         let mut told = self.send("fire", json!({"transition": transition}));
         self.gate.arrivals(1);
         self.hand.move_on(LIMIT);
-        told.extend(lines(settle(
-            &mut self.owner,
-            &self.wakes,
-            Input::Tick,
-            true,
-        )));
+        told.extend(self.tick());
         told
+    }
+
+    fn tick(&mut self) -> Vec<Value> {
+        lines(settle(&mut self.owner, &self.wakes, Input::Tick, true))
     }
 
     /// Lets the `calls` held go, the gate shut again for those to come,
@@ -1022,18 +1039,22 @@ fn a_try_at_a_port_moves_the_stamp_of_the_net_across_it() {
     let nets: [(Side, Factory, Value); 4] = [
         (
             Side::Around,
-            |_, _, _| dock_with(Side::Around, false),
+            |_, _, _| dock_with(Side::Around, false, None),
             both.clone(),
         ),
-        (Side::Inside, |_, _, _| dock_with(Side::Inside, false), both),
+        (
+            Side::Inside,
+            |_, _, _| dock_with(Side::Inside, false, None),
+            both,
+        ),
         (
             Side::Around,
-            |_, _, _| dock_with(Side::Around, true),
+            |_, _, _| dock_with(Side::Around, true, None),
             json!([[1, 1], [null, 2], [null, 3], [null, 4]]),
         ),
         (
             Side::Inside,
-            |_, _, _| dock_with(Side::Inside, true),
+            |_, _, _| dock_with(Side::Inside, true, None),
             json!([[1, 1], [2, null], [3, null], [4, null]]),
         ),
     ];
@@ -1059,6 +1080,126 @@ fn a_try_at_a_port_moves_the_stamp_of_the_net_across_it() {
             .collect();
         assert_eq!(told, expected, "{side:?}");
     }
+}
+
+/// `Sail` is cancelled between tries, once the function of its first try has returned, or as
+/// that function goes on. Where it read the ship, the token is let go in the first case, and
+/// in the second the function holds it alone, so that its `held_by` no longer says that the
+/// firing is between tries: `failed` tells the stamp of the net across the port in both. A
+/// ship that it took is put back at the port. The return of a function that kept the ship
+/// lets go of it there.
+#[test]
+fn a_firing_that_fails_between_tries_moves_the_stamp_across_the_port_where_it_read() {
+    let still = json!({"kind": "simulated", "start": "2026-12-31T09:00:00.000Z", "rate": 0});
+    let mut wrong = Vec::new();
+    // By how much each line has raised the stamps of `Dock` and of the net around it.
+    let stories: [(Side, bool, bool, Factory, Value); 8] = [
+        (
+            Side::Around,
+            false,
+            false,
+            |_, _, _| dock_with(Side::Around, false, None),
+            json!([[1, 1], [2, 2], [3, 3]]),
+        ),
+        (
+            Side::Inside,
+            false,
+            false,
+            |_, _, _| dock_with(Side::Inside, false, None),
+            json!([[1, 1], [2, 2], [3, 3]]),
+        ),
+        (
+            Side::Around,
+            true,
+            false,
+            |_, _, _| dock_with(Side::Around, true, None),
+            json!([[1, 1], [null, 2], [2, 3]]),
+        ),
+        (
+            Side::Inside,
+            true,
+            false,
+            |_, _, _| dock_with(Side::Inside, true, None),
+            json!([[1, 1], [2, null], [3, 2]]),
+        ),
+        (
+            Side::Around,
+            false,
+            true,
+            |_, gate, hand| dock_with(Side::Around, false, Some((gate, hand))),
+            json!([[1, 1], [2, 2], [3, 3], [4, 4]]),
+        ),
+        (
+            Side::Inside,
+            false,
+            true,
+            |_, gate, hand| dock_with(Side::Inside, false, Some((gate, hand))),
+            json!([[1, 1], [2, 2], [3, 3], [4, 4]]),
+        ),
+        (
+            Side::Around,
+            true,
+            true,
+            |_, gate, hand| dock_with(Side::Around, true, Some((gate, hand))),
+            json!([[1, 1], [null, 2], [2, 3], [3, 4]]),
+        ),
+        (
+            Side::Inside,
+            true,
+            true,
+            |_, gate, hand| dock_with(Side::Inside, true, Some((gate, hand))),
+            json!([[1, 1], [2, null], [3, 2], [4, 3]]),
+        ),
+    ];
+    for (side, takes, goes_on, factory, raised) in stories {
+        let mut h = H::with("harbour", factory);
+        h.result("load", json!({"net": "harbour", "clock": still}));
+        let state = h.result("get_state", json!({}));
+        let around = state["marking_stamp"].as_u64().unwrap();
+        let dock_id = state["marking"]["places"]["Dock"]["subnet"]["nested_id"].clone();
+        let dock = h.state(&dock_id)["marking_stamp"].as_u64().unwrap();
+        let mut lines = h.send("fire", json!({}));
+        if goes_on {
+            h.gate.arrivals(1);
+            h.hand.move_on(LIMIT);
+            lines.extend(h.tick());
+        }
+        let mut cancel = json!({"firing": 1});
+        if side == Side::Inside {
+            cancel["nested_id"] = dock_id.clone();
+        }
+        lines.extend(h.send("cancel", cancel));
+        let mut methods = vec!["launched", "try_failed", "failed"];
+        if goes_on {
+            lines.extend(h.let_go(1));
+            methods.push("function_returned");
+        }
+        let expected: Vec<Value> = methods
+            .iter()
+            .zip(raised.as_array().unwrap())
+            .map(|(method, by)| {
+                let stamp = |before: u64, by: &Value| by.as_u64().map(|by| before + by);
+                json!([method, stamp(dock, &by[0]), stamp(around, &by[1])])
+            })
+            .collect();
+        let told = stamps_of_sail(&lines, side);
+        let now = (
+            h.state(&dock_id)["marking_stamp"].clone(),
+            h.result("get_state", json!({}))["marking_stamp"].clone(),
+        );
+        let last = raised.as_array().unwrap().last().unwrap();
+        let ends = (
+            json!(dock + last[0].as_u64().unwrap()),
+            json!(around + last[1].as_u64().unwrap()),
+        );
+        if (&told, &now) != (&expected, &ends) {
+            wrong.push(format!(
+                "{side:?}, taken: {takes}, its function goes on: {goes_on}: \
+                 {told:?} {now:?} and not {expected:?} {ends:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ----- rule 6: the `enabled` of every net whose entries changed -------------------

@@ -6,6 +6,8 @@
 //! and has two tries. Its function goes on past its limit, so that it is abandoned, until
 //! the test lets it return. `Watch` reads the same ship beside it. In some stories the
 //! harbour is a net that a token carries, and `Tow` moves that token from `Field` to `Yard`.
+//! Where the ship is at a port of the subnet `Dock`, the stamp of `Dock` moves at each line
+//! that changes who holds the ship, and at no other (§12.7).
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -182,10 +184,13 @@ struct Known {
     coming: Value,
     path: Value,
     stamp: u64,
+    /// Of `Dock`, where the ship is at its port: its stamp, and who holds the ship there.
+    dock: Option<(u64, Value)>,
 }
 
 /// A harbour on the wire, and a reader who took the state of the ship once and then goes by
-/// the lines of the ship alone.
+/// the lines of the ship alone, and for `Dock` by those of the harbour, which alone change its
+/// port.
 struct Voyage {
     owner: Owner,
     wakes: Wakes,
@@ -194,6 +199,8 @@ struct Voyage {
     declares: Declares,
     /// The harbour where a token carries it, else `null`.
     harbour: Value,
+    /// The subnet at whose port the ship is, else `null`.
+    dock: Value,
     ship: Value,
     known: Known,
     /// The calls of `Sail` that have begun.
@@ -223,12 +230,14 @@ impl Voyage {
             holds,
             declares,
             harbour: Value::Null,
+            dock: Value::Null,
             ship: Value::Null,
             known: Known {
                 held_by: json!([]),
                 coming: Value::Null,
                 path: Value::Null,
                 stamp: 0,
+                dock: None,
             },
             calls: 0,
             told: Vec::new(),
@@ -258,8 +267,8 @@ impl Voyage {
             places = self.state(harbour)["marking"]["places"].clone();
         }
         if self.holds == Holds::AtAPort {
-            let dock = places["Dock"]["subnet"]["nested_id"].clone();
-            places = self.state(json!({"nested_id": dock}))["marking"]["places"].clone();
+            self.dock = places["Dock"]["subnet"]["nested_id"].clone();
+            places = self.state(json!({"nested_id": self.dock}))["marking"]["places"].clone();
         }
         self.ship = match self.holds {
             Holds::TheWholeSubnet => places["Ships"]["subnet"]["nested_id"].clone(),
@@ -292,14 +301,21 @@ impl Voyage {
         lines.last().expect("an answer")["result"].clone()
     }
 
-    /// What the state of the ship says now.
+    /// What the state of the ship says now, and that of `Dock`.
     fn says(&mut self) -> Known {
         let state = self.state(json!({"nested_id": self.ship}));
+        let dock = (self.holds == Holds::AtAPort).then(|| {
+            let dock = self.state(json!({"nested_id": self.dock}));
+            let ship = &dock["marking"]["places"]["Ships"]["tokens"][0];
+            let held_by = ship.get("held_by").cloned().unwrap_or(json!([]));
+            (dock["marking_stamp"].as_u64().unwrap(), held_by)
+        });
         Known {
             held_by: state.get("held_by").cloned().unwrap_or(json!([])),
             coming: state["marking"]["places"]["Hatch"]["coming"].clone(),
             path: state["path"].clone(),
             stamp: state["marking_stamp"].as_u64().unwrap(),
+            dock,
         }
     }
 
@@ -309,7 +325,8 @@ impl Voyage {
     fn reads(&mut self, lines: &[Value], step: &str) {
         let mut after = String::new();
         let mut path_told = !self.declares.towed;
-        for line in lines {
+        for (at, line) in lines.iter().enumerate() {
+            self.reads_of_the_dock(line, &lines[at + 1..]);
             let Some(method) = line["method"].as_str() else {
                 // A step while an abandoned function goes on lands what is due, and is
                 // refused.
@@ -353,6 +370,49 @@ impl Voyage {
             self.known.path = says.path.clone();
         }
         assert_eq!(self.known, says, "after {step:?}: {}", json!(lines));
+    }
+
+    /// The reader reads of `Dock` in `line`, where it tells an event of the harbour. The stamp
+    /// of `Dock` moves, by one, exactly where the lines of the ship that come `next`, before
+    /// another event of the harbour, change who holds the ship.
+    fn reads_of_the_dock(&mut self, line: &Value, next: &[Value]) {
+        let Some((stamp, _)) = self.known.dock else {
+            return;
+        };
+        let harbour = self.harbour.clone();
+        let of_the_harbour = |line: &Value| {
+            let nested = line["method"] == "nested";
+            let event = if nested {
+                &line["params"]["event"]
+            } else {
+                line
+            };
+            let there = if harbour.is_null() {
+                !nested
+            } else {
+                line["params"]["nested_id"] == harbour
+            };
+            let changes = event["params"].get("firing").is_some();
+            (there && changes).then(|| event["params"].clone())
+        };
+        let Some(params) = of_the_harbour(line) else {
+            return;
+        };
+        let told = next
+            .iter()
+            .take_while(|line| of_the_harbour(line).is_none())
+            .filter(|line| line["params"]["nested_id"] == self.ship)
+            .map(|line| &line["params"]["event"])
+            .filter(|event| event["method"] == "held")
+            .last()
+            .map(|event| event["params"]["held_by"].clone());
+        let changed = told.filter(|held_by| *held_by != self.known.held_by);
+        let stamps = params.get("subnet_marking_stamps");
+        let expected = changed.is_some().then(|| json!({"Dock": stamp + 1}));
+        assert_eq!(stamps, expected.as_ref(), "the stamp of `Dock`: {line}");
+        if let Some(held_by) = changed {
+            self.known.dock = Some((stamp + 1, held_by));
+        }
     }
 
     fn asks(&mut self, method: &str, params: Value) -> Vec<Value> {

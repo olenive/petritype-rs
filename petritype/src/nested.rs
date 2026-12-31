@@ -25,7 +25,9 @@
 //!   [`ReadArc`](crate::ReadArc) to look at; a [guard](crate::Guard) is
 //!   handed the token of an arc it names; a viewer reads inner markings
 //!   with [`Net::nested`]; a caller that is not a transition function uses
-//!   [`Net::nested_scope`].
+//!   [`Net::nested_scope`]. By its id a net at any depth is read with
+//!   [`Net::net_in_tree`] and reached with [`Net::net_in_tree_scope`],
+//!   wherever its token has moved.
 //! - **Observed.** An observer of the outer net with
 //!   [`Inside::Yes`](crate::Inside) is told of each inner event as it
 //!   happens, with the way down; the outer net's record keeps it wrapped in

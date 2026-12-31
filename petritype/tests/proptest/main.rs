@@ -9,6 +9,7 @@ mod asynchronous;
 mod clock;
 mod common;
 mod completion;
+mod found_by_id;
 mod lifecycle;
 mod nested;
 mod quantities;

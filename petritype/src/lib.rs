@@ -428,6 +428,8 @@
 //!   records comes out in the outer net's record as an [`Event::Nested`],
 //!   with the place and token it happened in and the inner net's own
 //!   [`NetId`], which does not change as the token moves;
+//!   [`Net::net_in_tree`] finds the net by that id and
+//!   [`Net::net_in_tree_scope`] reaches into it, at any depth.
 //!   [`Net::place_ref`] finds an inner place's typed handle by name. With
 //!   the `serde` feature such tokens can be saved, restored and copied
 //!   (below).
@@ -612,6 +614,7 @@ mod firing;
 mod firing_info;
 pub mod guard;
 mod ids;
+mod in_tree;
 mod index;
 #[cfg(feature = "serde")]
 mod json_form;
@@ -728,6 +731,7 @@ pub use ids::{
     FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, Readable, SubnetRef,
     TokenId, TransitionId,
 };
+pub use in_tree::NetInTree;
 pub use keys::{KeyInfo, KeyKind, KeyType, KeyValue, Keys, Match};
 pub use lent::{CarryOn, Lent, Out, PassOn, PassOnAll};
 pub use limits::{Holding, LeftBehind, Limit, RoomReserved};

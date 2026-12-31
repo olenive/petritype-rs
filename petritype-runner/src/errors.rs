@@ -51,6 +51,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // have, from `Net::query` and `Net::query_ids` (PROTOCOL.md
             // §13.2).
             NetError::NoSuchPlace { .. } | NetError::UnknownPlace { .. } => ErrorCode::UnknownPlace,
+            NetError::NoSuchNet { .. } => ErrorCode::UnknownNet,
             NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,
@@ -1337,6 +1338,14 @@ mod tests {
             net(NetError::NoSuchPlace { place: place(9) }),
             ErrorCode::UnknownPlace
         );
+    }
+
+    #[test]
+    fn net_no_such_net() {
+        let elsewhere = sample().id();
+        let refused = sample().net_in_tree_scope(elsewhere, |_| ()).unwrap_err();
+        assert!(matches!(refused, NetError::NoSuchNet { net } if net == elsewhere));
+        assert_eq!(net(refused), ErrorCode::UnknownNet);
     }
 
     #[test]

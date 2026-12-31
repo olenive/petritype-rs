@@ -3454,6 +3454,16 @@ pub enum NetError {
         /// The offending id.
         place: PlaceId,
     },
+    /// No net of the tree of the net asked has this id
+    /// ([`Net::net_in_tree_scope`](crate::Net::net_in_tree_scope)): it is a net
+    /// of another tree, or one that has left this one with its token.
+    ///
+    /// The id alone: a net that is not there has no name to report.
+    #[error("no such net: neither this net nor a net inside it has the id {net:?}")]
+    NoSuchNet {
+        /// The id given.
+        net: NetId,
+    },
     /// No transition with this id exists in this net. Usually an id from a
     /// different net, since ids are never reused within one.
     ///

@@ -763,36 +763,46 @@ impl Net {
     /// to its net, because a firing or the program moved the token it rides
     /// in. `None` when the net is in no place of the tree any more.
     pub(crate) fn find_way(&self, id: NetId) -> Option<Way> {
-        let mut way = Vec::new();
-        self.find_into(id, false, &mut way).then_some(way)
+        self.find_inside(id, false).map(|(_, way)| way)
     }
 
     /// [`find_way`](Net::find_way), through the tokens in a firing's hold
     /// too.
     pub(crate) fn find_way_in_hold(&self, id: NetId) -> Option<Way> {
-        let mut way = Vec::new();
-        self.find_into(id, true, &mut way).then_some(way)
+        self.find_inside(id, true).map(|(_, way)| way)
     }
 
-    /// [`find_way`](Net::find_way), from this net, `way` being the way to
-    /// it, through the tokens firings took with `in_hold`: true, with `way`
-    /// leading to the net, when it is found.
-    fn find_into(&self, id: NetId, in_hold: bool, way: &mut Way) -> bool {
+    /// The net inside this one whose id is `id`, at any depth, with the way
+    /// down to it ([`find_way`](Net::find_way)), through the tokens firings
+    /// took with `in_hold`.
+    pub(crate) fn find_inside(&self, id: NetId, in_hold: bool) -> Option<(&Net, Way)> {
+        let mut upward = Way::new();
+        let net = self.find_upward(id, in_hold, &mut upward)?;
+        upward.reverse();
+        Some((net, upward))
+    }
+
+    /// [`find_inside`](Net::find_inside), the levels of the way added to
+    /// `way` from the net found up to this one: a net that is passed by
+    /// writes none.
+    fn find_upward(&self, id: NetId, in_hold: bool, way: &mut Way) -> Option<&Net> {
+        if !self.holds_nets {
+            return None;
+        }
         for (index, slot) in self.places.iter().enumerate() {
             // A window's tokens are its subnet's, and found there.
             if slot.meta.window.is_some() {
                 continue;
             }
             let place = PlaceId(index as u32);
-            if let Some(subnet) = &slot.subnet {
-                way.push(Level {
-                    step: PathStep::Subnet { place },
-                    id: subnet.net().id,
-                });
-                if subnet.net().id == id || subnet.net().find_into(id, in_hold, way) {
-                    return true;
+            if let Some(subnet) = slot.subnet.as_deref().map(|subnet| subnet.net()) {
+                if let Some(net) = subnet.itself_or_inside(id, in_hold, way) {
+                    way.push(Level {
+                        step: PathStep::Subnet { place },
+                        id: subnet.id,
+                    });
+                    return Some(net);
                 }
-                way.pop();
                 continue;
             }
             let Some(nested) = slot.meta.nested else {
@@ -803,22 +813,23 @@ impl Net {
             for (token, value) in tokens.chain(held.map(|taken| (&taken.token, &taken.value))) {
                 let value: &dyn Any = &**value;
                 for (name, inner) in (nested.nets)(value) {
-                    way.push(Level {
-                        step: PathStep::Token {
-                            place,
-                            token: *token,
-                            net: name.to_owned(),
-                        },
-                        id: inner.id,
-                    });
-                    if inner.id == id || inner.find_into(id, in_hold, way) {
-                        return true;
+                    if let Some(net) = inner.itself_or_inside(id, in_hold, way) {
+                        way.push(Level::of_token(place, *token, name.to_owned(), inner.id));
+                        return Some(net);
                     }
-                    way.pop();
                 }
             }
         }
-        false
+        None
+    }
+
+    /// This net where its id is `id`, and otherwise as
+    /// [`find_upward`](Net::find_upward) finds it.
+    fn itself_or_inside(&self, id: NetId, in_hold: bool, way: &mut Way) -> Option<&Net> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.find_upward(id, in_hold, way)
     }
 
     /// What a subnet had to tell, lifted into this net, each event as an

@@ -663,6 +663,9 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::NotReserved(refused) => Said::named(not_reserved_pieces(refused)),
         NetError::ForeignFiring(refused) => Said::named(refused.pieces()),
         NetError::NoSuchPlace { .. } => unknown(error, "place"),
+        NetError::NoSuchNet { .. } => Said::text(
+            "no such net: neither this net nor a net inside it has the id given".to_owned(),
+        ),
         NetError::UnknownTransition { .. } => unknown(error, "transition"),
         NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
         NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
@@ -1289,6 +1292,10 @@ mod tests {
             (
                 Box::new(NetError::NoSuchPlace { place }),
                 "no such place: no place of this net has the id given",
+            ),
+            (
+                Box::new(NetError::NoSuchNet { net: NetId(3) }),
+                "no such net: neither this net nor a net inside it has the id given",
             ),
             (
                 Box::new(NetError::UnknownTransition { transition }),

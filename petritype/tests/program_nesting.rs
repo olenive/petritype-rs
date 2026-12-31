@@ -10,6 +10,7 @@ mod a_hold_ends_however_its_step_ends;
 mod a_loan_dropped_inside_a_subnet_frees_its_token;
 mod a_net_a_firing_holds_is_in_its_tree;
 mod a_net_a_firing_holds_says_which_one_holds_it;
+mod a_net_is_found_by_its_id;
 mod a_net_that_launched_has_had_its_turn_however_it_ends;
 mod a_reach_states_what_its_transition_function_removes;
 mod a_read_arc_names_a_whole_subnet;

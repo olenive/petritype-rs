@@ -1557,7 +1557,7 @@ impl Net {
             HeldAs::Free => return None,
             HeldAs::ByToken => {
                 let first = *self.net_held_by(net).first()?;
-                let side = self.net_in_tree(first.net)?;
+                let side = self.net_in_tree(first.net)?.net;
                 (side, first.firing, first.transition.0 as usize)
             }
             HeldAs::AtPort | HeldAs::Whole => {
@@ -1647,24 +1647,13 @@ impl Net {
         held: HeldAs,
     ) -> Option<(&Net, Vec<PathStep>, WaitingHolder, String)> {
         let found = self.net_holder(net, held, None)?;
-        let side = self.net_in_tree(found.net)?;
+        let side = self.net_in_tree(found.net)?.net;
         let way = match found.net == self.id {
             true => Vec::new(),
             false => self.find_way_in_hold(found.net)?,
         };
         let path = way.into_iter().map(|level| level.step).collect();
         Some((side, path, found.holder, found.who))
-    }
-
-    /// The net `id`: this one, or one inside it at any depth, in a token a
-    /// firing took too.
-    fn net_in_tree(&self, id: NetId) -> Option<&Net> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.find_way_in_hold(id)?
-            .iter()
-            .try_fold(self, |net, level| net.step_into(&level.step))
     }
 
     /// `what`, due at `at`, of this net's transition at `index`.

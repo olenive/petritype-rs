@@ -1997,7 +1997,10 @@ impl Net {
         // tokens: a function is handed numbers, which are copies.
         self.let_go_amounts(transition, (id, moves), None);
         self.keep_put_back(id, held_by, &consumed);
-        let abandoned = held_by == HeldBy::Function;
+        // The function of its last try, where it ended between tries, runs on too.
+        let mut listed = self.abandoned.iter();
+        let abandoned = held_by == HeldBy::Function
+            || listed.any(|each| (each.net, each.firing) == (self.id, id));
         self.transitions[transition.0 as usize].counts.failed += 1;
         // The text and the list are made only for a net something observes.
         let told = TransitionId::of(self.family(), transition.0 as usize);

@@ -33,6 +33,7 @@ mod kiln;
 mod place_limits_on_the_wire;
 mod priority;
 mod subnets;
+mod the_held_lines_and_the_state_say_the_same;
 mod the_key_quiescent_on_the_wire;
 mod the_wire_names_the_firing_that_holds_a_net_something_is_due_in;
 mod the_wire_says_that_an_abandoned_function_keeps_a_subnet;

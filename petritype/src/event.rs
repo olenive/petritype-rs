@@ -232,7 +232,8 @@ pub enum Event {
         put_back: Vec<PlacedToken>,
         /// Whether its function, begun and not returned, is abandoned
         /// ([`Net::abandoned`](crate::Net::abandoned)), one on a thread
-        /// whether or not its thread had called it: it holds the tokens its
+        /// whether or not its thread had called it, and that of its last try
+        /// where it ended between tries: it holds the tokens its
         /// firing read and those put back until the net logs its
         /// [`FunctionReturned`](Event::FunctionReturned). Only a firing out
         /// of time or [cancelled](FailureKind::Cancelled) leaves one; with

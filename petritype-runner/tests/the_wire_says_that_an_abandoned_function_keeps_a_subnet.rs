@@ -238,7 +238,10 @@ fn the_wire_says_nothing_more_of_a_subnet_whose_reader_failed_and_left_no_functi
     let clock = json!({"kind": "simulated", "start": "2026-12-31T09:00:00.000Z", "rate": 0});
     h.lines("load", json!({"net": "harbour", "clock": clock}));
     let mut lines = h.lines("fire", json!({"transition": "Sail"}));
-    lines.extend(h.lines("cancel", json!({"transition": "Sail", "firing": 1})));
-    assert!(lines.iter().any(|line| line["method"] == "try_failed"));
+    lines.extend(h.lines("cancel", json!({"firing": 1})));
+    for ends in ["try_failed", "failed"] {
+        let told = lines.iter().any(|line| line["method"] == ends);
+        assert!(told, "{ends}: {lines:#?}");
+    }
     assert!(held_lines(&lines).is_empty(), "{lines:#?}");
 }

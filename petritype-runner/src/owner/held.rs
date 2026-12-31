@@ -178,8 +178,9 @@ impl Loaded {
     }
 
     /// Adds to `moment` each subnet that the firing of `event`, of the net `of` at `path`,
-    /// read whole, where its function was now abandoned and keeps the subnet, or,
-    /// abandoned before, has returned.
+    /// read whole, where its function was now abandoned and keeps the subnet; where,
+    /// abandoned before, it goes on and the firing, between tries, has ended; or where it
+    /// has returned.
     fn keep_subnets(
         &mut self,
         of: Option<NetId>,
@@ -188,6 +189,21 @@ impl Loaded {
         moment: &mut Moment,
     ) {
         let (firing, transition, between_tries) = match event {
+            // The function of its last try keeps what it kept.
+            Event::Failed { firing, .. } if self.holds.kept.contains_key(&(of, *firing)) => {
+                for id in &self.holds.kept[&(of, *firing)] {
+                    let Some(held) = self.holds.nets.get_mut(id) else {
+                        continue;
+                    };
+                    for grip in &mut held.grips {
+                        if (grip.by, grip.firing) == (of, *firing) {
+                            grip.between_tries = false;
+                        }
+                    }
+                    moment.nets.push((*id, Vec::new(), held.path.clone()));
+                }
+                return;
+            }
             Event::Failed {
                 firing,
                 transition,
@@ -212,18 +228,6 @@ impl Loaded {
                         self.holds.nets.remove(&id);
                     }
                     moment.nets.push((id, Vec::new(), path));
-                }
-                return;
-            }
-            // Its function runs on, and the firing between tries has ended.
-            Event::Failed { firing, .. } => {
-                for id in self.holds.kept.get(&(of, *firing)).into_iter().flatten() {
-                    let held = self.holds.nets.get_mut(id).into_iter();
-                    for grip in held.flat_map(|held| &mut held.grips) {
-                        if (grip.by, grip.firing) == (of, *firing) {
-                            grip.between_tries = false;
-                        }
-                    }
                 }
                 return;
             }
@@ -353,7 +357,8 @@ impl Loaded {
                 // Its function keeps what it held until it returns, and the
                 // room it reserved in the nets it took comes back now
                 // (PROTOCOL.md §5.3): a `held` for each net where it held
-                // room, its holders unchanged. The library lists an
+                // room, its holders unchanged, and for each net if it was
+                // between tries, which it is no more. The library lists an
                 // abandoned function by its launch.
                 let Some(grasp) = self.holds.firings.get_mut(&(of, *firing)) else {
                     return Moment::default();
@@ -370,8 +375,10 @@ impl Loaded {
                     };
                     // The token is back in its place.
                     held.taken = None;
+                    let mut between_tries = false;
                     for grip in &mut held.grips {
                         if grip.by == of && grip.firing == *firing {
+                            between_tries |= grip.between_tries;
                             grip.reserved = false;
                             grip.between_tries = false;
                             grip.cancel_asked = false;
@@ -381,7 +388,7 @@ impl Loaded {
                         }
                     }
                     held.grips.sort_by_key(Grip::order);
-                    if !places.is_empty() {
+                    if !places.is_empty() || between_tries {
                         moment.nets.push((carried.id, places, held.path.clone()));
                     }
                 }

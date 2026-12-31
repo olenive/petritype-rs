@@ -2770,8 +2770,14 @@ impl ClockLifecycleAudit {
                     })?;
                     prop_assert_eq!(rec.transition, *transition);
                     match rec.phase {
-                        FiringPhase::Reserved | FiringPhase::BetweenTries { .. } => {
-                            prop_assert!(!*abandoned);
+                        FiringPhase::Reserved => prop_assert!(!*abandoned),
+                        // Its last try has failed already, and said whether its function
+                        // was abandoned: that one runs on or has returned.
+                        FiringPhase::BetweenTries { .. } => {
+                            prop_assert_eq!(*abandoned, self.abandoned_functions.contains_key(&fid))
+                        }
+                        FiringPhase::InFlight { .. } if *abandoned => {
+                            *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                         }
                         FiringPhase::InFlight { .. } => {}
                         other => {
@@ -2789,9 +2795,6 @@ impl ClockLifecycleAudit {
                         firing
                     );
                     failed_this_step.insert(fid);
-                    if *abandoned {
-                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
-                    }
                     self.release_reads(fid);
 
                     let expected_taken: BTreeMap<TokenId, PlaceId> = self

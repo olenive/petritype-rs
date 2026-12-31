@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, FailureKind, Firing, HolderState, KeptBy, Lent, ManualTime, Net, NetBuilder, NetError,
-    Outcome, ReadArc, TakeArc, Timing, TokenUse, Waiting,
+    Clock, Event, FailureKind, Firing, HolderState, KeptBy, Lent, ManualTime, Net, NetBuilder,
+    NetError, Outcome, ReadArc, TakeArc, Timing, TokenUse, Waiting,
 };
 
 use crate::support;
@@ -399,7 +399,7 @@ fn a_load_of_the_net_around_and_a_scope_wait_for_an_abandoned_function_that_read
 }
 
 /// The firing is between tries. Its function and the firing itself hold the hold, and one
-/// refusal tells both.
+/// refusal tells both. The failure of the firing says whether its function still goes on.
 #[test]
 fn a_function_of_a_try_that_ran_out_of_time_keeps_the_subnet_that_its_firing_reads() {
     for returns_first in [true, false] {
@@ -412,6 +412,13 @@ fn a_function_of_a_try_that_ran_out_of_time_keeps_the_subnet_that_its_firing_rea
             },
         )
         .adrift();
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let hears = Arc::clone(&failed);
+        adrift.net.observe(move |event, _, _| {
+            if let Event::Failed { abandoned, .. } = event {
+                hears.lock().unwrap().push(*abandoned);
+            }
+        });
         let refused = adrift.scope();
         assert_eq!(
             held_by(&refused),
@@ -445,6 +452,7 @@ fn a_function_of_a_try_that_ran_out_of_time_keeps_the_subnet_that_its_firing_rea
             assert!(refused.to_string().ends_with("the function has returned"));
             adrift.returns();
         }
+        assert_eq!(*failed.lock().unwrap(), [!returns_first]);
         in_hold(&mut adrift.net, &mut |hold| {
             fire(hold, "Stow");
         });

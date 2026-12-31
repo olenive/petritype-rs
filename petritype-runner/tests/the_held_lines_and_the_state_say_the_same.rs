@@ -46,6 +46,8 @@ struct Declares {
     waits_for_launch: bool,
     /// The harbour is a net that a token carries, with no `Watch`, and `Tow` moves it.
     towed: bool,
+    /// The ship has a transition `Ring`, which comes due a minute after the start.
+    bell: bool,
 }
 
 /// The gates of `Sail`, `Watch` and `Tow`, and the source of real time.
@@ -58,20 +60,25 @@ struct Hands {
 }
 
 /// A net whose places `Ships` holds a ship, with room for one crate in its `Hatch`.
-fn with_ship(b: &mut NetBuilder) -> PlaceRef<Net> {
+fn with_ship(b: &mut NetBuilder, declares: Declares) -> PlaceRef<Net> {
     let ships = b.place_nested::<Net>("Ships");
     b.autonomous(ships, false);
-    b.seed(ships, [ship()]);
+    b.seed(ships, [ship(declares.bell)]);
     ships
 }
 
-fn ship() -> Net {
+fn ship(bell: bool) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     let hatch = b.place::<String>("Hatch");
     b.capacity(hatch, 1);
     b.port(hatch);
     b.serializable(hatch);
+    if bell {
+        // Only the program would ring it, since the place of the ship is not autonomous.
+        b.transition("Ring", (), (), || {})
+            .timing(Timing::after(MINUTE));
+    }
     b.build().unwrap()
 }
 
@@ -106,7 +113,7 @@ fn harbour(mut b: NetBuilder, holds: Holds, declares: Declares, hands: &Hands) -
     let reads = move |_: &Net| sails.pass();
     let (mut sail, watched) = match holds {
         Holds::TheWholeSubnet => {
-            let place = b.subnet_place("Ships", ship());
+            let place = b.subnet_place("Ships", ship(declares.bell));
             let arc = || (ReadArc::new(place).named("ship"),);
             if !declares.towed {
                 b.transition("Watch", arc(), (), move |_: &Net| watches.pass())
@@ -115,7 +122,7 @@ fn harbour(mut b: NetBuilder, holds: Holds, declares: Declares, hands: &Hands) -
             (b.transition("Sail", arc(), (), reads), None)
         }
         Holds::Takes => {
-            let ships = with_ship(&mut b);
+            let ships = with_ship(&mut b, declares);
             let berth = b.place_nested::<Net>("Berth");
             b.autonomous(berth, false);
             let sails = hands.sail.clone();
@@ -132,14 +139,14 @@ fn harbour(mut b: NetBuilder, holds: Holds, declares: Declares, hands: &Hands) -
             (sail, None)
         }
         Holds::Reads => {
-            let ships = with_ship(&mut b);
+            let ships = with_ship(&mut b, declares);
             let arc = (ReadArc::new(ships).named("ship"),);
             (b.transition("Sail", arc, (), reads), Some((ships, watches)))
         }
         Holds::AtAPort => {
             let mut dock = NetBuilder::new();
             dock.exposed();
-            let ships = with_ship(&mut dock);
+            let ships = with_ship(&mut dock, declares);
             dock.port(ships);
             let dock = b.subnet_place("Dock", dock.build().unwrap());
             let ships = b.port_of::<Net>(dock, "Ships");
@@ -684,6 +691,10 @@ fn a_held_line_gives_the_way_through_a_harbour_that_has_moved() {
                  it is cancelled, the function returns",
             ),
             (
+                false,
+                "it sails, the harbour is towed, the harbour arrives, it lands",
+            ),
+            (
                 true,
                 "it is reserved, the harbour is towed, the harbour arrives, it is launched, \
                  it lands",
@@ -701,4 +712,27 @@ fn a_held_line_gives_the_way_through_a_harbour_that_has_moved() {
             told_alike(story, holds, declares);
         }
     }
+}
+
+/// What can launch in a ship that a firing took is told by the ship's `enabled` line, as the
+/// clock is moved on, at the way through the place where the harbour is now.
+#[test]
+fn an_enabled_line_of_a_ship_taken_gives_the_way_through_a_harbour_that_has_moved() {
+    let declares = Declares {
+        towed: true,
+        bell: true,
+        ..Declares::default()
+    };
+    let mut voyage = Voyage::new(Holds::Takes, declares);
+    for step in ["it sails", "the harbour is towed", "the harbour arrives"] {
+        voyage.does(step);
+    }
+    let lines = voyage.asks("advance", json!({"by": 60}));
+    let told = lines.iter().find(|line| {
+        let params = &line["params"];
+        params["nested_id"] == voyage.ship && params["event"]["method"] == "enabled"
+    });
+    let told = told.unwrap_or_else(|| panic!("no enabled of the ship: {}", json!(lines)));
+    assert_eq!(told["params"]["path"][0]["place"], "Yard", "{told}");
+    voyage.does("it lands");
 }

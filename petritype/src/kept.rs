@@ -75,7 +75,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::aside::Aside;
 use crate::clock::SystemTime;
-use crate::completion::{KeptCompletion, owned};
+use crate::completion::Completion;
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
 use crate::filter_answers::FilterAnswers;
@@ -380,9 +380,9 @@ pub(crate) struct Kept {
     /// The ports of this net at which a key changed so since the net
     /// around last lifted it.
     net_key_ports: Vec<PlaceId>,
-    /// What it keeps of its completion criteria
+    /// Its completion criteria, and what it keeps of them
     /// ([`completion`](crate::completion)); `None` for a net that declares none.
-    pub(crate) completion: crate::completion::MayKeepCompletion,
+    pub(crate) completion: Option<Box<Completion>>,
     /// Whether every choice and reading checks what is kept against answers
     /// worked out afresh ([`Net::check_kept_answers`]).
     pub(crate) check: bool,
@@ -566,7 +566,7 @@ impl Kept {
         places: &[crate::place::PlaceSlot],
         transitions: &[TransitionSlot],
         params: &[crate::param::ParamSlot],
-        criteria: &[crate::completion::CompletionCriterion],
+        criteria: Arc<[crate::completion::CompletionCriterion]>,
     ) -> Kept {
         let mut on_place: Vec<Vec<TransitionId>> = vec![Vec::new(); places.len()];
         let mut on_param: Vec<Vec<TransitionId>> = vec![Vec::new(); params.len()];
@@ -621,7 +621,7 @@ impl Kept {
             level_ports: Vec::new(),
             on_net_keys: on_net_keys(places, transitions),
             net_key_ports: Vec::new(),
-            completion: KeptCompletion::of(criteria, params),
+            completion: Completion::of(criteria, params),
             check: cfg!(feature = "check-kept-answers"),
             external: transitions
                 .iter()
@@ -722,8 +722,8 @@ impl Kept {
     /// Marks every answer.
     #[cfg(feature = "serde")]
     pub(crate) fn mark_all(&mut self) {
-        if let Some(completion) = owned(&mut self.completion) {
-            completion.all_changed();
+        if let Some(completion) = self.completion.as_deref_mut() {
+            completion.kept_mut().all_changed();
         }
         self.filter_answers.clear();
         self.shared_answers.clear();
@@ -753,8 +753,8 @@ impl Kept {
 
     /// Marks whether the net is completed.
     pub(crate) fn forget_completion(&mut self) {
-        if let Some(completion) = owned(&mut self.completion) {
-            completion.changed();
+        if let Some(completion) = self.completion.as_deref_mut() {
+            completion.kept_mut().changed();
         }
     }
 
@@ -840,8 +840,8 @@ impl Kept {
                 Kept::pend(timed, waits, transition.0 as usize);
             }
         }
-        if let Some(completion) = owned(&mut self.completion) {
-            completion.place_changed(place);
+        if let Some(completion) = self.completion.as_deref_mut() {
+            completion.kept_mut().place_changed(place);
         }
         // The place may hold nets: what they hold is summed up afresh.
         self.forget_summary();
@@ -861,7 +861,7 @@ impl Kept {
         }
         drop((answers, waits));
         if let Some(completion) = &self.completion {
-            crate::completion::locked(completion).changed();
+            completion.kept().changed();
         }
         *self.summary.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self
@@ -892,8 +892,8 @@ impl Kept {
                 Kept::pend(timed, waits, transition.0 as usize);
             }
         }
-        if let Some(completion) = owned(&mut self.completion) {
-            completion.param_changed(index);
+        if let Some(completion) = self.completion.as_deref_mut() {
+            completion.kept_mut().param_changed(index);
         }
         self.forget_summary();
     }
@@ -940,8 +940,8 @@ impl Kept {
     /// criterion answered there, and the summary, which sums up what the nets there
     /// hold.
     pub(crate) fn mark_net_keys(&mut self, place: PlaceId) {
-        if let Some(completion) = owned(&mut self.completion) {
-            completion.place_changed(place);
+        if let Some(completion) = self.completion.as_deref_mut() {
+            completion.kept_mut().place_changed(place);
         }
         let Kept {
             answers,

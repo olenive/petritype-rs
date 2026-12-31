@@ -348,7 +348,7 @@ impl Net {
         holds_none: impl Fn(&str) -> bool,
     ) -> Vec<(&crate::CompletionCriterion, &PlaceSlot, FilterRefusal)> {
         let mut found = Vec::new();
-        for criterion in self.criteria.iter() {
+        for criterion in self.completion_criteria() {
             let on = &self.places[criterion.place.0 as usize];
             let holder = slot_of(&self.places, criterion.place);
             if let (Some(filter), Some(holder)) = (&criterion.filter, holder) {

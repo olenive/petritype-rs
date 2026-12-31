@@ -1859,32 +1859,34 @@ impl NetBuilder {
                 })
             })
             .collect();
-        let criteria: std::sync::Arc<[_]> = self.criteria.into();
-        let kept = crate::kept::Kept::new(&self.places, &self.transitions, &params, &criteria);
-        for (index, slot) in self.places.iter_mut().enumerate() {
-            // The library's keys that an arc of the net filters on there.
-            let arcs = self
-                .transitions
-                .iter()
-                .flat_map(|each| each.inputs.iter().zip(&each.filters));
-            let here = arcs.filter(|((place, _), _)| place.0 as usize == index);
-            let read = here
-                .filter_map(|(_, filter)| filter.as_ref())
-                .flat_map(Filter::keys);
-            let mut which = ShownNetKeys::default();
-            for key in read.filter_map(|name| slot.meta.net_key(name)) {
-                match key {
-                    NetKey::Quiescent => which.quiescent = true,
-                    NetKey::Completed => which.completed = true,
+        let kept = crate::kept::Kept::new(
+            &self.places,
+            &self.transitions,
+            &params,
+            self.criteria.into(),
+        );
+        // The library's keys that an arc of the net filters on at each place.
+        let mut shown = vec![ShownNetKeys::default(); self.places.len()];
+        for transition in &self.transitions {
+            for ((place, _), filter) in transition.inputs.iter().zip(&transition.filters) {
+                let at = place.0 as usize;
+                let names = filter.iter().flat_map(Filter::keys);
+                for key in names.filter_map(|name| self.places[at].meta.net_key(name)) {
+                    match key {
+                        NetKey::Quiescent => shown[at].quiescent = true,
+                        NetKey::Completed => shown[at].completed = true,
+                    }
                 }
             }
+        }
+        for (slot, which) in self.places.iter_mut().zip(shown) {
             slot.meta.shows_net_keys = (!which.is_none()).then(|| {
                 let own = slot.meta.keys.iter().flat_map(|keys| &keys.declared);
                 let own = own.copied();
-                ShowsNetKeys {
+                std::sync::Arc::new(ShowsNetKeys {
                     listed: own.chain(which.keys().map(|key| *key.info())).collect(),
                     which,
-                }
+                })
             });
         }
         let mut net = Net {
@@ -1927,7 +1929,6 @@ impl NetBuilder {
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),
             controls: self.controls,
-            criteria,
             groups: self.groups,
             // Filled by the seeds below, which go in through the one
             // insertion path like every other token.

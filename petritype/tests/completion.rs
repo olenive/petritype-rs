@@ -250,6 +250,38 @@ fn what_is_coming_is_the_most_that_a_firing_may_put() {
     }
 }
 
+/// The numbers that an output arc of a batch transition declares are for one time.
+#[test]
+fn a_batch_firing_brings_what_each_of_its_times_may_put() {
+    for way in WAYS {
+        for (orders, during) in [(2, true), (3, false)] {
+            let held = Held::new(way);
+            let van = van_with(0, 0, 0, |b, places| {
+                b.completion_criterion(places.returned).at_most(5);
+                let from = b.place::<u32>("Orders");
+                b.seed(from, 0..orders);
+                let kept = held.clone();
+                let mut collect = b.transition(
+                    "Collect",
+                    (TakeArc::new(from).list_of(1).named("orders"),),
+                    (places.returned.named("returned").count(2),),
+                    move |orders: Vec<Lent<u32>>| {
+                        kept.pass()?;
+                        Ok::<_, NobodyAtHome>((vec![parcel(""); 2 * orders.len()],))
+                    },
+                );
+                collect.batch();
+                held.declare(collect);
+            });
+            let mut depot = depot([van]);
+            while_under_way(&mut depot, ("Collect", &held), |depot| {
+                assert_eq!(both(depot), Some(during), "{way:?} {orders}");
+            });
+            assert_eq!(both(&depot), Some(during));
+        }
+    }
+}
+
 /// What a firing of the depot that took the van may put into it, or remove, is
 /// counted while the van is out with it.
 #[test]
@@ -312,6 +344,53 @@ fn what_a_firing_around_may_put_into_the_net_it_took_is_coming() {
             assert_eq!(seen, Some(*during), "{way:?} {what}");
             held.end(&mut depot, |net, f| f(net), &firing);
             assert_eq!(keys(&depot, "Loaded"), [Some(true)], "nothing was put");
+        }
+    }
+}
+
+/// A firing of the depot that must remove a parcel from `Returned` and may put one
+/// there leaves no more than there were. For a filter it may exchange one that is not
+/// lost for one that is.
+#[test]
+fn what_a_firing_around_must_remove_makes_up_for_what_it_may_put_but_for_a_filter() {
+    for way in WAYS {
+        for (most, filter, during) in [
+            (1, None, true),
+            (1, Some(lost()), true),
+            (0, Some(lost()), false),
+        ] {
+            let held = Held::new(way);
+            let van = van_with(0, 0, &["refused"], |b, places| {
+                let criterion = b.completion_criterion(places.returned).at_most(most);
+                if let Some(filter) = filter.clone() {
+                    criterion.filter(filter);
+                }
+            });
+            let mut depot = depot_with(vec![van], None, |b, vans, _| {
+                let sorted = b.place_nested::<Net>("Sorted");
+                let kept = held.clone();
+                let reach = Reach::new("Returned").at_least(0).at_most(1).removes(1);
+                held.declare(b.transition(
+                    "Sort",
+                    (TakeArc::new(vans).reaching([reach]).named("van"),),
+                    (sorted.named("van").passing_on("van"),),
+                    move |van: Lent<Net>| {
+                        kept.pass()?;
+                        let returned = van.place_ref::<Parcel>("Returned").unwrap();
+                        let (first, _) = van.tokens(returned.id()).next().unwrap();
+                        van.net().remove(returned, first).unwrap();
+                        Ok::<_, NobodyAtHome>((van.pass_on(),))
+                    },
+                ));
+            });
+            assert_eq!(both(&depot), Some(true));
+            let (vans, token) = (place(&depot, "Vans"), ids(&depot, "Vans")[0]);
+            let firing = held.begin(&mut depot, "Sort");
+            let taken = depot.taken_token(vans, token).unwrap();
+            let seen = taken.nested().unwrap()[0].1.completed();
+            assert_eq!(seen, Some(during), "{way:?} {most} {filter:?}");
+            held.end(&mut depot, |net, f| f(net), &firing);
+            assert_eq!(keys(&depot, "Sorted"), [Some(true)]);
         }
     }
 }
@@ -468,9 +547,10 @@ fn a_parcel_that_a_firing_may_exchange_counts_as_if_the_filter_accepted_it() {
     }
 }
 
-/// A firing that takes two and passes on one of them, and one that takes one, passes
-/// it on and puts a new one beside it: of each the larger of what it took and what
-/// it may put is counted, as the filter accepts them.
+/// A firing that takes two and passes on one of them, one that puts a new one in place
+/// of the other, and one that takes one, passes it on and puts a new one beside it: of
+/// each the larger of what it took and what it may put is counted, as the filter accepts
+/// them.
 #[test]
 fn a_firing_that_passes_some_on_and_puts_others_counts_the_most_it_may_come_to() {
     for way in WAYS {
@@ -499,6 +579,34 @@ fn a_firing_that_passes_some_on_and_puts_others_counts_the_most_it_may_come_to()
             let mut depot = depot([van]);
             while_under_way(&mut depot, ("Pick", &held), |depot| {
                 assert_eq!(both(depot), Some(during), "{way:?} {marks:?} {most}");
+            });
+        }
+        // The third parcel, which the filter refuses, stays: with it the counts alone
+        // do not decide.
+        for (most, during) in [(2, true), (1, false)] {
+            let held = Held::new(way);
+            let van = van_with(0, 0, &["lost", "lost", ""], |b, places| {
+                let returned = places.returned;
+                b.completion_criterion(returned)
+                    .at_most(most)
+                    .filter(lost());
+                let kept = held.clone();
+                held.declare(b.transition(
+                    "Swap one",
+                    (TakeArc::new(returned).list_of(2).named("parcels"),),
+                    (
+                        returned.named("returned").passing_on("parcels").count(1),
+                        returned.named("new"),
+                    ),
+                    move |mut parcels: Vec<Lent<Parcel>>| {
+                        kept.pass()?;
+                        Ok::<_, NobodyAtHome>((parcels.remove(0).pass_on(), parcel("")))
+                    },
+                ));
+            });
+            let mut depot = depot([van]);
+            while_under_way(&mut depot, ("Swap one", &held), |depot| {
+                assert_eq!(both(depot), Some(during), "{way:?} {most}");
             });
         }
         for (mark, most, during) in [("", 1, true), ("lost", 1, false), ("lost", 2, true)] {
@@ -707,6 +815,34 @@ fn a_criterion_counts_what_firings_across_a_port_bring() {
                 assert_eq!(judged(&van), Some(true));
             }
         }
+    }
+}
+
+/// A parcel that a firing of the net around took from the port counts for the subnet's
+/// `at_most` until that firing lands.
+#[test]
+fn a_criterion_of_a_subnet_counts_what_firings_around_it_take() {
+    for way in WAYS {
+        let held = Held::new(way);
+        let mut t = still();
+        let hold = t.place::<Parcel>("Hold");
+        t.port(hold);
+        t.seed(hold, [parcel("")]);
+        t.completion_criterion(hold).at_most(0);
+        let trailer = t.build().unwrap();
+        let mut van = van_with(0, 4, 0, |b, _| {
+            let trailer = b.subnet_place("Trailer", trailer);
+            let hold = b.port_of::<Parcel>(trailer, "Hold");
+            let road = b.place::<Parcel>("Road");
+            moves(b, ("Load", &held), TakeArc::new(hold), road);
+        });
+        let on = place(&van, "Trailer");
+        let completed = |van: &Net| van.subnet(on).unwrap().completed();
+        assert_eq!(completed(&van), Some(false));
+        let firing = held.begin(&mut van, "Load");
+        assert_eq!(completed(&van), Some(false), "{way:?}");
+        held.end(&mut van, |net, f| f(net), &firing);
+        assert_eq!(completed(&van), Some(true), "{way:?}");
     }
 }
 
@@ -1202,6 +1338,52 @@ fn a_failure_deeper_down_is_named_through_the_criterion_that_reads_it() {
     assert!(!told.enabled && told.failure_inside.is_none());
 }
 
+/// The way down to a net in a port of a subnet goes into the subnet, then through the
+/// port.
+#[test]
+fn a_failure_in_a_port_of_a_subnet_is_named_by_the_way_through_it() {
+    let mut t = still();
+    let bay = t.place_nested::<Net>("Bay");
+    t.port(bay);
+    t.seed(bay, [van_with(0, 4, &["smudged"], none_seen_lost)]);
+    let trailer = t.build().unwrap();
+    let mut depot = depot([van_with(0, 4, 0, |b, places| {
+        goal(b, places);
+        let trailer = b.subnet_place("Trailer", trailer);
+        let bay = b.port_of::<Net>(trailer, "Bay");
+        b.completion_criterion(bay)
+            .at_least(1)
+            .filter(is_completed());
+    })]);
+    let failure = status(&depot, "Park").failure_inside.unwrap();
+    let Unjudged::Criterion { name, .. } = &failure.what else {
+        panic!("{:?}", failure.what)
+    };
+    assert_eq!(name, "Returned");
+    let mut names = Vec::new();
+    in_van(&mut depot, &mut |van| {
+        let on = place(van, "Trailer");
+        assert_eq!(failure.path[1], PathStep::Subnet { place: on });
+        let trailer = van.subnet(on).unwrap();
+        let PathStep::Token { place: bay, .. } = failure.path[2] else {
+            panic!("{:?}", failure.path)
+        };
+        let (_, info) = trailer.places().find(|(id, _)| *id == bay).unwrap();
+        names.push(info.name.to_owned());
+    });
+    assert_eq!((names, failure.path.len()), (vec!["Bay".to_owned()], 3));
+    // The filter of a criterion on a port, which fails itself, is named by the port.
+    let failing = van_with_a_hold("smudged", None, |b, hold| {
+        b.completion_criterion(hold).at_most(0).filter(is_lost());
+    });
+    let failure = status(&support::van::depot([failing]), "Park").failure_inside;
+    assert!(
+        failure.unwrap().to_string().contains(
+            "because the completion criterion on port \"Hold\" of \"Trailer\" in its net"
+        ),
+    );
+}
+
 /// No place holds the trailer while a firing of the van has it, so no way down leads
 /// to it.
 #[test]
@@ -1348,6 +1530,36 @@ fn a_change_that_no_criterion_reads_has_no_filter_asked_again() {
     van.switch_off(deliver).unwrap();
     assert_eq!((van.completed(), asked()), (Some(true), 0));
     put(&mut van, "Returned", "");
+    assert_eq!((van.completed(), asked()), (Some(true), 2));
+}
+
+/// What is coming, more than the most by itself, leaves nothing to ask, also of a
+/// firing that took as many as it may put.
+#[test]
+fn a_filter_is_not_asked_where_the_counts_decide() {
+    let held = Held::new(Way::Reserved);
+    let (filter, calls, _) = counted();
+    let mut van = van_with(0, 0, 2, |b, places| {
+        let returned = places.returned;
+        b.completion_criterion(returned)
+            .at_most(0)
+            .filter(filter.clone());
+        let kept = held.clone();
+        held.declare(b.transition(
+            "Sort",
+            (TakeArc::new(returned).named("parcel"),),
+            (returned.named("returned"),),
+            move |_: Lent<Parcel>| {
+                kept.pass()?;
+                Ok::<_, NobodyAtHome>((parcel(""),))
+            },
+        ));
+    });
+    van.check_kept_answers(false);
+    let asked = || calls.swap(0, Ordering::SeqCst);
+    let firing = held.begin(&mut van, "Sort");
+    assert_eq!((van.completed(), asked()), (Some(false), 0));
+    van.cancel(firing.id()).unwrap();
     assert_eq!((van.completed(), asked()), (Some(true), 2));
 }
 

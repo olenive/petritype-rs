@@ -169,7 +169,7 @@ impl Net {
             subnets,
             transitions,
             amount_arcs: self.amount_arcs().collect(),
-            criteria: self.criteria.clone(),
+            criteria: self.declared_criteria(),
             groups: self.groups.clone(),
             exposed: self.exposed,
             tie_break: self.tie_break,

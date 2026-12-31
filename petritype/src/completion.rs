@@ -25,7 +25,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{Panicked, PathStep};
 use crate::filter::{Asked, Filter, FunctionId, Resolved, resolve};
@@ -190,28 +190,48 @@ pub(crate) struct KeptCompletion {
     from_around: Vec<(FiringId, PlaceId, FromFiring)>,
 }
 
-/// What a net keeps of its completion criteria, for a net that declares any.
-pub(crate) type MayKeepCompletion = Option<Box<Mutex<KeptCompletion>>>;
+/// The completion criteria of a net that declares any, and what it keeps of them: one
+/// box, so that every other net pays one pointer for them.
+#[derive(Debug)]
+pub(crate) struct Completion {
+    /// As the builder declared them, in the order declared. Part of the definition,
+    /// never saved.
+    pub(crate) criteria: Arc<[CompletionCriterion]>,
+    kept: Mutex<KeptCompletion>,
+}
 
-impl KeptCompletion {
+impl Completion {
     pub(crate) fn of(
-        criteria: &[CompletionCriterion],
+        criteria: Arc<[CompletionCriterion]>,
         params: &[crate::param::ParamSlot],
-    ) -> MayKeepCompletion {
+    ) -> Option<Box<Completion>> {
         let of_one = |criterion: &CompletionCriterion| {
             let named = criterion.filter.iter().flat_map(Filter::parameters);
             let named = named.filter_map(|name| crate::param::param_slot_index(params, name));
             (criterion.place, named.collect(), HashMap::new())
         };
         (!criteria.is_empty()).then(|| {
-            Box::new(Mutex::new(KeptCompletion {
+            let kept = Mutex::new(KeptCompletion {
                 verdict: None,
                 each: criteria.iter().map(of_one).collect(),
                 from_around: Vec::new(),
-            }))
+            });
+            Box::new(Completion { criteria, kept })
         })
     }
 
+    /// What the net keeps, locked.
+    pub(crate) fn kept(&self) -> MutexGuard<'_, KeptCompletion> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the net keeps.
+    pub(crate) fn kept_mut(&mut self) -> &mut KeptCompletion {
+        self.kept.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl KeptCompletion {
     /// Something in the net, or in a net inside it, changed.
     pub(crate) fn changed(&mut self) {
         self.verdict = None;
@@ -245,17 +265,6 @@ impl KeptCompletion {
             answered.clear();
         }
     }
-}
-
-/// What `kept` keeps, locked.
-pub(crate) fn locked(kept: &Mutex<KeptCompletion>) -> MutexGuard<'_, KeptCompletion> {
-    kept.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What `kept` keeps.
-pub(crate) fn owned(kept: &mut MayKeepCompletion) -> Option<&mut KeptCompletion> {
-    let kept = kept.as_deref_mut()?;
-    Some(kept.get_mut().unwrap_or_else(PoisonError::into_inner))
 }
 
 // ----- what firings under way have of a place ------------------------------------
@@ -392,7 +401,7 @@ impl<'u> Tally<'u> {
         let (from, (took, back)) = (&self.firings[at], &self.accepted[at]);
         let back = from.back.iter().zip(back);
         let back = back.map(|((_, most), accepted)| *accepted.min(most));
-        // One that may put any number is met with before.
+        // One that may put any number has left the criterion unmet before.
         back.fold(from.brings.unwrap_or(0), u64::saturating_add)
             .max(*took)
     }
@@ -420,7 +429,7 @@ impl<'u> Tally<'u> {
 pub(crate) fn any_criteria(nested: Option<NestedVtable>, value: &dyn Any) -> bool {
     nested.is_some_and(|nested| {
         let nets = (nested.nets)(value);
-        nets.iter().any(|(_, net)| !net.criteria.is_empty())
+        nets.iter().any(|(_, net)| net.kept.completion.is_some())
     })
 }
 
@@ -433,7 +442,7 @@ pub(crate) fn completion_of(meta: &PlaceMeta, value: &dyn Any, at: (PlaceId, Tok
     }
     let nets = meta.nested.map(|nested| (nested.nets)(value));
     let nets = nets.into_iter().flatten();
-    let declaring = nets.filter(|(_, net)| !net.criteria.is_empty());
+    let declaring = nets.filter(|(_, net)| net.kept.completion.is_some());
     Verdict::of_all(declaring.map(|(name, net)| net.completion().of_token(at, name)))
 }
 
@@ -486,9 +495,7 @@ impl Net {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     pub fn completed(&self) -> Option<bool> {
-        if self.criteria.is_empty() {
-            return None;
-        }
+        self.kept.completion.as_deref()?;
         let _work = self.begin_need();
         self.completion().value
     }
@@ -496,7 +503,16 @@ impl Net {
     /// The completion criteria the net declares, in the order declared; empty for a
     /// net that declares none.
     pub fn completion_criteria(&self) -> &[CompletionCriterion] {
-        &self.criteria
+        let completion = self.kept.completion.as_deref();
+        completion.map_or(&[], |completion| &completion.criteria)
+    }
+
+    /// The same, shared with a copy of the net.
+    pub(crate) fn declared_criteria(&self) -> Arc<[CompletionCriterion]> {
+        match self.kept.completion.as_deref() {
+            Some(completion) => Arc::clone(&completion.criteria),
+            None => Arc::new([]),
+        }
     }
 
     /// The verdict of this net, which declares criteria: the kept one, or else each
@@ -513,13 +529,13 @@ impl Net {
         let keeps = self.holder().is_none();
         let holds =
             |(verdict, work): &(Verdict, u64)| !verdict.of_this_work || self.clock.holds(*work);
-        let known = locked(kept).verdict.clone().filter(holds);
+        let known = kept.kept().verdict.clone().filter(holds);
         let verdict = match known.filter(|_| keeps) {
             Some((verdict, _)) => verdict,
             None => {
                 let verdict = self.judge_criteria(false);
                 if keeps {
-                    locked(kept).verdict = Some((verdict.clone(), self.clock.work()));
+                    kept.kept().verdict = Some((verdict.clone(), self.clock.work()));
                 }
                 verdict
             }
@@ -541,7 +557,7 @@ impl Net {
     /// The verdict of the criteria, worked out now, and with `afresh` from nothing
     /// that their filters answered before.
     fn judge_criteria(&self, afresh: bool) -> Verdict {
-        let each = self.criteria.iter().enumerate();
+        let each = self.completion_criteria().iter().enumerate();
         Verdict::of_all(each.map(|(at, criterion)| self.judge_criterion(at, criterion, afresh)))
     }
 
@@ -644,14 +660,14 @@ impl Net {
         let mut firings: Vec<FromFiring> = holder.firings_at(port).collect();
         if std::ptr::eq(holder, self) {
             if let Some(kept) = self.kept.completion.as_deref() {
-                let kept = locked(kept);
+                let kept = kept.kept();
                 let here = kept.from_around.iter().filter(|(_, at, _)| *at == place);
                 firings.extend(here.map(|(_, _, from)| from.clone()));
             }
         } else {
             firings.extend(self.firings_at(place));
         }
-        // The nets a reach writes into are reached at places of their own.
+        // A reach names a place of the net's own, never a port of a subnet.
         let reached = if self.places[place.0 as usize].meta.window.is_some() {
             Some((0, 0))
         } else {
@@ -721,7 +737,8 @@ impl Net {
     /// What the subnet at `place`, if one is there, keeps of its criteria.
     fn subnet_completion(&mut self, place: PlaceId) -> Option<&mut KeptCompletion> {
         let subnet = self.places[place.0 as usize].subnet.as_deref_mut()?;
-        owned(&mut subnet.net.kept.completion)
+        let completion = subnet.net.kept.completion.as_deref_mut()?;
+        Some(completion.kept_mut())
     }
 
     /// The criterion at `place` as what could not be judged, with `error`.
@@ -816,13 +833,13 @@ impl<'n> Showing<'n> {
     ) -> Option<bool> {
         let kept = self.net.kept.completion.as_deref().filter(|_| !self.afresh);
         let known = kept.and_then(|kept| {
-            let answered = locked(kept).each[self.position].2.get(&token).cloned();
+            let answered = kept.kept().each[self.position].2.get(&token).cloned();
             answered.filter(|answered| answered.work.is_none_or(|work| self.net.clock.holds(work)))
         });
         let answered = known.unwrap_or_else(|| {
             let answered = self.ask(token, value, &keys(), rests);
             if let Some(kept) = kept {
-                let answers = &mut locked(kept).each[self.position].2;
+                let answers = &mut kept.kept().each[self.position].2;
                 answers.insert(token, answered.clone());
             }
             answered

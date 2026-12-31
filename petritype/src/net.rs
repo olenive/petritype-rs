@@ -200,10 +200,6 @@ pub struct Net {
     /// [`control`](crate::control) module). Never saved: a net rebuilt from
     /// its template declares them again.
     pub(crate) controls: Vec<crate::control::Control>,
-    /// The completion criteria the builder declared, in the order declared
-    /// ([`completion_criteria`](Net::completion_criteria)). Part of the definition,
-    /// never saved.
-    pub(crate) criteria: Arc<[crate::completion::CompletionCriterion]>,
     /// The names of the groups the builder declared, in declared order (see
     /// [`groups`](Net::groups)). Part of the definition, never saved: a net
     /// rebuilt from its template declares them again.
@@ -613,7 +609,7 @@ impl Net {
             self.places(),
             self.transitions(),
             self.arcs(),
-            &self.criteria,
+            self.completion_criteria(),
             self.groups(),
             (
                 self.tie_break,

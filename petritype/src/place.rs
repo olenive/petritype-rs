@@ -178,7 +178,7 @@ pub(crate) struct PlaceMeta {
     /// The keys a state of the net lists for the place where the filter of an arc
     /// of the net on the place reads one of the library's; `None` for any other
     /// place, whose state lists those it declares.
-    pub(crate) shows_net_keys: Option<crate::keys::ShowsNetKeys>,
+    pub(crate) shows_net_keys: Option<Arc<crate::keys::ShowsNetKeys>>,
     /// The function declared with
     /// [`NetBuilder::style`](crate::NetBuilder::style) (or
     /// [`styled`](crate::NetBuilder::styled)) that gives each token its

@@ -285,7 +285,7 @@ impl Net {
             .map(TransitionSlot::of_a_copy)
             .collect();
         let params = self.params.clone();
-        let kept = crate::kept::Kept::new(&places, &transitions, &params, &self.criteria);
+        let kept = crate::kept::Kept::new(&places, &transitions, &params, self.declared_criteria());
         let takes = self.takes.of_a_copy();
         Net {
             id: takes.own(),
@@ -326,7 +326,6 @@ impl Net {
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),
             controls: self.controls.clone(),
-            criteria: self.criteria.clone(),
             groups: self.groups.clone(),
             index: KeyIndex::new(),
             keys_due: crate::one_call::KeysDue::default(),

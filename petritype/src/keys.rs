@@ -391,7 +391,7 @@ impl ShownNetKeys {
 #[derive(Debug, Clone)]
 pub(crate) struct ShowsNetKeys {
     /// The keys the place declares, and then those.
-    pub(crate) listed: Arc<[KeyInfo]>,
+    pub(crate) listed: Vec<KeyInfo>,
     pub(crate) which: ShownNetKeys,
 }
 

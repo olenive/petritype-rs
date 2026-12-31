@@ -638,6 +638,96 @@ fn a_firing_that_passes_some_on_and_puts_others_counts_the_most_it_may_come_to()
     }
 }
 
+/// `Sort` passes `first` on, and puts one parcel back that may be another than `second`.
+#[test]
+fn a_firing_that_passes_one_parcel_on_and_exchanges_another_counts_the_most_that_may_be_accepted() {
+    for way in WAYS {
+        for (marks, most, during) in [
+            (["lost", "refused"], 1, false),
+            (["lost", "refused"], 2, true),
+            (["refused", "refused"], 1, true),
+            (["refused", "refused"], 0, false),
+            (["lost", "lost"], 2, true),
+            (["lost", "lost"], 1, false),
+        ] {
+            let held = Held::new(way);
+            let van = van_with(0, 0, &marks, |b, places| {
+                let returned = places.returned;
+                b.completion_criterion(returned)
+                    .at_most(most)
+                    .filter(lost());
+                let kept = held.clone();
+                held.declare(b.transition(
+                    "Sort",
+                    (
+                        TakeArc::new(returned).named("first"),
+                        TakeArc::new(returned).named("second"),
+                    ),
+                    (
+                        returned.named("first").passing_on("first"),
+                        returned.named("second"),
+                    ),
+                    move |first: Lent<Parcel>, second: Lent<Parcel>| {
+                        kept.pass()?;
+                        Ok::<_, NobodyAtHome>((first.pass_on(), (*second).clone()))
+                    },
+                ));
+            });
+            let mut depot = depot([van]);
+            while_under_way(&mut depot, ("Sort", &held), |depot| {
+                assert_eq!(both(depot), Some(during), "{way:?} {marks:?} {most}");
+            });
+            let lost = marks.iter().filter(|mark| **mark == "lost").count();
+            assert_eq!(both(&depot), Some(lost <= most as usize));
+        }
+    }
+}
+
+/// `Load` took the van. It removes one parcel of `Returned` and puts one there. With
+/// two lost, one that it removes is lost.
+#[test]
+fn what_a_firing_around_removes_makes_up_only_for_a_parcel_that_the_filter_accepts() {
+    for way in WAYS {
+        for (marks, during) in [
+            (["refused", "refused"], false),
+            (["lost", "refused"], false),
+            (["lost", "lost"], true),
+        ] {
+            let held = Held::new(way);
+            let most = marks.iter().filter(|mark| **mark == "lost").count() as u32;
+            let van = van_with(0, 0, &marks, |b, places| {
+                b.completion_criterion(places.returned)
+                    .at_most(most)
+                    .filter(lost());
+            });
+            let mut depot = depot_with(vec![van], None, |b, vans, parked| {
+                let kept = held.clone();
+                let reach = Reach::new("Returned").removes(1).count(1);
+                held.declare(b.transition(
+                    "Load",
+                    (TakeArc::new(vans).reaching([reach]).named("van"),),
+                    (parked.named("parked"),),
+                    move |van: Lent<Net>| {
+                        kept.pass()?;
+                        let returned = van.place_ref::<Parcel>("Returned").unwrap();
+                        let (first, _) = van.tokens(returned.id()).next().unwrap();
+                        van.net().remove(returned, first).unwrap();
+                        van.net().put(returned, parcel("refused")).unwrap();
+                        Ok::<_, NobodyAtHome>((1_u32,))
+                    },
+                ));
+            });
+            assert_eq!(both(&depot), Some(true));
+            let (vans, token) = (place(&depot, "Vans"), ids(&depot, "Vans")[0]);
+            let firing = held.begin(&mut depot, "Load");
+            let taken = depot.taken_token(vans, token).unwrap();
+            let seen = taken.nested().unwrap()[0].1.completed();
+            assert_eq!(seen, Some(during), "{way:?} {marks:?}");
+            held.end(&mut depot, |net, f| f(net), &firing);
+        }
+    }
+}
+
 #[test]
 fn several_criteria_can_name_one_place() {
     for (signed, others, answer) in [

@@ -715,6 +715,34 @@ impl AroundAYard {
     }
 }
 
+/// `Scrap` waits for the van at the port of the yard, and nothing else is left to launch
+/// but `Load` in that van, which would load for ever: each round of the yard comes to it.
+#[test]
+fn a_transition_that_waits_for_a_net_at_a_port_holds_that_net_still() {
+    for way in [Some(Way::Fires), Some(Way::ARun), None] {
+        let van_1 = refuelling(MANY, inline);
+        let bays = vec![vehicle("van 1", van_1.net)];
+        let mut depot = around_a_yard(
+            [vec![], bays, vec![]],
+            |_| {},
+            |b, [bays, _]| {
+                takes_the_van(b, bays, "Scrap", "van 1");
+            },
+        );
+        let refuelling = depot.refuel("van 1", van_1.refuel);
+        let heard = listening(&mut depot.net);
+        depot.net.fire(None).unwrap();
+        depot.assert_held("van 1");
+        assert!(depot.net.fire(None).unwrap().is_none(), "{way:?}");
+        depot.refuelled("van 1", refuelling, &van_1.gate);
+        match way {
+            Some(way) => way.go(&mut depot.net, 1),
+            None => run(&mut depot.net, Mode::Concurrent, Some(1)),
+        }
+        assert_eq!(told(&heard), ["Depot", "Depot"], "{way:?}");
+    }
+}
+
 /// The depot comes after van 1 in the round and has nothing to launch itself.
 /// The turn is van 1's, so the depot has the next one. The wire has the test of
 /// this name for a `fire` of the runner.

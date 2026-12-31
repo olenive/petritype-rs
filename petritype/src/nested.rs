@@ -1767,8 +1767,8 @@ impl Net {
         }
         if slot.meta.autonomous != autonomous {
             slot.meta.autonomous = autonomous;
-            self.kept.forget_summary();
-            // An enabled transition in the nets there counts, or counts no more.
+            // An enabled transition in the nets there counts, or counts no
+            // more, for this net's kept summary too.
             self.quiescence_changed(place);
         }
         Ok(())

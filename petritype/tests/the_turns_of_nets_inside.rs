@@ -284,72 +284,87 @@ mod saved {
     use super::support::Waiting;
     use super::{fired_in, todo};
 
-    /// `Worker`, three jobs, and `Carousel`: `Spin` can always fire, beside
-    /// a `Desk` holding a `Worker`.
+    /// Three jobs.
+    fn worker(_: &Params) -> Result<Net, petritype::BuildError> {
+        let mut b = NetBuilder::new();
+        let todo = b.place::<u32>("Todo");
+        let done = b.place::<u32>("Done");
+        b.serializable(todo);
+        b.serializable(done);
+        b.seed(todo, 0..3);
+        b.transition(
+            "Work",
+            (TakeArc::new(todo).named("todo"),),
+            (done.named("done").passing_on("todo"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.build()
+    }
+
+    /// `Spin` can always fire, beside a `Desk` holding a `Worker`.
+    fn carousel(_: &Params) -> Result<Net, Box<dyn std::error::Error + Send + Sync>> {
+        let mut inner = Templates::new();
+        inner.register("Worker", worker);
+        let mut b = NetBuilder::new();
+        b.templates(&inner);
+        let wheel = b.place::<u32>("Wheel");
+        let desk = b.place_nested::<Net>("Desk");
+        b.serializable(wheel);
+        b.serializable(desk);
+        b.seed(wheel, [0]);
+        b.seed(desk, [inner.build("Worker", &Params::new())?]);
+        b.transition(
+            "Spin",
+            (TakeArc::new(wheel).named("wheel"),),
+            (wheel.named("wheel"),),
+            |n: Lent<u32>| (*n + 1,),
+        );
+        Ok(b.build()?)
+    }
+
+    /// `Worker` and `Carousel`.
     fn templates() -> Templates {
-        fn worker(_: &Params) -> Result<Net, petritype::BuildError> {
-            let mut b = NetBuilder::new();
-            let todo = b.place::<u32>("Todo");
-            let done = b.place::<u32>("Done");
-            b.serializable(todo);
-            b.serializable(done);
-            b.seed(todo, 0..3);
-            b.transition(
-                "Work",
-                (TakeArc::new(todo).named("todo"),),
-                (done.named("done").passing_on("todo"),),
-                |n: Lent<u32>| (n.pass_on(),),
-            );
-            b.build()
-        }
         let mut templates = Templates::new();
         templates.register("Worker", worker);
-        templates.register(
-            "Carousel",
-            |_: &Params| -> Result<Net, Box<dyn std::error::Error + Send + Sync>> {
-                let mut inner = Templates::new();
-                inner.register("Worker", worker);
-                let mut b = NetBuilder::new();
-                b.templates(&inner);
-                let wheel = b.place::<u32>("Wheel");
-                let desk = b.place_nested::<Net>("Desk");
-                b.serializable(wheel);
-                b.serializable(desk);
-                b.seed(wheel, [0]);
-                b.seed(desk, [inner.build("Worker", &Params::new())?]);
-                b.transition(
-                    "Spin",
-                    (TakeArc::new(wheel).named("wheel"),),
-                    (wheel.named("wheel"),),
-                    |n: Lent<u32>| (*n + 1,),
-                );
-                Ok(b.build()?)
-            },
-        );
+        templates.register("Carousel", carousel);
         templates
     }
 
+    /// Of a net that a template built, and of one that none did, which is
+    /// duplicated from its definition and loaded into another of the same code.
     #[test]
     fn who_had_the_last_turn_is_neither_saved_nor_duplicated() {
         let templates = templates();
-        let mut net = templates.build("Carousel", &Params::new()).expect("built");
-        let first = net.fire_choice_and_wait().expect("fires").expect("Spin");
-        assert_eq!(fired_in(&first), None, "the net itself first");
+        for templated in [true, false] {
+            let mut net = match templated {
+                true => templates.build("Carousel", &Params::new()).expect("built"),
+                false => carousel(&Params::new()).expect("built"),
+            };
+            let first = net.fire_choice_and_wait().expect("fires").expect("Spin");
+            assert_eq!(fired_in(&first), None, "the net itself first");
 
-        let duplicate = net.duplicate().expect("a duplicate");
-        let saved = serde_json::to_value(&net).expect("a stamped net saves");
-        let restored = templates.restore(saved).expect("and restores");
-        for (mut copy, what) in [(duplicate, "duplicated"), (restored, "restored")] {
-            let step = copy.fire_choice_and_wait().expect("fires").expect("Spin");
-            assert_eq!(fired_in(&step), None, "{what}: the round starts afresh");
+            let duplicate = net.duplicate().expect("a duplicate");
+            let saved = serde_json::to_value(&net).expect("it saves");
+            let restored = if templated {
+                templates.restore(saved).expect("and restores")
+            } else {
+                let mut other = carousel(&Params::new()).expect("built");
+                other.fire_choice_and_wait().expect("fires").expect("Spin");
+                other.load_saved(&saved).expect("and loads");
+                other
+            };
+            for (mut copy, what) in [(duplicate, "duplicated"), (restored, "restored")] {
+                let step = copy.fire_choice_and_wait().expect("fires").expect("Spin");
+                assert_eq!(fired_in(&step), None, "{what}: the round starts afresh");
+            }
+
+            // The original keeps it in memory: the worker's turn.
+            let step = net.fire_choice_and_wait().expect("fires").expect("Work");
+            assert!(fired_in(&step).is_some());
+            let desk = net.place_named("Desk").expect("Desk");
+            let (token, _) = net.tokens(desk).next().expect("the worker");
+            assert_eq!(todo(net.nested(desk, token).expect("nested")[0].1), 2);
         }
-
-        // The original keeps it in memory: the worker's turn.
-        let step = net.fire_choice_and_wait().expect("fires").expect("Work");
-        assert!(fired_in(&step).is_some());
-        let desk = net.place_named("Desk").expect("Desk");
-        let (token, _) = net.tokens(desk).next().expect("the worker");
-        assert_eq!(todo(net.nested(desk, token).expect("nested")[0].1), 2);
     }
 }
 

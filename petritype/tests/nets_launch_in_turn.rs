@@ -492,6 +492,56 @@ fn a_net_that_is_held_or_waits_for_a_thread_or_its_time_is_passed_over() {
     }
 }
 
+/// `Scrap`, of the depot, waits for van 1 at the port `Bays` of the subnet
+/// `Yard`, and so holds a net two levels down still. The turns of `Yard`, in
+/// whose round that net is, go to van 2.
+#[test]
+fn a_net_held_from_two_levels_out_is_passed_over_in_its_own_round() {
+    for mode in [None, Some(Mode::Sequential), Some(Mode::Concurrent)] {
+        let van_1 = refuelling(MANY, inline);
+        let mut yard = NetBuilder::new();
+        yard.exposed();
+        let bays = yard.place_nested::<Vehicle>("Bays");
+        yard.port(bays);
+        let van_2 = vehicle("van 2", carrying(MANY));
+        yard.seed(bays, [vehicle("van 1", van_1.net), van_2]);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let subnet = b.subnet_place("Yard", yard.build().unwrap());
+        let port = b.port_of::<Vehicle>(subnet, "Bays");
+        let place = subnet.id();
+        checks_in(&mut b, 1);
+        takes_the_van(&mut b, port, "Scrap", "van 1");
+        let mut net = b.build().unwrap();
+        let refuel = van_1.refuel;
+        let refuelling = net.subnet_scope(place, |yard| {
+            inside(yard, (bays, "van 1"), |van| van.fire(refuel).unwrap())
+        });
+        let refuelling = refuelling.unwrap().expect("the tank is there");
+        Way::Fires.go(&mut net, 1);
+        // A run lands what is in flight as it ends.
+        let opens = van_1.gate.clone();
+        let heard = listening_and(&mut net, move |launched| {
+            if launched == 3 {
+                opens.open();
+            }
+        });
+        match mode {
+            None => Way::Fires.go(&mut net, 3),
+            Some(mode) => run(&mut net, mode, Some(3)),
+        }
+        assert_eq!(told(&heard), ["van 2"; 3], "{mode:?}");
+        patiently("Refuel lands", &mut net, move |net| {
+            net.subnet_scope(place, |yard| {
+                inside(yard, (bays, "van 1"), |van| {
+                    van.wait(&[refuelling]).unwrap()
+                })
+            })
+            .unwrap()
+        });
+    }
+}
+
 // ----- a net that a fire's own offer lets go ------------------------------------
 
 /// A van's net in which `Refuel`, once fired, waits at `gate`; `declares` says
@@ -870,6 +920,49 @@ fn a_round_resumes_after_a_member_that_moved() {
             ["Depot", "van 2", "lorry 1", "van 1", "Depot"],
             "{way:?}"
         );
+    }
+}
+
+/// Van 1 has loaded its one box and moved. A fire then finds nothing to launch
+/// anywhere, so that later fires need not ask van 1's net. It still says where
+/// the round goes on: with the bike, whose place is after `Lorries`.
+#[test]
+fn a_round_resumes_after_a_member_that_moved_and_has_nothing_left_to_launch() {
+    for way in ONE_AT_A_TIME {
+        let vans = vec![vehicle("van 1", carrying(1))];
+        let lorries = vec![vehicle("lorry 1", carrying(0))];
+        let mut places = None;
+        let Depot { mut net, .. } = depot(vans, lorries, 1, |b, [vans, lorries]| {
+            let bikes = b.place_nested::<Vehicle>("Bikes");
+            b.seed(bikes, [vehicle("bike", carrying(0))]);
+            places = Some((lorries, bikes));
+            b.transition(
+                "Move",
+                (TakeArc::new(vans).named("van"),),
+                (lorries.named("van").passing_on("van"),),
+                |van: Lent<Vehicle>| (van.pass_on(),),
+            )
+            .inline();
+        });
+        let (lorries, bikes) = places.unwrap();
+        let moves = transition(&net, "Move");
+        net.switch_off(moves).unwrap();
+        way.go(&mut net, 2);
+        net.switch_on(moves).unwrap();
+        net.fire(moves).unwrap().expect("van 1 moves");
+        let heard = listening(&mut net);
+        way.go(&mut net, 1);
+        assert!(told(&heard).is_empty(), "{way:?}");
+        for named in [(lorries, "lorry 1"), (bikes, "bike")] {
+            inside(&mut net, named, |vehicle| {
+                let boxes = vehicle.place_ref::<u32>("Boxes").unwrap();
+                vehicle.put(boxes, 1);
+            });
+        }
+        let papers = net.place_ref::<u32>("Papers").unwrap();
+        net.put(papers, 1);
+        way.go(&mut net, 3);
+        assert_eq!(told(&heard), ["bike", "Depot", "lorry 1"], "{way:?}");
     }
 }
 

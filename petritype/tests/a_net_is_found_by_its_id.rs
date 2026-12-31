@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Event, Lent, Net, NetBuilder, NetError, NetId, PathStep, PlaceId, ReadArc, Reservation,
+    Event, Lent, Nested, Net, NetBuilder, NetError, NetId, PathStep, PlaceId, ReadArc, Reservation,
     TakeArc, TokenId,
 };
 
@@ -443,6 +443,34 @@ fn a_net_of_no_place_of_the_tree_is_not_found() {
         );
     }
     assert!(left.net_in_tree(cabin).is_some(), "it went with its van");
+}
+
+/// A token whose `nets_mut` keeps back a net that its `nets` tells of, which its
+/// type must not do: a scope of a net inside that one names the net asked for.
+#[test]
+fn a_scope_through_a_net_that_its_token_keeps_back_is_refused() {
+    #[derive(Debug)]
+    struct Locked(Net);
+    impl Nested for Locked {
+        fn nets(&self) -> Vec<(&str, &Net)> {
+            vec![("van", &self.0)]
+        }
+        fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+            Vec::new()
+        }
+    }
+    let mut b = still();
+    let garage = b.place_nested::<Locked>("Garage");
+    b.seed(garage, [Locked(van(1))]);
+    let mut town = b.build().unwrap();
+    let (_, van) = oldest(&town, "Garage");
+    let cabin = oldest(van, "Cabins").1.id();
+    assert!(town.net_in_tree(cabin).is_some());
+    let refusal = refused(&mut town, cabin);
+    assert!(
+        matches!(refusal, NetError::NoSuchNet { net } if net == cabin),
+        "{refusal}"
+    );
 }
 
 /// The way to the net asked is empty, and a scope of it is a call on it.

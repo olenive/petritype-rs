@@ -188,7 +188,8 @@ impl Net {
             }
             PathStep::Token { place, token, .. } => self.nested_scope(place, token, |nets| {
                 let found = nets.iter_mut().find(|(_, inner)| inner.id() == level.id);
-                let (_, inner) = found.ok_or(NetError::NoSuchNet { net: level.id })?;
+                let asked = rest.last().unwrap_or(level).id;
+                let (_, inner) = found.ok_or(NetError::NoSuchNet { net: asked })?;
                 inner.scopes_along(rest, f)
             })?,
         }

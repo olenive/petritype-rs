@@ -49,6 +49,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use std::sync::Arc;
@@ -138,10 +139,10 @@ use crate::transition::UnderWay;
 /// goes to that net or to one inside it, by its own round, at every depth.
 /// The [`Firing`](crate::Firing) handed back says where by its
 /// [`path`](crate::Firing::path). A member that can launch and reserve
-/// nothing now is passed over, and keeps its place in the round. A net inside
-/// that was passed over because the net held it still has its turn after all
-/// where the net has nothing to launch and its own offer lets go of that net:
-/// before the members that come after the net itself. A round of a
+/// nothing now is passed over, and keeps its place in the round. A net inside,
+/// at any depth, that was passed over because the net held it still has its
+/// turn after all where the net has nothing to launch and its own offer lets go
+/// of that net: before the members that come after the net itself. A round of a
 /// concurrent run gives every member a turn, in the same order
 /// ([`drivers`](crate::drivers#nets-inside-the-net)).
 ///
@@ -553,6 +554,13 @@ struct Watch {
     /// Whether the net that chose last, the one that launches, has holds to
     /// look at as the fire ends ([`Net::update_holds`]).
     looks_at_holds: bool,
+    /// The nets passed over in the turn that has just ended with nothing
+    /// launched, for the net around to take.
+    passed_over: Vec<PassedOver>,
+    /// The way on to a net passed over earlier in the step, where the net whose
+    /// turn it is was entered then: this time it gives that net's turn alone.
+    /// Empty where it is entered for the first time.
+    back_to: Vec<Member>,
 }
 
 /// The choice that blew a run's spent fuse ([`Net::fire_choice`]): the
@@ -582,6 +590,8 @@ impl Watch {
             fuse: false,
             blown: None,
             looks_at_holds: false,
+            passed_over: Vec::new(),
+            back_to: Vec::new(),
         }
     }
 
@@ -657,16 +667,6 @@ fn fits(net: &Net, transition: TransitionId, thread_limit: &ThreadLimit) -> bool
     !slot.needs_thread() || slot.waits_for_launch || thread_limit.fits(slot.share())
 }
 
-/// One of the two parts of a net's round on either side of its own turn
-/// ([turns](Nested#turns)), from the member at which the round goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Part {
-    /// The turns before the net's own.
-    Ahead,
-    /// The turns after it.
-    Behind,
-}
-
 /// One net in a place of a net, as a deep step of that net comes to it: a
 /// *member* of its round.
 ///
@@ -690,6 +690,25 @@ impl Member {
             At::Token { position, net, .. } => (self.place, position, net),
             At::Subnet => (self.place, 0, 0),
         }
+    }
+}
+
+/// A net that a deep step passed over because a net around it held it still for
+/// a firable transition that waits: a member of the round of the net that keeps
+/// this, or a net deeper down.
+#[derive(Debug)]
+struct PassedOver {
+    member: Member,
+    /// The way on from that member's net, empty where that is the net.
+    way: Vec<Member>,
+}
+
+impl PassedOver {
+    /// The same net, as the net around keeps it, in whose round `member` is the
+    /// net that kept it.
+    fn seen_from_around(self, member: Member) -> PassedOver {
+        let way = std::iter::once(self.member).chain(self.way).collect();
+        PassedOver { member, way }
     }
 }
 
@@ -1593,12 +1612,20 @@ impl Net {
         Ok(firing.seen_from_around(names))
     }
 
-    /// The three parts of a deep step, carried into every member's turn by
-    /// `watch`: the turns ahead of this net's own; its own choice, handed
-    /// back with its seat; and, where its offer launched nothing, the turns of
-    /// the nets ahead that this offer let go, and then the turns behind it. A
+    /// A deep step, carried into every member's turn by `watch`: the turns ahead
+    /// of this net's own; its own choice, handed back with its seat; and, where
+    /// its offer launched nothing, the turns of the nets passed over so far, at
+    /// any depth, that this offer let go, and then the turns behind it. A
     /// firing inside is launched or reserved there and kept in `watch`.
     fn step_deep_or_choose(&mut self, watch: &mut Watch) -> Result<Option<Staged>, StepError> {
+        let mut passed_over = Vec::new();
+        let back_to = std::mem::take(&mut watch.back_to);
+        if let Some((&member, way)) = back_to.split_first() {
+            let way = way.to_vec();
+            let step = self.take_turn(PassedOver { member, way }, &mut passed_over, watch)?;
+            watch.passed_over = passed_over;
+            return Ok(step.map(Staged::Inside));
+        }
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
         // launches while a function the engine abandoned has not returned.
@@ -1610,19 +1637,19 @@ impl Net {
             self.tell_returned_within();
         }
         self.refuse_while_abandoned()?;
-        // One walk for both parts: a turn that fires nothing changes
+        // One walk for every part: a turn that fires nothing changes
         // nothing but what this net holds still, and neither does a choice of
         // none, so the members found for the turns ahead are where they were
         // for the turns behind.
         let members = self.members_to_ask();
-        let held = self.held_ahead(&members);
-        let ahead = self.turns_among(&members, Part::Ahead, &watch.above);
-        if let Some(step) = self.take_turn_among(&ahead, watch)? {
+        let (behind, ahead) = members.split_at(self.round_goes_on_at(&members));
+        if let Some(step) = self.take_turns(ahead, &mut passed_over, watch)? {
             return Ok(Some(Staged::Inside(step)));
         }
         if watch.blown.is_some() {
             return Ok(None);
         }
+        let held = self.holds.clone();
         if let Some((chosen, seat)) = self.own_choice(watch)? {
             return Ok(Some(Staged::Chosen(chosen, seat)));
         }
@@ -1631,11 +1658,18 @@ impl Net {
         }
         // This net's offer may have ended a hold of its own, though it
         // launched nothing: a net let go so has its turn after all, in the
-        // place it kept in the round.
-        let let_go = held.iter().filter(|held| self.is_free(held, &watch.above));
-        let mut rest: Vec<Member> = let_go.copied().collect();
-        rest.extend(self.turns_among(&members, Part::Behind, &watch.above));
-        Ok(self.take_turn_among(&rest, watch)?.map(Staged::Inside))
+        // place it kept in the round. One still held is passed over again.
+        if held != self.holds {
+            for each in std::mem::take(&mut passed_over) {
+                let step = self.take_turn(each, &mut passed_over, watch)?;
+                if step.is_some() || watch.blown.is_some() {
+                    return Ok(step.map(Staged::Inside));
+                }
+            }
+        }
+        let step = self.take_turns(behind, &mut passed_over, watch)?;
+        watch.passed_over = passed_over;
+        Ok(step.map(Staged::Inside))
     }
 
     /// This net's own choice at its turn in a deep step, judged against the
@@ -1798,41 +1832,84 @@ impl Net {
     /// The first value `find` gives of this net, or of a net at rest in a
     /// place a deep step enters, held still by no firing here, at any depth,
     /// in the order a deep step comes to them, each net with every net inside it
-    /// before the next: the turns ahead of this net's own, its own, those ahead
-    /// that it holds still and that its offer would let go, and the turns
-    /// behind. Asked with nothing in flight, so that its next offer ends every
-    /// hold.
+    /// before the next: the turns ahead of this net's own, its own, those of the
+    /// nets passed over so far, at any depth, that it holds still and that its
+    /// offer would let go, and the turns behind. Asked with nothing in flight, so
+    /// that its next offer ends every hold.
     /// With the way down to the net that gave it, empty for this one.
     pub(crate) fn first_in_turns<T>(
         &self,
         find: &mut dyn FnMut(&Net) -> Option<T>,
     ) -> Option<(Vec<PathStep>, T)> {
+        self.found_in_turns(&[], &[], find).break_value()
+    }
+
+    /// [`first_in_turns`](Net::first_in_turns) as
+    /// [`step_deep_or_choose`](Net::step_deep_or_choose) goes, `above` the nets
+    /// that the nets around hold still, and `back_to` as there. With nothing
+    /// found, the nets passed over.
+    fn found_in_turns<T>(
+        &self,
+        back_to: &[Member],
+        above: &[NetId],
+        find: &mut dyn FnMut(&Net) -> Option<T>,
+    ) -> ControlFlow<(Vec<PathStep>, T), Vec<PassedOver>> {
+        let mut passed_over = Vec::new();
+        if let Some((&member, way)) = back_to.split_first() {
+            let way = way.to_vec();
+            self.found_at(PassedOver { member, way }, above, &mut passed_over, find)?;
+            return ControlFlow::Continue(passed_over);
+        }
+        let first_time = |&member: &Member| PassedOver {
+            member,
+            way: Vec::new(),
+        };
         let members = self.members();
         let (behind, ahead) = members.split_at(self.round_goes_on_at(&members));
-        let free = |member: &&Member| !self.held(member);
-        let ahead = ahead.iter().filter(free);
-        let (let_go, ahead): (Vec<&Member>, Vec<&Member>) =
-            ahead.partition(|member| self.holds_member(member.id));
-        let behind = behind.iter().filter(free);
-        let inside = |member: &Member, find: &mut dyn FnMut(&Net) -> Option<T>| {
-            let (mut path, found) = self.member(*member)?.first_in_turns(find)?;
-            path.insert(0, self.member_step(member));
-            Some((path, found))
-        };
-        for member in ahead {
-            if let Some(found) = inside(member, find) {
-                return Some(found);
-            }
+        let holds = self.holds.iter().map(|&(_, held)| held);
+        let held: Vec<NetId> = above.iter().copied().chain(holds).collect();
+        for each in ahead.iter().map(first_time) {
+            self.found_at(each, &held, &mut passed_over, find)?;
         }
         if let Some(found) = find(self) {
-            return Some((Vec::new(), found));
+            return ControlFlow::Break((Vec::new(), found));
         }
-        for member in let_go.into_iter().chain(behind) {
-            if let Some(found) = inside(member, find) {
-                return Some(found);
-            }
+        let let_go = std::mem::take(&mut passed_over);
+        for each in let_go.into_iter().chain(behind.iter().map(first_time)) {
+            self.found_at(each, above, &mut passed_over, find)?;
         }
-        None
+        ControlFlow::Continue(passed_over)
+    }
+
+    /// [`found_in_turns`](Net::found_in_turns) of the member at `at`, or added to
+    /// `passed_over` if it is one of `held`, as each net passed over inside it
+    /// is.
+    fn found_at<T>(
+        &self,
+        at: PassedOver,
+        held: &[NetId],
+        passed_over: &mut Vec<PassedOver>,
+        find: &mut dyn FnMut(&Net) -> Option<T>,
+    ) -> ControlFlow<(Vec<PathStep>, T)> {
+        let member = at.member;
+        if self.held(&member) {
+            return ControlFlow::Continue(());
+        }
+        if held.contains(&member.id) {
+            passed_over.push(at);
+            return ControlFlow::Continue(());
+        }
+        let Some(inner) = self.member(member) else {
+            return ControlFlow::Continue(());
+        };
+        let inside = inner
+            .found_in_turns(&at.way, held, find)
+            .map_break(|(mut path, found)| {
+                path.insert(0, self.member_step(&member));
+                (path, found)
+            })?;
+        passed_over.extend(inside.into_iter().map(|each| each.seen_from_around(member)));
+        ControlFlow::Continue(())
     }
 
     /// Whether something firable here, or in a net a deep step enters, can
@@ -1889,82 +1966,66 @@ impl Net {
 
     /// One firing among `turns`, members of this net's round as they stand, tried
     /// in their order: the first member whose deep step launches or reserves a
-    /// firing, or fails, is the step. This net's round goes on after it once
-    /// something was launched or reserved there, whatever fails after that; a
-    /// member that failed before has taken no turn. `None` when none of them
-    /// has anything to fire. The watch goes down with the member's turn.
-    fn take_turn_among(
+    /// firing, or fails, is the step ([`take_turn`](Net::take_turn)). `None` when
+    /// none of them has anything to fire.
+    fn take_turns(
         &mut self,
         turns: &[Member],
+        passed_over: &mut Vec<PassedOver>,
         watch: &mut Watch,
     ) -> Result<Option<DeepStep>, StepError> {
         for &member in turns {
-            if self.idle_member(member) {
-                continue;
+            let way = Vec::new();
+            let step = self.take_turn(PassedOver { member, way }, passed_over, watch)?;
+            // A fuse a choice down there blew ends the step.
+            if step.is_some() || watch.blown.is_some() {
+                return Ok(step);
             }
-            let turned = catch_unwind(AssertUnwindSafe(|| self.member_turn(member, watch)));
-            let Some(result) = turned.unwrap_or_else(|panic| {
-                // An observer's, told of the firing the turn launched, or a
-                // function's, asked after it: it was the member's turn all the
-                // same.
-                if watch.has_fired() {
-                    self.last_turn = Some(LastTurn::of(&member));
-                }
-                resume_unwind(panic)
-            }) else {
-                // A fuse a choice down there blew ends the step.
-                if watch.blown.is_some() {
-                    return Ok(None);
-                }
-                continue;
-            };
-            // An error with nothing launched or reserved is no turn: a choice
-            // that could not be made, or a thread the system refused. One in
-            // the look at what to hold still comes after the launch.
-            if watch.has_fired() {
-                self.last_turn = Some(LastTurn::of(&member));
-            }
-            return result.map(Some);
         }
         Ok(None)
     }
 
-    /// The members whose turn is in `part` of this net's round, in the order
-    /// they are tried ([turns](Nested#turns)), among `members`, this net's
-    /// [`members`](Net::members) as they stand, and passing over the nets
-    /// `above` names, which the nets around hold still.
+    /// The turn of the member at `at`, a deep step of its net, or of the net on
+    /// `at`'s way that the step comes back to. This net's round goes on after
+    /// that member once something was launched or reserved there, whatever fails
+    /// after that; a member that failed before has taken no turn. `None` when it
+    /// has nothing to fire. The watch goes down with the turn.
     ///
-    /// After this net's own turn, every other member comes before its next;
-    /// after that of the member at `k`, those after `k` come before it and
-    /// those up to `k` after it; with no turn taken, or with the one that took
-    /// it gone, all of them come after it.
-    fn turns_among(&self, members: &[Member], part: Part, above: &[NetId]) -> Vec<Member> {
-        let start = self.round_goes_on_at(members);
-        let turns = match part {
-            Part::Ahead => &members[start..],
-            Part::Behind => &members[..start],
-        };
-        let free = turns.iter().filter(|member| self.is_free(member, above));
-        free.copied().collect()
-    }
-
-    /// Whether `member` may have a turn, `above` the nets that the nets around
-    /// this one hold still. A subnet held still by a firing in flight, or a
-    /// net held still for a firable transition that waits for its token, keeps
-    /// its place in the round, but takes no turn.
-    fn is_free(&self, member: &Member, above: &[NetId]) -> bool {
-        !self.held(member) && !self.holds_member(member.id) && !above.contains(&member.id)
-    }
-
-    /// The members ahead of this net's own turn that it holds still for a
-    /// transition of its own that waits, in their order.
-    fn held_ahead(&self, members: &[Member]) -> Vec<Member> {
-        if self.holds.is_empty() {
-            return Vec::new();
+    /// A net held still for a firable transition that waits for its token, of
+    /// this net or of a net around, keeps its place in the round and takes no
+    /// turn: it is added to `passed_over`, as each net passed over inside the
+    /// member is.
+    fn take_turn(
+        &mut self,
+        at: PassedOver,
+        passed_over: &mut Vec<PassedOver>,
+        watch: &mut Watch,
+    ) -> Result<Option<DeepStep>, StepError> {
+        let member = at.member;
+        if self.holds_member(member.id) || watch.above.contains(&member.id) {
+            passed_over.push(at);
+            return Ok(None);
         }
-        let ahead = members[self.round_goes_on_at(members)..].iter();
-        let held = ahead.filter(|member| self.holds_member(member.id));
-        held.copied().collect()
+        // Held still by a firing, which does not land in this step.
+        if self.held(&member) || self.idle_member(member) {
+            return Ok(None);
+        }
+        watch.back_to = at.way;
+        let turned = catch_unwind(AssertUnwindSafe(|| self.member_turn(member, watch)));
+        // An error with nothing launched or reserved is no turn: a choice
+        // that could not be made, or a thread the system refused. One in
+        // the look at what to hold still comes after the launch, and so does an
+        // observer's panic, told of the firing the turn launched, or a
+        // function's, asked after it.
+        if watch.has_fired() {
+            self.last_turn = Some(LastTurn::of(&member));
+        }
+        if let Some(result) = turned.unwrap_or_else(|panic| resume_unwind(panic)) {
+            return result.map(Some);
+        }
+        let inside = std::mem::take(&mut watch.passed_over).into_iter();
+        passed_over.extend(inside.map(|each| each.seen_from_around(member)));
+        Ok(None)
     }
 
     /// Where among `members`, in walk order, all of this net's or those a step
@@ -1972,6 +2033,9 @@ impl Net {
     /// at 0 after this net itself, after the member that last took a turn, and
     /// past the end, so that this net comes first, with none or with one that
     /// has left the round.
+    ///
+    /// The members from there on have their turns before this net's own, and
+    /// those up to there after it.
     pub(crate) fn round_goes_on_at(&self, members: &[Member]) -> usize {
         match self.last_turn {
             Some(last) if last.id == self.id => 0,

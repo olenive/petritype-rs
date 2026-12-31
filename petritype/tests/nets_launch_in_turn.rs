@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, Event, ExternalState, FailureKind, Filter, Guard, InhibitorArc, Inside, Lent, Nested,
-    Net, NetBuilder, NetError, NetId, PlaceRef, Reach, TakeArc, Timing, TokenId, TransitionBuilder,
-    TransitionId,
+    Clock, Event, ExternalState, FailureKind, Filter, Firing, Guard, InhibitorArc, Inside, Lent,
+    Nested, Net, NetBuilder, NetError, NetId, PlaceId, PlaceRef, Reach, TakeArc, Timing, TokenId,
+    TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -631,6 +631,89 @@ fn hold(
     });
 }
 
+/// The depot around the subnet `Yard`, whose port `Bays` has vans. `Lorries`
+/// comes before the yard in the round, with `lorries` in it.
+struct AroundAYard {
+    net: Net,
+    yard: PlaceId,
+    bays: PlaceRef<Vehicle>,
+}
+
+/// `yard` declares more in the yard, and `declares` in the depot, given `Bays`
+/// as the depot has it, and `Vans`, the last in its round, with `vans` in it.
+fn around_a_yard(
+    [lorries, bays, vans]: [Vec<Vehicle>; 3],
+    yard: impl FnOnce(&mut NetBuilder),
+    declares: impl FnOnce(&mut NetBuilder, [PlaceRef<Vehicle>; 2]),
+) -> AroundAYard {
+    let mut inner = NetBuilder::new();
+    inner.exposed();
+    let place = inner.place_nested::<Vehicle>("Bays");
+    inner.port(place);
+    inner.seed(place, bays);
+    yard(&mut inner);
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(nine()));
+    let before = b.place_nested::<Vehicle>("Lorries");
+    b.seed(before, lorries);
+    let subnet = b.subnet_place("Yard", inner.build().unwrap());
+    let port = b.port_of::<Vehicle>(subnet, "Bays");
+    let after = b.place_nested::<Vehicle>("Vans");
+    b.seed(after, vans);
+    checks_in(&mut b, 1);
+    declares(&mut b, [port, after]);
+    AroundAYard {
+        net: b.build().unwrap(),
+        yard: subnet.id(),
+        bays: place,
+    }
+}
+
+impl AroundAYard {
+    /// Calls `f` with the net of the van `name` of the yard.
+    fn van<R>(&mut self, name: &str, f: impl FnOnce(&mut Net) -> R) -> R {
+        let bays = self.bays;
+        let within = |yard: &mut Net| inside(yard, (bays, name), f);
+        self.net.subnet_scope(self.yard, within).unwrap()
+    }
+
+    /// Launches `Refuel` in the van `name` of the yard, which waits at its
+    /// gate.
+    fn refuel(&mut self, name: &str, refuel: TransitionId) -> Firing {
+        let refuelling = self.van(name, |van| van.fire(refuel).unwrap());
+        refuelling.expect("the tank is there")
+    }
+
+    /// Opens `gate` and waits for `refuelling`, of the van `name` of the yard.
+    fn refuelled(&mut self, name: &str, refuelling: Firing, gate: &Gate) {
+        gate.open();
+        let (yard, bays) = (self.yard, self.bays);
+        let name = name.to_owned();
+        patiently("Refuel lands", &mut self.net, move |net| {
+            net.subnet_scope(yard, |yard| {
+                inside(yard, (bays, &name), |van| van.wait(&[refuelling]).unwrap())
+            })
+            .unwrap()
+        });
+    }
+
+    fn assert_held(&mut self, name: &str) {
+        let refused = self.van(name, |van| van.fire(None).unwrap_err());
+        assert!(matches!(refused, NetError::NetHeld(_)), "{refused}");
+    }
+
+    /// [`hold`], for a van of the yard.
+    fn hold(&mut self, name: &str, van: (TransitionId, &Gate), scrap: &str, fires: u64) {
+        let refuelling = self.refuel(name, van.0);
+        Way::Fires.go(&mut self.net, fires);
+        self.assert_held(name);
+        self.refuelled(name, refuelling, van.1);
+        let scrap = transition(&self.net, scrap);
+        self.net.switch_off(scrap).unwrap();
+    }
+}
+
 /// The depot comes after van 1 in the round and has nothing to launch itself.
 /// The turn is van 1's, so the depot has the next one. The wire has the test of
 /// this name for a `fire` of the runner.
@@ -705,6 +788,176 @@ fn a_net_let_go_launches_before_the_nets_behind_the_net_around_it() {
     }
 }
 
+/// `Scrap`, of the depot, takes van 1 from the port `Bays` of the subnet
+/// `Yard`, which comes first in the round and passes van 1 over. The turn is the
+/// yard's in the depot's round, and van 1's in the yard's: the depot has the
+/// next one, and then van 2. The wire has the test of this name for a `fire` of
+/// the runner.
+#[test]
+fn a_fire_launches_in_a_net_two_levels_down_that_its_offer_let_go() {
+    for way in ONE_AT_A_TIME {
+        let van_1 = refuelling(MANY, inline);
+        let bays = vec![vehicle("van 1", van_1.net), vehicle("van 2", carrying(0))];
+        let mut depot = around_a_yard(
+            [vec![], bays, vec![]],
+            |_| {},
+            |b, [bays, _]| takes_the_van(b, bays, "Scrap", "van 1"),
+        );
+        depot.hold("van 1", (van_1.refuel, &van_1.gate), "Scrap", 1);
+        let heard = listening(&mut depot.net);
+        way.go(&mut depot.net, 1);
+        let papers = depot.net.place_ref::<u32>("Papers").unwrap();
+        depot.net.put(papers, 2);
+        depot.van("van 2", |van| {
+            let boxes = van.place_ref::<u32>("Boxes").unwrap();
+            van.put(boxes, 1);
+        });
+        way.go(&mut depot.net, 2);
+        assert_eq!(told(&heard), ["van 1", "Depot", "van 2"], "{way:?}");
+    }
+}
+
+/// Lorry 1 had the last turn, so the round goes on with the yard, van 3, the
+/// depot, and then lorry 1. The offer of the depot lets go of van 1 and van 2,
+/// both in the yard, whose round goes on after van 1, and of van 3.
+#[test]
+fn nets_let_go_two_levels_down_launch_in_the_order_of_every_round() {
+    for way in ONE_AT_A_TIME {
+        let [van_1, van_2, van_3] = [(); 3].map(|()| refuelling(MANY, inline));
+        let bays = vec![vehicle("van 1", van_1.net), vehicle("van 2", van_2.net)];
+        let mut depot = around_a_yard(
+            [lorry_1(), bays, vec![vehicle("van 3", van_3.net)]],
+            |_| {},
+            |b, [bays, vans]| {
+                takes_the_van(b, bays, "Scrap", "van 1");
+                takes_the_van(b, bays, "Tow", "van 2");
+                takes_the_van(b, vans, "Sell", "van 3");
+            },
+        );
+        let vans = depot.net.place_ref::<Vehicle>("Vans").unwrap();
+        let refuel_1 = depot.refuel("van 1", van_1.refuel);
+        let refuel_2 = depot.refuel("van 2", van_2.refuel);
+        let refuel_3 = inside(&mut depot.net, (vans, "van 3"), |van| {
+            van.fire(van_3.refuel)
+        });
+        let refuel_3 = refuel_3.unwrap().expect("the tank is there");
+        // The depot, lorry 1, van 1 and van 3 have a turn each before the
+        // depot holds the vans, and lorry 1 has one more.
+        let sales = ["Scrap", "Tow", "Sell"].map(|name| transition(&depot.net, name));
+        for sale in sales {
+            depot.net.switch_off(sale).unwrap();
+        }
+        Way::Fires.go(&mut depot.net, 4);
+        for sale in sales {
+            depot.net.switch_on(sale).unwrap();
+        }
+        Way::Fires.go(&mut depot.net, 1);
+        depot.assert_held("van 1");
+        depot.assert_held("van 2");
+        let refused = inside(&mut depot.net, (vans, "van 3"), |van| van.fire(None));
+        assert!(matches!(refused, Err(NetError::NetHeld(_))), "{refused:?}");
+        depot.refuelled("van 1", refuel_1, &van_1.gate);
+        depot.refuelled("van 2", refuel_2, &van_2.gate);
+        van_3.gate.open();
+        patiently("Refuel lands", &mut depot.net, move |net| {
+            inside(net, (vans, "van 3"), |van| van.wait(&[refuel_3]).unwrap())
+        });
+        for sale in sales {
+            depot.net.switch_off(sale).unwrap();
+        }
+        let heard = listening(&mut depot.net);
+        way.go(&mut depot.net, 5);
+        let order = ["van 2", "van 3", "lorry 1", "van 1", "van 3"];
+        assert_eq!(told(&heard), order, "{way:?}");
+    }
+}
+
+/// `Tow` waits for van 1 as `Scrap` did, and `Refuel` is still in flight there.
+#[test]
+fn a_net_two_levels_down_that_is_still_held_is_passed_over_again() {
+    for way in ONE_AT_A_TIME {
+        let van_1 = refuelling(MANY, inline);
+        let bays = vec![vehicle("van 1", van_1.net)];
+        let mut depot = around_a_yard(
+            [lorry_1(), bays, vec![]],
+            |_| {},
+            |b, [bays, _]| {
+                takes_the_van(b, bays, "Scrap", "van 1");
+                takes_the_van(b, bays, "Tow", "van 1");
+            },
+        );
+        let refuelling = depot.refuel("van 1", van_1.refuel);
+        Way::Fires.go(&mut depot.net, 2);
+        let scrap = transition(&depot.net, "Scrap");
+        depot.net.switch_off(scrap).unwrap();
+        // A run lands what is in flight as it ends.
+        let opens = van_1.gate.clone();
+        let heard = listening_and(&mut depot.net, move |launched| {
+            if launched == 2 {
+                opens.open();
+            }
+        });
+        way.go(&mut depot.net, 2);
+        assert_eq!(told(&heard), ["lorry 1"; 2], "{way:?}");
+        depot.assert_held("van 1");
+        depot.refuelled("van 1", refuelling, &van_1.gate);
+    }
+}
+
+/// `Load` of every van, and `Sweep` of the yard, read outside state, so the
+/// library keeps no answer of their guards. The yard and van 1 can launch
+/// nothing, van 2 is let go and can launch nothing either, and van 3 stays held.
+#[test]
+fn a_fire_asks_no_net_twice_though_a_net_two_levels_down_is_let_go() {
+    let asked = Heard::default();
+    let weather = |name: &'static str| {
+        let asked = Arc::clone(&asked);
+        Guard::function("the weather allows it", ("box",), move |_: &u32| {
+            asked.lock().unwrap().push(name.to_owned());
+            false
+        })
+    };
+    let outside = || ExternalState::new().what("the weather");
+    let asks = |name: &'static str| {
+        let weather = weather(name);
+        move |load: &mut TransitionBuilder<'_>| {
+            load.inline().reads_external_state(outside()).guard(weather);
+        }
+    };
+    let van_1 = loading(1, asks("van 1")).build().unwrap();
+    let van_2 = refuelling(1, asks("van 2"));
+    let van_3 = refuelling(1, asks("van 3"));
+    let bays = vec![
+        vehicle("van 1", van_1),
+        vehicle("van 2", van_2.net),
+        vehicle("van 3", van_3.net),
+    ];
+    let lorry_1 = loading(1, asks("lorry 1")).build().unwrap();
+    let mut depot = around_a_yard(
+        [vec![], bays, vec![vehicle("lorry 1", lorry_1)]],
+        |yard| {
+            let dust = yard.place::<u32>("Dust");
+            yard.seed(dust, [1]);
+            let arcs = (TakeArc::new(dust).named("box"),);
+            let mut sweep = yard.transition("Sweep", arcs, (), |_: Lent<u32>| {});
+            sweep.inline().reads_external_state(outside());
+            sweep.guard(weather("Yard"));
+        },
+        |b, [bays, _]| {
+            takes_the_van(b, bays, "Scrap", "van 2");
+            takes_the_van(b, bays, "Tow", "van 3");
+        },
+    );
+    let refuel_3 = depot.refuel("van 3", van_3.refuel);
+    depot.hold("van 2", (van_2.refuel, &van_2.gate), "Scrap", 1);
+    told(&asked);
+    assert_eq!(depot.net.fire(None).unwrap(), None);
+    // Whether the yard is to be entered at all is asked of all its nets.
+    let each_once = ["Yard", "van 1", "van 2", "van 3", "lorry 1"];
+    assert_eq!(told(&asked), each_once);
+    depot.refuelled("van 3", refuel_3, &van_3.gate);
+}
+
 /// Van 1 had the last turn, and `Load` is due in both vans at one instant. The
 /// next offer of the depot lets go of van 2, whose turn then comes before van
 /// 1's: the depot waits for van 2's `Load`, the one that a run fires first, or
@@ -766,6 +1019,61 @@ fn a_net_waits_first_for_what_is_due_in_the_net_that_its_next_offer_lets_go() {
         let heard = listening(&mut net);
         way.go(&mut net, 1);
         assert_eq!(told(&heard), [first], "{way:?}");
+    }
+}
+
+/// `Load` is due in van 1 and lorry 1 at one instant, and in van 2 where that is
+/// `also` due. Lorry 1 had the last turn. The next offer of the depot lets go of
+/// van 1, in the subnet `Yard`, whose turn then comes after van 2's and the
+/// depot's own, and before lorry 1's.
+#[test]
+fn a_net_waits_first_for_what_is_due_two_levels_down_by_the_order_of_turns() {
+    for way in ONE_AT_A_TIME {
+        for (also, first) in [
+            (None, "van 1"),
+            (Some("van 2"), "van 2"),
+            (Some("Depot"), "Depot"),
+        ] {
+            let timed = |load: &mut TransitionBuilder<'_>| {
+                load.inline().timing(Timing::after(MINUTE));
+            };
+            let hooting = |boxes: u32| {
+                let mut b = loading(boxes, timed);
+                let horn = b.place::<u32>("Horn");
+                b.seed(horn, [1]);
+                let arcs = (TakeArc::new(horn).named("horn"),);
+                b.transition("Hoot", arcs, (), |_: Lent<u32>| {}).inline();
+                b.build().unwrap()
+            };
+            let van_1 = refuelling(MANY, timed);
+            let van_2 = loading(u32::from(also == Some("van 2")), timed);
+            let bays = vec![
+                vehicle("van 1", van_1.net),
+                vehicle("van 2", van_2.build().unwrap()),
+            ];
+            let lorries = vec![vehicle("lorry 1", hooting(MANY))];
+            let mut depot = around_a_yard(
+                [lorries, bays, vec![]],
+                |_| {},
+                |b, [bays, _]| {
+                    takes_the_van(b, bays, "Scrap", "van 1");
+                    let door = b.place::<u32>("Door");
+                    b.seed(door, (also == Some("Depot")).then_some(1));
+                    let arcs = (TakeArc::new(door).named("door"),);
+                    let mut close = b.transition("Close", arcs, (), |_: Lent<u32>| {});
+                    close.inline().timing(Timing::after(MINUTE));
+                },
+            );
+            depot.hold("van 1", (van_1.refuel, &van_1.gate), "Scrap", 2);
+            let waiting = depot.net.waiting().expect("they are due later");
+            let words = waiting.words().to_owned();
+            let says = if first == "Depot" { "Close" } else { first };
+            assert!(words.contains(says), "{says}: {words}");
+            depot.net.advance_by(MINUTE).unwrap();
+            let heard = listening(&mut depot.net);
+            way.go(&mut depot.net, 1);
+            assert_eq!(told(&heard), [first], "{way:?}");
+        }
     }
 }
 

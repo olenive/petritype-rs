@@ -118,8 +118,9 @@ fn a_token_goes_over_the_wire_with_which_nets_are_driven_in_the_net_it_carries()
 
 /// `Depot`, whose `Check in` takes each of two papers, inline as `Scrap` is,
 /// which takes a van. The one van has `Refuel`, which waits at `gate`, and then
-/// `Load` to fire.
-fn depot(gate: &Gate) -> Result<Net, petritype_runner::LoadError> {
+/// `Load` to fire. It stands in the depot, or `in_a_yard`, at the port `Vans` of
+/// a subnet.
+fn depot(gate: &Gate, in_a_yard: bool) -> Result<Net, petritype_runner::LoadError> {
     let waits = gate.clone();
     let mut van = NetBuilder::new();
     let tank = van.place::<u32>("Tank");
@@ -131,12 +132,23 @@ fn depot(gate: &Gate) -> Result<Net, petritype_runner::LoadError> {
     van.transition("Refuel", arcs, (), refuels).priority(1.0);
     let arcs = (TakeArc::new(boxes).named("box"),);
     van.transition("Load", arcs, (), |_: Lent<u32>| {}).inline();
+    let van = van.build()?;
     let mut b = NetBuilder::new();
-    let vans = b.place_nested::<Net>("Vans");
+    let vans = if in_a_yard {
+        let mut yard = NetBuilder::new();
+        let bays = yard.place_nested::<Net>("Vans");
+        yard.port(bays);
+        yard.seed(bays, [van]);
+        let yard = b.subnet_place("Yard", yard.build()?);
+        b.port_of::<Net>(yard, "Vans")
+    } else {
+        let vans = b.place_nested::<Net>("Vans");
+        b.seed(vans, [van]);
+        vans
+    };
     let papers = b.place::<u32>("Papers");
     b.serializable(papers);
     b.port(papers);
-    b.seed(vans, [van.build()?]);
     b.seed(papers, [1, 2]);
     let arcs = (TakeArc::new(papers).named("paper"),);
     b.transition("Check in", arcs, (), |_: Lent<u32>| {})
@@ -151,9 +163,19 @@ fn depot(gate: &Gate) -> Result<Net, petritype_runner::LoadError> {
 /// offer of the depot is left to let go of the van.
 #[test]
 fn a_fire_launches_in_a_net_that_its_own_first_offer_let_go() {
+    fires_launch_in_the_van_let_go(false);
+}
+
+/// The same where the van is two levels down.
+#[test]
+fn a_fire_launches_in_a_net_two_levels_down_that_its_offer_let_go() {
+    fires_launch_in_the_van_let_go(true);
+}
+
+fn fires_launch_in_the_van_let_go(in_a_yard: bool) {
     let gate = Gate::new();
     let waits = gate.clone();
-    let entry = NetEntry::new("depot", move |_| depot(&waits));
+    let entry = NetEntry::new("depot", move |_| depot(&waits, in_a_yard));
     let mut wire = Wire::loaded(vec![entry], "depot");
     let fired = |wire: &mut Wire| {
         let answer = wire.send_and("fire", json!({}), false).pop();

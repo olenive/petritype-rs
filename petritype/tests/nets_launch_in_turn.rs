@@ -15,8 +15,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, Event, FailureKind, Filter, InhibitorArc, Inside, Lent, Nested, Net, NetBuilder,
-    NetError, NetId, PlaceRef, Reach, TakeArc, Timing, TokenId, TransitionBuilder, TransitionId,
+    Clock, Event, ExternalState, FailureKind, Filter, Guard, InhibitorArc, Inside, Lent, Nested,
+    Net, NetBuilder, NetError, NetId, PlaceRef, Reach, TakeArc, Timing, TokenId, TransitionBuilder,
+    TransitionId,
 };
 
 use crate::support;
@@ -489,6 +490,275 @@ fn a_net_that_is_held_or_waits_for_a_thread_or_its_time_is_passed_over() {
             );
         }
     }
+}
+
+// ----- a net that a fire's own offer lets go ------------------------------------
+
+/// A van's net in which `Refuel`, once fired, waits at `gate`; `declares` says
+/// more of its `Load`.
+struct Refuelling {
+    net: Net,
+    refuel: TransitionId,
+    gate: Gate,
+}
+
+fn refuelling(boxes: u32, declares: impl FnOnce(&mut TransitionBuilder<'_>)) -> Refuelling {
+    let gate = Gate::new();
+    let waits = gate.clone();
+    let mut b = loading(boxes, declares);
+    let tank = b.place::<u32>("Tank");
+    b.seed(tank, [1]);
+    let refuel = b.transition(
+        "Refuel",
+        (TakeArc::new(tank).named("tank"),),
+        (),
+        move |_: Lent<u32>| waits.pass(),
+    );
+    let refuel = refuel.id();
+    Refuelling {
+        net: b.build().unwrap(),
+        refuel,
+        gate,
+    }
+}
+
+/// Declares `name`, which takes the van named `van`.
+fn takes_the_van(b: &mut NetBuilder, vans: PlaceRef<Vehicle>, name: &str, van: &'static str) {
+    let one = Filter::function(format!("is {van}"), move |each: &Vehicle| each.is(van));
+    b.transition(
+        name,
+        (TakeArc::new(vans).filter(one).named("van"),),
+        (),
+        |_: Lent<Vehicle>| {},
+    )
+    .inline();
+}
+
+/// Calls `f` with the depot: `net` itself, or the net at its place `depots`.
+fn the_depot<R>(
+    net: &mut Net,
+    depots: Option<PlaceRef<Vehicle>>,
+    f: impl FnOnce(&mut Net) -> R,
+) -> R {
+    match depots {
+        Some(depots) => inside(net, (depots, "Depot"), f),
+        None => f(net),
+    }
+}
+
+/// `fires` fires that leave the choice to `net`, with `Refuel` in flight in the
+/// van `held` of the depot. The first launches in the depot itself, whose
+/// `scrap` holds the van still from then on. `Refuel` then lands and `scrap` is
+/// switched off, so that only the next offer of the depot is left to let go of
+/// the van.
+fn hold(
+    net: &mut Net,
+    depots: Option<PlaceRef<Vehicle>>,
+    (vans, held): (PlaceRef<Vehicle>, &'static str),
+    (refuel, gate): (TransitionId, &Gate),
+    scrap: &str,
+    fires: u64,
+) {
+    let refuelling = the_depot(net, depots, |depot| {
+        inside(depot, (vans, held), |van| van.fire(refuel).unwrap())
+    });
+    let refuelling = refuelling.expect("the tank is there");
+    Way::Fires.go(net, fires);
+    the_depot(net, depots, |depot| {
+        let refused = inside(depot, (vans, held), |van| van.fire(None).unwrap_err());
+        assert!(matches!(refused, NetError::NetHeld(_)), "{refused}");
+    });
+    gate.open();
+    patiently("Refuel lands", net, move |net| {
+        the_depot(net, depots, |depot| {
+            inside(depot, (vans, held), |van| {
+                van.wait(std::slice::from_ref(&refuelling)).unwrap()
+            })
+        })
+    });
+    the_depot(net, depots, |depot| {
+        depot.switch_off(transition(depot, scrap)).unwrap();
+    });
+}
+
+/// The depot comes after van 1 in the round and has nothing to launch itself.
+/// The turn is van 1's, so the depot has the next one. The wire has the test of
+/// this name for a `fire` of the runner.
+#[test]
+fn a_fire_launches_in_a_net_that_its_own_first_offer_let_go() {
+    for way in ONE_AT_A_TIME {
+        for two_levels in [false, true] {
+            let van_1 = refuelling(MANY, inline);
+            let depot = depot(
+                vec![vehicle("van 1", van_1.net)],
+                vec![],
+                1,
+                |b, [vans, _]| {
+                    takes_the_van(b, vans, "Scrap", "van 1");
+                },
+            );
+            let (mut net, mut depots) = (depot.net, None);
+            if two_levels {
+                let mut b = NetBuilder::new();
+                b.exposed();
+                let place = b.place_nested::<Vehicle>("Depots");
+                b.seed(place, [vehicle("Depot", net)]);
+                (net, depots) = (b.build().unwrap(), Some(place));
+            }
+            let held = (depot.vans, "van 1");
+            hold(
+                &mut net,
+                depots,
+                held,
+                (van_1.refuel, &van_1.gate),
+                "Scrap",
+                1,
+            );
+            let heard = listening(&mut net);
+            way.go(&mut net, 1);
+            the_depot(&mut net, depots, |depot| {
+                let papers = depot.place_ref::<u32>("Papers").unwrap();
+                depot.put(papers, 2);
+            });
+            way.go(&mut net, 1);
+            let case = format!("{way:?}, two levels {two_levels}");
+            assert_eq!(told(&heard), ["van 1", "Depot"], "{case}");
+        }
+    }
+}
+
+/// Van 1 had the last turn, so the round goes on with van 2, then the depot, then
+/// van 1. The offer of the depot, which has nothing to launch, lets go of van 2.
+#[test]
+fn a_net_let_go_launches_before_the_nets_behind_the_net_around_it() {
+    for way in ONE_AT_A_TIME {
+        let van_2 = refuelling(MANY, inline);
+        let vans = vec![
+            vehicle("van 1", carrying(MANY)),
+            vehicle("van 2", van_2.net),
+        ];
+        let Depot { mut net, vans, .. } = depot(vans, vec![], 1, |b, [vans, _]| {
+            takes_the_van(b, vans, "Scrap", "van 2");
+        });
+        let held = (vans, "van 2");
+        hold(
+            &mut net,
+            None,
+            held,
+            (van_2.refuel, &van_2.gate),
+            "Scrap",
+            2,
+        );
+        let heard = listening(&mut net);
+        way.go(&mut net, 2);
+        assert_eq!(told(&heard), ["van 2", "van 1"], "{way:?}");
+    }
+}
+
+#[test]
+fn nets_let_go_by_one_offer_launch_in_the_order_of_the_round() {
+    for way in ONE_AT_A_TIME {
+        let (van_1, van_2) = (refuelling(MANY, inline), refuelling(MANY, inline));
+        let vans = vec![vehicle("van 1", van_1.net), vehicle("van 2", van_2.net)];
+        let Depot { mut net, vans, .. } = depot(vans, vec![], 1, |b, [vans, _]| {
+            takes_the_van(b, vans, "Scrap", "van 1");
+            takes_the_van(b, vans, "Tow", "van 2");
+        });
+        let refuel_2 = inside(&mut net, (vans, "van 2"), |van| van.fire(van_2.refuel));
+        let refuel_2 = refuel_2.unwrap().expect("the tank is there");
+        let held = (vans, "van 1");
+        hold(
+            &mut net,
+            None,
+            held,
+            (van_1.refuel, &van_1.gate),
+            "Scrap",
+            1,
+        );
+        let refused = inside(&mut net, (vans, "van 2"), |van| van.fire(None).unwrap_err());
+        assert!(matches!(refused, NetError::NetHeld(_)), "{refused}");
+        van_2.gate.open();
+        patiently("Refuel lands", &mut net, move |net| {
+            inside(net, (vans, "van 2"), |van| van.wait(&[refuel_2]).unwrap())
+        });
+        net.switch_off(transition(&net, "Tow")).unwrap();
+        let heard = listening(&mut net);
+        way.go(&mut net, 2);
+        assert_eq!(told(&heard), ["van 1", "van 2"], "{way:?}");
+    }
+}
+
+#[test]
+fn a_net_that_lets_another_go_and_can_launch_itself_has_its_turn() {
+    for way in ONE_AT_A_TIME {
+        let van_1 = refuelling(MANY, inline);
+        let vans = vec![vehicle("van 1", van_1.net)];
+        let Depot { mut net, vans, .. } = depot(vans, vec![], MANY, |b, [vans, _]| {
+            takes_the_van(b, vans, "Scrap", "van 1");
+        });
+        let held = (vans, "van 1");
+        hold(
+            &mut net,
+            None,
+            held,
+            (van_1.refuel, &van_1.gate),
+            "Scrap",
+            1,
+        );
+        let heard = listening(&mut net);
+        way.go(&mut net, 2);
+        assert_eq!(told(&heard), ["Depot", "van 1"], "{way:?}");
+    }
+}
+
+/// `Load` of every van reads outside state, so the library keeps no answer of its
+/// guard. Van 1 can launch nothing, van 2 is let go and can launch nothing
+/// either, and van 3 stays held.
+#[test]
+fn a_fire_asks_no_net_twice_though_its_offer_lets_another_go() {
+    let asked = Heard::default();
+    let asks = |name: &'static str| {
+        let asked = Arc::clone(&asked);
+        move |load: &mut TransitionBuilder<'_>| {
+            let weather = Guard::function("the weather allows it", ("box",), move |_: &u32| {
+                asked.lock().unwrap().push(name.to_owned());
+                false
+            });
+            load.inline()
+                .reads_external_state(ExternalState::new().what("the weather"))
+                .guard(weather);
+        }
+    };
+    let van_1 = loading(1, asks("van 1")).build().unwrap();
+    let van_2 = refuelling(1, asks("van 2"));
+    let van_3 = refuelling(1, asks("van 3"));
+    let vans = vec![
+        vehicle("van 1", van_1),
+        vehicle("van 2", van_2.net),
+        vehicle("van 3", van_3.net),
+    ];
+    let Depot { mut net, vans, .. } = depot(vans, vec![], 1, |b, [vans, _]| {
+        takes_the_van(b, vans, "Scrap", "van 2");
+        takes_the_van(b, vans, "Tow", "van 3");
+    });
+    let refuel_3 = inside(&mut net, (vans, "van 3"), |van| van.fire(van_3.refuel));
+    let refuel_3 = refuel_3.unwrap().expect("the tank is there");
+    let held = (vans, "van 2");
+    hold(
+        &mut net,
+        None,
+        held,
+        (van_2.refuel, &van_2.gate),
+        "Scrap",
+        1,
+    );
+    told(&asked);
+    assert_eq!(net.fire(None).unwrap(), None);
+    assert_eq!(told(&asked), ["van 1", "van 2"]);
+    van_3.gate.open();
+    patiently("Refuel lands", &mut net, move |net| {
+        inside(net, (vans, "van 3"), |van| van.wait(&[refuel_3]).unwrap())
+    });
 }
 
 // ----- where a round resumes -------------------------------------------------

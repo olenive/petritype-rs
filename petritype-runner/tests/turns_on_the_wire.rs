@@ -1,11 +1,12 @@
 //! Which nets are driven, and the turns, on the wire (PROTOCOL.md §12.3 and
 //! §12.5), by the nets of the conformance net `turns`: the saved form of a net
 //! a token carries says whether the nets of each of its places are autonomous,
-//! which an `inject` sets; and a `step` is no turn.
+//! which an `inject` sets; a `step` is no turn; and a `fire` launches in a net
+//! that its own offer let go.
 
 use std::time::Duration;
 
-use petritype::{Net, NetBuilder, Params};
+use petritype::{Lent, Net, NetBuilder, Params, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use crate::nets;
 
 use crate::gate;
 
-use gate::{Wakes, settle};
+use gate::{Gate, Wakes, settle};
 
 struct Wire(Owner, Wakes);
 
@@ -31,12 +32,18 @@ impl Wire {
     /// Every line a request is answered with, the answer last, and none in
     /// flight after it.
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.send_and(method, params, true)
+    }
+
+    /// [`send`](Wire::send), where what is in flight is waited for only if the
+    /// call is to `follow` it.
+    fn send_and(&mut self, method: &str, params: Value, follow: bool) -> Vec<Value> {
         let request = Request {
             id: "1".into(),
             method: method.into(),
             params,
         };
-        let sent = settle(&mut self.0, &self.1, Input::Request(request), true);
+        let sent = settle(&mut self.0, &self.1, Input::Request(request), follow);
         sent.into_iter()
             .filter_map(|outgoing| match outgoing {
                 Outgoing::Line(line) => Some(serde_json::from_str(&line).expect("a JSON line")),
@@ -107,6 +114,66 @@ fn a_token_goes_over_the_wire_with_which_nets_are_driven_in_the_net_it_carries()
         "{words}"
     );
     assert_eq!(wire.teams().len(), 2);
+}
+
+/// `Depot`, whose `Check in` takes each of two papers, inline as `Scrap` is,
+/// which takes a van. The one van has `Refuel`, which waits at `gate`, and then
+/// `Load` to fire.
+fn depot(gate: &Gate) -> Result<Net, petritype_runner::LoadError> {
+    let waits = gate.clone();
+    let mut van = NetBuilder::new();
+    let tank = van.place::<u32>("Tank");
+    let boxes = van.place::<u32>("Boxes");
+    van.seed(tank, [1]);
+    van.seed(boxes, [1, 2]);
+    let refuels = move |_: Lent<u32>| waits.pass();
+    let arcs = (TakeArc::new(tank).named("tank"),);
+    van.transition("Refuel", arcs, (), refuels).priority(1.0);
+    let arcs = (TakeArc::new(boxes).named("box"),);
+    van.transition("Load", arcs, (), |_: Lent<u32>| {}).inline();
+    let mut b = NetBuilder::new();
+    let vans = b.place_nested::<Net>("Vans");
+    let papers = b.place::<u32>("Papers");
+    b.serializable(papers);
+    b.port(papers);
+    b.seed(vans, [van.build()?]);
+    b.seed(papers, [1, 2]);
+    let arcs = (TakeArc::new(papers).named("paper"),);
+    b.transition("Check in", arcs, (), |_: Lent<u32>| {})
+        .inline();
+    let arcs = (TakeArc::new(vans).named("van"),);
+    b.transition("Scrap", arcs, (), |_: Lent<Net>| {}).inline();
+    Ok(b.build()?)
+}
+
+/// The library's test of this name, for a `fire` of the runner. `Scrap`, which
+/// waits for the van, holds it still; it is switched off, and only the next
+/// offer of the depot is left to let go of the van.
+#[test]
+fn a_fire_launches_in_a_net_that_its_own_first_offer_let_go() {
+    let gate = Gate::new();
+    let waits = gate.clone();
+    let entry = NetEntry::new("depot", move |_| depot(&waits));
+    let mut wire = Wire::loaded(vec![entry], "depot");
+    let fired = |wire: &mut Wire| {
+        let answer = wire.send_and("fire", json!({}), false).pop();
+        let answer = answer.expect("an answer")["result"].take();
+        let firing = &answer["firings"][0];
+        let inside = firing.get("path").is_some();
+        (firing["transition"].clone(), inside)
+    };
+    wire.result("switch_off", json!({"transition": "Scrap"}));
+    assert_eq!(fired(&mut wire), (json!("Check in"), false));
+    assert_eq!(fired(&mut wire), (json!("Refuel"), true));
+    wire.send_and("switch_on", json!({"transition": "Scrap"}), false);
+    assert_eq!(fired(&mut wire), (json!("Check in"), false));
+    gate.open();
+    wire.1.take(1);
+    settle(&mut wire.0, &wire.1, Input::Returned, false);
+    wire.result("switch_off", json!({"transition": "Scrap"}));
+    assert_eq!(fired(&mut wire), (json!("Load"), true));
+    wire.result("inject", json!({"place": "Papers", "token": 3}));
+    assert_eq!(fired(&mut wire), (json!("Check in"), false));
 }
 
 /// Only a `fire` that names no transition is a turn (§6.3): the team has had

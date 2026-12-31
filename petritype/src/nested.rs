@@ -138,7 +138,10 @@ use crate::transition::UnderWay;
 /// goes to that net or to one inside it, by its own round, at every depth.
 /// The [`Firing`](crate::Firing) handed back says where by its
 /// [`path`](crate::Firing::path). A member that can launch and reserve
-/// nothing now is passed over, and keeps its place in the round. A round of a
+/// nothing now is passed over, and keeps its place in the round. A net inside
+/// that was passed over because the net held it still has its turn after all
+/// where the net has nothing to launch and its own offer lets go of that net:
+/// before the members that come after the net itself. A round of a
 /// concurrent run gives every member a turn, in the same order
 /// ([`drivers`](crate::drivers#nets-inside-the-net)).
 ///
@@ -1591,9 +1594,10 @@ impl Net {
     }
 
     /// The three parts of a deep step, carried into every member's turn by
-    /// `watch`: the turns ahead of this net's own, its own choice, handed
-    /// back with its seat, and the turns behind it. A firing inside is
-    /// launched or reserved there and kept in `watch`.
+    /// `watch`: the turns ahead of this net's own; its own choice, handed
+    /// back with its seat; and, where its offer launched nothing, the turns of
+    /// the nets ahead that this offer let go, and then the turns behind it. A
+    /// firing inside is launched or reserved there and kept in `watch`.
     fn step_deep_or_choose(&mut self, watch: &mut Watch) -> Result<Option<Staged>, StepError> {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
@@ -1607,10 +1611,13 @@ impl Net {
         }
         self.refuse_while_abandoned()?;
         // One walk for both parts: a turn that fires nothing changes
-        // nothing, and neither does a choice of none, so the members found
-        // for the turns ahead are where they were for the turns behind.
+        // nothing but what this net holds still, and neither does a choice of
+        // none, so the members found for the turns ahead are where they were
+        // for the turns behind.
         let members = self.members_to_ask();
-        if let Some(step) = self.take_turn_among(&members, Part::Ahead, watch)? {
+        let held = self.held_ahead(&members);
+        let ahead = self.turns_among(&members, Part::Ahead, &watch.above);
+        if let Some(step) = self.take_turn_among(&ahead, watch)? {
             return Ok(Some(Staged::Inside(step)));
         }
         if watch.blown.is_some() {
@@ -1622,9 +1629,13 @@ impl Net {
         if watch.blown.is_some() {
             return Ok(None);
         }
-        Ok(self
-            .take_turn_among(&members, Part::Behind, watch)?
-            .map(Staged::Inside))
+        // This net's offer may have ended a hold of its own, though it
+        // launched nothing: a net let go so has its turn after all, in the
+        // place it kept in the round.
+        let let_go = held.iter().filter(|held| self.is_free(held, &watch.above));
+        let mut rest: Vec<Member> = let_go.copied().collect();
+        rest.extend(self.turns_among(&members, Part::Behind, &watch.above));
+        Ok(self.take_turn_among(&rest, watch)?.map(Staged::Inside))
     }
 
     /// This net's own choice at its turn in a deep step, judged against the
@@ -1877,20 +1888,18 @@ impl Net {
         });
     }
 
-    /// One firing among the turns of one part of this net's round, among
-    /// `members`, this net's [`members`](Net::members) as they stand, tried
-    /// in order: the first member whose deep step launches or reserves a
+    /// One firing among `turns`, members of this net's round as they stand, tried
+    /// in their order: the first member whose deep step launches or reserves a
     /// firing, or fails, is the step. This net's round goes on after it once
     /// something was launched or reserved there, whatever fails after that; a
     /// member that failed before has taken no turn. `None` when none of them
     /// has anything to fire. The watch goes down with the member's turn.
     fn take_turn_among(
         &mut self,
-        members: &[Member],
-        part: Part,
+        turns: &[Member],
         watch: &mut Watch,
     ) -> Result<Option<DeepStep>, StepError> {
-        for member in self.turns_among(members, part, &watch.above) {
+        for &member in turns {
             if self.idle_member(member) {
                 continue;
             }
@@ -1937,17 +1946,31 @@ impl Net {
     /// `above` names, which the nets around hold still.
     fn turns_among(&self, members: &[Member], part: Part, above: &[NetId]) -> Vec<Member> {
         let start = self.round_goes_on_at(members);
-        // A subnet held still by a firing in flight, or a net held still
-        // for a firable transition that waits for its token, keeps its
-        // place in the round, but takes no turn.
-        let free = |member: &&Member| {
-            !self.held(member) && !self.holds_member(member.id) && !above.contains(&member.id)
-        };
         let turns = match part {
             Part::Ahead => &members[start..],
             Part::Behind => &members[..start],
         };
-        turns.iter().filter(free).copied().collect()
+        let free = turns.iter().filter(|member| self.is_free(member, above));
+        free.copied().collect()
+    }
+
+    /// Whether `member` may have a turn, `above` the nets that the nets around
+    /// this one hold still. A subnet held still by a firing in flight, or a
+    /// net held still for a firable transition that waits for its token, keeps
+    /// its place in the round, but takes no turn.
+    fn is_free(&self, member: &Member, above: &[NetId]) -> bool {
+        !self.held(member) && !self.holds_member(member.id) && !above.contains(&member.id)
+    }
+
+    /// The members ahead of this net's own turn that it holds still for a
+    /// transition of its own that waits, in their order.
+    fn held_ahead(&self, members: &[Member]) -> Vec<Member> {
+        if self.holds.is_empty() {
+            return Vec::new();
+        }
+        let ahead = members[self.round_goes_on_at(members)..].iter();
+        let held = ahead.filter(|member| self.holds_member(member.id));
+        held.copied().collect()
     }
 
     /// Where among `members`, in walk order, all of this net's or those a step

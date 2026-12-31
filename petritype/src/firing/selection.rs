@@ -1911,29 +1911,22 @@ impl Net {
 
     // ----- selection ------------------------------------------------------
 
-    /// The net's own choice of one firing, taken to be fired, among
+    /// The net's own choice of one firing among
     /// `offered`, what it is [`offered`](Net::offered) at `priority`: the
-    /// selector's answer, or the tie-break's, which moves the [round
-    /// robin](TieBreak::RoundRobin)'s cursor. `Ok(None)` when nothing is
-    /// offered.
+    /// selector's answer, or the tie-break's. `Ok(None)` when nothing is
+    /// offered. Nothing moves; [`count_choice`](Net::count_choice) moves the
+    /// cursor as the choice is launched or reserved.
     ///
     /// # Errors
     ///
     /// A choice that cannot be made: a selector that declined or answered
-    /// with a transition it was not offered. Nothing moves, the cursor
-    /// included.
+    /// with a transition it was not offered.
     pub(crate) fn choose_among(
-        &mut self,
+        &self,
         offered: &[TransitionId],
         priority: f64,
     ) -> Result<Option<Choice>, SelectionFailed> {
-        // Selection reads the net and nothing more, so it ends before the
-        // cursor is written, and a failed one writes nothing.
-        let Some(transition) = self.select_from(offered)? else {
-            return Ok(None);
-        };
-        self.count_choice(transition);
-        Ok(Some(Choice {
+        Ok(self.select_from(offered)?.map(|transition| Choice {
             transition,
             priority,
         }))
@@ -2028,7 +2021,7 @@ impl Net {
         self.select_from(offered)
     }
 
-    /// A choice taken to be fired: the [round robin](TieBreak::RoundRobin)'s
+    /// A choice launched or reserved: the [round robin](TieBreak::RoundRobin)'s
     /// cursor moves to it when the tie-break made it, under any tie-break. A
     /// selector's choice moves nothing.
     pub(crate) fn count_choice(&mut self, chosen: TransitionId) {

@@ -112,7 +112,7 @@ pub struct Net {
     /// ([`WakeLent`](crate::firing::WakeLent)); a function launched meanwhile
     /// keeps the wake itself. Never saved, duplicated or copied.
     pub(crate) wake_lent: Option<crate::firing::WakeLent>,
-    /// The tie-break's last choice taken to be fired: the cursor of
+    /// The tie-break's last choice that was launched or reserved: the cursor of
     /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
     /// memory only: never saved or duplicated.
     pub(crate) last_pick: Option<TransitionId>,

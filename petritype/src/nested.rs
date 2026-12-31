@@ -613,10 +613,7 @@ impl Watch {
         let transition = chosen.transition;
         // An observer that panics at the launch does so once the firing is
         // kept here, for the step to land it first.
-        let (firing, told) = net.keeping_panics(|net| {
-            let launched = net.launch_seated(transition, seat, chosen.priority);
-            net.start(launched)
-        });
+        let (firing, told) = net.keeping_panics(|net| net.launch_in_turn(chosen, seat));
         self.lands = net.lands_at_launch(transition, firing.id);
         self.keep(firing);
         resume(told);
@@ -626,8 +623,7 @@ impl Watch {
     /// transition that waits for its launch, and keeps its handle for the
     /// step to hand back at the top.
     fn reserve(&mut self, net: &mut Net, chosen: Choice) {
-        let transition = chosen.transition;
-        let (firing, told) = net.keeping_panics(|net| net.reserve_now(transition, chosen.priority));
+        let (firing, told) = net.keeping_panics(|net| net.reserve_in_turn(chosen));
         self.keep(firing);
         resume(told);
     }
@@ -1514,8 +1510,7 @@ impl Net {
                 let transition = chosen.transition;
                 // An observer that panics at the launch does so once the
                 // firing is in flight, and an inline one has landed.
-                let (firing, told) = self
-                    .keeping_panics(|net| net.launch_started(transition, seat, chosen.priority));
+                let (firing, told) = self.keeping_panics(|net| net.launch_in_turn(chosen, seat));
                 called.push(firing.clone());
                 // One that fails as it works the holds out leaves the firing
                 // for the call to land.
@@ -1537,8 +1532,7 @@ impl Net {
                     self.needs_no_seat(chosen.transition),
                     "an unnamed fire seats its own choice"
                 );
-                let (firing, told) =
-                    self.keeping_panics(|net| net.reserve_now(chosen.transition, chosen.priority));
+                let (firing, told) = self.keeping_panics(|net| net.reserve_in_turn(chosen));
                 called.push(firing.clone());
                 resume(told);
                 self.holds_after_fire(&watch)?;
@@ -1681,18 +1675,18 @@ impl Net {
     /// watch's thread limit, and the seat of its transition function,
     /// unless it is the choice of the net the runner stepped, which it
     /// seats itself.
-    /// The choice moves the round robin's cursor and is this net's turn. Once its
+    /// The choice moves nothing: it is this net's turn once it is launched or
+    /// reserved ([`in_turn`](Net::in_turn)). Once its
     /// first offer is known this net works out what it holds still, whatever
     /// the choice comes to ([`update_holds`](Net::update_holds)); it does so
     /// again once the choice has launched
     /// ([`holds_after_fire`](Net::holds_after_fire)).
     ///
     /// A transition whose function does not fit is not offered. Where the
-    /// system refuses a thread for the choice, both are put back,
-    /// so that the refused choice is the next one offered: while a function
+    /// system refuses a thread for the choice while a function
     /// is in flight on a thread, the limit is reached, and the choice is
     /// made again among what needs no thread; with none, the step is
-    /// refused.
+    /// refused. The refused choice is then the next one offered.
     fn own_choice(
         &mut self,
         watch: &mut Watch,
@@ -1700,7 +1694,6 @@ impl Net {
         let mut first = true;
         let seated = !watch.path.is_empty() || watch.seat_own;
         loop {
-            let before = (self.last_pick, self.last_turn);
             let thread_limit = &watch.thread_limit;
             let can_start =
                 |net: &Net, transition: TransitionId| fits(net, transition, thread_limit);
@@ -1711,10 +1704,9 @@ impl Net {
             let Some(chosen) = self.choose_among(&offered, priority)? else {
                 return Ok(None);
             };
-            // A run's spent fuse blows at a choice that would launch: the
-            // choice is undone and nothing is launched.
+            // A run's spent fuse blows at a choice that would launch, and
+            // nothing is launched.
             if watch.fuse && !self.needs_no_seat(chosen.transition) {
-                (self.last_pick, self.last_turn) = before;
                 watch.blown = Some(Blown {
                     transition: TransitionId::of(self.family(), chosen.transition.0 as usize),
                     name: self.transition_name(chosen.transition),
@@ -1722,7 +1714,6 @@ impl Net {
                 });
                 return Ok(None);
             }
-            self.took_own_turn();
             // A transition that waits for its launch is reserved, with no
             // seat.
             if !seated || self.needs_no_seat(chosen.transition) {
@@ -1731,26 +1722,55 @@ impl Net {
             // A call that waits for an async function whose executor runs on
             // the calling thread would block it.
             if watch.wait && self.waits_on_calling_thread(chosen.transition) {
-                (self.last_pick, self.last_turn) = before;
                 return Err(StepError::WaitWouldBlock(
                     self.wait_would_block(chosen.transition, None),
                 ));
             }
             match self.seat_within(chosen.transition, &watch.thread_limit) {
                 Ok(seat) => return Ok(Some((chosen, Some(seat)))),
-                Err(NoSeat::Waiting(_)) => (self.last_pick, self.last_turn) = before,
+                Err(NoSeat::Waiting(_)) => {}
                 // Its path is filled in one level at a time on the way back
                 // up.
                 Err(NoSeat::Unavailable(refused)) => {
-                    (self.last_pick, self.last_turn) = before;
                     return Err(StepError::ThreadUnavailable(refused));
                 }
                 Err(NoSeat::NoSpawner(refused)) => {
-                    (self.last_pick, self.last_turn) = before;
                     return Err(StepError::NoSpawner(refused));
                 }
             }
         }
+    }
+
+    /// Launches `chosen`, this net's own choice in a deep step, its transition
+    /// function started on `seat`.
+    fn launch_in_turn(&mut self, chosen: Choice, seat: Seat) -> Firing {
+        let launched = self.in_turn(chosen, |net| {
+            net.launch_seated(chosen.transition, seat, chosen.priority)
+        });
+        self.start(launched)
+    }
+
+    /// Reserves `chosen`, this net's own choice in a deep step, a transition
+    /// that waits for its launch.
+    fn reserve_in_turn(&mut self, chosen: Choice) -> Firing {
+        self.in_turn(chosen, |net| {
+            net.reserve_now(chosen.transition, chosen.priority)
+        })
+    }
+
+    /// Calls `begin`, which launches or reserves `chosen`, as this net's own
+    /// turn, which moves the round robin's cursor too. Both are put back where
+    /// `begin` panics, a parameter's `Clone` say: it has taken nothing then,
+    /// and a turn is used once a firing is launched or reserved. An observer's
+    /// panic is kept meanwhile ([`keeping_panics`](Net::keeping_panics)).
+    fn in_turn<R>(&mut self, chosen: Choice, begin: impl FnOnce(&mut Net) -> R) -> R {
+        let before = (self.last_pick, self.last_turn);
+        self.count_choice(chosen.transition);
+        self.took_own_turn();
+        catch_unwind(AssertUnwindSafe(|| begin(&mut *self))).unwrap_or_else(|panic| {
+            (self.last_pick, self.last_turn) = before;
+            resume_unwind(panic)
+        })
     }
 
     /// Works out what this net holds still as a fire with no transition named
@@ -1959,8 +1979,8 @@ impl Net {
     // ----- internals ------------------------------------------------------
 
     /// Records that this net took its own turn, so that its round goes on
-    /// after it. A deep step calls it for a choice of this net's own, and the
-    /// concurrent driver for a launch sweep that launched or reserved
+    /// after it. A deep step calls it as it launches or reserves this net's own
+    /// choice, and the concurrent driver for a launch sweep that launched or reserved
     /// something, which is that driver's way of taking this net's turn.
     pub(crate) fn took_own_turn(&mut self) {
         self.last_turn = Some(LastTurn {

@@ -1,12 +1,15 @@
 //! Which nets are driven, and the turns, on the wire (PROTOCOL.md §12.3 and
 //! §12.5), by the nets of the conformance net `turns`: the saved form of a net
 //! a token carries says whether the nets of each of its places are autonomous,
-//! which an `inject` sets; a `step` is no turn; and a `fire` launches in a net
-//! that its own offer let go.
+//! which an `inject` sets; a `step` is no turn; a `fire` launches in a net
+//! that its own offer let go; and one that fails before it takes anything uses
+//! no turn.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use petritype::{Lent, Net, NetBuilder, Params, TakeArc};
+use petritype::{Lent, Net, NetBuilder, Param, Params, TakeArc, TieBreak};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -226,4 +229,89 @@ fn a_step_is_no_turn() {
     assert_eq!(fired("step"), one("Forward", 0));
     assert_eq!(fired("fire"), one("Forward", 0), "the net's own turn still");
     assert_eq!(fired("fire"), one("Work", 1), "and then the worker's");
+}
+
+/// A parameter whose copy panics while it is `broken`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Limit {
+    #[serde(skip)]
+    broken: Arc<AtomicBool>,
+}
+
+impl Clone for Limit {
+    fn clone(&self) -> Limit {
+        assert!(!self.broken.load(Ordering::SeqCst), "it is broken");
+        let broken = Arc::clone(&self.broken);
+        Limit { broken }
+    }
+}
+
+/// A net of three boxes whose `{name} A` and `{name} B`, chosen by round robin,
+/// each take one and are handed a copy of `limit`; `nets` stand in it.
+fn loading(name: &str, limit: Limit, nets: Vec<Net>) -> Net {
+    let mut b = NetBuilder::new();
+    b.tie_break(TieBreak::RoundRobin);
+    b.param("limit", limit);
+    let boxes = b.place::<u32>("Boxes");
+    b.seed(boxes, [1, 2, 3]);
+    let inside = b.place_nested::<Net>("Inside");
+    b.seed(inside, nets);
+    for which in ["A", "B"] {
+        let arcs = (
+            TakeArc::new(boxes).named("box"),
+            Param::<Limit>::named("limit"),
+        );
+        b.transition(
+            format!("{name} {which}"),
+            arcs,
+            (),
+            |_: Lent<u32>, _: Limit| {},
+        )
+        .inline();
+    }
+    b.build().expect("a net of boxes")
+}
+
+/// Refused as the copy panics, a `fire` that leaves the choice to the net has
+/// used no turn of the net that was to launch, nor its round robin.
+#[test]
+fn a_launch_that_fails_before_it_takes_anything_takes_no_turn() {
+    for (inside, before, after) in [
+        (
+            false,
+            vec!["Yard A", "Van A"],
+            ["Yard B", "Van B", "Yard A"],
+        ),
+        (true, vec!["Yard A"], ["Van A", "Yard B", "Van B"]),
+    ] {
+        let broken: Arc<AtomicBool> = Arc::default();
+        let breaks = Arc::clone(&broken);
+        let factory = move |_: &Params| {
+            let of = |breaks_here: bool| Limit {
+                broken: if breaks_here {
+                    Arc::clone(&breaks)
+                } else {
+                    Arc::default()
+                },
+            };
+            let van = loading("Van", of(inside), Vec::new());
+            Ok::<_, petritype_runner::LoadError>(loading("Yard", of(!inside), vec![van]))
+        };
+        let mut wire = Wire::loaded(vec![NetEntry::new("yard", factory)], "yard");
+        let fires = |wire: &mut Wire| {
+            let fired = wire.result("fire", json!({}));
+            let transition = &fired["firings"][0]["transition"];
+            transition.as_str().expect("a name").to_owned()
+        };
+        for name in before {
+            assert_eq!(fires(&mut wire), name, "inside: {inside}");
+        }
+        broken.store(true, Ordering::SeqCst);
+        let refused = wire.answer("fire", json!({}));
+        broken.store(false, Ordering::SeqCst);
+        let words = refused["error"]["message"].as_str().expect("words");
+        assert!(words.contains("it is broken"), "{refused}");
+        let next = [(); 3].map(|()| fires(&mut wire));
+        assert_eq!(next, after, "inside: {inside}");
+    }
 }

@@ -353,7 +353,7 @@ fn inside<'n>(net: &'n Net, is: &impl Fn(&Net) -> bool) -> Option<&'n Net> {
             return None;
         }
         if let Some(subnet) = &slot.subnet {
-            return this_or_inside(&subnet.net, is);
+            return this_or_inside(subnet.net(), is);
         }
         let nested = slot.meta.nested?;
         slot.tokens.iter().find_map(|(_, value)| {

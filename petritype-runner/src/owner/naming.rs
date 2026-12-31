@@ -469,6 +469,9 @@ pub(super) fn said_nets<'a>(
             _ => Vec::new(),
         },
         NetError::BeingRead { path, .. } => way_nets(asked, path),
+        NetError::SubnetInUse(waits) => {
+            way_nets(asked, waits.holder.path.as_deref().unwrap_or_default())
+        }
         NetError::ThreadUnavailable(refused) => way_nets(asked, &refused.path),
         NetError::NoSpawner(refused) => way_nets(asked, &refused.path),
         NetError::WaitWouldBlock(refused) => way_nets(asked, &refused.path),

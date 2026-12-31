@@ -209,7 +209,7 @@ impl Net {
                     meta: Clone::clone(&slot.meta),
                     tokens,
                     taken: Vec::new(),
-                    coming: 0,
+                    coming: 0.into(),
                     subnet: None,
                     quantity: holder.quantity.clone(),
                 }))
@@ -226,7 +226,7 @@ impl Net {
                 let subnet = slot.subnet.as_deref()?;
                 Some(
                     subnet
-                        .net
+                        .net()
                         .snapshot()
                         .map(|copy| (PlaceId(index as u32), copy)),
                 )

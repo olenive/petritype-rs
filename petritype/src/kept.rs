@@ -338,6 +338,18 @@ pub(crate) enum Part {
     HeldBack,
 }
 
+/// What a change that a net makes at a port of its subnet changes there
+/// ([`Kept::mark_from_around`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtAPort {
+    /// The tokens or the amount.
+    Tokens,
+    /// What a firing that took tokens there held, as it lands.
+    Levels,
+    /// A key of the library's of a token there, and nothing else.
+    NetKeys,
+}
+
 /// What a net keeps between calls, and what tells it which answers a change
 /// reaches. In memory only: never saved, duplicated or copied.
 pub(crate) struct Kept {
@@ -420,7 +432,7 @@ pub(crate) struct Kept {
     pub(crate) changing: u32,
     /// Whether a change of the net around, not yet whole, reached a port
     /// of this net through a window: nothing is noted until it is.
-    pub(crate) held_by_around: bool,
+    pub(crate) held_by_around: std::sync::atomic::AtomicBool,
     /// The room a firing of a net around reserved in this net's places, by
     /// place, as the answers were worked out under it
     /// ([`Net::held_room`]): a hold that starts or lapses changes no place
@@ -573,6 +585,11 @@ impl Kept {
         let mut on_level: Vec<Vec<TransitionId>> = vec![Vec::new(); places.len()];
         for (index, slot) in transitions.iter().enumerate() {
             let transition = TransitionId::new(index as u32);
+            // A subnet that a read arc reads whole reaches those that change it at its
+            // ports too: they wait for its readers.
+            for place in &slot.apart {
+                on_place[place.0 as usize].push(transition);
+            }
             // A binding function reads the level of each place it is
             // handed one of, a place without a capacity included.
             for place in levels_read(slot) {
@@ -655,7 +672,7 @@ impl Kept {
             }),
             subnets_to_note: std::sync::atomic::AtomicBool::new(false),
             changing: 0,
-            held_by_around: false,
+            held_by_around: std::sync::atomic::AtomicBool::new(false),
             held_room: Mutex::new(Vec::new()),
         }
     }
@@ -851,15 +868,22 @@ impl Kept {
     /// `places`, from a reading, through the locks: what a hold on the net
     /// that starts or lapses changes ([`Net::forget_held`]).
     fn mark_on_places(&self, places: &[PlaceId]) {
-        let mut answers = self.lock();
-        let mut waits = self.waits();
-        for place in places {
-            for transition in self.on_place.get(place.0 as usize).into_iter().flatten() {
-                answers[transition.0 as usize] = None;
-                Kept::pend(&self.timed, &mut waits, transition.0 as usize);
-            }
+        let on = |place: &PlaceId| self.on_place.get(place.0 as usize).into_iter().flatten();
+        self.mark_each(places.iter().flat_map(on).copied());
+        self.forget_summary_from_around();
+    }
+
+    /// Marks the answers of `transitions`, through the locks.
+    fn mark_each(&self, transitions: impl Iterator<Item = TransitionId>) {
+        let (mut answers, mut waits) = (self.lock(), self.waits());
+        for transition in transitions {
+            answers[transition.0 as usize] = None;
+            Kept::pend(&self.timed, &mut waits, transition.0 as usize);
         }
-        drop((answers, waits));
+    }
+
+    /// [`forget_summary`](Kept::forget_summary), through the locks.
+    pub(crate) fn forget_summary_from_around(&self) {
         if let Some(completion) = &self.completion {
             completion.kept().changed();
         }
@@ -868,6 +892,33 @@ impl Kept {
             .readiness
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Marks what a change that the net around made at `port` reaches, as
+    /// [`mark_on_place`](Kept::mark_on_place), [`mark_levels`](Kept::mark_levels) and
+    /// [`mark_net_keys`](Kept::mark_net_keys) do for one of this net's own, but through
+    /// the locks.
+    pub(crate) fn mark_from_around(&self, port: PlaceId, what: AtAPort) {
+        let reached =
+            |lists: &[Vec<TransitionId>]| lists.get(port.0 as usize).cloned().unwrap_or_default();
+        let marked = match what {
+            AtAPort::Tokens => reached(&self.on_place),
+            AtAPort::Levels => reached(&self.on_level),
+            AtAPort::NetKeys => {
+                let readers = self.on_net_keys.iter().filter(|(on, _)| *on == port);
+                readers.map(|&(_, transition)| transition).collect()
+            }
+        };
+        if what == AtAPort::Levels && marked.is_empty() {
+            return;
+        }
+        self.mark_each(marked.into_iter());
+        if what != AtAPort::Levels
+            && let Some(completion) = &self.completion
+        {
+            completion.kept().place_changed(port);
+        }
+        self.forget_summary_from_around();
     }
 
     /// Marks the answers of the transitions that name the parameter at
@@ -1014,7 +1065,7 @@ fn on_net_keys(
     let mut found = Vec::new();
     for (index, slot) in transitions.iter().enumerate() {
         for ((place, _), filter) in slot.inputs.iter().zip(&slot.filters) {
-            let meta = &places[place.0 as usize].meta;
+            let meta = crate::net::arc_meta(places, *place);
             let reads = |filter: &crate::filter::Filter| filter.reads_a_net_key(meta);
             let each = (*place, TransitionId::new(index as u32));
             if filter.as_ref().is_some_and(reads) && !found.contains(&each) {
@@ -1091,16 +1142,25 @@ impl Net {
             self.note_port(place);
             return;
         };
-        if let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut() {
-            // The net around made this change, and has marked its own side.
-            subnet.net.kept.mark_on_place(window.port);
-            // Its timed transitions are noted with this net's change, and
-            // not before it is whole.
-            if subnet.net.kept.any_timed() {
-                *self.kept.subnets_to_note.get_mut() = true;
-                if self.kept.changing > 0 {
-                    subnet.net.kept.held_by_around = true;
-                }
+        // The net around made this change, and has marked its own side.
+        self.mark_subnet(window, AtAPort::Tokens);
+        self.whole_subnet_changed(window.subnet);
+    }
+
+    /// Marks what a change of this net's own at a port reaches in the subnet behind
+    /// `window`: through its locks, since a firing may be reading it whole.
+    fn mark_subnet(&self, window: crate::place::Window, what: AtAPort) {
+        let Some(subnet) = self.subnet(window.subnet) else {
+            return;
+        };
+        subnet.kept.mark_from_around(window.port, what);
+        // Its timed transitions are noted with this net's change, and not before it is
+        // whole.
+        if subnet.kept.any_timed() {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            self.kept.subnets_to_note.store(true, relaxed);
+            if self.kept.changing > 0 {
+                subnet.kept.held_by_around.store(true, relaxed);
             }
         }
     }
@@ -1155,14 +1215,14 @@ impl Net {
         let Some(subnet) = self
             .places
             .get_mut(place.0 as usize)
-            .and_then(|slot| slot.subnet.as_deref_mut())
+            .and_then(crate::place::PlaceSlot::subnet_net_mut)
         else {
             return;
         };
-        let ports = subnet.net.kept.take_ports();
-        let level_ports = subnet.net.kept.take_level_ports();
-        let net_key_ports = std::mem::take(&mut subnet.net.kept.net_key_ports);
-        for token in std::mem::take(&mut subnet.net.kept.changed_at_ports.1) {
+        let ports = subnet.kept.take_ports();
+        let level_ports = subnet.kept.take_level_ports();
+        let net_key_ports = std::mem::take(&mut subnet.kept.net_key_ports);
+        for token in std::mem::take(&mut subnet.kept.changed_at_ports.1) {
             self.kept.shared_answers.forget(Some(place), token);
         }
         let windows = |places: &[crate::place::PlaceSlot], port: PlaceId| -> Vec<PlaceId> {
@@ -1177,6 +1237,7 @@ impl Net {
                 .map(|(index, _)| PlaceId(index as u32))
                 .collect()
         };
+        self.whole_subnet_changed(place);
         for port in ports {
             for window in windows(&self.places, port) {
                 self.kept.mark_on_place(window);
@@ -1222,15 +1283,7 @@ impl Net {
             let Some(window) = window else {
                 continue;
             };
-            if let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut() {
-                subnet.net.kept.mark_levels(window.port);
-                if subnet.net.kept.any_timed() {
-                    *self.kept.subnets_to_note.get_mut() = true;
-                    if self.kept.changing > 0 {
-                        subnet.net.kept.held_by_around = true;
-                    }
-                }
-            }
+            self.mark_subnet(window, AtAPort::Levels);
         }
     }
 
@@ -1238,6 +1291,26 @@ impl Net {
     /// changed.
     pub(crate) fn mark_transition(&mut self, transition: TransitionId) {
         self.kept.mark(transition);
+        // Where it reads a subnet whole or changes it at a port, its firings keep others
+        // waiting there.
+        for at in 0..self.transitions[transition.0 as usize].apart.len() {
+            let place = self.transitions[transition.0 as usize].apart[at];
+            self.kept.mark_on_place(place);
+        }
+    }
+
+    /// Marks what a change of the subnet of `place`, or of what stands at its ports,
+    /// reaches among the transitions that read it whole, and forgets what this net's
+    /// functions answered of it in the piece of work under way.
+    pub(crate) fn whole_subnet_changed(&mut self, place: PlaceId) {
+        let subnet = self.places[place.0 as usize].subnet.as_deref();
+        if subnet.is_none_or(|subnet| subnet.whole.is_empty()) {
+            return;
+        }
+        self.kept.mark_on_place(place);
+        let token = crate::place::whole_subnet(place);
+        self.kept.filter_answers.forget(token);
+        self.kept.shared_answers.forget(None, token);
     }
 
     /// Marks everything: the net's tokens, parameters or switches were
@@ -1567,13 +1640,17 @@ impl Net {
         // The room a firing of a net around holds here is taken, as the
         // places count it (PROTOCOL.md §12.3).
         let held = self.held_room();
-        answer.launch = search_setting_aside(
-            self,
-            slot,
-            Busy::launching(),
-            &mut Aside::reserving(&held),
-            notes,
-        );
+        // None while another firing keeps it from a subnet, whatever tokens it finds.
+        answer.launch = match self.is_kept_from_a_subnet(index) {
+            true => None,
+            false => search_setting_aside(
+                self,
+                slot,
+                Busy::launching(),
+                &mut Aside::reserving(&held),
+                notes,
+            ),
+        };
         // Where it cannot launch, the search counting the tokens in use:
         // where none is in use, it walks the same choices, and reads every
         // answer from the notes.
@@ -1725,7 +1802,10 @@ impl Net {
         let Some(launch) = launch.filter(|_| slot.switched_on) else {
             return (0, None);
         };
-        let room = slot.room();
+        let room = match self.fires_one_at_a_time(index) {
+            true => slot.room().min(1),
+            false => slot.room(),
+        };
         // The tokens the bindings found take and read, and the room in
         // places with a capacity they reserve, beside what a firing of a net
         // around holds here.
@@ -2014,7 +2094,7 @@ impl Net {
                 continue;
             }
             if let Some(subnet) = &slot.subnet {
-                visit(&subnet.net);
+                visit(subnet.net());
                 continue;
             }
             let Some(nested) = slot.meta.nested else {

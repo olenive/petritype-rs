@@ -781,7 +781,7 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
         let status = net.transition_status(crush).unwrap();
         assert_eq!(net.transition_statuses()[crush.index() as usize], status);
         let failure = status.failure_inside.unwrap();
-        assert_eq!((failure.token.place, failure.token.id), (cars, token));
+        assert_eq!((failure.token.place, failure.token.id), (cars, Some(token)));
         assert_eq!(failure.path.len(), depth);
         let own = PathStep::Token {
             place: cars,
@@ -1014,7 +1014,7 @@ fn an_arc_that_found_its_tokens_names_no_failure_inside() {
                 let status = net.transition_status(crush).unwrap();
                 assert!(!status.enabled, "{what}");
                 assert_eq!(net.transition_statuses()[crush.index() as usize], status);
-                let named = status.failure_inside.map(|failure| failure.token.id);
+                let named = status.failure_inside.and_then(|failure| failure.token.id);
                 let expected = (found < needs).then_some(failing);
                 assert_eq!(named, expected, "{what}");
                 let refused = try_fire(&mut net, "Crush").unwrap_err();
@@ -1024,7 +1024,7 @@ fn an_arc_that_found_its_tokens_names_no_failure_inside() {
                 match *reason {
                     NotEnabledReason::NoBinding => assert_eq!(expected, None, "{what}"),
                     NotEnabledReason::FailureInside { failure, .. } => {
-                        assert_eq!(expected, Some(failure.token.id), "{what}");
+                        assert_eq!(expected, failure.token.id, "{what}");
                     }
                     other => panic!("{what}: {other}"),
                 }
@@ -1080,7 +1080,7 @@ fn car_named(net: &Net) -> Option<usize> {
     assert_eq!(net.transition_statuses()[crush.index() as usize], status);
     let failure = status.failure_inside?;
     let cars = ids(net, "Cars");
-    cars.iter().position(|&id| id == failure.token.id)
+    cars.iter().position(|&id| Some(id) == failure.token.id)
 }
 
 /// The slip names Ann, whose car's guard fails. Ben has a quiescent car, which is of no use
@@ -1581,7 +1581,7 @@ fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
             assert!(!status.enabled && !status.enabling_failed, "{what}");
             assert_eq!(net.transition_statuses()[close.index() as usize], status);
             let failure = status.failure_inside;
-            assert_eq!(failure.as_ref().map(|it| it.token.id), token, "{what}");
+            assert_eq!(failure.as_ref().and_then(|it| it.token.id), token, "{what}");
             let refused = try_fire(&mut net, "Close yard").unwrap_err();
             let words = refused.to_string();
             let NetError::NotEnabled { reason, .. } = refused else {
@@ -1627,7 +1627,7 @@ fn an_inhibitor_arc_with_a_further_filter_names_the_failure_of_a_car_that_it_cou
         let close = net.transition_named("Close yard").unwrap();
         let status = net.transition_status(close).unwrap();
         assert!(!status.enabled && !status.enabling_failed);
-        let token = status.failure_inside.map(|failure| failure.token.id);
+        let token = status.failure_inside.and_then(|failure| failure.token.id);
         token.map(|token| {
             ids(&net, "Cars")
                 .iter()

@@ -99,7 +99,7 @@ use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId};
 use crate::index::{KeyIndex, matching};
 use crate::keys::{KeyValue, key_at, keys_at};
-use crate::net::{Net, slot_of};
+use crate::net::{Net, arc_meta, arc_slot};
 use crate::net_keys::{NetKey, Takes, Verdict};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
@@ -554,7 +554,7 @@ pub(crate) fn accepted_beside(
         .flat_map(|(_, (_, chosen))| chosen.positions())
         .collect();
     others.sort_unstable();
-    let slot = slot_of(&net.places, place);
+    let slot = arc_slot(&net.places, place);
     search
         .free_matches(arc, place, None, &others, usize::MAX)
         .into_iter()
@@ -972,7 +972,7 @@ impl<'s> Search<'s> {
         let over_all = self.transition.filters[arc]
             .as_ref()
             .is_some_and(|filter| filter.over_all().is_some());
-        let (false, Some(slot)) = (over_all, slot_of(self.places, place)) else {
+        let (false, Some(slot)) = (over_all, arc_slot(self.places, place)) else {
             return;
         };
         let alone = self
@@ -994,7 +994,7 @@ impl<'s> Search<'s> {
 
     /// Whether the tokens of `place` carry nets.
     fn holds_nets(&self, place: PlaceId) -> bool {
-        self.places[place.0 as usize].meta.nested.is_some()
+        arc_meta(self.places, place).nested.is_some()
     }
 
     /// The filter of the arc at `arc`, its parameters read, never pinned.
@@ -1152,7 +1152,7 @@ impl<'s> Search<'s> {
         place: PlaceId,
         resolved: &Resolved<'_>,
     ) -> Box<dyn Iterator<Item = (usize, TokenId)> + '_> {
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Box::new(std::iter::empty());
         };
         matching(self.places, self.index, place, resolved, move |at| {
@@ -1305,7 +1305,7 @@ impl<'s> Search<'s> {
             // How many there are with each key of an arc that reads, which has one
             // token for every time of a batch firing.
             let mut found: HashMap<Vec<Option<KeyValue>>, usize> = HashMap::new();
-            let slot = slot_of(self.places, place)?;
+            let slot = arc_slot(self.places, place)?;
             let mut accepted = self.tokens(arc, place, self.plain(arc));
             let enough = accepted.any(|(at, _)| {
                 if !pairs(at) {
@@ -1344,7 +1344,7 @@ impl<'s> Search<'s> {
         other: usize,
     ) -> Box<dyn Iterator<Item = usize> + '_> {
         let ((place, _), (on, _)) = (self.transition.inputs[arc], self.transition.inputs[other]);
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Box::new(std::iter::empty());
         };
         let filter = self.transition.filters[other].as_ref();
@@ -1364,7 +1364,7 @@ impl<'s> Search<'s> {
     /// place chose in `found`.
     fn left_by(&self, arc: usize, found: &Found) -> Chosen {
         let (place, _) = self.transition.inputs[arc];
-        let slot = slot_of(self.places, place);
+        let slot = arc_slot(self.places, place);
         let busy = self.busy.for_arc(self.transition, arc, slot);
         let inputs = self.transition.inputs.iter().zip(found).enumerate();
         let mut beside: Vec<usize> = inputs
@@ -1396,7 +1396,7 @@ impl<'s> Search<'s> {
             chosen.truncate(most);
             return chosen;
         }
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Vec::new();
         };
         let aside = self.aside.taken.of(place);
@@ -1426,7 +1426,7 @@ impl<'s> Search<'s> {
         busy: Option<Busy>,
         beside: &[usize],
     ) -> Vec<(usize, TokenId)> {
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Vec::new();
         };
         let aside = self.aside.taken.of(place);
@@ -1472,7 +1472,7 @@ impl<'s> Search<'s> {
     /// token it is not handed): what holds the arc back, which waits for
     /// those and for no other.
     fn busy_match(&self, arc: usize, place: PlaceId, busy: Option<Busy>) -> bool {
-        let (Some(busy), Some(slot)) = (busy, slot_of(self.places, place)) else {
+        let (Some(busy), Some(slot)) = (busy, arc_slot(self.places, place)) else {
             return false;
         };
         self.would_take(arc, place, slot, |at| busy.holds(slot, at))
@@ -1556,7 +1556,7 @@ impl<'s> Search<'s> {
                     arc,
                     place,
                     self.busy
-                        .for_arc(transition, arc, slot_of(self.places, place)),
+                        .for_arc(transition, arc, arc_slot(self.places, place)),
                 )
             {
                 return None;
@@ -1739,7 +1739,7 @@ impl<'s> Search<'s> {
         let transition = self.transition;
         let (place, kind) = transition.inputs[arc];
         let filter = transition.filters[arc].as_ref();
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Candidates::none();
         };
         let busy = self.busy.for_arc(transition, arc, Some(slot));
@@ -1865,7 +1865,7 @@ impl<'s> Search<'s> {
             let Some(Some(Chosen::One(at, _))) = chosen.get(pin.from) else {
                 return Candidates::none();
             };
-            let Some(from) = slot_of(self.places, transition.inputs[pin.from].0) else {
+            let Some(from) = arc_slot(self.places, transition.inputs[pin.from].0) else {
                 return Candidates::none();
             };
             resolved.pin(&pin.key, key_at(from, *at, &pin.from_key));
@@ -2089,7 +2089,7 @@ impl<'s> Search<'s> {
             if positions.len() < at_least as usize || (self.limits && above) {
                 return false;
             }
-            let Some(slot) = slot_of(self.places, place) else {
+            let Some(slot) = arc_slot(self.places, place) else {
                 return false;
             };
             // An arc of one token hands it as it is.
@@ -2142,7 +2142,7 @@ impl<'s> Search<'s> {
                     arc,
                     place,
                     self.busy
-                        .for_arc(transition, arc, slot_of(self.places, place)),
+                        .for_arc(transition, arc, arc_slot(self.places, place)),
                 )
             {
                 return false;
@@ -2365,7 +2365,7 @@ impl<'s> Search<'s> {
     fn candidates_decided(&self, arc: usize, chosen: &[Option<Chosen>]) -> Vec<(usize, TokenId)> {
         let transition = self.transition;
         let (place, _) = transition.inputs[arc];
-        let Some(slot) = slot_of(self.places, place) else {
+        let Some(slot) = arc_slot(self.places, place) else {
             return Vec::new();
         };
         let busy = Busy::launching().for_arc(transition, arc, Some(slot));
@@ -2523,7 +2523,7 @@ impl<'s> Search<'s> {
             return answer.clone();
         }
         let token = |arc: usize, at: usize| -> &dyn Any {
-            let slot = slot_of(self.places, transition.inputs[arc].0)
+            let slot = arc_slot(self.places, transition.inputs[arc].0)
                 .expect("a chosen token's place is in the net");
             &*slot.tokens[at].1
         };
@@ -2702,7 +2702,7 @@ impl<'s> Search<'s> {
                 unreachable!("the build checked it gives the arcs it decides");
             };
             let place = transition.inputs[arc].0;
-            let slot = slot_of(self.places, place).expect("an arc's place is in the net");
+            let slot = arc_slot(self.places, place).expect("an arc's place is in the net");
             let free = handed[asked]
                 .0
                 .as_ref()
@@ -3011,7 +3011,7 @@ pub(crate) fn handed<'a, 'c>(
 ) -> Vec<GuardInput<'a>> {
     let mut amounts = amounts.iter();
     let token = |arc: usize, at: usize| -> &'a dyn Any {
-        let slot = slot_of(places, transition.inputs[arc].0)
+        let slot = arc_slot(places, transition.inputs[arc].0)
             .expect("a chosen token's place is in the net");
         &*slot.tokens[at].1
     };

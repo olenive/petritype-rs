@@ -652,6 +652,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::SelectionFailed(failed) => selection(failed),
         NetError::CarrierBusy { .. } => Said::named(carrier_busy_pieces(error)),
         NetError::TokensBeingRead { .. } => Said::named(tokens_being_read_pieces(error)),
+        NetError::SubnetInUse(waits) => Said::named(waits.pieces()),
         NetError::NotOutermost { net, act } => Said::named(not_outermost_pieces(*net, act)),
         NetError::NetHeld(refused) => Said::named(refused.pieces()),
         NetError::DueFirst(refused) => Said::named(refused.pieces()),
@@ -1386,6 +1387,7 @@ mod tests {
             ),
             (
                 Box::new(NetError::SubnetHeld {
+                    reads: false,
                     place: "Level".to_owned(),
                     transition,
                     name: "Enter".to_owned(),

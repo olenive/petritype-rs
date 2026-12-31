@@ -219,6 +219,7 @@ use crate::builder::faults::OfArcs;
 use crate::error::{BindingFunctionRefusal, LevelRefusal, LevelRefused};
 use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
+use crate::net::arc_meta;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::quantity::{
@@ -1394,7 +1395,7 @@ pub(crate) fn check(
         let (function, name) = (named(), asks[at].clone());
         refused.push((Vec::new(), R::AskedTwice { function, name }));
     }
-    let meta = |place: PlaceId| &places[place.0 as usize].meta;
+    let meta = |place: PlaceId| arc_meta(places, place);
     // The names it asks for as candidates: the arcs it decides, where they
     // are input arcs that take.
     let decided_names: Vec<&String> = function

@@ -303,10 +303,13 @@ pub enum WaitingUse {
     Handed,
     /// None of those: another token at one of its places.
     AtPlace,
+    /// Change, at its ports, a subnet that another firing reads whole.
+    Change,
 }
 
 /// A token a [`Waiting`] names: `{place, port?, id}`, a port's by its
-/// pair, its id a string.
+/// pair, its id a string; or, with no `id`, the subnet of the subnet place `place`,
+/// which a read arc reads whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingToken {
     /// The place, or the subnet place whose port it is.
@@ -314,8 +317,9 @@ pub struct WaitingToken {
     /// The port, for a token at one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
-    /// Its id there.
-    pub id: String,
+    /// Its id there; absent for a subnet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// What a transition with no binding waits for along an arc whose filter
@@ -335,7 +339,7 @@ pub struct WorkInside {
 /// Why the filter of an arc of a transition with no binding refused a token
 /// for its key `quiescent` or `completed`: a guard, a filter or a binding function
 /// failed as the nets the token carries were judged, so the key is false (PROTOCOL.md
-/// §5.2): `{key, place, port?, token, path, nested_id, transition?, criterion?,
+/// §5.2): `{key, place, port?, token?, path, nested_id, transition?, criterion?,
 /// error_type, message}`, one of `transition` and `criterion`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureInside {
@@ -346,8 +350,9 @@ pub struct FailureInside {
     /// The port, for a token at a port of a subnet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
-    /// The token's id there.
-    pub token: String,
+    /// The token's id there; absent where the arc reads the whole subnet of `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// The way down from the loaded net to the net in which the function
     /// failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

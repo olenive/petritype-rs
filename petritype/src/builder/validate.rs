@@ -17,7 +17,7 @@ use crate::ids::{FiringId, PlaceId, TransitionId};
 use crate::index::KeyIndex;
 use crate::keys::{ShownNetKeys, ShowsNetKeys};
 use crate::nested::forget_inner_events;
-use crate::net::Net;
+use crate::net::{Net, arc_meta};
 use crate::net_keys::NetKey;
 use crate::place::{ErasedToken, PlaceSlot, Window};
 use crate::priority::PriorityInfo;
@@ -688,7 +688,7 @@ impl NetBuilder {
             // A subnet comes under this net's clock, which no net with a firing
             // reserved or in flight does.
             if let Some(subnet) = &slot.subnet
-                && let Err(refusal) = subnet.net.check_landed_in_tree()
+                && let Err(refusal) = subnet.net().check_landed_in_tree()
             {
                 faults.add(
                     of(index, OfPlace::Type),
@@ -708,7 +708,7 @@ impl NetBuilder {
                 Some(window) => {
                     let subnet = self.places[window.subnet.0 as usize].subnet.as_ref();
                     subnet.map_or(0, |subnet| {
-                        subnet.net.places[window.port.0 as usize].tokens.len()
+                        subnet.net().places[window.port.0 as usize].tokens.len()
                     })
                 }
                 None if capacity == 0 => {
@@ -1165,7 +1165,10 @@ impl NetBuilder {
         // limits, or has no number: a later one there is judged alone.
         let mut judged: Vec<PlaceId> = Vec::new();
         for (arc, &(place, kind)) in slot.inputs.iter().enumerate() {
-            let meta = &self.places[place.0 as usize].meta;
+            let meta = arc_meta(&self.places, place);
+            // A read arc may name a subnet place, and then reads the whole subnet.
+            let on_a_subnet = self.places[place.0 as usize].meta.subnet;
+            let whole = on_a_subnet && kind.does == Does::Read && kind.count == Count::One;
             let mut refuse = |refusal: BuildError| refused.push((Part::Input(arc), refusal));
             let (transition, name) = (&slot.name, &slot.input_names[arc]);
             if kind.count == Count::Number(0) {
@@ -1183,18 +1186,18 @@ impl NetBuilder {
                     also: Box::default(),
                 });
             }
-            // A subnet place holds no tokens, so an arc on it would read
-            // or write nothing. The typed API cannot name one (a
+            // A subnet place holds no tokens, so any other arc on it would
+            // read or write nothing. The typed API cannot make one (a
             // `SubnetRef` is no `PlaceRef`), so this is the defence behind
             // that.
-            if meta.subnet {
+            if on_a_subnet && !whole {
                 refuse(BuildError::ArcOnSubnetPlace {
                     transition: transition.clone(),
                     place: meta.name.clone(),
                     also: Box::default(),
                 });
             }
-            let on_tokens = self.holds_tokens(place);
+            let on_tokens = self.holds_tokens(place) || whole;
             if let Some(filter) = &slot.filters[arc] {
                 // A filter over all stands alone on an arc that takes or
                 // reads all, and nowhere else.
@@ -1625,7 +1628,7 @@ impl NetBuilder {
         let port = meta.window.map(|window| {
             let subnet = self.places[window.subnet.0 as usize].subnet.as_deref();
             let subnet = subnet.expect("a window's place holds a subnet");
-            (&subnet.net, window.port)
+            (subnet.net(), window.port)
         });
         let of_the_port = port.into_iter().flat_map(|(net, port)| {
             let tokens = net.places[port.0 as usize].tokens.iter();
@@ -1779,7 +1782,7 @@ impl NetBuilder {
                 window.is_some_and(|Window { subnet, port }| {
                     let subnet = self.places[subnet.0 as usize].subnet.as_deref();
                     let criteria =
-                        subnet.map_or(&[][..], |subnet| subnet.net.completion_criteria());
+                        subnet.map_or(&[][..], |subnet| subnet.net().completion_criteria());
                     criteria.iter().any(|criterion| criterion.place == port)
                 })
             });
@@ -1817,6 +1820,36 @@ impl NetBuilder {
             }
         }
 
+        // The subnets that a read arc reads whole, and who waits for whom at each.
+        for at in 0..self.places.len() {
+            let place = PlaceId(at as u32);
+            let every =
+                || (0..self.transitions.len()).map(|index| (index, &self.transitions[index]));
+            let reads = |slot: &TransitionSlot| slot.inputs.iter().any(|(on, _)| *on == place);
+            let id = |index: usize| TransitionId::new(index as u32);
+            if !self.places[at].meta.subnet || !every().any(|(_, slot)| reads(slot)) {
+                continue;
+            }
+            let whole = every().filter(|(_, slot)| reads(slot));
+            let whole: Vec<TransitionId> = whole.map(|(index, _)| id(index)).collect();
+            let changed_by = every().filter(|(_, slot)| {
+                crate::whole_subnet::port_use(slot, &self.places, place).is_some()
+            });
+            let changed_by: Vec<TransitionId> = changed_by.map(|(index, _)| id(index)).collect();
+            for transition in whole.iter().chain(&changed_by) {
+                let apart = &mut self.transitions[transition.0 as usize].apart;
+                if !apart.contains(&place) {
+                    apart.push(place);
+                }
+            }
+            let subnet = self.places[at].subnet.as_deref_mut();
+            let subnet = subnet.expect("a subnet place holds its subnet");
+            subnet.through.extend(&whole);
+            subnet.through.sort_unstable();
+            subnet.through.dedup();
+            (subnet.whole, subnet.changed_by) = (whole, changed_by);
+        }
+
         // The entries of the reach of each arc that takes from a window:
         // its subnet checks a net arriving at the port against them as
         // against its own arcs, whichever net it arrives by.
@@ -1832,11 +1865,9 @@ impl NetBuilder {
                 ) else {
                     continue;
                 };
-                let subnet = &mut self.places[window.subnet.0 as usize]
-                    .subnet
-                    .as_mut()
-                    .expect("a window's place holds a subnet")
-                    .net;
+                let subnet = self.places[window.subnet.0 as usize]
+                    .subnet_net_mut()
+                    .expect("a window's place holds a subnet");
                 for (reach, rule) in reaches.iter().zip(rules.iter()) {
                     subnet.reached_around.push(crate::reach::ReachedAround {
                         port: window.port,
@@ -1854,8 +1885,8 @@ impl NetBuilder {
         });
         let waits_for_nets = (0..self.transitions.len())
             .filter(|&index| {
-                self.transitions[index].inputs.iter().any(|(place, kind)| {
-                    !kind.inhibits() && self.places[place.0 as usize].meta.nested.is_some()
+                self.transitions[index].inputs.iter().any(|&(place, kind)| {
+                    !kind.inhibits() && arc_meta(&self.places, place).nested.is_some()
                 })
             })
             .collect();

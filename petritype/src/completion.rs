@@ -714,10 +714,11 @@ impl Net {
             told.extend(FromFiring::of(slot, flight, at).map(|from| (window, from)));
         }
         for (window, from) in told {
-            if let Some(kept) = self.subnet_completion(window.subnet) {
+            if let Some(mut kept) = self.subnet_completion(window.subnet) {
                 kept.changed();
                 kept.from_around.push((firing, window.port, from));
             }
+            self.whole_subnet_changed(window.subnet);
         }
     }
 
@@ -727,18 +728,21 @@ impl Net {
             return;
         }
         for index in 0..self.places.len() {
-            if let Some(kept) = self.subnet_completion(PlaceId(index as u32)) {
+            let place = PlaceId(index as u32);
+            if let Some(mut kept) = self.subnet_completion(place) {
                 kept.changed();
                 kept.from_around.retain(|(by, _, _)| *by != firing);
+            } else {
+                continue;
             }
+            self.whole_subnet_changed(place);
         }
     }
 
     /// What the subnet at `place`, if one is there, keeps of its criteria.
-    fn subnet_completion(&mut self, place: PlaceId) -> Option<&mut KeptCompletion> {
-        let subnet = self.places[place.0 as usize].subnet.as_deref_mut()?;
-        let completion = subnet.net.kept.completion.as_deref_mut()?;
-        Some(completion.kept_mut())
+    fn subnet_completion(&self, place: PlaceId) -> Option<MutexGuard<'_, KeptCompletion>> {
+        let completion = self.subnet(place)?.kept.completion.as_deref()?;
+        Some(completion.kept())
     }
 
     /// The criterion at `place` as what could not be judged, with `error`.

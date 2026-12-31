@@ -520,8 +520,8 @@ impl Net {
         self.state_counter = 0;
         self.forget_events();
         for slot in &mut self.places {
-            if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.forget_setup();
+            if let Some(subnet) = slot.subnet_net_mut() {
+                subnet.forget_setup();
             }
         }
     }
@@ -535,12 +535,12 @@ impl Net {
             self.params.iter_mut().for_each(ParamSlot::take_as_built);
         }
         for slot in &mut self.places {
-            let Some(subnet) = slot.subnet.as_deref_mut() else {
+            let entry = form.get("marking").and_then(|m| m.get(&slot.meta.name));
+            let Some(subnet) = slot.subnet_net_mut() else {
                 continue;
             };
-            let entry = form.get("marking").and_then(|m| m.get(&slot.meta.name));
             if let Some(entry) = entry.and_then(|e| e.get(0)).and_then(Value::as_object) {
-                subnet.net.take_params_as_built(entry);
+                subnet.take_params_as_built(entry);
             }
         }
     }
@@ -555,8 +555,8 @@ impl Net {
         }
         self.next_firing = FiringId::FIRST;
         for slot in &mut self.places {
-            if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.forget_firings();
+            if let Some(subnet) = slot.subnet_net_mut() {
+                subnet.forget_firings();
             }
         }
     }

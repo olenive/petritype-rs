@@ -205,7 +205,7 @@ impl Net {
             }
             let (place, name) = (PlaceId(index as u32), &slot.meta.name);
             if let Some(subnet) = &slot.subnet {
-                match subnet.net.saved_value() {
+                match subnet.net().saved_value() {
                     Ok(saved) => {
                         marking.insert(name.clone(), vec![saved]);
                     }
@@ -568,7 +568,7 @@ impl Net {
             self.transitions[transition.0 as usize].switched_on = switched_on;
         }
         for (place, autonomous) in decoded.autonomous {
-            self.places[place].meta.autonomous = autonomous;
+            self.places[place].set_autonomous(autonomous);
         }
         if let Some(fired) = decoded.fired {
             for (slot, counts) in self.transitions.iter_mut().zip(fired.counts) {
@@ -594,7 +594,7 @@ impl Net {
     pub(crate) fn share_clock_in_subnets(&self) {
         for slot in &self.places {
             if let Some(subnet) = slot.subnet.as_deref() {
-                subnet.net.share_clock_in_subnets();
+                subnet.net().share_clock_in_subnets();
             }
         }
         self.share_clock_within();
@@ -605,7 +605,7 @@ impl Net {
     fn note_loaded(&self) {
         for slot in &self.places {
             if let Some(subnet) = slot.subnet.as_deref() {
-                subnet.net.note_loaded();
+                subnet.net().note_loaded();
             }
         }
         self.note_changes();
@@ -639,8 +639,8 @@ impl Net {
 
     /// The subnet of the subnet place at `index`.
     fn loaded_subnet(&mut self, index: usize) -> &mut Net {
-        let subnet = self.places[index].subnet.as_deref_mut();
-        &mut subnet.expect("a subnet place holds its subnet").net
+        let subnet = self.places[index].subnet_net_mut();
+        subnet.expect("a subnet place holds its subnet, which no firing reads as a load begins")
     }
 }
 

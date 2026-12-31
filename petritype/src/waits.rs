@@ -101,9 +101,10 @@ impl Net {
             return;
         }
         if *self.kept.subnets_to_note.get_mut() {
-            for slot in &mut self.places {
-                if let Some(subnet) = slot.subnet.as_deref_mut() {
-                    subnet.net.kept.held_by_around = false;
+            for slot in &self.places {
+                if let Some(subnet) = slot.subnet.as_deref() {
+                    let held = &subnet.net().kept.held_by_around;
+                    held.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -122,7 +123,8 @@ impl Net {
     /// Whether a change is not yet whole: one of this net's own, or one of
     /// the net around that reached it through a window.
     fn changing(&self) -> bool {
-        self.kept.changing > 0 || self.kept.held_by_around
+        let around = &self.kept.held_by_around;
+        self.kept.changing > 0 || around.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Notes whether each timed transition a change reached is enabled:
@@ -170,9 +172,9 @@ impl Net {
             for slot in &self.places {
                 if let Some(subnet) = &slot.subnet {
                     match noting {
-                        Noting::Change => subnet.net.note_changes(),
-                        Noting::Reading | Noting::Alone(_) => subnet.net.note_waits(),
-                        Noting::Check => subnet.net.note_as(noting),
+                        Noting::Change => subnet.net().note_changes(),
+                        Noting::Reading | Noting::Alone(_) => subnet.net().note_waits(),
+                        Noting::Check => subnet.net().note_as(noting),
                     }
                 }
             }

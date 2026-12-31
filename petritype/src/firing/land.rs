@@ -1119,7 +1119,7 @@ impl Net {
                     && let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref()
                 {
                     subnet
-                        .net
+                        .net()
                         .observation
                         .lend_also(&mut lent, || step(window.port));
                 }

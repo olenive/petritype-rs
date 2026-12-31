@@ -257,8 +257,15 @@ impl Verdict {
     /// This, of the net called `name` of the token `at` its place.
     pub(crate) fn of_token(mut self, (place, token): (PlaceId, TokenId), name: &str) -> Verdict {
         if let Some(failure) = &mut self.failure {
-            let net = name.to_owned();
-            let step = PathStep::Token { place, token, net };
+            // An arc reads the whole subnet of a subnet place.
+            let step = match crate::place::is_whole_subnet(token) {
+                true => PathStep::Subnet { place },
+                false => PathStep::Token {
+                    place,
+                    token,
+                    net: name.to_owned(),
+                },
+            };
             failure.path.insert(0, step);
         }
         self
@@ -369,7 +376,7 @@ impl Net {
             let place = PlaceId(index as u32);
             if let Some(subnet) = &slot.subnet {
                 path.push(PathStep::Subnet { place });
-                let enabled = subnet.net.any_enabled(path, walk);
+                let enabled = subnet.net().any_enabled(path, walk);
                 path.pop();
                 if enabled {
                     return true;
@@ -428,9 +435,14 @@ impl Net {
             self.kept.note_net_key_port(place);
         }
         if let Some(window) = window
-            && let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut()
+            && let Some(subnet) = self.subnet(window.subnet)
         {
-            subnet.net.kept.mark_net_keys(window.port);
+            subnet
+                .kept
+                .mark_from_around(window.port, crate::kept::AtAPort::NetKeys);
+        }
+        if let Some(window) = window {
+            self.whole_subnet_changed(window.subnet);
         }
     }
 }

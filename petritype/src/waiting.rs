@@ -273,8 +273,9 @@ pub struct WaitingToken {
     /// The subnet place whose port the place is, by name; `None` for a
     /// place of the net's own.
     pub subnet: Option<String>,
-    /// The token's id there.
-    pub id: TokenId,
+    /// The token's id there; `None` for the subnet of the subnet place `place`, which a
+    /// read arc reads whole ([`ReadArc`](crate::ReadArc#a-whole-subnet)).
+    pub id: Option<TokenId>,
 }
 
 /// What a transition with no binding waits for along an arc whose filter
@@ -327,15 +328,17 @@ pub(crate) fn said_at(place: &str, subnet: Option<&str>) -> String {
 
 impl std::fmt::Display for FailureInside {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (of, there) = match self.token.id {
+            Some(id) => {
+                let at = said_at(&self.token.name, self.token.subnet.as_deref());
+                (format!("token {id} at {at}"), "its net")
+            }
+            None => (format!("the subnet of {:?}", self.token.name), "it"),
+        };
         write!(
             f,
-            "key {:?} of token {} at {} is false because {} in its net could not be \
-             judged: {}",
-            self.key,
-            self.token.id,
-            said_at(&self.token.name, self.token.subnet.as_deref()),
-            self.what,
-            self.error,
+            "key {:?} of {of} is false because {} in {there} could not be judged: {}",
+            self.key, self.what, self.error,
         )
     }
 }
@@ -483,14 +486,28 @@ pub(crate) struct TokenHolder {
 }
 
 /// How a net is held as something due in it is judged: by nothing; at a port
-/// of a subnet it is, or is inside, where a firing has an arc on one; or by
+/// of a subnet it is, or is inside, where a firing has an arc on one; whole, a firing
+/// reading such a subnet; or by
 /// the token that carries it, or a net it is inside, which a firing has
 /// taken or reads or whose abandoned function keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HeldAs {
     Free,
     AtPort,
+    Whole,
     ByToken,
+}
+
+impl HeldAs {
+    /// How the net around `inside` holds it.
+    pub(crate) fn of(inside: &crate::summary::Inside<'_>) -> HeldAs {
+        match inside.step {
+            _ if !inside.held && inside.at_rest => HeldAs::Free,
+            PathStep::Token { .. } => HeldAs::ByToken,
+            PathStep::Subnet { .. } if inside.read_whole => HeldAs::Whole,
+            PathStep::Subnet { .. } => HeldAs::AtPort,
+        }
+    }
 }
 
 /// Where a net asked what it waits for is looked at from: the net itself,
@@ -525,12 +542,12 @@ struct NetHolder {
 /// Whether something of `kind`, once due in a net `held` so, waits until the
 /// firing that holds the net lets go: a timed transition and a try do
 /// (`nets-inside-nets.md` 5, 20), and the deadline of a firing between tries
-/// or in flight in a net held by its token, where one held at a port fails its firing at
-/// the next call. A recheck is made as the net is read.
+/// or in flight in a net held by its token or in a subnet read whole, where one held at a
+/// port fails its firing at the next call. A recheck is made as the net is read.
 pub(crate) fn waits_until_let_go(kind: DueKind, held: HeldAs) -> bool {
     match kind {
         DueKind::Fire | DueKind::Try(_) => held != HeldAs::Free,
-        DueKind::Deadline(_) => held == HeldAs::ByToken,
+        DueKind::Deadline(_) => held >= HeldAs::Whole,
         DueKind::Recheck => false,
     }
 }
@@ -706,7 +723,7 @@ impl Net {
     fn waiting_seen(&self, seen: Seen<'_>) -> Option<(Waiting, Option<NetId>)> {
         let _work = self.begin_need();
         if seen.held == HeldAs::Free || self.due_and_held(seen).is_none() {
-            let held = seen.from.net_holder(self.id, seen.held).is_some();
+            let held = seen.from.net_holder(self.id, seen.held, None).is_some();
             match self.would_launch() {
                 Err(_) => return None,
                 Ok(true) if !held && self.thread_waiting().is_none() => return None,
@@ -852,8 +869,7 @@ impl Net {
         let mut found =
             !self.deadlines_passed_by(self.now()).is_empty() || self.has_a_failed_wait();
         self.each_inside(&mut |inside| {
-            let by_token = matches!(inside.step, PathStep::Token { .. });
-            if !found && inside.at_rest && !(by_token && inside.held) {
+            if !found && inside.at_rest && !inside.is_had() {
                 found = inside.net.a_firing_between_tries_would_fail();
             }
         });
@@ -1287,7 +1303,7 @@ impl Net {
     /// ([`first_reserved`](Net::first_reserved)): the firing that holds it,
     /// and the net that is of. `None` where none is seen to hold it.
     fn held_itself(&self, seen: Seen<'_>) -> Option<(HeldWaiting, NetId)> {
-        let NetHolder { net, holder, who } = seen.from.net_holder(self.id, seen.held)?;
+        let NetHolder { net, holder, who } = seen.from.net_holder(self.id, seen.held, None)?;
         let has = if self.enabled_deep() {
             "something enabled"
         } else if self.first_reserved().is_some() {
@@ -1404,7 +1420,7 @@ impl Net {
         let mut here = net.due_here(due.transition.0 as usize, due.at, due.kind);
         let held = self.held_along(seen.held, &due.path);
         let holder = (due.at <= self.now() && waits_until_let_go(due.kind, held))
-            .then(|| seen.from.net_holder(net.id, held))
+            .then(|| seen.from.net_holder(net.id, held, Some(due.kind)))
             .flatten();
         let Some(NetHolder {
             net: whose,
@@ -1448,7 +1464,10 @@ impl Net {
         found.sort_by_key(|(due, _)| due.at);
         found
             .into_iter()
-            .find(|(due, held)| seen.from.net_holder(due.net, *held).is_some())
+            .find(|(due, held)| {
+                let holder = seen.from.net_holder(due.net, *held, Some(due.kind));
+                holder.is_some()
+            })
             .map(|(due, _)| due)
     }
 
@@ -1479,12 +1498,7 @@ impl Net {
             found.push((Due { path, ..due }, held));
         }
         self.each_inside(&mut |inside| {
-            let by_token = matches!(inside.step, PathStep::Token { .. });
-            let held = held.max(match (by_token, inside.held || !inside.at_rest) {
-                (_, false) => HeldAs::Free,
-                (true, true) => HeldAs::ByToken,
-                (false, true) => HeldAs::AtPort,
-            });
+            let held = held.max(HeldAs::of(&inside));
             if held == HeldAs::Free && !inside.net.holds_anything() {
                 return;
             }
@@ -1504,6 +1518,7 @@ impl Net {
                 break;
             };
             held = held.max(match step {
+                PathStep::Subnet { place } if net.is_read_whole(*place) => HeldAs::Whole,
                 PathStep::Subnet { place } if net.subnet_held_by(*place).is_some() => {
                     HeldAs::AtPort
                 }
@@ -1533,7 +1548,9 @@ impl Net {
     /// [`holding_subnets`](Net::holding_subnets) lists for the subnets it is
     /// or is inside: the first to take hold (`time.md` 20). `None` where none is listed, as
     /// while the thread of a firing that has ended still has its tokens.
-    fn net_holder(&self, net: NetId, held: HeldAs) -> Option<NetHolder> {
+    /// For a deadline that is `due` there, it is the first of those that read the whole
+    /// subnet, which alone hold it up.
+    fn net_holder(&self, net: NetId, held: HeldAs, due: Option<DueKind>) -> Option<NetHolder> {
         let (side, firing, index) = match held {
             HeldAs::Free => return None,
             HeldAs::ByToken => {
@@ -1541,7 +1558,7 @@ impl Net {
                 let side = self.net_in_tree(first.net)?;
                 (side, first.firing, first.transition.0 as usize)
             }
-            HeldAs::AtPort => {
+            HeldAs::AtPort | HeldAs::Whole => {
                 let mut subnets = Vec::new();
                 let mut at = self;
                 for level in self.find_way_in_hold(net)? {
@@ -1550,14 +1567,22 @@ impl Net {
                     }
                     at = at.step_into(&level.step)?;
                 }
-                let (which, first) = Net::holding_at_ports(&subnets).into_iter().next()?;
+                let reads = |(which, each): &(usize, crate::outside::Found<'_>)| {
+                    let (net, place) = subnets[*which];
+                    net.reads_whole(each.transition, place)
+                };
+                let holding = Net::holding_at_ports(&subnets);
+                let mut holding = holding
+                    .into_iter()
+                    .filter(|each| !matches!(due, Some(DueKind::Deadline(_))) || reads(each));
+                let (which, first) = holding.next()?;
                 let side = subnets[which].0;
                 (side, first.firing, first.transition.0 as usize)
             }
         };
         let slot = &side.transitions[index];
         let flight = slot.flight(firing);
-        let took = held == HeldAs::AtPort
+        let took = held != HeldAs::ByToken
             || flight.is_some_and(|flight| side.any_carries(&flight.consumed, net));
         // Both the function of its last try and the firing, between tries, hold it.
         let beside = match held {
@@ -1613,7 +1638,7 @@ impl Net {
         net: NetId,
         held: HeldAs,
     ) -> Option<(&Net, Vec<PathStep>, WaitingHolder, String)> {
-        let found = self.net_holder(net, held)?;
+        let found = self.net_holder(net, held, None)?;
         let side = self.net_in_tree(found.net)?;
         let way = match found.net == self.id {
             true => Vec::new(),
@@ -1735,6 +1760,7 @@ impl Net {
         let name = self.transitions[index].name.clone();
         let (place, id, token_use, holder, who, why) = match held {
             Held::Amount(held) => return self.waits_for_a_read(top, path, index, &held),
+            Held::Subnet(held) => return self.waits_for_a_subnet(top, path, *held),
             Held::Read(place, id, takes) => {
                 let token_use = if takes {
                     TokenUse::Take
@@ -1807,6 +1833,38 @@ impl Net {
             amount: None,
             token_use,
             holder,
+        }
+    }
+
+    /// [`free_token`](Net::free_token), where the transition waits for a subnet that a read
+    /// arc reads whole.
+    fn waits_for_a_subnet(
+        &self,
+        top: &Net,
+        path: &[PathStep],
+        held: crate::SubnetInUse,
+    ) -> FreeTokenWaiting {
+        let way = held.holder.path.clone().unwrap_or_default();
+        FreeTokenWaiting {
+            words: format!("{held}{}", top.where_said(path)),
+            transition: held.transition,
+            path: path.to_vec(),
+            token: Some(WaitingToken {
+                place: held.place,
+                name: held.place_name,
+                subnet: None,
+                id: None,
+            }),
+            amount: None,
+            token_use: match held.would {
+                Some(_) => TokenUse::Change,
+                None => TokenUse::Read,
+            },
+            holder: Some(WaitingHolder {
+                path: Some(below(path, &self.way_by_ports(way))),
+                ..held.holder
+            }),
+            name: held.name,
         }
     }
 
@@ -2152,8 +2210,9 @@ impl Net {
                 return None;
             }
             let at = self.with_notes(index, |notes| waits_inside(self, slot, arc, notes))?;
-            let holder = crate::net::slot_of(&self.places, place)?;
+            let holder = crate::net::arc_slot(&self.places, place)?;
             let (token, value) = holder.tokens.get(at)?;
+            let whole = self.places[place.0 as usize].meta.subnet;
             let (name, carrier, inside) = (holder.meta.nested?.nets)(&**value)
                 .into_iter()
                 .find_map(|(name, net)| Some((name, net, net.first_in_flight_deep()?)))?;
@@ -2161,17 +2220,29 @@ impl Net {
                 true => String::new(),
                 false => format!(", a net inside net {:?}", carrier.display_name()),
             };
+            let there = self.place_said(place);
+            let (what, carries) = match whole {
+                true => (
+                    format!("work in the subnet of {:?}", self.place_name(place)),
+                    String::new(),
+                ),
+                false => (
+                    "work inside a token".to_owned(),
+                    format!(", which token {token} at {there} carries"),
+                ),
+            };
             let words = format!(
-                "it waits for work inside a token to end: a firing of transition {:?} is in flight \
-                 in net {:?}{within}, which token {token} at {} carries, until it lands",
-                inside.name,
-                inside.net_name,
-                self.place_said(place),
+                "it waits for {what} to end: a firing of transition {:?} is in flight in net \
+                 {:?}{within}{carries}, until it lands",
+                inside.name, inside.net_name,
             );
-            let step = PathStep::Token {
-                place,
-                token: *token,
-                net: name.to_owned(),
+            let step = match whole {
+                true => PathStep::Subnet { place },
+                false => PathStep::Token {
+                    place,
+                    token: *token,
+                    net: name.to_owned(),
+                },
             };
             let way = std::iter::once(step).chain(inside.path).collect();
             let work = WorkInside {
@@ -2238,7 +2309,7 @@ impl Net {
         let found = || self.with_notes(index, |notes| held_back_for_a_key(self, slot, notes, why));
         let (arc, at, key) = catch_unwind(AssertUnwindSafe(found)).ok().flatten()?;
         let (place, _) = slot.inputs[arc];
-        Some((place, crate::net::slot_of(&self.places, place)?, at, key))
+        Some((place, crate::net::arc_slot(&self.places, place)?, at, key))
     }
 
     /// The token `id` of this net's `place`, as a [`Waiting`] names it.
@@ -2248,11 +2319,12 @@ impl Net {
             .get(place.0 as usize)
             .and_then(|slot| slot.meta.window)
             .map(|window| self.place_name(window.subnet));
+        let whole = self.places[place.0 as usize].meta.subnet;
         WaitingToken {
             place,
             name: self.place_name(place),
             subnet,
-            id,
+            id: (!whole).then_some(id),
         }
     }
 

@@ -586,18 +586,17 @@ impl NetBuilder {
                 ..Clone::clone(&slot.meta)
             })
             .collect();
+        let name = name.into();
+        let subnet = Subnet::new(id, &name, net);
         self.places.push(PlaceSlot {
             meta: PlaceMeta {
                 subnet: true,
-                ..PlaceMeta::new(name.into(), SUBNET_TYPE_NAME, TypeId::of::<SubnetMarker>())
+                ..PlaceMeta::new(name, SUBNET_TYPE_NAME, TypeId::of::<SubnetMarker>())
             },
             tokens: Queue::default(),
             taken: Vec::new(),
-            coming: 0,
-            subnet: Some(Box::new(Subnet {
-                net,
-                through: Vec::new(),
-            })),
+            coming: 0.into(),
+            subnet: Some(Box::new(subnet)),
             quantity: None,
         });
         self.seeds.push(Vec::new());
@@ -813,11 +812,11 @@ impl NetBuilder {
     pub fn autonomous(&mut self, place: impl PlaceHandle, autonomous: bool) {
         let (place, net) = place.handle();
         let index = self.index_of_erased(place, net, "autonomous");
-        let meta = &mut self.places[index].meta;
-        if meta.holds_nets() {
-            meta.autonomous = autonomous;
+        let slot = &mut self.places[index];
+        if slot.meta.holds_nets() {
+            slot.set_autonomous(autonomous);
         } else {
-            let place = meta.name.clone();
+            let place = slot.meta.name.clone();
             self.faults.add(
                 At::Place(index as u32, OfPlace::Autonomous),
                 BuildError::NotNested {
@@ -2057,6 +2056,7 @@ impl NetBuilder {
             capped: false,
             chosen_by_binding_function: Vec::new(),
             whole: Vec::new(),
+            apart: Vec::new(),
             params,
             param_names,
             args,

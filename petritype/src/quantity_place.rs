@@ -6,7 +6,7 @@ use std::any::TypeId;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 use crate::amount_writes::AmountAct;
 use crate::binding_function::Level;
@@ -104,7 +104,7 @@ pub(crate) enum HeldFrom {
 }
 
 /// What a quantitative place declares and keeps.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct QuantityPlace<Q: QuantitySealed> {
     /// Its minimum, its capacity and its tolerances, as they are declared
     /// until the net is built, which refuses those that contradict
@@ -113,14 +113,41 @@ pub struct QuantityPlace<Q: QuantitySealed> {
     /// Its number: landed work, which writes leave. What firings took stays
     /// in it until they land.
     number: Q,
+    /// What firings hold here, behind a lock: at a port, a firing of the net around
+    /// begins and ends to read an amount while another reads the whole subnet, and so
+    /// while nothing else of the subnet may change.
+    held: RwLock<Holds<Q>>,
+}
+
+/// What the firings at a quantitative place hold.
+#[derive(Debug, Clone)]
+struct Holds<Q: QuantitySealed> {
     /// What each firing reserved, in flight or between tries holds here, by
     /// whose firing it is and then its id: the order they are added up in.
     /// In memory only.
-    holds: BTreeMap<(HeldFrom, u64), QuantityHold<Q>>,
+    each: BTreeMap<(HeldFrom, u64), QuantityHold<Q>>,
     /// What they come to, worked out when first asked for and kept until one
     /// of them goes or changes: a place with many firings under way adds them
     /// up once for each that ends, and not at each question.
     totals: OnceLock<QuantityTotals<Q>>,
+}
+
+impl<Q: Quantity> Holds<Q> {
+    /// What they come to.
+    fn totals(&self) -> &QuantityTotals<Q> {
+        self.totals
+            .get_or_init(|| QuantityTotals::of(self.each.values()))
+    }
+}
+
+impl<Q: Quantity> Clone for QuantityPlace<Q> {
+    fn clone(&self) -> Self {
+        QuantityPlace {
+            limits: self.limits,
+            number: self.number,
+            held: RwLock::new(self.held().clone()),
+        }
+    }
 }
 
 /// A quantitative place of either kind, as its net keeps it.
@@ -366,9 +393,16 @@ impl<Q: Quantity> QuantityPlace<Q> {
         QuantityPlace {
             limits: QuantityLimits::declared(Q::ZERO, None),
             number: Q::ZERO,
-            holds: BTreeMap::new(),
-            totals: OnceLock::new(),
+            held: RwLock::new(Holds {
+                each: BTreeMap::new(),
+                totals: OnceLock::new(),
+            }),
         }
+    }
+
+    /// What firings hold here, to read.
+    fn held(&self) -> RwLockReadGuard<'_, Holds<Q>> {
+        self.held.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Everything that contradicts itself in what the place declares, none
@@ -384,50 +418,53 @@ impl<Q: Quantity> QuantityPlace<Q> {
         found
     }
 
-    /// What each firing holds here, in the order they are added up in: what a
-    /// write is judged with, and a level and a save are worked out from.
-    pub(crate) fn holds(&self) -> impl Iterator<Item = &QuantityHold<Q>> + Clone {
-        self.holds.values()
+    /// What each firing holds here, in the order they are added up in.
+    #[cfg(test)]
+    pub(crate) fn holds(&self) -> Vec<QuantityHold<Q>> {
+        self.held().each.values().copied().collect()
     }
 
     /// What those holds come to.
-    pub(crate) fn totals(&self) -> &QuantityTotals<Q> {
-        self.totals
-            .get_or_init(|| QuantityTotals::of(self.holds.values()))
+    pub(crate) fn totals(&self) -> QuantityTotals<Q> {
+        *self.held().totals()
     }
 
     /// From now on the firing `by` holds `hold` here. What the holds come to
     /// stands where it is the last of them, as a new firing of the place's own
     /// net is.
-    pub(crate) fn hold(&mut self, by: (HeldFrom, u64), hold: QuantityHold<Q>) {
-        let last = self
-            .holds
+    pub(crate) fn hold(&self, by: (HeldFrom, u64), hold: QuantityHold<Q>) {
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        let last = held
+            .each
             .last_key_value()
             .is_none_or(|(last, _)| by > *last);
-        self.totals = if last {
-            OnceLock::from(self.totals().and_one_more(&hold))
+        held.totals = if last {
+            OnceLock::from(held.totals().and_one_more(&hold))
         } else {
             OnceLock::new()
         };
-        self.holds.insert(by, hold);
+        held.each.insert(by, hold);
     }
 
     /// The firing `by` ended, and holds nothing here any more, both in one
     /// change: it `landed`, giving the put along its arc if it has one, or it
-    /// failed.
-    pub(crate) fn let_go(&mut self, by: (HeldFrom, u64), landed: Option<Option<Q>>) {
-        let hold = self.holds.remove(&by).expect(ITS_OWN_HOLD);
-        self.totals = OnceLock::new();
+    /// failed. Gives the number the place has to [keep](Self::keep) then, `None`
+    /// where it stays as it is, as for a firing that only read.
+    #[must_use]
+    pub(crate) fn let_go(&self, by: (HeldFrom, u64), landed: Option<Option<Q>>) -> Option<Q> {
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        let hold = held.each.remove(&by).expect(ITS_OWN_HOLD);
+        held.totals = OnceLock::new();
         let number = match landed {
             Some(put) => self.limits.landed(self.number, &hold, put),
             None => self.limits.failed(self.number, &hold),
         };
-        self.keep(number, false);
+        (number != self.number).then_some(number)
     }
 
     /// What stands here, what firings hold added up in their order.
     pub(crate) fn standing(&self) -> QuantityStanding<Q> {
-        self.standing_with(self.totals())
+        self.standing_with(self.held().totals())
     }
 
     /// What stands here where what firings hold comes to `totals`.
@@ -440,8 +477,9 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// judged by as it lands, where it kept no room for it. What every other
     /// firing holds counts, added up in their order.
     pub(crate) fn as_it_lands(&self, by: (HeldFrom, u64)) -> (QuantityStanding<Q>, Q) {
-        let own = self.holds.get(&by).expect(ITS_OWN_HOLD);
-        let others = self.holds.iter().filter(|(other, _)| **other != by);
+        let held = self.held();
+        let own = held.each.get(&by).expect(ITS_OWN_HOLD);
+        let others = held.each.iter().filter(|(other, _)| **other != by);
         let totals = QuantityTotals::of(others.map(|(_, hold)| hold));
         let took = if own.before_set { Q::ZERO } else { own.take };
         (self.standing_with(&totals), took)
@@ -449,7 +487,8 @@ impl<Q: Quantity> QuantityPlace<Q> {
 
     /// Whether a firing of the net around holds something here, a port.
     pub(crate) fn is_held_from_around(&self) -> bool {
-        let last = self.holds.last_key_value();
+        let held = self.held();
+        let last = held.each.last_key_value();
         last.is_some_and(|((from, _), _)| *from == HeldFrom::TheNetAround)
     }
 
@@ -457,21 +496,23 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// that net comes before those of the net around.
     pub(crate) fn totals_of_its_net(&self) -> QuantityTotals<Q> {
         let own = ..(HeldFrom::TheNetAround, 0);
-        QuantityTotals::of(self.holds.range(own).map(|(_, hold)| hold))
+        QuantityTotals::of(self.held().each.range(own).map(|(_, hold)| hold))
     }
 
     /// `totals`, of firings of the place's own net, with what those of the net
     /// around hold here, which come after them.
     pub(crate) fn with_the_net_around(&self, totals: &QuantityTotals<Q>) -> QuantityTotals<Q> {
-        let around = self.holds.range((HeldFrom::TheNetAround, 0)..);
+        let held = self.held();
+        let around = held.each.range((HeldFrom::TheNetAround, 0)..);
         around.fold(*totals, |totals, (_, hold)| totals.and_one_more(hold))
     }
 
     /// The firing whose hold reads the most here, the first of several in the
     /// order of the holds: whose it is, and its id in its own net.
     fn reads_most(&self) -> Option<(HeldFrom, u64)> {
-        let reads = self
-            .holds
+        let held = self.held();
+        let reads = held
+            .each
             .iter()
             .filter_map(|(by, hold)| Some((by, hold.read?)));
         let most = reads.reduce(|most, next| if next.1 > most.1 { next } else { most });
@@ -480,7 +521,8 @@ impl<Q: Quantity> QuantityPlace<Q> {
 
     /// The most that a firing which `counts` reads here.
     pub(crate) fn most_read(&self, counts: impl Fn((HeldFrom, u64)) -> bool) -> Option<Q> {
-        let holds = self.holds.iter().filter(|(by, _)| counts(**by));
+        let held = self.held();
+        let holds = held.each.iter().filter(|(by, _)| counts(**by));
         let reads = holds.filter_map(|(_, hold)| hold.read);
         reads.reduce(|most, next| if next > most { next } else { most })
     }
@@ -499,11 +541,12 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// [`settled_number`](crate::quantity::settled_number) lets through, or
     /// why it is refused.
     pub(crate) fn after(&self, act: AmountAct, amount: Q) -> Result<Q, Vec<QuantityRefusal<Q>>> {
-        let (limits, number) = (&self.limits, self.number);
+        let (limits, number, held) = (&self.limits, self.number, self.held());
+        let holds = held.each.values();
         match act {
-            AmountAct::Add => limits.added(number, self.holds(), amount),
-            AmountAct::Remove => limits.removed(number, self.holds(), amount),
-            AmountAct::Set => limits.set_to(number, self.holds(), amount),
+            AmountAct::Add => limits.added(number, holds, amount),
+            AmountAct::Remove => limits.removed(number, holds, amount),
+            AmountAct::Set => limits.set_to(number, holds, amount),
         }
     }
 
@@ -511,7 +554,7 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// set back in it, as if none had been made.
     #[cfg(feature = "serde")]
     fn saved(&self) -> Q {
-        self.limits.saved(self.number, self.holds())
+        self.limits.saved(self.number, self.held().each.values())
     }
 
     /// Why no load may give the place `number`: it is over the capacity,
@@ -542,10 +585,11 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// too, setting nothing.
     pub(crate) fn keep(&mut self, number: Q, sets: bool) {
         if sets {
-            for hold in self.holds.values_mut() {
+            let held = self.held.get_mut().unwrap_or_else(PoisonError::into_inner);
+            for hold in held.each.values_mut() {
                 *hold = hold.as_a_set_leaves();
             }
-            self.totals = OnceLock::new();
+            held.totals = OnceLock::new();
         }
         self.number = number;
     }
@@ -565,7 +609,7 @@ impl AnyQuantity {
             at_least: Option<AnyAmount>,
             at_most: Option<AnyAmount>,
         ) -> bool {
-            let any = at_most.is_some() && place.holds().any(|hold| hold.any);
+            let any = at_most.is_some() && place.held().each.values().any(|hold| hold.any);
             let [at_least, at_most] = [at_least, at_most].map(|limit| limit.and_then(Q::of_any));
             !any && place.standing().meets(at_least, at_most)
         }
@@ -965,8 +1009,8 @@ mod tests {
         let place = b.subnet_place("Cellar", cellar);
         let mut net = b.build().expect("a tavern");
 
-        let subnet = net.places[place.id().0 as usize].subnet.as_deref_mut();
-        let inside = &mut subnet.expect("a subnet place").net;
+        let subnet = net.places[place.id().0 as usize].subnet_net_mut();
+        let inside = subnet.expect("a subnet place");
         let kept = quantity_in::<f64>(&mut inside.places[keg.id().0 as usize]);
         for (from, firing, amount) in [
             (HeldFrom::TheNetAround, 1, 0.1),
@@ -984,6 +1028,12 @@ mod tests {
         assert_eq!(level.amount, 1.5 - 0.6);
     }
 
+    fn end(place: &mut QuantityPlace<f64>, by: (HeldFrom, u64), landed: Option<Option<f64>>) {
+        if let Some(number) = place.let_go(by, landed) {
+            place.keep(number, false);
+        }
+    }
+
     /// What firings hold is added up once for each that goes or changes, and
     /// is always what adding all of them afresh gives, to the bit.
     #[test]
@@ -991,30 +1041,33 @@ mod tests {
         let mut place = QuantityPlace::<f64>::new();
         place.number = 1.0;
         let kept_as_afresh = |place: &QuantityPlace<f64>| {
-            assert_eq!(*place.totals(), QuantityTotals::of(place.holds()));
-            assert!(place.totals.get().is_some());
+            assert_eq!(place.totals(), QuantityTotals::of(&place.holds()));
+            assert!(place.held().totals.get().is_some());
         };
         let own = |firing| (HeldFrom::ItsNet, firing);
         for (firing, amount) in [(1, 0.1), (2, 0.2), (3, 0.3), (5, 0.1)] {
             place.hold(own(firing), take(amount));
             assert!(
-                place.totals.get().is_some(),
+                place.held().totals.get().is_some(),
                 "one that comes last is added to what was kept"
             );
             kept_as_afresh(&place);
         }
         place.hold(own(4), take(0.7));
-        assert!(place.totals.get().is_none(), "one that comes between");
+        assert!(
+            place.held().totals.get().is_none(),
+            "one that comes between"
+        );
         kept_as_afresh(&place);
-        place.let_go(own(1), Some(None));
-        assert!(place.totals.get().is_none(), "never taken from");
+        end(&mut place, own(1), Some(None));
+        assert!(place.held().totals.get().is_none(), "never taken from");
         kept_as_afresh(&place);
         assert_eq!(place.number, 0.9);
         place.keep(0.5, true);
-        assert!(place.totals.get().is_none(), "a set changes each");
+        assert!(place.held().totals.get().is_none(), "a set changes each");
         kept_as_afresh(&place);
         assert_eq!(place.level().amount, 0.5);
-        place.let_go(own(2), None);
+        end(&mut place, own(2), None);
         kept_as_afresh(&place);
         assert_eq!(place.number, 0.7, "what it took before the set comes back");
     }
@@ -1036,8 +1089,11 @@ mod tests {
             (5, take(1.0), 0.3, 2),
         ] {
             place.hold(own(firing), hold);
-            assert!(place.totals.get().is_some(), "added to what was kept");
-            assert_eq!(*place.totals(), QuantityTotals::of(place.holds()));
+            assert!(
+                place.held().totals.get().is_some(),
+                "added to what was kept"
+            );
+            assert_eq!(place.totals(), QuantityTotals::of(&place.holds()));
             assert_eq!(place.level().reading, Some(reading));
             assert_eq!(place.reads_most(), Some(own(most)));
             assert_eq!(place.most_read(|_| true), Some(reading));
@@ -1049,7 +1105,7 @@ mod tests {
             (1, Some(0.1), Some(3)),
             (3, None, None),
         ] {
-            place.let_go(own(firing), Some(None));
+            end(&mut place, own(firing), Some(None));
             assert_eq!(place.level().reading, reading);
             assert_eq!(place.reads_most(), most.map(own));
             assert_eq!(place.most_read(|_| true), reading);
@@ -1070,7 +1126,7 @@ mod tests {
         let mut net = b.build().expect("a net");
         net.fire(look).expect("0 is less than 1");
         let slot = &mut net.places[vat.id().0 as usize];
-        assert_eq!(quantity_in::<i64>(slot).holds().count(), 0);
+        assert_eq!(quantity_in::<i64>(slot).holds().len(), 0);
     }
 
     #[test]

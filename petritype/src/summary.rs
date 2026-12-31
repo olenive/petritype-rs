@@ -421,9 +421,21 @@ pub(crate) struct Inside<'n> {
     pub(crate) at_rest: bool,
     /// At rest in a place a deep step steps.
     pub(crate) stepped: bool,
-    /// Held still by a firing here: one that reads its token, or one on a
-    /// window of its subnet.
+    /// Held still by a firing here: one that reads its token, one on a
+    /// window of its subnet, or one that reads the whole subnet.
     pub(crate) held: bool,
+    /// Whether a firing here reads the whole subnet that it is, or what is left of one
+    /// does ([`whole_subnet`](crate::whole_subnet)).
+    pub(crate) read_whole: bool,
+}
+
+impl Inside<'_> {
+    /// Whether a firing that holds the net has it to itself, as one does that has the
+    /// token which carries it or reads the whole subnet that it is: nothing there lands
+    /// or fails until the firing ends.
+    pub(crate) fn is_had(&self) -> bool {
+        self.held && (self.read_whole || matches!(self.step, PathStep::Token { .. }))
+    }
 }
 
 /// The net-time deadline of each firing of `transitions`, a net's own, that is
@@ -1268,10 +1280,11 @@ impl Net {
                     .any(|transition| !self.transitions[transition.0 as usize].flights.is_empty());
                 visit(Inside {
                     step: PathStep::Subnet { place },
-                    net: &subnet.net,
+                    net: subnet.net(),
                     at_rest: true,
                     stepped,
-                    held: reached,
+                    held: reached || subnet.is_shared(),
+                    read_whole: subnet.is_shared(),
                 });
                 continue;
             }
@@ -1293,6 +1306,7 @@ impl Net {
                         at_rest,
                         stepped: at_rest && stepped,
                         held,
+                        read_whole: false,
                     });
                 }
                 rests

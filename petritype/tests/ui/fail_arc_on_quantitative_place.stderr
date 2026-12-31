@@ -16,23 +16,32 @@ note: associated function defined here
    |     pub fn new(place: PlaceRef<T>) -> Self {
    |            ^^^
 
-error[E0308]: mismatched types
+error[E0277]: a read arc reads a token of a place or a whole subnet, not `QuantityRef<i64>`
   --> tests/ui/fail_arc_on_quantitative_place.rs:11:26
    |
 11 |     let _ = ReadArc::new(till);
-   |             ------------ ^^^^ expected `PlaceRef<_>`, found `QuantityRef<i64>`
+   |             ------------ ^^^^ names neither a place of tokens nor a subnet place
    |             |
-   |             arguments to this function are incorrect
+   |             required by a bound introduced by this call
    |
-   = note: expected struct `PlaceRef<_>`
-              found struct `QuantityRef<i64>`
-note: associated function defined here
+   = help: the trait `Readable` is not implemented for `QuantityRef<i64>`
+   = note: an arc that reads an amount is made from the quantitative place's handle, `vat.read(0.5).named("syrup")`, and added on the transition with `.amount_arc(..)`
+help: the following other types implement trait `Readable`
+  --> src/ids.rs
+   |
+   | impl<T: Send + Sync + 'static> Readable for PlaceRef<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `PlaceRef<T>`
+...
+   | impl Readable for SubnetRef {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `SubnetRef`
+note: required by a bound in `ReadArc::<<P as Readable>::Read, P>::new`
   --> src/arc.rs
    |
-   | impl<T> ReadArc<T> {
-   |     /// A read arc that lends the oldest token of `place`.
-   |     pub fn new(place: PlaceRef<T>) -> Self {
-   |            ^^^
+   | impl<P: Readable> ReadArc<P::Read, P> {
+   |         ^^^^^^^^ required by this bound in `ReadArc::<<P as Readable>::Read, P>::new`
+...
+   |     pub fn new(place: P) -> Self {
+   |
 
 error[E0308]: mismatched types
   --> tests/ui/fail_arc_on_quantitative_place.rs:12:27
@@ -80,3 +89,20 @@ help: there is a method `put_named` with a similar name
    |
 15 |     b.transition("Pay", (TakeArc::new(inbox).named("inbox"),), (till.put_named("till"),), |n: Lent<i64>| (*n,));
    |                                                                      ++++
+
+error[E0277]: a read arc reads a token of a place or a whole subnet, not `QuantityRef<i64>`
+  --> tests/ui/fail_arc_on_quantitative_place.rs:11:13
+   |
+11 |     let _ = ReadArc::new(till);
+   |             ^^^^^^^^^^^^^^^^^^ names neither a place of tokens nor a subnet place
+   |
+   = help: the trait `Readable` is not implemented for `QuantityRef<i64>`
+   = note: an arc that reads an amount is made from the quantitative place's handle, `vat.read(0.5).named("syrup")`, and added on the transition with `.amount_arc(..)`
+help: the following other types implement trait `Readable`
+  --> src/ids.rs
+   |
+   | impl<T: Send + Sync + 'static> Readable for PlaceRef<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `PlaceRef<T>`
+...
+   | impl Readable for SubnetRef {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `SubnetRef`

@@ -1277,6 +1277,40 @@ fn a_subnet_place_is_one_box_with_a_cell_per_port() {
     );
 }
 
+/// `Watch` reads the whole level, and `Enter` puts at a port of it.
+#[test]
+fn a_drawing_ends_the_arc_at_the_head_of_the_subnet() {
+    let drawn = |reads: bool| {
+        let mut b = NetBuilder::new();
+        let door = b.place::<u32>("Door");
+        let level_3 = b.subnet_place("Level 3", level(&[]));
+        let lobby = b.port_of::<u32>(level_3, "Lobby");
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby").passing_on("door"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        if reads {
+            let arc = ReadArc::new(level_3).filter(Filter::equal("quiescent", true));
+            b.transition("Watch", (arc.named("level"),), (), |_: &Net| {});
+        }
+        dot(&b.build().expect("the world builds"))
+    };
+    let text = drawn(true);
+    let whole = lines_for(&text, "p1 [");
+    assert!(
+        whole[0].contains("{<whole> Level 3|{<port0> Lobby"),
+        "{whole:?}"
+    );
+    let watch = lines_for(&text, "p1 -> t1 ");
+    assert_eq!(watch.len(), 1, "{text}");
+    assert!(watch[0].contains("tailport=whole"), "{watch:?}");
+    assert!(lines_for(&text, "t0 -> p1 ")[0].contains("headport=port0"));
+    let without = lines_for(&drawn(false), "p1 [")[0].to_owned();
+    assert!(without.contains("label=\"{Level 3|"), "{without}");
+}
+
 #[test]
 fn a_snapshot_draws_a_subnet_place_as_its_net_does() {
     let (net, _level) = world();

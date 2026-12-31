@@ -557,7 +557,8 @@ typed_handle!(QuantityRef);
 /// [`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place).
 ///
 /// A subnet place holds a net of its own, a *subnet*, and no tokens, so it
-/// is not a [`PlaceRef`]: no arc can name it, and that is a compile error.
+/// is not a [`PlaceRef`]: a [`ReadArc`](crate::ReadArc) made from it reads the whole
+/// subnet, and any other arc that names it is a compile error.
 /// The net around it reaches the subnet's ports, one typed handle each,
 /// through [`NetBuilder::port_of`](crate::NetBuilder::port_of), and says
 /// whether the subnet is autonomous with
@@ -663,6 +664,21 @@ pub trait PlaceHandle: crate::sealed::PlaceHandleSealed {
     type Number: crate::quantity_place::LimitNumber;
 }
 
+/// A handle that a [`ReadArc`](crate::ReadArc) is made from: a [`PlaceRef`], of whose
+/// place it reads a token, or a [`SubnetRef`], whose whole subnet it reads.
+///
+/// Sealed: the two handles are the only implementations.
+#[diagnostic::on_unimplemented(
+    message = "a read arc reads a token of a place or a whole subnet, not `{Self}`",
+    label = "names neither a place of tokens nor a subnet place",
+    note = "an arc that reads an amount is made from the quantitative place's handle, \
+            `vat.read(0.5).named(\"syrup\")`, and added on the transition with `.amount_arc(..)`"
+)]
+pub trait Readable: crate::sealed::PlaceHandleSealed + Copy + fmt::Debug {
+    /// What the arc lends the transition function: the token, or the subnet.
+    type Read: Send + Sync + 'static;
+}
+
 impl<T> crate::sealed::PlaceHandleSealed for PlaceRef<T> {
     fn handle(&self) -> (PlaceId, NetId) {
         (self.place, self.net)
@@ -674,6 +690,14 @@ impl<T> PlaceHandle for PlaceRef<T> {
 }
 
 impl<T> crate::sealed::PortHandleSealed for PlaceRef<T> {}
+
+impl<T: Send + Sync + 'static> Readable for PlaceRef<T> {
+    type Read = T;
+}
+
+impl Readable for SubnetRef {
+    type Read = crate::Net;
+}
 
 impl crate::sealed::PlaceHandleSealed for SubnetRef {
     fn handle(&self) -> (PlaceId, NetId) {

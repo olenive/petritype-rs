@@ -107,6 +107,8 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             NetError::NotDue(_) => ErrorCode::NotDue,
             NetError::Outranked(_) => ErrorCode::Outranked,
             NetError::TokensBeingRead { .. } => ErrorCode::TokensBeingRead,
+            // A subnet that a read arc reads whole is waited for as a token is (§12.3).
+            NetError::SubnetInUse(_) => ErrorCode::TokensBeingRead,
             NetError::CarrierBusy { .. } => ErrorCode::CarrierBusy,
             NetError::WaitingForThread(_) => ErrorCode::WaitingForThread,
             // A selector, a priority, a guard or a filter that failed before

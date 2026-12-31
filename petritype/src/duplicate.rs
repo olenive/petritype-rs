@@ -23,7 +23,7 @@ use crate::load::Form;
 use crate::marking::landed;
 use crate::net::Net;
 use crate::param::{param_slot, param_slot_index};
-use crate::place::{ErasedToken, PlaceSlot, Subnet, exclusive};
+use crate::place::{ErasedToken, PlaceSlot, exclusive};
 use crate::quantity_place::AnyAmount;
 use crate::template::{BoxedError, build_stamped, in_a_save, landed_counts};
 use crate::transition::{Counts, TransitionSlot};
@@ -221,8 +221,8 @@ impl Net {
         }
         let mut all = same;
         for (slot, theirs) in self.places.iter_mut().zip(&original.places) {
-            if let (Some(own), Some(theirs)) = (&mut slot.subnet, &theirs.subnet) {
-                all &= own.net.join_family(&theirs.net);
+            if let (Some(own), Some(theirs)) = (slot.subnet_net_mut(), &theirs.subnet) {
+                all &= own.join_family(theirs.net());
             }
         }
         all
@@ -233,8 +233,8 @@ impl Net {
     fn join_families_within(&mut self, original: &Net) {
         self.join_family(original);
         for (slot, theirs) in self.places.iter_mut().zip(&original.places) {
-            if let (Some(own), Some(theirs)) = (&mut slot.subnet, &theirs.subnet) {
-                own.net.join_families_within(&theirs.net);
+            if let (Some(own), Some(theirs)) = (slot.subnet_net_mut(), &theirs.subnet) {
+                own.join_families_within(theirs.net());
             }
             let same = slot.meta.nested.is_some() && slot.meta.type_id == theirs.meta.type_id;
             if !same || slot.meta.window.is_some() {
@@ -351,7 +351,7 @@ impl Net {
             copied.push(if slot.meta.window.is_some() {
                 CopiedPlace::Window
             } else if let Some(subnet) = &slot.subnet {
-                match subnet.net.copied_marking() {
+                match subnet.net().copied_marking() {
                     Ok(marking) => CopiedPlace::Subnet(marking),
                     Err(source) => {
                         refused.push(NetError::CannotSaveSubnet {
@@ -431,7 +431,7 @@ impl Net {
         self.stamp.is_some()
             && self.places.iter().all(|slot| {
                 let subnet = slot.subnet.as_deref();
-                subnet.is_none_or(|subnet| subnet.net.is_built_by_templates())
+                subnet.is_none_or(|subnet| subnet.net().is_built_by_templates())
                     && slot.meta.nested.is_none_or(|nested| {
                         slot.meta.window.is_some()
                             || landed(slot).all(|(_, value)| {
@@ -471,9 +471,9 @@ impl Net {
         self.next_firing = original.next_firing;
         for slot in original.places.iter().filter(|slot| slot.meta.holds_nets()) {
             if let Some(place) = self.place_named(&slot.meta.name) {
-                let meta = &mut self.places[place.0 as usize].meta;
-                if meta.holds_nets() {
-                    meta.autonomous = slot.meta.autonomous;
+                let copy = &mut self.places[place.0 as usize];
+                if copy.meta.holds_nets() {
+                    copy.set_autonomous(slot.meta.autonomous);
                 }
             }
         }
@@ -486,8 +486,8 @@ impl Net {
             let Some(place) = self.place_named(&slot.meta.name) else {
                 continue;
             };
-            if let Some(copy) = self.places[place.0 as usize].subnet.as_deref_mut() {
-                copy.net.copy_settings(&subnet.net);
+            if let Some(copy) = self.places[place.0 as usize].subnet_net_mut() {
+                copy.copy_settings(subnet.net());
             }
         }
         // Parameters and switches written all at once.
@@ -516,12 +516,10 @@ pub(crate) fn join_carried(
 /// The place of `slot` as a copy of its net has it, with no token and no number
 /// yet.
 fn place_of_a_copy(slot: &PlaceSlot) -> PlaceSlot {
-    let subnet = slot.subnet.as_deref().map(|subnet| {
-        Box::new(Subnet {
-            net: subnet.net.copy_of_the_definition(),
-            through: subnet.through.clone(),
-        })
-    });
+    let subnet = slot
+        .subnet
+        .as_deref()
+        .map(|subnet| Box::new(subnet.of_a_copy(subnet.net().copy_of_the_definition())));
     let mut copy = PlaceSlot::new(slot.meta.clone(), subnet);
     if slot.meta.nested.is_some() {
         copy.tokens.carries_nets();
@@ -552,6 +550,7 @@ impl TransitionSlot {
             capped: self.capped,
             chosen_by_binding_function: self.chosen_by_binding_function.clone(),
             whole: self.whole.clone(),
+            apart: self.apart.clone(),
             params: self.params.clone(),
             param_names: self.param_names.clone(),
             args: self.args.clone(),
@@ -672,11 +671,11 @@ mod tests {
             assert_eq!(format!("{:?}", copied.meta), format!("{:?}", own.meta));
             if let (Some(own), Some(copied)) = (&own.subnet, &copied.subnet) {
                 assert_eq!(copied.through, own.through);
-                assert!(!own.net.reached_around.is_empty(), "the arc has no most");
+                assert!(!own.net().reached_around.is_empty(), "the arc has no most");
                 let told = |net: &Net| format!("{:?}", net.reached_around);
-                assert_eq!(told(&copied.net), told(&own.net));
+                assert_eq!(told(copied.net()), told(own.net()));
                 // Alone it stands in no subnet place.
-                let alone = own.net.duplicate().unwrap();
+                let alone = own.net().duplicate().unwrap();
                 assert!(alone.reached_around.is_empty());
             }
         }

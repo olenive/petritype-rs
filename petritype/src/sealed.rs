@@ -112,10 +112,12 @@ pub trait NameWrittenLast {}
 
 #[diagnostic::on_unimplemented(
     message = "only a take or a read arc declares `list_of`",
-    label = "this arc takes or reads every token",
+    label = "this arc hands every token, or a whole subnet",
     note = "`list_of(n)` has a `TakeArc` or a `ReadArc` hand the transition function a list of `n` \
             tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many \
-            must be there with `.at_least(n)`"
+            must be there with `.at_least(n)`",
+    note = "a `ReadArc` made from a subnet place reads the whole subnet, which is always one net, \
+            and declares no list"
 )]
 pub trait ListOfOnTakeOrRead {}
 

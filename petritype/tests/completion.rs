@@ -1218,7 +1218,10 @@ fn an_absent_key_is_told_where_the_transition_is_not_enabled() {
     let told = status(&depot, "Park");
     assert!(!told.enabled && told.failure_inside.is_none());
     let absent = told.no_completion_criteria.unwrap();
-    assert_eq!((&*absent.name, absent.id), ("Vans", ids(&depot, "Vans")[0]));
+    assert_eq!(
+        (&*absent.name, absent.id),
+        ("Vans", Some(ids(&depot, "Vans")[0]))
+    );
     let (said, reason) = not_enabled(&mut depot, "Park");
     assert!(said.ends_with(&format!("no binding; {ABSENT}")), "{said}");
     let NotEnabledReason::NoCompletionCriteria { reason, token } = reason else {
@@ -1319,7 +1322,7 @@ fn a_criterion_whose_filter_fails_makes_the_key_false() {
     let failure = told.failure_inside.unwrap();
     assert_eq!(
         (failure.key, failure.token.id, failure.net),
-        ("completed", token, net)
+        ("completed", Some(token), net)
     );
     let step = PathStep::Token {
         place: on,

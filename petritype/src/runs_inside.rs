@@ -478,11 +478,17 @@ impl Parts<'_> {
                     let reaches = |each: &TransitionId| each.0 as usize == index;
                     subnet.through.iter().any(reaches).then_some(true)
                 });
+                // One that reads the whole subnet has it as one has a net whose token it
+                // reads: a deadline there waits for it too.
+                let whole = self.first_holding(&|index, _| {
+                    let reads = |each: &TransitionId| each.0 as usize == index;
+                    subnet.whole.iter().any(reads).then_some(true)
+                });
                 let held = HeldBy {
-                    token: held.token.clone(),
+                    token: Holding::first(held.token.clone(), whole),
                     port: Holding::first(held.port.clone(), port),
                 };
-                subnet.net.things_within(
+                subnet.net().things_within(
                     &Arc::new(stands),
                     inside_subnet(but, here),
                     &held,
@@ -825,7 +831,7 @@ fn ahead_inside(places: &[PlaceSlot], but: Option<LentNets>) -> (Ahead, bool) {
         let here = PlaceId(index as u32);
         if let Some(subnet) = &slot.subnet {
             // A subnet lent itself is not here.
-            let (inner, inner_stays) = subnet.net.ahead_but(inside_subnet(but, here));
+            let (inner, inner_stays) = subnet.net().ahead_but(inside_subnet(but, here));
             ahead = ahead.and(inner);
             stays &= inner_stays;
             continue;

@@ -233,6 +233,7 @@ pub(super) fn held_subnet(held: &NetError, inside: bool) -> String {
         firing,
         reserved,
         between_tries,
+        reads,
         ..
     } = held
     else {
@@ -244,8 +245,12 @@ pub(super) fn held_subnet(held: &NetError, inside: bool) -> String {
         (false, false) => "is in flight",
     };
     let inside = if inside { ", which it is inside," } else { "" };
+    let holds = match reads {
+        true => "reads the whole subnet",
+        false => "has an arc on one of its ports",
+    };
     format!(
         "the subnet of place {place:?}{inside} is held still while firing {firing} of transition {name:?}, \
-         which has an arc on one of its ports, {state}"
+         which {holds}, {state}"
     )
 }

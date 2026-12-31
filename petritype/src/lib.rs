@@ -663,6 +663,7 @@ mod transition;
 mod transition_fn;
 mod waiting;
 mod waits;
+mod whole_subnet;
 mod why_ended;
 #[doc(hidden)]
 pub mod wiring;
@@ -724,8 +725,8 @@ pub use firing::{
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};
 pub use ids::{
-    FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TokenId,
-    TransitionId,
+    FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, Readable, SubnetRef,
+    TokenId, TransitionId,
 };
 pub use keys::{KeyInfo, KeyKind, KeyType, KeyValue, Keys, Match};
 pub use lent::{CarryOn, Lent, Out, PassOn, PassOnAll};
@@ -777,12 +778,13 @@ pub use transition_fn::{
     Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
     TransitionFn, marker,
 };
-#[doc(hidden)]
 pub use waiting::WaitingAmount;
 pub use waiting::{
     ClockWaiting, FailureInside, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting,
     SwitchWaiting, ThreadWaiting, Waiting, WaitingHolder, WaitingToken, WorkInside,
 };
+#[doc(hidden)]
+pub use whole_subnet::{PortUse, SubnetInUse};
 pub use why_ended::{EndReason, HeldBackBy, NotFiredHere, WaitedFor, WaitedForKind};
 
 /// The real-time limit of a transition that gives none of its own in a net

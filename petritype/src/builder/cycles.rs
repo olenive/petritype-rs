@@ -84,7 +84,7 @@ impl Flow {
                         .is_some_and(|window| window.subnet.0 as usize == at && window.port == port)
                 })
             };
-            for (from, to) in port_paths(&subnet.net) {
+            for (from, to) in port_paths(subnet.net()) {
                 let Some(from) = window(from) else {
                     continue;
                 };

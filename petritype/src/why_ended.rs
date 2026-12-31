@@ -397,7 +397,8 @@ impl Names<'_> {
             && let (Some(token), Some(around)) = (&found.token, here.around)
             && let Some(PathStep::Subnet { place }) = here.path.last()
             && let Some(window) = around.window_of(*place, token.place)
-            && let Some(of_around) = around.token_holder(window, token.id)
+            && let Some(id) = token.id
+            && let Some(of_around) = around.token_holder(window, id)
         {
             holder = Some(of_around.under(&here.path[..here.path.len() - 1]));
         }
@@ -562,12 +563,7 @@ impl Names<'_> {
                 return;
             }
             let by_token = matches!(inside.step, PathStep::Token { .. });
-            let held = inside.held || !inside.at_rest;
-            let as_held = match (by_token, held) {
-                (_, false) => HeldAs::Free,
-                (true, true) => HeldAs::ByToken,
-                (false, true) => HeldAs::AtPort,
-            };
+            let as_held = HeldAs::of(&inside);
             let mut path = here.path.to_vec();
             path.push(inside.step.clone());
             let mut stands = here.stands.clone();
@@ -579,7 +575,7 @@ impl Names<'_> {
                 around: Some(here.net),
                 stands: &stands,
                 held: here.held.max(as_held),
-                at_port: here.at_port || as_held == HeldAs::AtPort,
+                at_port: here.at_port || matches!(as_held, HeldAs::AtPort | HeldAs::Whole),
                 own_token: by_token && inside.held && inside.at_rest,
                 taken: here.taken || !inside.at_rest,
                 driven: here.driven || driven,

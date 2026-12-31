@@ -13,7 +13,7 @@ error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32
              `ListOf<ReadArc<T>>` implements `petritype::Reads<Vec<&T>>`
              `ListOf<TakeArc<T>>` implements `petritype::Reads<Vec<Lent<'_, T>>>`
              `Param<T>` implements `petritype::Reads<T>`
-             `ReadArc<T>` implements `petritype::Reads<&T>`
+             `ReadArc<T, P>` implements `petritype::Reads<&T>`
              `ResetArc<T>` implements `petritype::Reads<Vec<Lent<'_, T>>>`
              `SurveyArc<T>` implements `petritype::Reads<Vec<&T>>`
              `TakeArc<T>` implements `petritype::Reads<Lent<'_, T>>`
@@ -41,7 +41,7 @@ error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32
              `ListOf<ReadArc<T>>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
              `ListOf<TakeArc<T>>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
              `Param<T>` implements `petritype::wiring::Extract<'a, T>`
-             `ReadArc<T>` implements `petritype::wiring::Extract<'a, &'a T>`
+             `ReadArc<T, P>` implements `petritype::wiring::Extract<'a, &'a T>`
              `ResetArc<T>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
              `SurveyArc<T>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
              `TakeArc<T>` implements `petritype::wiring::Extract<'a, Lent<'a, T>>`

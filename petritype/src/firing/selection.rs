@@ -13,7 +13,7 @@ use crate::error::{
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::kept::{Answer, Part, Wait};
 use crate::limits::{Unfit, held_back};
-use crate::net::{Net, slot_of};
+use crate::net::{Net, arc_slot};
 use crate::param::param_slot;
 use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
@@ -1359,7 +1359,7 @@ impl Net {
                 .enumerate()
                 .filter(|(_, (_, kind))| !kind.inhibits())
                 .filter_map(|(arc, &(place, kind))| {
-                    let holder = slot_of(&self.places, place)?;
+                    let holder = arc_slot(&self.places, place)?;
                     let positions = looked_at(slot, &binding, arc, holder);
                     Some((arc, (place, kind, holder, positions)))
                 })
@@ -1380,7 +1380,9 @@ impl Net {
                             })
                         })
                 })
-                || before && self.waits_for_a_launched_read(slot);
+                || before
+                    && (self.waits_for_a_launched_read(slot)
+                        || self.is_kept_past_reservations_from_a_subnet(index));
         if !waits {
             return None;
         }
@@ -1467,6 +1469,7 @@ impl Net {
                 reserved: inside.under_way == UnderWay::Reserved,
                 between_tries: inside.under_way == UnderWay::BetweenTries,
             },
+            Some(Held::Subnet(waits)) => NetError::SubnetInUse(waits),
             Some(Held::Amount(held)) => {
                 let slot = &self.transitions[transition.0 as usize];
                 let waits = Some((transition, name.into()));
@@ -1515,17 +1518,21 @@ impl Net {
             let least = amounts.of_times(slot.batch.map_or(1, |batch| batch.at_least));
             amounts.of_a_firing(&least).being_read(&self.places)
         };
-        let mut used = self.arcs_in_use(slot, &oldest);
-        if used.len() > 1 || !used.is_empty() && amount().is_some() {
+        let subnet = || {
+            let kept = self.subnet_in_use(transition)?;
+            Some(Held::Subnet(Box::new(kept)))
+        };
+        let mut used = self.arcs_in_use(index, &oldest);
+        if used.len() > 1 || !used.is_empty() && (amount().is_some() || subnet().is_some()) {
             used = self.with_free_tokens(index, used);
         }
         if let Some((_, held)) = used.into_iter().next() {
             return Some(held);
         }
-        amount().map(Held::Amount).or_else(|| {
+        amount().map(Held::Amount).or_else(subnet).or_else(|| {
             self.arcs_with_tokens(slot).find_map(|(arc, holder)| {
                 let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
-                self.first_token_in_use(slot, arc, holder, tokens)
+                self.first_token_in_use(index, arc, holder, tokens)
             })
         })
     }
@@ -1555,13 +1562,14 @@ impl Net {
             .iter()
             .enumerate()
             .filter(|(_, (_, kind))| !kind.inhibits())
-            .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
+            .filter_map(|(arc, &(place, _))| Some((arc, arc_slot(&self.places, place)?)))
     }
 
     /// The arcs of `slot` that have a token in use in the binding `found`,
     /// by index, in declaration order, each with the first of its tokens that
     /// is: those it chose, then those its filter over all would be handed.
-    fn arcs_in_use(&self, slot: &TransitionSlot, found: &Found) -> Vec<(usize, Held)> {
+    fn arcs_in_use(&self, index: usize, found: &Found) -> Vec<(usize, Held)> {
+        let slot = &self.transitions[index];
         self.arcs_with_tokens(slot)
             .filter_map(|(arc, holder)| {
                 let taken = found[arc].positions();
@@ -1575,7 +1583,7 @@ impl Net {
                     .iter()
                     .map(|&at| (at, Role::Chosen))
                     .chain(handed.into_iter().map(|at| (at, Role::Handed)));
-                Some((arc, self.first_token_in_use(slot, arc, holder, tokens)?))
+                Some((arc, self.first_token_in_use(index, arc, holder, tokens)?))
             })
             .collect()
     }
@@ -1605,7 +1613,7 @@ impl Net {
                 // This arc needs a token in use, and those before it none.
                 break;
             };
-            used = self.arcs_in_use(slot, &found);
+            used = self.arcs_in_use(index, &found);
             next = arc + 1;
         }
         used
@@ -1621,11 +1629,12 @@ impl Net {
     /// cancels what is reserved, one with a firing reserved or between tries.
     fn first_token_in_use(
         &self,
-        slot: &TransitionSlot,
+        index: usize,
         arc: usize,
         holder: &PlaceSlot,
         tokens: impl IntoIterator<Item = (usize, Role)>,
     ) -> Option<Held> {
+        let slot = &self.transitions[index];
         let (place, kind) = slot.inputs[arc];
         // An arc that takes waits for a reservation too, unless it is whole
         // or cancels what is reserved.
@@ -1650,6 +1659,13 @@ impl Net {
                 };
                 let busy = in_flight.or_else(|| over_reserved.then(waiting_inside).flatten());
                 let (net, carrier, mut inside) = busy?;
+                if self.places[place.0 as usize].meta.subnet {
+                    inside.path.insert(0, PathStep::Subnet { place });
+                    let subnet = (carrier.id(), carrier.display_name());
+                    let transition = TransitionId::of(self.family(), index);
+                    let waits = self.waits_for_work_in_a_subnet(transition, place, inside, subnet);
+                    return Some(Held::Subnet(Box::new(waits)));
+                }
                 let step = PathStep::Token {
                     place,
                     token: *token,
@@ -2221,6 +2237,8 @@ pub(crate) enum Held {
     /// An amount the transition would take, which fits but for what other
     /// firings read at its place.
     Amount(AmountHeld),
+    /// A subnet that it or another firing reads whole.
+    Subnet(Box<crate::SubnetInUse>),
 }
 
 /// The tie-break's choice among `offered`, in declaration order, `first`

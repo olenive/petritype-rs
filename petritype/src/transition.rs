@@ -163,6 +163,11 @@ pub(crate) struct TransitionSlot {
     /// the net is built, from the declarations of its output arcs and
     /// reaches.
     pub(crate) whole: Vec<bool>,
+    /// The subnet places whose subnets a read arc of the net reads whole and this
+    /// transition reads so or changes at a port, in declaration order: at each it waits
+    /// for the firings of some transitions, and theirs for its own
+    /// ([`whole_subnet`](crate::whole_subnet)). Set when the net is built.
+    pub(crate) apart: Vec<PlaceId>,
     /// The type names of the parameters the transition asks for, in
     /// declaration order: what
     /// [`TransitionInfo::params`](TransitionInfo::params) reports so that a

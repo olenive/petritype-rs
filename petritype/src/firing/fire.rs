@@ -1505,11 +1505,7 @@ impl Net {
     ) -> bool {
         let mut returned = false;
         self.each_at_work(&mut |inside, summary| {
-            let by_token = matches!(inside.step, PathStep::Token { .. });
-            if summary.flights + summary.between_tries == 0
-                || !inside.at_rest
-                || (by_token && inside.held)
-            {
+            if summary.flights + summary.between_tries == 0 || !inside.at_rest || inside.is_had() {
                 return;
             }
             returned |= inside.net.arm_flights(tell, now, sooner);
@@ -1523,8 +1519,7 @@ impl Net {
     /// keeps, this one `held` so or not.
     fn watches_held(&self, held: bool, found: &mut Vec<Arc<super::FunctionWatch>>) {
         self.each_at_work(&mut |inside, summary| {
-            let by_token = matches!(inside.step, PathStep::Token { .. });
-            let held = held || (by_token && (inside.held || !inside.at_rest));
+            let held = held || inside.is_had() || !inside.at_rest;
             if summary.flights == 0 {
                 return;
             }
@@ -2712,6 +2707,7 @@ impl Net {
                     Err(
                         NetError::NotEnabled { .. }
                         | NetError::TokensBeingRead { .. }
+                        | NetError::SubnetInUse(_)
                         | NetError::CarrierBusy { .. },
                     ) => step.had_turn(chosen),
                     Err(misuse) => unreachable!("a step reserves only what it chose: {misuse}"),
@@ -2738,6 +2734,7 @@ impl Net {
                 Err(
                     NetError::NotEnabled { .. }
                     | NetError::TokensBeingRead { .. }
+                    | NetError::SubnetInUse(_)
                     | NetError::CarrierBusy { .. },
                 ) => {
                     step.had_turn(chosen);

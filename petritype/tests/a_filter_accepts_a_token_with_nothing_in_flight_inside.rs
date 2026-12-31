@@ -161,7 +161,7 @@ fn the_transition_waits_for_the_work_inside_and_its_status_names_the_firing() {
         let work = told.waiting_for_work_inside.expect("it waits for Load");
         assert_eq!(
             (work.arc.as_str(), work.token.name.as_str(), work.token.id),
-            ("x", "Waiting", carrier)
+            ("x", "Waiting", Some(carrier))
         );
         let holder = &work.holder;
         assert_eq!(
@@ -246,7 +246,7 @@ fn of_two_tokens_refused_the_first_is_named() {
     let first = net.tokens(place(&net, "Waiting")).next().unwrap().0;
     load(&mut net, 1);
     load(&mut net, 0);
-    assert_eq!(waited(&net, "Assign").unwrap().token.id, first);
+    assert_eq!(waited(&net, "Assign").unwrap().token.id, Some(first));
     gate.open();
 }
 
@@ -304,7 +304,7 @@ fn joined_with_a_key_only_a_token_the_other_filter_accepts_is_waited_for() {
         load(&mut net, 0);
         load(&mut net, 1);
         let second = net.tokens(place(&net, "Waiting")).nth(1).unwrap().0;
-        assert_eq!(waited(&net, "Assign").unwrap().token.id, second);
+        assert_eq!(waited(&net, "Assign").unwrap().token.id, Some(second));
         gate.open();
         returns.take(2);
         net.catch_up().unwrap();
@@ -344,7 +344,7 @@ fn a_designer_s_filter_joined_is_asked_once_of_a_token_and_the_status_asks_no_mo
     for _ in 0..2 {
         let told = net.transition_status(assign).unwrap();
         let work = told.waiting_for_work_inside.expect("the second");
-        assert_eq!(work.token.id, second);
+        assert_eq!(work.token.id, Some(second));
         assert_eq!(*asked.lock().unwrap(), [one, two]);
     }
     gate.open();

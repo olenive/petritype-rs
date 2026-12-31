@@ -610,7 +610,7 @@ impl Net {
         self.numbers_left_out(form, found);
         for (index, slot) in self.places.iter().enumerate() {
             let Some(subnet) = &slot.subnet else { continue };
-            if subnet.net.template().is_none() {
+            if subnet.net().template().is_none() {
                 continue;
             }
             let place = PlaceId(index as u32);
@@ -622,13 +622,13 @@ impl Net {
                 // and a number has no empty.
                 None if form.template.is_none() && form.marking.entry(name).is_none() => {
                     let emptied = Form::unsaved(Marked::LeftOut);
-                    subnet.net.not_there(&emptied, &mut inner);
+                    subnet.net().not_there(&emptied, &mut inner);
                     found.within(place, name, inner);
                     continue;
                 }
                 None => continue,
             };
-            subnet.net.not_there(&saved, &mut inner);
+            subnet.net().not_there(&saved, &mut inner);
             found.within(place, name, inner);
         }
     }
@@ -735,7 +735,7 @@ impl Net {
         if let Marked::Json(marking) = form.marking {
             let saved = |slot: &&PlaceSlot| {
                 let subnet = slot.subnet.as_deref();
-                subnet.is_some_and(|subnet| subnet.net.template().is_some())
+                subnet.is_some_and(|subnet| subnet.net().template().is_some())
             };
             let subnets = self.places.iter().filter(saved);
             let names = subnets.map(|slot| &slot.meta.name);
@@ -780,7 +780,7 @@ impl Net {
             });
         }
         self.places.iter().enumerate().find_map(|(index, slot)| {
-            let subnet = &slot.subnet.as_deref()?.net;
+            let subnet = slot.subnet.as_deref()?.net();
             subnet.template()?;
             let why = subnet.never_decoded()?;
             Some(in_subnet(PlaceId(index as u32), &slot.meta.name, why))
@@ -961,7 +961,7 @@ impl Net {
             let place = PlaceId(index as u32);
             let mut tokens = Vec::new();
             if let Some(subnet) = &slot.subnet {
-                let form = self.decode_subnet(place, &subnet.net, marking, found);
+                let form = self.decode_subnet(place, subnet.net(), marking, found);
                 decoded.subnets.extend(form.map(|form| (index, form)));
             } else if slot.meta.window.is_none() {
                 // A port's tokens come in with its subnet's marking.
@@ -1069,7 +1069,7 @@ impl Net {
                     CopiedPlace::Subnet(given) => {
                         let subnet = slot.subnet.as_deref().expect("of the same shape");
                         let mut inner = Found::default();
-                        let form = subnet.net.decode_copied(given, &mut inner);
+                        let form = subnet.net().decode_copied(given, &mut inner);
                         found.within(place, &slot.meta.name, inner);
                         decoded.subnets.push((index, form));
                     }

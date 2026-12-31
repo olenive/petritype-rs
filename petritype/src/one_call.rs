@@ -425,7 +425,7 @@ impl Net {
         let subnet = self.places[window.subnet.0 as usize].subnet.as_deref();
         let id = subnet
             .expect("a window's subnet place holds its subnet")
-            .net
+            .net()
             .id;
         (vec![into_subnet(window.subnet, id)], window.port)
     }
@@ -714,8 +714,8 @@ impl Net {
         };
         match &level.step {
             PathStep::Subnet { place } => {
-                if let Some(subnet) = self.places[place.0 as usize].subnet.as_deref_mut() {
-                    subnet.net.index_down(rest);
+                if let Some(subnet) = self.places[place.0 as usize].subnet_net_mut() {
+                    subnet.index_down(rest);
                 }
             }
             PathStep::Token { place, token, .. } => {

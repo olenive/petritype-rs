@@ -17,7 +17,7 @@ error[E0277]: `InhibitorArc<u32>` is no input of the transition function
              ListOf<TakeArc<T>>
              NamedArc<A>
              Param<T>
-             ReadArc<T>
+             ReadArc<T, P>
              ResetArc<T>
            and $N others
    = note: required for `NamedArc<InhibitorArc<u32>>` to implement `InputArc`

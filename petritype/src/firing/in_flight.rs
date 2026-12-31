@@ -440,7 +440,7 @@ impl Net {
     pub(crate) fn port_of_window(&self, place: PlaceId) -> Option<(&Net, PlaceId)> {
         let window = self.places.get(place.0 as usize)?.meta.window?;
         let subnet = self.places[window.subnet.0 as usize].subnet.as_deref()?;
-        Some((&subnet.net, window.port))
+        Some((subnet.net(), window.port))
     }
 
     /// The firings of this net whose function was handed a loan, not yet dropped,
@@ -619,7 +619,7 @@ impl Net {
         }
         let subnets = self.places.iter().filter_map(|slot| slot.subnet.as_deref());
         std::iter::once(self)
-            .chain(subnets.map(|subnet| &subnet.net))
+            .chain(subnets.map(|subnet| subnet.net()))
             .flat_map(|net| {
                 net.transitions
                     .iter()
@@ -810,6 +810,7 @@ pub(super) fn tokens_of(flight: &crate::transition::Flight) -> Vec<InputToken> {
         .reading
         .iter()
         .zip(&flight.read_arcs)
+        .filter(|((_, id), _)| !crate::place::is_whole_subnet(*id))
         .map(|(&(place, id), &arc)| InputToken {
             arc,
             place,

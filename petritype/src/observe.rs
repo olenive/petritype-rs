@@ -1302,11 +1302,11 @@ impl Net {
             }
             if slot.subnet.is_some() {
                 let lent = self.observation.lend(|| PathStep::Subnet { place });
-                let subnet = &mut self.places[index]
-                    .subnet
-                    .as_deref_mut()
-                    .expect("a subnet place holds its subnet")
-                    .net;
+                // One that a firing reads whole tells no more than a token's net that a
+                // firing reads.
+                let Some(subnet) = self.places[index].subnet_net_mut() else {
+                    continue;
+                };
                 subnet.set_lent(lent);
                 let again = again || subnet.observation.known_up_to().is_some();
                 subnet.tell_whole(again);
@@ -1414,8 +1414,10 @@ impl Net {
 
     fn told_inside_to(&mut self, hearer: &Arc<Failures>) {
         for slot in &mut self.places {
-            if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.told_inside_to(hearer);
+            if slot.meta.subnet {
+                if let Some(subnet) = slot.subnet_net_mut() {
+                    subnet.told_inside_to(hearer);
+                }
                 continue;
             }
             let Some(nested) = slot.meta.nested else {

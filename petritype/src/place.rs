@@ -4,7 +4,7 @@ use std::any::{Any, TypeId, type_name};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::clock::SystemTime;
@@ -285,12 +285,90 @@ pub(crate) struct Window {
 /// What a subnet place holds: the subnet, and which of the outer net's
 /// transitions reach it through its ports.
 pub(crate) struct Subnet {
-    /// The subnet itself, for the outer net's whole life.
-    pub(crate) net: Net,
+    /// The subnet itself, for the outer net's whole life, as the one token of a place
+    /// of nets: what a read arc that names the whole subnet finds
+    /// (`rules/nets-inside-nets.md` 5), so that it is searched for, filtered, lent and
+    /// held as a token that carries a net is. It is among no net's places, and nothing
+    /// but such an arc finds it there.
+    seat: PlaceSlot,
     /// Every transition of the outer net with an arc on one of this
-    /// subnet's windows, in declaration order: while one of them is in
-    /// flight the subnet takes no turn and cannot be entered.
+    /// subnet's windows, or that reads the whole subnet, in declaration order:
+    /// while one of them is in flight the subnet takes no turn and cannot be
+    /// entered.
     pub(crate) through: Vec<TransitionId>,
+    /// Those that read the whole subnet, in declaration order.
+    pub(crate) whole: Vec<TransitionId>,
+    /// Where there is one of these, those that take from a port of the subnet or put
+    /// into one, in declaration order.
+    pub(crate) changed_by: Vec<TransitionId>,
+}
+
+/// The id of the subnet of the subnet place `place` as the token of its seat
+/// ([`Subnet`]). A net mints its ids from the lowest up, so no token of it has this
+/// one.
+pub(crate) fn whole_subnet(place: PlaceId) -> TokenId {
+    TokenId(u64::MAX - u64::from(place.0))
+}
+
+/// Whether `token` is the id of a subnet that a read arc reads whole
+/// ([`whole_subnet`]), which no event and no list of a firing's tokens names.
+pub(crate) fn is_whole_subnet(token: TokenId) -> bool {
+    token.0 >= u64::MAX - u64::from(u32::MAX)
+}
+
+const SEATED: &str = "a subnet place holds its subnet";
+
+impl Subnet {
+    /// `net` as the subnet of the subnet place `place`, called `name`, with no
+    /// transition that reaches it yet.
+    pub(crate) fn new(place: PlaceId, name: &str, net: Net) -> Subnet {
+        let meta = PlaceMeta {
+            nested: Some(NestedVtable::of::<Net>()),
+            ..PlaceMeta::new(name.to_owned(), type_name::<Net>(), TypeId::of::<Net>())
+        };
+        let mut seat = PlaceSlot::new(meta, None);
+        seat.tokens
+            .push_back(whole_subnet(place), Arc::new(net), None);
+        Subnet {
+            seat,
+            through: Vec::new(),
+            whole: Vec::new(),
+            changed_by: Vec::new(),
+        }
+    }
+
+    /// This subnet place's as a copy of its net has it, with `net` in it.
+    #[cfg(feature = "serde")]
+    pub(crate) fn of_a_copy(&self, net: Net) -> Subnet {
+        let (token, _) = self.seat.tokens[0];
+        let mut seat = PlaceSlot::new(self.seat.meta.clone(), None);
+        seat.tokens.push_back(token, Arc::new(net), None);
+        Subnet {
+            seat,
+            through: self.through.clone(),
+            whole: self.whole.clone(),
+            changed_by: self.changed_by.clone(),
+        }
+    }
+
+    /// Whether a firing that reads the whole subnet, or a function or a loan of one that
+    /// has ended, holds a share of it.
+    pub(crate) fn is_shared(&self) -> bool {
+        is_read(&self.seat.tokens[0].1)
+    }
+
+    /// The subnet, to read.
+    pub(crate) fn net(&self) -> &Net {
+        let (_, net) = &self.seat.tokens[0];
+        (**net).downcast_ref().expect(SEATED)
+    }
+
+    /// The subnet, to change: `None` while a firing that reads it whole, or a function
+    /// or a loan of one that has ended, holds a share of it.
+    pub(crate) fn net_mut(&mut self) -> Option<&mut Net> {
+        let net = exclusive(self.seat.tokens.value_mut(0))?;
+        Some(net.downcast_mut().expect(SEATED))
+    }
 }
 
 impl fmt::Debug for PlaceMeta {
@@ -333,7 +411,9 @@ pub(crate) struct PlaceSlot {
     /// The room the firings reserved or in flight hold here for the tokens
     /// they may produce, beyond the tokens each of them has out of this
     /// place: kept only in a place with a capacity, 0 in every other.
-    pub(crate) coming: u32,
+    /// Behind an atomic, since a firing that reads a whole subnet gives back the room it
+    /// holds at a port of it before the subnet may change ([`Subnet`]).
+    pub(crate) coming: AtomicU32,
     /// The subnet of a subnet place, boxed so that every other place pays
     /// one pointer for it; `None` for every other place.
     pub(crate) subnet: Option<Box<Subnet>>,
@@ -489,9 +569,29 @@ impl PlaceSlot {
             meta,
             tokens: Queue::default(),
             taken: Vec::new(),
-            coming: 0,
+            coming: AtomicU32::new(0),
             subnet,
             quantity: None,
+        }
+    }
+
+    /// The subnet of a subnet place, to change; `None` for any other place, and while a
+    /// firing reads it whole ([`Subnet::net_mut`]).
+    pub(crate) fn subnet_net_mut(&mut self) -> Option<&mut Net> {
+        self.subnet.as_deref_mut()?.net_mut()
+    }
+
+    /// This place as an arc on it finds it: itself, or for a subnet place, whose whole
+    /// subnet a read arc reads, the seat of the subnet ([`Subnet`]).
+    pub(crate) fn as_read(&self) -> &PlaceSlot {
+        self.subnet.as_deref().map_or(self, |subnet| &subnet.seat)
+    }
+
+    /// Says whether the nets the place holds are autonomous.
+    pub(crate) fn set_autonomous(&mut self, autonomous: bool) {
+        self.meta.autonomous = autonomous;
+        if let Some(subnet) = self.subnet.as_deref_mut() {
+            subnet.seat.meta.autonomous = autonomous;
         }
     }
 
@@ -500,17 +600,23 @@ impl PlaceSlot {
     pub(crate) fn holding(&self) -> crate::limits::Holding {
         let present = count_u32(self.tokens.len());
         let out = count_u32(self.taken.len());
-        let held = present.saturating_add(out).saturating_add(self.coming);
+        let coming = self.coming();
+        let held = present.saturating_add(out).saturating_add(coming);
         crate::limits::Holding {
             present,
             out,
-            coming: self.coming,
+            coming,
             held,
             room: self
                 .meta
                 .capacity
                 .map(|capacity| capacity.saturating_sub(held)),
         }
+    }
+
+    /// The room that is [`coming`](PlaceSlot::coming).
+    pub(crate) fn coming(&self) -> u32 {
+        self.coming.load(Ordering::Relaxed)
     }
 
     /// The room left under its capacity, `None` for a place with none.
@@ -583,7 +689,7 @@ impl PlaceSlot {
             // A copy reads the marking as it stands, without the tokens
             // firings in flight took or the room they hold.
             taken: Vec::new(),
-            coming: 0,
+            coming: AtomicU32::new(0),
             // A subnet place records no cloner, so it never gets this far.
             subnet: None,
             // Nor does a quantitative place.
@@ -1169,7 +1275,7 @@ impl fmt::Debug for PlaceSlot {
         out.field("meta", &self.meta)
             .field("count", &self.tokens.len());
         if let Some(subnet) = &self.subnet {
-            out.field("subnet", &subnet.net.id());
+            out.field("subnet", &subnet.net().id());
         }
         if let Some(quantity) = &self.quantity {
             out.field("quantity", quantity);

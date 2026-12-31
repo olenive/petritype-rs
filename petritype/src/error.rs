@@ -1562,12 +1562,14 @@ pub enum BuildError {
         also: Box<Vec<BuildError>>,
     },
     /// A transition has an arc on a subnet place, which holds no tokens of
-    /// its own. Only the subnet's ports are reached from outside. The typed
-    /// API already refuses this when it compiles, since a
-    /// [`SubnetRef`](crate::SubnetRef) is no [`PlaceRef`](crate::PlaceRef);
-    /// this is the check behind that.
+    /// its own: an arc reaches it through one of its ports, and only a read arc can
+    /// name the whole subnet. The typed API already refuses this when it compiles,
+    /// since a [`SubnetRef`](crate::SubnetRef) is no
+    /// [`PlaceRef`](crate::PlaceRef); this is the check behind that.
     #[error(
-        "transition {transition:?} has an arc on subnet place {place:?}{}",
+        "transition {transition:?} has an arc on subnet place {place:?}, which holds no tokens of \
+         its own; an arc reaches it through one of its ports, `port_of({place:?}, port)`, and only \
+         a read arc can name the whole subnet{}",
         told_also(self)
     )]
     ArcOnSubnetPlace {
@@ -4566,6 +4568,11 @@ pub enum NetError {
         /// The place and the nets, by the names the message gives them.
         names: Box<CarrierNames>,
     },
+    /// A transition that is enabled and cannot launch now, since it waits for a subnet
+    /// that a read arc reads whole: see [`SubnetInUse`](crate::SubnetInUse). It stays
+    /// [enabled](crate::Net::enabled). The net is untouched.
+    #[error(transparent)]
+    SubnetInUse(#[from] Box<crate::SubnetInUse>),
     /// A transition that is enabled and not firable, held back by one of
     /// higher priority. See [`Outranked`].
     #[error(transparent)]
@@ -4576,7 +4583,8 @@ pub enum NetError {
     NotDue(#[from] NotDue),
     /// A subnet held still by a firing of the net around it, reserved, in
     /// flight or between tries, with an arc on one of its ports, other than an
-    /// inhibitor arc ([`Net::subnet_held_by`](crate::Net::subnet_held_by)): a
+    /// inhibitor arc, or that reads the whole subnet
+    /// ([`Net::subnet_held_by`](crate::Net::subnet_held_by)): a
     /// [`subnet_scope`](crate::Net::subnet_scope) into it, and a write at one
     /// of its ports through its place, by the program, a command or a
     /// control's press, are refused until that firing ends. Nothing changed.
@@ -4596,6 +4604,9 @@ pub enum NetError {
         reserved: bool,
         /// Whether it is between tries, and `reserved` then false.
         between_tries: bool,
+        /// Whether it reads the whole subnet
+        /// ([`ReadArc`](crate::ReadArc#a-whole-subnet)).
+        reads: bool,
         /// Whether the message names every firing of `also`, as a refused
         /// scope's does, and not the first three. Hidden: only the message
         /// reads it.
@@ -5818,13 +5829,20 @@ impl std::fmt::Display for NotEnabledReason {
             NotEnabledReason::FailureInside { reason, failure } => {
                 write!(f, "{reason}; {failure}")
             }
-            NotEnabledReason::NoCompletionCriteria { reason, token } => write!(
-                f,
-                "{reason}; key \"completed\" of token {} at {} is absent: its nets declare no \
-                 completion criteria",
-                token.id,
-                crate::waiting::said_at(&token.name, token.subnet.as_deref()),
-            ),
+            NotEnabledReason::NoCompletionCriteria { reason, token } => match token.id {
+                Some(id) => write!(
+                    f,
+                    "{reason}; key \"completed\" of token {id} at {} is absent: its nets declare \
+                     no completion criteria",
+                    crate::waiting::said_at(&token.name, token.subnet.as_deref()),
+                ),
+                None => write!(
+                    f,
+                    "{reason}; key \"completed\" of the subnet of {:?} is absent: it declares no \
+                     completion criteria",
+                    token.name,
+                ),
+            },
             NotEnabledReason::NoRoomForAmount { why, .. }
             | NotEnabledReason::AmountAtMost { why, .. }
             | NotEnabledReason::AmountOwnRead { why, .. }
@@ -8710,7 +8728,7 @@ pub(crate) enum Piece {
 }
 
 impl Piece {
-    fn text(text: impl Into<String>) -> Piece {
+    pub(crate) fn text(text: impl Into<String>) -> Piece {
         Piece::Text(text.into())
     }
 
@@ -8725,7 +8743,7 @@ impl Piece {
 
     /// The net `id`, named `name` in a message, which writes it `net
     /// "Cabin"`.
-    fn named(id: Option<NetId>, name: &str) -> Piece {
+    pub(crate) fn named(id: Option<NetId>, name: &str) -> Piece {
         Piece::Named {
             id,
             name: name.to_owned(),
@@ -8791,7 +8809,7 @@ fn written(pieces: &[Piece], words: &[Wording<'_>], outside: bool) -> String {
 
 /// `pieces` written out in the message's own words, for a message whose
 /// every net is [`Piece::Named`].
-fn own_words(pieces: &[Piece]) -> String {
+pub(crate) fn own_words(pieces: &[Piece]) -> String {
     worded(pieces, &[])
 }
 
@@ -9178,6 +9196,9 @@ pub enum TokenUse {
     /// Neither: it is another token at one of its places, named where none
     /// of those above is in use.
     AtPlace,
+    /// Not of a token: change a subnet that another firing reads whole, at its ports
+    /// ([`SubnetInUse`](crate::SubnetInUse)).
+    Change,
 }
 
 /// [`NetError::CarrierBusy`]'s message: the firing that holds the token,
@@ -9293,6 +9314,7 @@ pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
         TokenUse::Read => "a token it would read",
         TokenUse::Handed => "a token its filter would be handed",
         TokenUse::AtPlace => "a token",
+        TokenUse::Change => "a subnet it would change",
     }
 }
 
@@ -10168,6 +10190,7 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             firing,
             reserved,
             between_tries,
+            reads,
             ..
         } => vec![
             Piece::text(format!(
@@ -10176,7 +10199,11 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             )),
             Piece::ids(format!(" ({transition:?})"), ""),
             Piece::text(format!(
-                ", which has an arc on one of its ports, {}",
+                ", which {}, {}",
+                match reads {
+                    true => "reads the whole subnet",
+                    false => "has an arc on one of its ports",
+                },
                 subnet_held_words(*reserved, *between_tries)
             )),
         ],

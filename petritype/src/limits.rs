@@ -859,25 +859,26 @@ impl Net {
     /// answers marked.
     pub(crate) fn reserve_room(&mut self, room: &[(PlaceId, u32)]) {
         for &(place, room) in room {
-            let (holder, at) = self.holder_mut(place);
-            let slot = &mut holder.places[at.0 as usize];
-            slot.coming = slot.coming.saturating_add(room);
-            self.touch(place);
+            self.change_coming(place, |coming| coming.saturating_add(room));
         }
     }
 
     /// Gives back the room a firing held, as it lands or fails.
     pub(crate) fn release_room(&mut self, room: &[(PlaceId, u32)]) {
         for &(place, room) in room {
-            let (holder, at) = self.holder_mut(place);
-            let slot = &mut holder.places[at.0 as usize];
-            debug_assert!(
-                slot.coming >= room,
-                "a place holds the room a firing reserved"
-            );
-            slot.coming = slot.coming.saturating_sub(room);
-            self.touch(place);
+            self.change_coming(place, |coming| {
+                debug_assert!(coming >= room, "a place holds the room a firing reserved");
+                coming.saturating_sub(room)
+            });
         }
+    }
+
+    /// Changes the room that firings reserved in `place`, its answers marked.
+    fn change_coming(&mut self, place: PlaceId, change: impl FnOnce(u32) -> u32) {
+        let slot = slot_of(&self.places, place).expect("a place of this net");
+        slot.coming
+            .store(change(slot.coming()), std::sync::atomic::Ordering::Relaxed);
+        self.touch(place);
     }
 
     /// Marks the places with a capacity among `consumed`, whose tokens out
@@ -1047,7 +1048,7 @@ pub(crate) fn level(
             .filter(|(at, _)| *at == place)
             .map(|(_, room)| *room)
             .sum();
-        i64::from(slot.coming)
+        i64::from(slot.coming())
             .saturating_add(i64::from(held))
             .saturating_add(i64::from(fixed_mosts(transition, place)))
     } else {

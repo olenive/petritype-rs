@@ -5,12 +5,14 @@
 //! async functions ([`executors`]); a till a firing holds, something due in
 //! it ([`held`]); and an observer that knows only what it is told
 //! ([`notebook`]); and the delivery van that declares completion criteria
-//! ([`van`]).
+//! ([`van`]), and the harbour whose ship's hold a read arc reads whole
+//! ([`harbour`]).
 
 #![allow(dead_code, reason = "each test binary uses the helpers it needs")]
 
 pub mod executors;
 pub mod gate;
+pub mod harbour;
 pub mod held;
 pub mod notebook;
 pub mod van;

@@ -461,6 +461,15 @@ pub(crate) fn first_free_resolved(
     resolved: &Resolved<'_>,
     busy: Option<Busy>,
 ) -> Option<(usize, TokenId)> {
+    let slot = places.get(place.0 as usize)?;
+    if slot.meta.subnet {
+        // The whole subnet, which no index holds.
+        let seat = slot.as_read();
+        let (token, net) = seat.tokens.front()?;
+        let accepts = resolved.accepts(&keys_at(seat, 0), &**net, &seat.meta);
+        let free = busy.is_none_or(|busy| !busy.holds(seat, 0));
+        return (accepts && free).then_some((0, *token));
+    }
     let found = first_resolved(places, index, place, resolved)?;
     let Some(busy) = busy else {
         return Some(found);
@@ -482,7 +491,11 @@ fn first_in_port(
     window: Window,
     resolved: &Resolved<'_>,
 ) -> Option<(usize, TokenId)> {
-    let subnet = &places.get(window.subnet.0 as usize)?.subnet.as_deref()?.net;
+    let subnet = places
+        .get(window.subnet.0 as usize)?
+        .subnet
+        .as_deref()?
+        .net();
     first_resolved(&subnet.places, &subnet.index, window.port, resolved)
 }
 
@@ -509,7 +522,7 @@ pub(crate) fn all_resolved<'a>(
         else {
             return Box::new(std::iter::empty());
         };
-        let subnet = &subnet.net;
+        let subnet = subnet.net();
         return all_resolved(&subnet.places, &subnet.index, window.port, resolved);
     }
     let every = slot
@@ -558,7 +571,7 @@ pub(crate) fn matching<'a>(
         else {
             return Box::new(std::iter::empty());
         };
-        let subnet = &subnet.net;
+        let subnet = subnet.net();
         return matching(
             &subnet.places,
             &subnet.index,
@@ -567,6 +580,7 @@ pub(crate) fn matching<'a>(
             accepts,
         );
     }
+    let slot = slot.as_read();
     let every = slot
         .tokens
         .iter()
@@ -788,11 +802,11 @@ impl Net {
             let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref() else {
                 continue;
             };
-            let Some(held) = subnet.net.index.postings.get(key) else {
+            let Some(held) = subnet.net().index.postings.get(key) else {
                 continue;
             };
             for (value, postings) in held {
-                let rank = subnet.net.earliest(postings, window.port);
+                let rank = subnet.net().earliest(postings, window.port);
                 if rank != u64::MAX {
                     firsts.push(((place, rank), value));
                     windows = true;

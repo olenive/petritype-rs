@@ -262,7 +262,7 @@ impl Net {
             self.places[window.subnet.0 as usize]
                 .subnet
                 .as_deref()
-                .is_some_and(|holder| holder.net.kept_past_reservations(window.port, token))
+                .is_some_and(|holder| holder.net().kept_past_reservations(window.port, token))
         };
         read || kept() || in_subnet()
     }

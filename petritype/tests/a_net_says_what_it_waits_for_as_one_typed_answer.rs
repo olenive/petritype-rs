@@ -557,7 +557,7 @@ fn a_token_a_firing_reads_is_told_with_its_holder() {
                 free.token.as_ref().unwrap().subnet.as_deref(),
                 free.token.as_ref().unwrap().id
             ),
-            (light.light, "Light", None, token),
+            (light.light, "Light", None, Some(token)),
             "{shape:?}"
         );
         let holder = free.holder.expect("Look holds it");
@@ -818,7 +818,7 @@ fn a_token_a_filter_over_all_would_be_handed_is_told_so() {
                 free.token.as_ref().unwrap().place,
                 free.token.as_ref().unwrap().id
             ),
-            (t, TokenUse::Handed, p, two),
+            (t, TokenUse::Handed, p, Some(two)),
             "{shape:?}"
         );
         let holder = free.holder.expect("Hold holds it");
@@ -938,7 +938,7 @@ fn a_carrier_whose_net_has_a_firing_in_flight_is_told_with_that_firing() {
                     free.token.as_ref().unwrap().place,
                     free.token.as_ref().unwrap().id
                 ),
-                (harbour.yard, ship),
+                (harbour.yard, Some(ship)),
                 "{case}"
             );
             let holder = free.holder.expect("Inspect holds it");
@@ -1106,7 +1106,7 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
             free.token.as_ref().unwrap().subnet.as_deref(),
             free.token.as_ref().unwrap().id
         ),
-        (window.id(), "Yard", Some("Desk"), carrier)
+        (window.id(), "Yard", Some("Desk"), Some(carrier))
     );
     let holder = free.holder.expect("Inspect holds it");
     assert_eq!(
@@ -1316,7 +1316,7 @@ fn a_token_at_a_port_is_told_from_either_side() {
             free.token.as_ref().unwrap().subnet.as_deref(),
             free.token.as_ref().unwrap().id
         ),
-        (window.id(), "Inbox", Some("Desk"), letter)
+        (window.id(), "Inbox", Some("Desk"), Some(letter))
     );
     let holder = free.holder.expect("Peek holds it");
     assert_eq!(

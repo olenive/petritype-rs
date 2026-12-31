@@ -13,7 +13,7 @@ use crate::event::{Event, InputToken};
 use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyIndex;
 use crate::limits::RoomReserved;
-use crate::net::{Net, slot_of};
+use crate::net::{Net, arc_slot, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot, Removed, Taken, Window};
 use crate::search::{Chosen, Found};
@@ -392,7 +392,7 @@ impl Net {
             consumed,
             arcs,
             taken,
-            reads,
+            mut reads,
             reading,
             read_arcs,
         } = took;
@@ -412,6 +412,15 @@ impl Net {
         // The room it reserves is held from its first moment.
         self.reserve_room(&room);
         let moves = self.hold_amounts(transition, id, moves);
+        // Every change that the firing makes at the ports of a subnet that it reads whole
+        // is made: from here it holds a share of that subnet.
+        for (share, &(place, token)) in reads.iter_mut().zip(&reading) {
+            if self.places[place.0 as usize].meta.subnet {
+                let slot = self.places[place.0 as usize].as_read();
+                debug_assert_eq!(slot.tokens[0].0, token, "a subnet place has one subnet");
+                *share = Arc::clone(&slot.tokens[0].1);
+            }
+        }
         self.mark_transition(transition);
         // Chosen: its start is set again as the event is noted.
         self.chosen(index);
@@ -1066,7 +1075,7 @@ fn binding(
             _ => unreachable!("an arc of one token chose one"),
         };
         // The holder's slot: a window's is its port's.
-        let slot = || slot_of(places, place).expect(NON_EMPTY);
+        let slot = || arc_slot(places, place).expect(NON_EMPTY);
         match (kind.does, kind.count) {
             (Does::Take, Count::One) => {
                 let slot = slot();
@@ -1097,6 +1106,19 @@ fn binding(
             // its place, being read, until the firing lands.
             (Does::Read, count) => {
                 let slot = slot();
+                // A share of a whole subnet is taken once the arcs beside this one have
+                // taken from its ports, since nothing changes a net that is shared.
+                if places[place.0 as usize].meta.subnet {
+                    let (at, token) = one();
+                    debug_assert_eq!(at, 0, "a subnet place has one subnet");
+                    bound.push(Bound::Read {
+                        arc,
+                        place,
+                        tokens: vec![(token, Arc::new(()))],
+                        one: true,
+                    });
+                    continue;
+                }
                 let tokens = chosen
                     .positions()
                     .into_iter()
@@ -1318,7 +1340,8 @@ fn take(
             } => {
                 let count = tokens.len();
                 for (token, share) in tokens {
-                    if took.observed {
+                    // A subnet is no token, and no event names it.
+                    if took.observed && !places[place.0 as usize].meta.subnet {
                         took.tokens.push(InputToken {
                             arc,
                             place,
@@ -1399,11 +1422,9 @@ fn resolve_port(
     places: &mut [PlaceSlot],
     window: Window,
 ) -> (&mut PlaceSlot, &mut KeyIndex, PlaceId) {
-    let subnet = &mut places[window.subnet.0 as usize]
-        .subnet
-        .as_deref_mut()
-        .expect("a window's subnet place holds its subnet")
-        .net;
+    let subnet = places[window.subnet.0 as usize]
+        .subnet_net_mut()
+        .expect("a window's subnet place holds its subnet, which no firing reads whole as another takes from it");
     (
         &mut subnet.places[window.port.0 as usize],
         &mut subnet.index,

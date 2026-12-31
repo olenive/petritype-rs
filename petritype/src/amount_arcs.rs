@@ -1225,9 +1225,9 @@ fn quantity_mut(places: &mut [PlaceSlot], place: PlaceId) -> &mut AnyQuantity {
     let slot = match places[place.0 as usize].meta.window {
         None => &mut places[place.0 as usize],
         Some(window) => {
-            let subnet = places[window.subnet.0 as usize].subnet.as_deref_mut();
-            let subnet = subnet.expect("a window's subnet place holds its subnet");
-            &mut subnet.net.places[window.port.0 as usize]
+            let subnet = places[window.subnet.0 as usize].subnet_net_mut();
+            let subnet = subnet.expect("a window's subnet place holds its subnet, which no firing reads whole as another lands there");
+            &mut subnet.places[window.port.0 as usize]
         }
     };
     slot.quantity.as_deref_mut().expect(HOLDS_A_NUMBER)
@@ -1459,7 +1459,10 @@ impl<Q: AmountSealed> AmountAt<Q> {
                 own = kept::<Q>(places, self.place).totals_of_its_net();
                 &own
             }
-            None => kept::<Q>(places, self.place).totals(),
+            None => {
+                own = kept::<Q>(places, self.place).totals();
+                &own
+            }
             Some(totals) => Q::totals_of(totals),
         };
         Q::totals(match &self.hold {
@@ -1631,22 +1634,33 @@ impl<Q: AmountSealed> AmountAt<Q> {
     }
 
     fn place_mut<'p>(&self, places: &'p mut [PlaceSlot]) -> &'p mut QuantityPlace<Q> {
-        self.of_its_type(quantity_mut(places, self.place))
+        self.of_its_type_mut(quantity_mut(places, self.place))
     }
 
     /// `place`, this place's, as one of `Q`.
-    fn of_its_type<'p>(&self, place: &'p mut AnyQuantity) -> &'p mut QuantityPlace<Q> {
+    fn of_its_type<'p>(&self, place: &'p AnyQuantity) -> &'p QuantityPlace<Q> {
+        Q::of(place).expect(HOLDS_A_NUMBER)
+    }
+
+    /// [`of_its_type`](Self::of_its_type), for a change.
+    fn of_its_type_mut<'p>(&self, place: &'p mut AnyQuantity) -> &'p mut QuantityPlace<Q> {
         Q::of_mut(place).expect(HOLDS_A_NUMBER)
     }
 
     /// The firing `by` ended at `place`, this place: it `landed`, putting what
-    /// its function gave where its arc leaves that to it, or it failed.
-    fn let_go(&self, place: &mut QuantityPlace<Q>, by: (HeldFrom, u64), landed: Option<&Given>) {
+    /// its function gave where its arc leaves that to it, or it failed. Gives the
+    /// number the place has to keep then, where that is another.
+    fn let_go(
+        &self,
+        place: &QuantityPlace<Q>,
+        by: (HeldFrom, u64),
+        landed: Option<&Given>,
+    ) -> Option<Q> {
         let put = landed.map(|given| match self.left {
             None => self.put.map(|(put, _)| put),
             Some(left) => given.along(left.arc).and_then(Q::of_any),
         });
-        place.let_go(by, put);
+        place.let_go(by, put)
     }
 }
 
@@ -2382,11 +2396,11 @@ impl Moving<'_> {
 
     /// The firing `by` of the net the places are in takes its amounts, keeps
     /// room for what it puts and holds what it reads, from now on.
-    pub(crate) fn hold(&self, places: &mut [PlaceSlot], by: FiringId) {
+    pub(crate) fn hold(&self, places: &[PlaceSlot], by: FiringId) {
         for at in self.at {
             of_its_type!(at, at => if let Some(hold) = at.hold {
                 let by = (held_from(places, at.place), by.get());
-                let place = at.place_mut(places);
+                let place = at.of_its_type(quantity_at(places, at.place).expect(HOLDS_A_NUMBER));
                 let left = at.left.is_some_and(|left| left.limits.most.is_none());
                 let any = left && place.limits().capacity.is_none();
                 place.hold(by, QuantityHold { any, ..hold });
@@ -2402,7 +2416,9 @@ impl Moving<'_> {
         for at in self.at {
             of_its_type!(at, at => if at.hold.is_some() {
                 let by = (held_from(places, at.place), by.get());
-                at.let_go(at.place_mut(places), by, landed);
+                if let Some(number) = at.let_go(kept(places, at.place), by, landed) {
+                    at.place_mut(places).keep(number, false);
+                }
             });
         }
     }
@@ -2429,7 +2445,9 @@ impl Moving<'_> {
                     .find(|(place, _)| *place == at.place)
                     .expect("each place was put there above");
                 let by = (held_from(places, at.place), by.get());
-                at.let_go(at.of_its_type(place), by, None);
+                if let Some(number) = at.let_go(at.of_its_type(place), by, None) {
+                    at.of_its_type_mut(place).keep(number, false);
+                }
             });
         }
         self.told(None, |place| {

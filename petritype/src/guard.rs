@@ -73,6 +73,7 @@ use crate::builder::faults::OfArcs;
 use crate::error::{FunctionRefusal, GuardRefusal};
 use crate::filter::FunctionId;
 use crate::keys::KeyKind;
+use crate::net::arc_meta;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::sealed::{ErasedGuard, ErasedGuardFn, GuardArg, GuardFnSealed, GuardInput, Handed};
@@ -547,7 +548,7 @@ pub(crate) fn find_asked(
                     arc: name.clone(),
                 });
             }
-            let meta = &places[place.0 as usize].meta;
+            let meta = arc_meta(places, place);
             let hands = Handed {
                 list: !kind.gives_one(),
                 type_id: meta.type_id,
@@ -636,7 +637,7 @@ fn pin(
     let kind_of = |side: &ArcKey, arc: usize| {
         let (place, kind) = transition.inputs[arc];
         let arc_name = || side.arc.clone();
-        let meta = &places[place.0 as usize].meta;
+        let meta = arc_meta(places, place);
         if kind.inhibits() {
             return Err(GuardRefusal::Inhibitor { arc: arc_name() });
         }

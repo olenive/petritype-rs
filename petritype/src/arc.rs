@@ -96,14 +96,15 @@ use crate::binding_function::BindingBound;
 use crate::erased::{ArcAddress, TakenToken};
 use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
-use crate::ids::{Family, NetId, PlaceId, PlaceRef, TransitionId};
+use crate::ids::{Family, NetId, PlaceId, PlaceRef, Readable, SubnetRef, TransitionId};
 use crate::lent::Lent;
 use crate::loan::{Loan, ReadLoan};
 use crate::place::into_value;
 use crate::reach::Reach;
 use crate::sealed::{
     ArcSealed, ArcTupleSealed, AsyncArcSealed, AtMostOnAll, CancelsOnTake,
-    CountOnInhibitorOrOutput, FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
+    CountOnInhibitorOrOutput, FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast,
+    PlaceHandleSealed, ReachOnTake,
 };
 use crate::wiring::Extract;
 
@@ -947,9 +948,62 @@ pub struct ResetArc<T> {
 ///
 /// A [`Guard::same_key`](crate::Guard::same_key) may pair it with another
 /// input of the same firing, on either side.
-pub struct ReadArc<T> {
-    place: PlaceRef<T>,
+///
+/// # A whole subnet
+///
+/// Made from a subnet place's handle ([`SubnetRef`](crate::SubnetRef)), it reads the
+/// subnet itself, as one at a place of nets reads a token that is a net: the function's
+/// parameter is `&Net`, and its filter may ask for the keys `quiescent` and
+/// `completed`. That is always one net, so such an arc declares no
+/// [`list_of`](ReadArc::list_of).
+///
+/// Its firing holds the subnet, from its reservation or its launch until it ends: only
+/// the firing itself changes the subnet then, or a net inside it. The transition waits
+/// while a firing is in flight in the subnet, at any depth, and while another firing
+/// that takes from a port of it or puts into one is under way; such a firing waits for
+/// each that reads the subnet.
+///
+/// ```
+/// use petritype::{Filter, Launch, Lent, Net, NetBuilder, ReadArc, TakeArc};
+///
+/// let mut b = NetBuilder::new();
+/// let hatch = b.place::<String>("Hatch");
+/// let crates = b.place::<String>("Crates");
+/// b.port(hatch);
+/// b.seed(hatch, ["tea".to_owned()]);
+/// b.transition(
+///     "Stow",
+///     (TakeArc::new(hatch).named("crate"),),
+///     (crates.named("crates").passing_on("crate"),),
+///     |one: Lent<String>| (one.pass_on(),),
+/// );
+/// let hold = b.build()?;
+///
+/// let mut b = NetBuilder::new();
+/// let hold = b.subnet_place("Hold", hold);
+/// let orders = b.place::<String>("Orders");
+/// let logbook = b.place::<usize>("Logbook");
+/// b.seed(orders, ["north".to_owned()]);
+/// b.transition(
+///     "Sail",
+///     (
+///         ReadArc::new(hold).filter(Filter::equal("quiescent", true)).named("hold"),
+///         TakeArc::new(orders).named("order"),
+///     ),
+///     (logbook.named("crates"),),
+///     move |hold: &Net, _: Lent<String>| (hold.count(crates.id()),),
+/// );
+/// let mut harbour = b.build()?;
+/// harbour.fire_with(None, Launch::WAIT)?; // stows the tea first
+/// harbour.fire_with(None, Launch::WAIT)?;
+/// let (written, _) = harbour.tokens(logbook.id()).next().expect("it has sailed");
+/// assert_eq!(harbour.token::<usize>(logbook.id(), written), Some(&1));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct ReadArc<T, P = PlaceRef<T>> {
+    place: P,
     filter: Option<Filter>,
+    reads: PhantomData<fn() -> T>,
 }
 
 /// Lends the transition function every token of a place to look at, oldest
@@ -1202,8 +1256,8 @@ impl<A> NamedArc<A> {
 /// [`NamedArc`] has no other method, so a name is always written at the
 /// end, `TakeArc::new(orders).filter(f).named("order")`.
 macro_rules! named {
-    ($($name:ident<$t:ident>),*) => {$(
-        impl<$t> $name<$t> {
+    ($($name:ident<$first:ident $(, $rest:ident)?>),*) => {$(
+        impl<$first $(, $rest)?> $name<$first $(, $rest)?> {
             /// This arc with its name, unique among its transition's
             /// inputs, for a tuple of inputs; in a struct of inputs the
             /// field names the arc, and no name is written. Last in the
@@ -1221,7 +1275,7 @@ macro_rules! named {
 named!(
     TakeArc<T>,
     ResetArc<T>,
-    ReadArc<T>,
+    ReadArc<T, P>,
     SurveyArc<T>,
     InhibitorArc<T>,
     ListOf<A>
@@ -1675,22 +1729,38 @@ impl<T> ResetArc<T> {
     }
 }
 
-impl<T> ReadArc<T> {
-    /// A read arc that lends the oldest token of `place`.
-    pub fn new(place: PlaceRef<T>) -> Self {
+impl<P: Readable> ReadArc<P::Read, P> {
+    /// A read arc that lends the oldest token of `place` or, where that is a subnet
+    /// place, the whole subnet.
+    pub fn new(place: P) -> Self {
         ReadArc {
             place,
             filter: None,
+            reads: PhantomData,
         }
     }
+}
 
-    /// Lends the oldest token `filter` accepts. A second call replaces the
-    /// first.
+impl<T, P> ReadArc<T, P> {
+    /// Lends the oldest token `filter` accepts, or the subnet once `filter` accepts it.
+    /// A second call replaces the first.
     pub fn filter(mut self, filter: Filter) -> Self {
         self.filter = Some(filter);
         self
     }
+}
 
+#[doc(hidden)]
+impl<T> ReadArc<T, SubnetRef> {
+    pub fn list_of(self, _count: u32) -> Self
+    where
+        Self: ListOfOnTakeOrRead,
+    {
+        self
+    }
+}
+
+impl<T> ReadArc<T> {
     /// Lends `count` tokens, the oldest its filter accepts, to the
     /// transition function as `Vec<&T>`, oldest first: the arc weight. The
     /// transition is enabled only while that many are there. A list of 1
@@ -2100,7 +2170,7 @@ pub trait InputArc: ArcSealed {}
 /// | [`TakeArc<T>`] | [`Lent<'a, T>`](Lent), for any `'a` |
 /// | [`ResetArc<T>`], [`TakeArc::list_of`] | `Vec<Lent<'a, T>>`, for any `'a` |
 /// | [`Param<T>`](crate::Param) | `T` |
-/// | [`ReadArc<T>`] | `&'a T`, for any `'a` |
+/// | [`ReadArc<T>`] | `&'a T`, for any `'a`: `&'a Net` for a whole subnet |
 /// | [`SurveyArc<T>`], [`ReadArc::list_of`] | `Vec<&'a T>`, for any `'a` |
 ///
 /// An [`InhibitorArc`] reads nothing and fills no field: it is added on
@@ -2254,17 +2324,18 @@ fn as_declared<N>(limit: &BindingBound, number: impl Fn(u32) -> N, none: N) -> N
 /// The spec of an arc, written once: its place and net, its kind, a clone
 /// of its filter and of its reach, and no name yet, which
 /// [`NamedArc`] or the field of a wiring gives it.
-fn spec<T>(
-    place: PlaceRef<T>,
+fn spec(
+    place: impl PlaceHandleSealed,
     kind: ArcKind,
     filter: &Option<Filter>,
     (reaches, cancels_reserved): (&[Reach], bool),
 ) -> InputSpec {
+    let (place, net) = place.handle();
     InputSpec::Arc {
         name: String::new(),
-        place: place.id(),
+        place,
         kind,
-        net: place.net(),
+        net,
         filter: filter.clone(),
         reaches: reaches.to_vec(),
         cancels_reserved,
@@ -2331,7 +2402,7 @@ impl<T: Send + Sync + 'static> ArcSealed for ResetArc<T> {
 
 /// Lends the token from the firing's share, while it stays in its place: no
 /// `Clone` bound, and the transition function cannot change the token.
-impl<T: Send + Sync + 'static> ArcSealed for ReadArc<T> {
+impl<T: Send + Sync + 'static, P: Readable<Read = T>> ArcSealed for ReadArc<T, P> {
     type Arg<'a> = &'a T;
 
     fn extract<'a>(inputs: &mut ErasedCursor<'a, '_>) -> &'a T {
@@ -2496,7 +2567,7 @@ impl<T: Send + Sync + 'static> AsyncArcSealed for ResetArc<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> AsyncArcSealed for ReadArc<T> {
+impl<T: Send + Sync + 'static, P: Readable<Read = T>> AsyncArcSealed for ReadArc<T, P> {
     type Owned = ReadLoan<T>;
 
     fn extract_owned(inputs: &mut OwnedCursor<'_>) -> ReadLoan<T> {
@@ -2562,9 +2633,9 @@ impl<'a, T: Send + Sync + 'static> Extract<'a, Vec<Lent<'a, T>>> for ResetArc<T>
 
 /// Whatever the lifetime: the field's is the struct's, and the engine
 /// fills the struct at the cursor's.
-impl<T: Send + Sync + 'static> Reads<&T> for ReadArc<T> {}
+impl<T: Send + Sync + 'static, P: Readable<Read = T>> Reads<&T> for ReadArc<T, P> {}
 
-impl<'a, T: Send + Sync + 'static> Extract<'a, &'a T> for ReadArc<T> {
+impl<'a, T: Send + Sync + 'static, P: Readable<Read = T>> Extract<'a, &'a T> for ReadArc<T, P> {
     fn extract(inputs: &mut ErasedCursor<'a, '_>) -> &'a T {
         <Self as ArcSealed>::extract(inputs)
     }
@@ -2695,16 +2766,17 @@ impl<T> fmt::Debug for ResetArc<T> {
     }
 }
 
-impl<T> Clone for ReadArc<T> {
+impl<T, P: Copy> Clone for ReadArc<T, P> {
     fn clone(&self) -> Self {
         ReadArc {
             place: self.place,
             filter: self.filter.clone(),
+            reads: PhantomData,
         }
     }
 }
 
-impl<T> fmt::Debug for ReadArc<T> {
+impl<T, P: fmt::Debug> fmt::Debug for ReadArc<T, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReadArc")
             .field("place", &self.place)

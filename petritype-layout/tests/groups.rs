@@ -11,7 +11,8 @@
 //! place's name is now reckoned nine units a character and was eight.
 
 use petritype::{
-    ArcInfo, GroupRef, Lent, Net, NetBuilder, PassOn, PlaceId, PlaceRef, TakeArc, TransitionId,
+    ArcInfo, GroupRef, Lent, Net, NetBuilder, PassOn, PlaceId, PlaceRef, ReadArc, TakeArc,
+    TransitionId,
 };
 use petritype_layout::{
     ArrowEnd, Bounds, Direction, GhostSide, Ghosting, Layout, LayoutNode, LayoutPlace,
@@ -1234,6 +1235,28 @@ fn some_groups_open_some_closed_and_some_nodes_in_none() {
             assert_clear(&layout, &c.net);
         }
     }
+}
+
+/// An arc that reads a whole subnet joins its transition to the subnet's box, whose title
+/// it ends at, in the layout as in the arrows of a closed group.
+#[test]
+fn an_arc_that_reads_a_whole_subnet_joins_its_transition_to_the_box() {
+    let mut b = NetBuilder::new();
+    let level = b.subnet_place("Level", ports_only(&["Lobby"]));
+    let watch = b
+        .transition(
+            "Watch",
+            (ReadArc::new(level).named("level"),),
+            (),
+            |_: &Net| {},
+        )
+        .id();
+    let net = b.build().unwrap();
+    let layout = laid_out(&net, Layout::default());
+    let (level, watch) = (place(level.id()), transition(watch));
+    let ranks = [level, watch].map(|node| layout.placement(node).unwrap().rank);
+    assert_eq!(ranks, [0, 1]);
+    assert_clear(&layout, &net);
 }
 
 #[test]

@@ -409,7 +409,7 @@ impl Net {
             }
             let place = PlaceId(index as u32);
             if let Some(subnet) = &slot.subnet {
-                if let Some(mut inside) = subnet.net.first_deep(found) {
+                if let Some(mut inside) = subnet.net().first_deep(found) {
                     inside.path.insert(0, PathStep::Subnet { place });
                     return Some(inside);
                 }
@@ -463,7 +463,8 @@ impl Net {
         let At::Token { token, .. } = member.at else {
             let slot = &mut self.places[member.place];
             let place_name = std::sync::Arc::clone(&slot.meta.shared_name);
-            let subnet = &mut slot.subnet.as_deref_mut()?.net;
+            // A subnet that a firing reads whole is not reached.
+            let subnet = slot.subnet_net_mut()?;
             if subnet.id != member.id {
                 return None;
             }
@@ -553,8 +554,8 @@ impl Net {
                     return Err(f);
                 };
                 let stand = Stand::subnet(place, &slot.meta.shared_name);
-                let subnet = slot.subnet.as_deref_mut().map(|subnet| &mut subnet.net);
-                let Some(subnet) = subnet.filter(|subnet| subnet.id == level.id) else {
+                let Some(subnet) = slot.subnet_net_mut().filter(|subnet| subnet.id == level.id)
+                else {
                     return Err(f);
                 };
                 subnet.clock.stands_under(&self.clock, stand);
@@ -689,7 +690,7 @@ impl Net {
                 .get(place.0 as usize)?
                 .subnet
                 .as_deref()
-                .map(|subnet| &subnet.net),
+                .map(|subnet| subnet.net()),
             PathStep::Token { place, token, net } => {
                 let slot = crate::net::slot_of(&self.places, *place)?;
                 let nested = slot.meta.nested?;
@@ -782,9 +783,9 @@ impl Net {
             if let Some(subnet) = &slot.subnet {
                 way.push(Level {
                     step: PathStep::Subnet { place },
-                    id: subnet.net.id,
+                    id: subnet.net().id,
                 });
-                if subnet.net.id == id || subnet.net.find_into(id, in_hold, way) {
+                if subnet.net().id == id || subnet.net().find_into(id, in_hold, way) {
                     return true;
                 }
                 way.pop();

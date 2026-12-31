@@ -202,6 +202,7 @@ fn token_use(token_use: petritype::TokenUse) -> WaitingUse {
         petritype::TokenUse::Read => WaitingUse::Read,
         petritype::TokenUse::Handed => WaitingUse::Handed,
         petritype::TokenUse::AtPlace => WaitingUse::AtPlace,
+        petritype::TokenUse::Change => WaitingUse::Change,
         _ => WaitingUse::Take,
     }
 }
@@ -499,7 +500,7 @@ pub(super) fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
     protocol::WaitingToken {
         place,
         port,
-        id: token.id.to_string(),
+        id: token.id.map(|id| id.to_string()),
     }
 }
 
@@ -599,7 +600,7 @@ fn around_holder(
 ) -> Option<protocol::WaitingHolder> {
     let &(_, window) = windows.iter().find(|&&(port, _)| port == token.place)?;
     let holder = net
-        .token_held_by(window, token.id)
+        .token_held_by(window, token.id?)
         .into_iter()
         .find(|holder| holder.net == net.id())?;
     // One between tries may read it beside the abandoned function of its last

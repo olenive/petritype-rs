@@ -274,7 +274,8 @@ pub struct SubnetBox {
     /// The radius of its rounded corners.
     pub corner_radius: f32,
     /// The room left for the place's name, centred across the box; its width
-    /// is estimated from the name's length, as a place's label is.
+    /// is estimated from the name's length, as a place's label is. An arc that
+    /// reads the whole subnet ends here.
     pub title: Bounds,
     /// The room left for the count of tokens inside, under the title.
     pub count: Bounds,

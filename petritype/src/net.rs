@@ -18,7 +18,7 @@ use crate::index::KeyIndex;
 use crate::keys::KeyInfo;
 use crate::outside::{Leaving, TokenWrite};
 use crate::param::{ParamSlot, param_of, param_slot_index};
-use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all};
+use crate::place::{ErasedToken, KeptKeys, PlaceMeta, PlaceSlot, Window, erase_all};
 use crate::priority::Selector;
 use crate::said::{NetMention, Said};
 use crate::style::{PlaceStyle, Style};
@@ -1850,11 +1850,9 @@ impl Net {
     /// other branch, kept out of line.
     #[cold]
     fn subnet_behind(&mut self, window: Window) -> &mut Net {
-        &mut self.places[window.subnet.0 as usize]
-            .subnet
-            .as_deref_mut()
-            .expect("a window's subnet place holds its subnet")
-            .net
+        self.places[window.subnet.0 as usize]
+            .subnet_net_mut()
+            .expect("a window's subnet place holds its subnet, which no firing reads whole as this changes it")
     }
 
     /// A token of a batch checked whole into `place`, its key values read
@@ -2254,6 +2252,19 @@ pub(crate) fn slot_of(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> Opti
     }
 }
 
+/// [`slot_of`], as an arc on `place` finds it: for a subnet place, which a read arc alone
+/// names, the whole subnet as the one token of a place of nets
+/// ([`PlaceSlot::as_read`]).
+#[inline]
+pub(crate) fn arc_slot(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> Option<&PlaceSlot> {
+    slot_of(places, place).map(PlaceSlot::as_read)
+}
+
+/// What `place` declares, as an arc on it finds it ([`arc_slot`]).
+pub(crate) fn arc_meta(places: &[PlaceSlot], place: PlaceId) -> &PlaceMeta {
+    &places[place.0 as usize].as_read().meta
+}
+
 /// The port's slot in the subnet behind a window: [`slot_of`]'s other
 /// branch, kept out of line so that a net without subnet places reads its
 /// places as it always has. `None` where the subnet place holds no subnet,
@@ -2265,7 +2276,7 @@ fn port_slot(places: &[impl Borrow<PlaceSlot>], window: Window) -> Option<&Place
         .borrow()
         .subnet
         .as_deref()?;
-    subnet.net.places.get(window.port.0 as usize)
+    subnet.net().places.get(window.port.0 as usize)
 }
 
 /// Every place, in id order, with its name, token type and live count, and

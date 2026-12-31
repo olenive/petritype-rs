@@ -714,7 +714,7 @@ mod tests {
             (4.0, 2.5, 3.0, Some(0.5))
         );
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds().all(|hold| hold.before_set));
+        assert!(kept.holds().iter().all(|hold| hold.before_set));
         // What was present leaves out what firings took.
         let events: Vec<Event> = net.drain_events().collect();
         let level = f64::any_level(level);
@@ -737,7 +737,7 @@ mod tests {
         net.remove_amount(tank, 3.0).expect("down to the minimum");
         assert_eq!(net.level(tank).amount, 1.0);
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds().all(|hold| hold.before_set));
+        assert!(kept.holds().iter().all(|hold| hold.before_set));
     }
 
     /// As if none of the firings had been made; what was taken before a set
@@ -766,7 +766,7 @@ mod tests {
         net.add_amount(tank, 0.5).expect("room");
         net.remove_amount(tank, 0.5).expect("there");
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds().all(|hold| !hold.before_set));
+        assert!(kept.holds().iter().all(|hold| !hold.before_set));
     }
 
     #[test]
@@ -989,8 +989,8 @@ mod tests {
             .id();
         let mut net = b.build().expect("a tavern");
         net.fire(turn).expect("enabled").expect("reserved");
-        let subnet = net.places[place.id().0 as usize].subnet.as_deref_mut();
-        hold(&mut subnet.expect("the cellar").net, keg, [read(1.25)]);
+        let subnet = net.places[place.id().0 as usize].subnet_net_mut();
+        hold(subnet.expect("the cellar"), keg, [read(1.25)]);
 
         // The place this net has for the port, as a command names it.
         let port = net.place_named("Cellar").expect("the subnet place");

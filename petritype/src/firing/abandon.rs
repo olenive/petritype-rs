@@ -15,7 +15,7 @@ use crate::error::{
 };
 use crate::event::{Event, FailureKind};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
-use crate::net::{Net, slot_of};
+use crate::net::{Net, arc_slot, slot_of};
 use crate::place::ErasedToken;
 use crate::place::exclusive;
 use crate::summary::Summary;
@@ -807,8 +807,7 @@ impl Net {
             }
         }
         self.each_inside(&mut |inside| {
-            let by_token = matches!(inside.step, PathStep::Token { .. });
-            let held = held || !inside.at_rest || (by_token && inside.held);
+            let held = held || !inside.at_rest || inside.is_had();
             inside.net.ask_cancels(held);
         });
     }
@@ -1255,11 +1254,10 @@ impl Net {
             }
             if self.places[index].subnet.is_some() {
                 let lent = self.observation.lend(|| PathStep::Subnet { place });
-                let subnet = &mut self.places[index]
-                    .subnet
-                    .as_deref_mut()
-                    .expect("a subnet place")
-                    .net;
+                // One that a firing reads whole is not changed under it.
+                let Some(subnet) = self.places[index].subnet_net_mut() else {
+                    continue;
+                };
                 if subnet.summary().waiting() == 0 {
                     continue;
                 }
@@ -1545,7 +1543,7 @@ impl Net {
         let shares = held
             .iter()
             .filter_map(|&(place, token)| {
-                let slot = slot_of(&self.places, place)?;
+                let slot = arc_slot(&self.places, place)?;
                 match slot.position(token) {
                     Some(at) => Some(Arc::clone(&slot.tokens[at].1)),
                     None => slot
@@ -2020,7 +2018,7 @@ impl Net {
         for (index, slot) in self.places.iter().enumerate() {
             let place = PlaceId(index as u32);
             if let Some(subnet) = &slot.subnet {
-                visit(PathStep::Subnet { place }, &subnet.net);
+                visit(PathStep::Subnet { place }, subnet.net());
                 continue;
             }
             let Some(nested) = slot.meta.nested else {

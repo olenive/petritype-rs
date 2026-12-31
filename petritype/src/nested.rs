@@ -429,6 +429,9 @@ pub struct SubnetObservers<'n> {
     net: &'n mut Net,
 }
 
+/// Why a scope on a subnet has it to itself.
+const LENDS_ITS_SUBNET: &str = "the place holds a subnet, which no firing holds";
+
 impl SubnetObservers<'_> {
     /// [`Net::observe`] of the subnet.
     pub fn observe<F>(&mut self, observer: F) -> ObserverId
@@ -1138,9 +1141,9 @@ impl Net {
     fn forget_summaries_through(&mut self, window: Option<crate::place::Window>) {
         self.kept.forget_summary();
         if let Some(window) = window
-            && let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut()
+            && let Some(subnet) = self.subnet(window.subnet)
         {
-            subnet.net.kept.forget_summary();
+            subnet.kept.forget_summary_from_around();
         }
     }
 
@@ -1156,7 +1159,7 @@ impl Net {
         window: Option<crate::place::Window>,
     ) -> Vec<(NetId, Option<Box<Above>>)> {
         let holder = window.and_then(|window| {
-            let subnet = &self.places[window.subnet.0 as usize].subnet.as_deref()?.net;
+            let subnet = self.subnet(window.subnet)?;
             Some((subnet, window.port))
         });
         if !self.observation.lends()
@@ -1208,12 +1211,14 @@ impl Net {
         let Some(window) = window else {
             return;
         };
-        let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut() else {
+        // A firing that reaches into the nets of a port's token changes the subnet, so no
+        // other reads it whole.
+        let Some(subnet) = self.places[window.subnet.0 as usize].subnet_net_mut() else {
             return;
         };
         for (name, nested_id, lifted) in lifted {
             let level = Level::of_token(window.port, token, name.clone(), *nested_id);
-            subnet.net.observation.record_lifted(lifted, &level);
+            subnet.observation.record_lifted(lifted, &level);
         }
     }
 
@@ -1258,7 +1263,7 @@ impl Net {
             .get(place.0 as usize)?
             .subnet
             .as_deref()
-            .map(|subnet| &subnet.net)
+            .map(|subnet| subnet.net())
     }
 
     /// The subnet of a subnet place, lent to attach observers to it and take them
@@ -1276,15 +1281,19 @@ impl Net {
     pub fn subnet_observers(&mut self, place: PlaceId) -> Result<SubnetObservers<'_>, NetError> {
         let slot = self.places.get_mut(place.0 as usize);
         let slot = slot.ok_or(NetError::NoSuchPlace { place })?;
-        match slot.subnet.as_deref_mut() {
-            Some(subnet) => Ok(SubnetObservers {
-                net: &mut subnet.net,
-            }),
-            None => Err(NetError::NotSubnet {
+        if !slot.meta.subnet {
+            return Err(NetError::NotSubnet {
                 place,
                 name: slot.meta.name.clone(),
-            }),
+            });
         }
+        if slot.subnet_net_mut().is_none() {
+            return Err(NetError::naming_each(self.holding_subnet(place)));
+        }
+        let net = self.places[place.0 as usize].subnet_net_mut();
+        Ok(SubnetObservers {
+            net: net.expect("it was just found that no firing reads it whole"),
+        })
     }
 
     /// Calls `f` with the subnet of a subnet place, mutably, and lifts
@@ -1377,10 +1386,10 @@ impl Net {
                 name: slot.meta.name.clone(),
             });
         }
+        self.let_go_loaned();
         if self.subnet_held_by(place).is_some() {
             return Err(NetError::naming_each(self.holding_subnet(place)));
         }
-        self.let_go_loaned();
         let lent = self.observation.lend(|| PathStep::Subnet { place });
         let open = self.in_one_call();
         // An encapsulated net shields its subnet, for the closure's time
@@ -1388,11 +1397,7 @@ impl Net {
         let mut lending = self.lending(None);
         let slot = &mut self.places[place.0 as usize];
         let stand = Stand::subnet(place, &slot.meta.shared_name);
-        let subnet = &mut slot
-            .subnet
-            .as_deref_mut()
-            .expect("the place was just found to hold a subnet")
-            .net;
+        let subnet = slot.subnet_net_mut().expect(LENDS_ITS_SUBNET);
         let nested_id = subnet.id();
         subnet.clock.stands_under(&self.clock, stand);
         let found = lending.lend(subnet);
@@ -1407,17 +1412,15 @@ impl Net {
             Some(opening) => {
                 let taken = self.places[place.0 as usize].subnet.take();
                 let mut subnet = taken.expect("the subnet, as just found");
-                let result =
-                    opening.while_open(self, LentNets::Subnet, || closure(&mut subnet.net));
+                let result = opening.while_open(self, LentNets::Subnet, || {
+                    closure(subnet.net_mut().expect(LENDS_ITS_SUBNET))
+                });
                 self.places[place.0 as usize].subnet = Some(subnet);
                 result
             }
         };
-        let subnet = &mut self.places[place.0 as usize]
-            .subnet
-            .as_deref_mut()
-            .expect("the place was just found to hold a subnet")
-            .net;
+        let subnet = self.places[place.0 as usize].subnet_net_mut();
+        let subnet = subnet.expect(LENDS_ITS_SUBNET);
         subnet.join_one_call(false);
         subnet.set_lent(None);
         encapsulated::Lending::restore(subnet, found);
@@ -1800,7 +1803,7 @@ impl Net {
             });
         }
         if slot.meta.autonomous != autonomous {
-            slot.meta.autonomous = autonomous;
+            slot.set_autonomous(autonomous);
             // An enabled transition in the nets there counts, or counts no
             // more, for this net's kept summary too.
             self.quiescence_changed(place);
@@ -2135,7 +2138,7 @@ impl Net {
                 members.push(Member {
                     place,
                     at: At::Subnet,
-                    id: subnet.net.id,
+                    id: subnet.net().id,
                 });
                 continue;
             }
@@ -2178,7 +2181,9 @@ impl Net {
             return self.places[member.place]
                 .subnet
                 .as_deref()
-                .is_some_and(|subnet| self.reached_in_flight(subnet).is_some());
+                .is_some_and(|subnet| {
+                    subnet.is_shared() || self.reached_in_flight(subnet).is_some()
+                });
         };
         // By its id, wherever it stands now: a sweep may have taken a token
         // ahead of it since the member was found.
@@ -2244,7 +2249,9 @@ impl Net {
         transition: TransitionId,
         (firing, under_way): (FiringId, UnderWay),
     ) -> NetError {
+        let subnet = self.places[place.0 as usize].subnet.as_deref();
         NetError::SubnetHeld {
+            reads: subnet.is_some_and(|subnet| subnet.whole.contains(&transition)),
             place: self.place_name(place),
             transition,
             name: self.transition_name(transition),
@@ -2325,7 +2332,7 @@ impl Net {
     pub(crate) fn member(&self, member: Member) -> Option<&Net> {
         let slot = &self.places[member.place];
         let At::Token { position, net, .. } = member.at else {
-            return slot.subnet.as_deref().map(|subnet| &subnet.net);
+            return slot.subnet.as_deref().map(|subnet| subnet.net());
         };
         let nested = slot.meta.nested?;
         let (_, value) = slot.tokens.get(position)?;
@@ -2440,7 +2447,7 @@ impl Net {
         let holds = self.holds.clone();
         let lent = self.observation.lend(|| PathStep::Subnet { place });
         let wake = self.wake_to_lend();
-        let subnet = &mut self.places[place.0 as usize].subnet.as_deref_mut()?.net;
+        let subnet = self.places[place.0 as usize].subnet_net_mut()?;
         subnet.set_lent(lent);
         subnet.wake_lent = wake;
         // A panic in there goes on once what the subnet logged is lifted, as
@@ -2544,7 +2551,7 @@ impl Net {
                 if self.places[window.subnet.0 as usize]
                     .subnet
                     .as_deref()
-                    .is_some_and(|subnet| subnet.net.observation.has_inside()) =>
+                    .is_some_and(|subnet| subnet.net().observation.has_inside()) =>
             {
                 lifted
                     .iter()
@@ -2563,7 +2570,7 @@ impl Net {
             && let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref()
         {
             for event in &for_subnet {
-                if let Some(panic) = subnet.net.tell_lifted(event) {
+                if let Some(panic) = subnet.net().tell_lifted(event) {
                     first.get_or_insert(panic);
                 }
             }

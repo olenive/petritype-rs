@@ -83,8 +83,23 @@ impl Held {
         Ok(())
     }
 
+    /// Waits until the transition function of a firing in flight waits at the gate.
+    pub fn arrived(&self) {
+        self.gate.arrivals(1);
+    }
+
+    /// Lets the transition function of a firing in flight go on.
+    pub fn let_go(&self) {
+        self.gate.open();
+    }
+
     /// What a transition with this function declares.
     pub fn declare(&self, mut transition: TransitionBuilder<'_>) {
+        self.declared(&mut transition);
+    }
+
+    /// [`declare`](Held::declare), for a transition that declares more after it.
+    pub fn declared(&self, transition: &mut TransitionBuilder<'_>) {
         match self.way {
             Way::Reserved => {
                 transition.inline().waits_for_launch();

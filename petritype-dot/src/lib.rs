@@ -50,9 +50,10 @@
 //! | output arc, the head at the place: how many, and whose | nothing for an arc of one new token; for an arc that [passes on](petritype::OutputArc::passing_on), `headlabel="passes on <arc>"`; under it, on a line of its own, the [count](petritype::OutputCount) where it is not the default (for an arc that passes on, as many as its input arc took, or 1 where that arc takes 1): `3`, `as many as parcels`, `0..1`, `2..12`, `1..any`, `0..as many as parcels` |
 //! | an arc that shares its place with another arc of its transition in the same direction | its name written at it, `label="<name>"`: an arc that takes or reads beside another that takes or reads, an output arc beside another output arc into the place; an inhibitor arc is neither counted nor named, and every other arc carries no `label` |
 //! | highlighted arc | both its ends highlighted: the kind's shape is kept and its `color` and `penwidth` become `magenta`/`red` and `2` |
-//! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name, its limits as a place writes them, and its count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own |
+//! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name, its limits as a place writes them, and its count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own. Where an arc reads the whole subnet the title is a cell too, named `whole` |
 //! | highlighted subnet place | when the firing touched one of its ports, `color=magenta` (`red` for a failure) and `penwidth=2`, as a place |
 //! | arc on a port, from outside | as its kind draws it, ending at the port's cell: `tailport=port<k>` for an input arc, `headport=port<k>` for an output arc |
+//! | read arc that names the [whole subnet](petritype::ReadArc#a-whole-subnet) | as a read arc, ending at the head of the subnet's box, where its name is: `tailport=whole` |
 //! | port place, in the drawing of the net that marks it (a subnet, a net a token carries, or the net drawn) | as a place, with `style="filled,dotted"`: one dotted ring, the border where tokens come in from outside, as the Python renderer draws it |
 //! | place of a net [declared exposed](petritype::NetBuilder::exposed), whichever net is drawn | as a place, with `style="filled,dashed"`: a dashed outline, the place still filled, for a net that takes tokens from outside at every place, as the Python renderer draws it. A port of an exposed net is dotted, as a port is anywhere, and never dashed as well. A subnet place's box is drawn as before; the subnet's own drawing shows whether the subnet is exposed |
 //! | the net, settling a conflict its own way | one caption line under the drawing, the graph's `label` with `labelloc=b`, written last: `selector: prefer_reject` for a net with a [selector](petritype::NetBuilder::selector), whose tie-break is then not used, else `ties: last declared` or `ties: round robin` for its [tie-break](petritype::TieBreak); nothing for first declared with no selector |
@@ -168,7 +169,7 @@
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
 use petritype::{
@@ -686,6 +687,9 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             *position += 1;
         }
     }
+    // The subnet places whose whole subnet an arc reads: such an arc ends at the head of
+    // the subnet's box, where its name is.
+    let read_whole = read_whole(source);
     // Where an arc on a place ends: its node, and the cell for a port.
     // `None` for a place the source does not list, or a port whose subnet
     // place it does not: a source whose ids disagree has that arc left
@@ -868,6 +872,8 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 }
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", tailport=port{cell}"));
+                } else if read_whole.contains(&place) {
+                    attrs.push_str(", tailport=whole");
                 }
                 let names = reached.get(&place).map_or(&[][..], Vec::as_slice);
                 for reach in &reaches {
@@ -1011,8 +1017,9 @@ fn place_node(
                 (port, info, names)
             })
             .collect();
-        // Outlined when the firing touched one of its ports.
-        let (colour, penwidth) = if ports.iter().any(|(port, ..)| style.highlights_place(*port)) {
+        // Outlined when the firing touched one of its ports or read the whole subnet.
+        let touched = |port: PlaceId| style.highlights_place(port);
+        let (colour, penwidth) = if touched(id) || ports.iter().any(|&(port, ..)| touched(port)) {
             (style.colour(), 2)
         } else {
             ("black", 1)
@@ -1020,7 +1027,7 @@ fn place_node(
         return format!(
             "p{index} [shape=Mrecord, style=filled, fillcolor=lightskyblue, \
              color={colour}, penwidth={penwidth}, label=\"{}\"];",
-            subnet_label(source, style, info.name, &ports),
+            subnet_label(source, style, (id, info.name), &ports),
         );
     }
     let (colour, penwidth) = if style.highlights_place(id) {
@@ -1315,7 +1322,7 @@ fn holding_line(holding: Holding) -> Option<String> {
 fn subnet_label(
     source: &impl DotSource,
     style: &Style,
-    name: &str,
+    (id, name): (PlaceId, &str),
     ports: &[(PlaceId, PlaceInfo<'_>, &[String])],
 ) -> String {
     let cells: Vec<String> = ports
@@ -1351,11 +1358,31 @@ fn subnet_label(
             }
         })
         .collect();
+    // An arc that reads the whole subnet ends at the head, through this name.
+    let whole = match read_whole(source).contains(&id) {
+        true => "<whole> ",
+        false => "",
+    };
+    let head = format!("{whole}{}", record_text(name));
     if cells.is_empty() {
-        format!("{{{}}}", record_text(name))
+        format!("{{{head}}}")
     } else {
-        format!("{{{}|{{{}}}}}", record_text(name), cells.join("|"))
+        format!("{{{head}|{{{}}}}}", cells.join("|"))
     }
+}
+
+/// The subnet places whose whole subnet a read arc reads.
+fn read_whole(source: &impl DotSource) -> HashSet<PlaceId> {
+    let subnets: HashSet<PlaceId> = source
+        .places()
+        .filter(|(_, info)| info.subnet)
+        .map(|(id, _)| id)
+        .collect();
+    let places = source.arcs().filter_map(|arc| match arc {
+        ArcInfo::Input { place, .. } => Some(place),
+        _ => None,
+    });
+    places.filter(|place| subnets.contains(place)).collect()
 }
 
 /// Text for one field of a Graphviz record label, inside a DOT double-quoted

@@ -793,11 +793,11 @@ impl Net {
 
     /// The subnet behind a window, to read.
     fn subnet_at(&self, window: Window) -> &Net {
-        &self.places[window.subnet.0 as usize]
+        self.places[window.subnet.0 as usize]
             .subnet
             .as_deref()
             .expect("a window's subnet place holds its subnet")
-            .net
+            .net()
     }
 
     /// How a refusal names this net: by the template that built it, or by

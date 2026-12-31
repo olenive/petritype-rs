@@ -435,7 +435,7 @@ fn r8_what_was_due_by_the_instant_is_named_with_what_holds_it_back() {
             assert_eq!((holder.name.as_str(), holder.firing.get()), ("Inspect", 1));
             assert_eq!(holder.state, HolderState::Reads);
             assert_eq!(held.name, "Tools");
-            assert_eq!(held.id, token(&net, "Tools", 1).1);
+            assert_eq!(held.id, Some(token(&net, "Tools", 1).1));
             assert_eq!(*token_use, petritype::TokenUse::Take);
             assert_eq!(*next_try_at, None);
         }

@@ -512,7 +512,12 @@ impl Net {
                 );
                 HeldBy::Function
             } else {
-                self.let_go_unless_held(id, watch, away, (flight.reading, flight.shares))
+                self.let_go_unless_held(
+                    (id, transition),
+                    watch,
+                    away,
+                    (flight.reading, flight.shares),
+                )
             };
             let failure = Failure {
                 error,
@@ -1887,6 +1892,12 @@ impl Net {
         self.touch(place);
     }
 
+    /// The token that a firing which failed took from `place`, back there.
+    pub(crate) fn put_back_taken(&mut self, place: PlaceId, token: TokenId) {
+        let taken = self.release_taken(place, token);
+        self.settle(place, taken);
+    }
+
     /// A failed firing accounted for: every token it took back in its
     /// place, where it was among the others, with its id; and the
     /// [`Failed`](Event::Failed), of its kind.
@@ -1980,8 +1991,11 @@ impl Net {
         // is counted, so that the net is whole when an observer reads it at
         // the `Failed`.
         for &(place, token) in &consumed {
-            let taken = self.release_taken(place, token);
-            self.settle(place, taken);
+            if self.goes_back_later(place) {
+                self.goes_back.push((place, token));
+            } else {
+                self.put_back_taken(place, token);
+            }
         }
         // What it took of an amount is free at once, whoever still holds its
         // tokens: a function is handed numbers, which are copies.

@@ -20,6 +20,7 @@ mod search;
 #[cfg(feature = "serde")]
 mod shapes;
 mod turns;
+mod whole_subnet;
 
 #[path = "../support/mod.rs"]
 mod support;

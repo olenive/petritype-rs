@@ -514,12 +514,6 @@ impl Net {
             abandoned,
         };
         for (place, token) in tokens {
-            // A subnet that it read whole is let go too.
-            if crate::place::is_whole_subnet(token) {
-                self.subnet(place)
-                    .into_iter()
-                    .for_each(|net| net.note_held_late(&held));
-            }
             for net in self.nets_of(place, token) {
                 net.note_held_late(&held);
             }

@@ -897,13 +897,14 @@ impl Owner {
 /// holds that token, and, for a token at a port of a subnet, of the net
 /// around that subnet too, which takes or reads it there. A net deeper
 /// inside a held net is held because a net around it is, which its own
-/// state does not tell; a subnet is never held so.
+/// state does not tell. A subnet is held so only by an abandoned function that still
+/// reads it whole, of the net around it.
 pub(super) fn direct_holders(outer: &Net, levels: &[Level], id: NetId) -> Vec<petritype::Holder> {
     let Some((last, above)) = levels.split_last() else {
         return Vec::new();
     };
     let asked = match last {
-        Level::Subnet { .. } => return Vec::new(),
+        Level::Subnet { .. } => above,
         // The level of a token a firing took stays with that firing's net.
         Level::Taken { .. } => above,
         Level::Token { .. } => match above.split_last() {

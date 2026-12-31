@@ -872,8 +872,9 @@ pub(crate) struct AbandonedFunction {
 /// come free at a call on the net, never as that thread lets go.
 #[derive(Debug)]
 pub(crate) struct Unreleased {
-    /// The firing, in this net.
+    /// The firing, in this net, and its transition.
     pub(crate) firing: FiringId,
+    pub(crate) transition: TransitionId,
     /// Its watch, which says when the thread is done with it.
     pub(crate) watch: Arc<FunctionWatch>,
     /// The tokens of this net its firing held, read, or taken and put

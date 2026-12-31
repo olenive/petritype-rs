@@ -30,6 +30,9 @@ pub(super) struct Holds {
     /// By the firing's net (`None` for the loaded net) and its id there,
     /// what it holds, from its reservation or launch until it lets go.
     firings: HashMap<(Option<NetId>, FiringId), Grasp>,
+    /// By the same key, the subnets that the firing read whole and that its function,
+    /// abandoned, keeps until it returns.
+    kept: HashMap<(Option<NetId>, FiringId), Vec<NetId>>,
 }
 
 /// One net held, as the lines told it.
@@ -148,7 +151,8 @@ impl Loaded {
         event: &Event,
         placed: &Placed,
     ) -> Moment {
-        let moment = self.change_holds(of, path, event, placed);
+        let mut moment = self.change_holds(of, path, event, placed);
+        self.keep_subnets(of, path, event, &mut moment);
         let (Event::Landed { firing, .. }
         | Event::Failed { firing, .. }
         | Event::TryFailed { firing, .. }
@@ -171,6 +175,101 @@ impl Loaded {
             }
         }
         moment
+    }
+
+    /// Adds to `moment` each subnet that the firing of `event`, of the net `of` at `path`,
+    /// read whole, where its function was now abandoned and keeps the subnet, or,
+    /// abandoned before, has returned.
+    fn keep_subnets(
+        &mut self,
+        of: Option<NetId>,
+        path: &[PathStep],
+        event: &Event,
+        moment: &mut Moment,
+    ) {
+        let (firing, transition, between_tries) = match event {
+            Event::Failed {
+                firing,
+                transition,
+                abandoned: true,
+                ..
+            } => (*firing, *transition, false),
+            Event::TryFailed {
+                firing,
+                transition,
+                abandoned: true,
+                ..
+            } => (*firing, *transition, true),
+            Event::FunctionReturned { firing, .. } => {
+                for id in self.holds.kept.remove(&(of, *firing)).unwrap_or_default() {
+                    let Some(held) = self.holds.nets.get_mut(&id) else {
+                        continue;
+                    };
+                    held.grips
+                        .retain(|grip| (grip.by, grip.firing) != (of, *firing));
+                    let path = held.path.clone();
+                    if held.grips.is_empty() {
+                        self.holds.nets.remove(&id);
+                    }
+                    moment.nets.push((id, Vec::new(), path));
+                }
+                return;
+            }
+            // Its function runs on, and the firing between tries has ended.
+            Event::Failed { firing, .. } => {
+                for id in self.holds.kept.get(&(of, *firing)).into_iter().flatten() {
+                    let held = self.holds.nets.get_mut(id).into_iter();
+                    for grip in held.flat_map(|held| &mut held.grips) {
+                        if (grip.by, grip.firing) == (of, *firing) {
+                            grip.between_tries = false;
+                        }
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        let net = match of {
+            None => Some(&self.net),
+            Some(id) => locate(&self.net, id, Some(path)).map(|(_, net)| net),
+        };
+        let names = match of {
+            None => Some(&self.names),
+            Some(id) => self.inner.get(&id).map(|record| &record.names),
+        };
+        let (Some(net), Some(names)) = (net, names) else {
+            return;
+        };
+        let mut kept = Vec::new();
+        for (place, id) in net.subnets_read_whole(transition) {
+            let mut steps = path.to_vec();
+            steps.push(translate::subnet_step(&names.place(place)));
+            let mut listed = net.abandoned().into_iter();
+            let grip = Grip {
+                by: of,
+                firing,
+                transition,
+                reserved: false,
+                between_tries,
+                cancel_asked: false,
+                since: listed
+                    .find(|each| each.firing == firing)
+                    .map_or(SystemTime::UNIX_EPOCH, |each| each.launched_at),
+                around: false,
+            };
+            let held = self.holds.nets.entry(id).or_insert_with(|| Held {
+                grips: Vec::new(),
+                taken: None,
+                path: steps.clone(),
+            });
+            held.grips.push(grip);
+            held.grips.sort_by_key(Grip::order);
+            kept.push(id);
+            moment.nets.push((id, Vec::new(), steps));
+        }
+        if !kept.is_empty() {
+            self.holds.kept.insert((of, firing), kept);
+        }
     }
 
     /// [`hold`](Loaded::hold), but for whose cancel was asked.

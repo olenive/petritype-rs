@@ -1186,6 +1186,8 @@ impl Net {
         for firing in self.under_way_of(|_| true) {
             add(Vec::new(), firing);
         }
+        // Each subnet that a function, a thread or a loan of a firing that has ended reads.
+        let mut refused = Vec::new();
         let mut levels = VecDeque::from([(Vec::new(), self)]);
         while let Some((path, net)) = levels.pop_front() {
             net.each_inside(&mut |inside| {
@@ -1193,6 +1195,13 @@ impl Net {
                     path.iter().cloned().chain([inside.step.clone()]).collect()
                 };
                 if let PathStep::Subnet { place } = inside.step {
+                    // A firing under way that holds it is told already, by its own net.
+                    let left = net.holding_subnet(place).into_iter();
+                    refused.extend(
+                        left.filter(|held| {
+                            matches!(held, NetError::SubnetHeld { kept: Some(_), .. })
+                        }),
+                    );
                     for firing in inside.net.under_way_of(|_| true) {
                         add(path(), firing);
                     }
@@ -1207,6 +1216,7 @@ impl Net {
                 }
             });
         }
+        found.extend(refused);
         found
     }
 

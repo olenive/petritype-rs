@@ -1388,6 +1388,7 @@ mod tests {
             (
                 Box::new(NetError::SubnetHeld {
                     reads: false,
+                    kept: None,
                     place: "Level".to_owned(),
                     transition,
                     name: "Enter".to_owned(),

@@ -1551,6 +1551,8 @@ impl Net {
     /// For a deadline that is `due` there, it is the first of those that read the whole
     /// subnet, which alone hold it up.
     fn net_holder(&self, net: NetId, held: HeldAs, due: Option<DueKind>) -> Option<NetHolder> {
+        // Why the function was abandoned that keeps a subnet it was handed whole.
+        let mut kept_whole = None;
         let (side, firing, index) = match held {
             HeldAs::Free => return None,
             HeldAs::ByToken => {
@@ -1572,10 +1574,16 @@ impl Net {
                     net.reads_whole(each.transition, place)
                 };
                 let holding = Net::holding_at_ports(&subnets);
-                let mut holding = holding
+                // A loan is no firing, and nothing tells when it is dropped.
+                let holding = holding
                     .into_iter()
+                    .filter(|(_, each)| !matches!(each.kept, Some(crate::KeptBy::Loan)));
+                let mut holding = holding
                     .filter(|each| !matches!(due, Some(DueKind::Deadline(_))) || reads(each));
                 let (which, first) = holding.next()?;
+                if let Some(crate::KeptBy::Function(kind)) = first.kept {
+                    kept_whole = Some(kind);
+                }
                 let side = subnets[which].0;
                 (side, first.firing, first.transition.0 as usize)
             }
@@ -1587,7 +1595,7 @@ impl Net {
         // Both the function of its last try and the firing, between tries, hold it.
         let beside = match held {
             HeldAs::ByToken => side.kept_beside(firing, net),
-            _ => None,
+            _ => kept_whole,
         };
         let state = match flight {
             None => HolderState::Keeps,
@@ -1956,7 +1964,21 @@ impl Net {
                         return Some(self.held_there(at, "something enabled", kept, top, path));
                     }
                 }
-                _ if self.held(&member) => continue,
+                At::Subnet if self.held(&member) => {
+                    // One that a firing under way holds is told of as that lands.
+                    let place = PlaceId(member.place as u32);
+                    let at = (place, crate::place::whole_subnet(place));
+                    let kept = (self.is_read_whole(place) && inner.enabled_deep())
+                        .then(|| self.token_holder(at.0, at.1))
+                        .flatten()
+                        .filter(|found| found.holder.state == HolderState::Keeps);
+                    if let Some(found) = kept {
+                        let who = found.said("the whole subnet");
+                        let kept = (0, found.holder, who);
+                        return Some(self.held_there(at, "something enabled", kept, top, path));
+                    }
+                    continue;
+                }
                 _ => {
                     let step = self.member_step(&member);
                     path.push(step.clone());
@@ -2023,11 +2045,18 @@ impl Net {
     ) -> HeldWaiting {
         let way = &path[..path.len() - up];
         HeldWaiting {
-            words: format!(
-                "a net of token {token} of place {:?} has {what} and is held still: {who}{}",
-                self.place_name(place),
-                top.where_said(path)
-            ),
+            words: match crate::place::is_whole_subnet(token) {
+                true => format!(
+                    "the subnet of {:?} has {what} and is held still: {who}{}",
+                    self.place_name(place),
+                    top.where_said(path)
+                ),
+                false => format!(
+                    "a net of token {token} of place {:?} has {what} and is held still: {who}{}",
+                    self.place_name(place),
+                    top.where_said(path)
+                ),
+            },
             path: path.to_vec(),
             token: Some(self.waiting_token(place, token)),
             holder: WaitingHolder {

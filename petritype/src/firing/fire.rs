@@ -1629,10 +1629,10 @@ impl Net {
             let Some(net) = at else { break };
             if let PathStep::Subnet { place } = level.step {
                 let held = Net::holding_at_ports(&[(net, place)]);
-                waits.extend(
-                    held.iter()
-                        .map(|(_, each)| each.state == crate::transition::UnderWay::InFlight),
-                );
+                waits.extend(held.iter().map(|(_, each)| {
+                    each.state == crate::transition::UnderWay::InFlight
+                        && !matches!(each.kept, Some(crate::KeptBy::Loan))
+                }));
             }
             at = net.step_into(&level.step);
         }

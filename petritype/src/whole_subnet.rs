@@ -15,16 +15,23 @@
 //!   reads the subnet ([`Net::subnet_in_use`]). Firings that read the subnet, or only
 //!   read at a port, go on beside one another.
 //!
+//! - **An abandoned function that reads on.** It holds a share of the subnet until it has
+//!   returned, as of a token it was handed, and so does a loan that the program keeps
+//!   ([`KeptBy`]). The subnet stays held then, though the firing has ended, and what the
+//!   firing took from a port of it goes back there as the last share is let go of, since
+//!   nothing changes what the function borrows ([`Net::put_back_what_waits`]).
+//!
 //! Which transitions wait for one another so is worked out as the net is built
 //! ([`TransitionSlot::apart`]): a net without such an arc looks no further.
 
 use std::fmt;
 
 use crate::clock::SystemTime;
-use crate::error::{Piece, firing_of, own_words};
+use crate::error::{Piece, abandoned_how, firing_of, kept_until, once_let_go, own_words};
+use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, PlaceId, TransitionId};
 use crate::net::Net;
-use crate::place::PlaceSlot;
+use crate::place::{PlaceSlot, whole_subnet};
 use crate::transition::{TransitionSlot, UnderWay};
 use crate::waiting::{HolderState, WaitingHolder};
 
@@ -48,6 +55,94 @@ impl fmt::Display for PortUse {
             PortUse::Puts => "puts into",
             PortUse::TakesAndPuts => "takes from and puts into",
         })
+    }
+}
+
+/// What keeps a subnet that a firing read whole once the firing, or a try of it, has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeptBy {
+    /// Its function, abandoned for this reason, until it returns.
+    Function(FailureKind),
+    /// A [`ReadLoan`](crate::ReadLoan) that its async function was handed, until it is
+    /// dropped.
+    Loan,
+    /// Its thread, which has not let go of what it was handed: its function never began,
+    /// or its return is on its way.
+    Thread,
+}
+
+/// Why a subnet that an abandoned function reads stays held.
+const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or was cancelled keeps \
+                        the subnet it read in use while its function, abandoned, has not returned";
+
+impl KeptBy {
+    /// Who keeps `what`, the whole subnet, in words, and until when; and, for a function, why
+    /// it stays held and once what it is free. `firing` names the firing, and `between_tries`
+    /// says that it reads the subnet too.
+    fn said(self, firing: &str, what: &str, between_tries: bool) -> (String, Option<&'static str>) {
+        match self {
+            KeptBy::Function(kind) => (
+                format!(
+                    "the function of {firing}, abandoned when its firing {}, was handed {what}, {}",
+                    abandoned_how(kind),
+                    kept_until(between_tries)
+                ),
+                Some(once_let_go(true, between_tries)),
+            ),
+            KeptBy::Loan => (
+                format!("a loan that {firing} was handed keeps {what}, until it is dropped"),
+                None,
+            ),
+            KeptBy::Thread => (
+                format!("{firing} has ended, and its thread keeps {what}, until it lets go of it"),
+                None,
+            ),
+        }
+    }
+}
+
+/// The refusal of a write, a load or a scope for what keeps the subnet of the place called
+/// `place` once the firing `firing` has ended or is `between_tries`
+/// ([`NetError::SubnetHeld`](crate::NetError::SubnetHeld)).
+pub(crate) fn kept_words(kept: KeptBy, firing: &str, place: &str, between_tries: bool) -> String {
+    let (who, once) = kept.said(
+        firing,
+        &format!("the whole subnet of {place:?}"),
+        between_tries,
+    );
+    let Some(once) = once else {
+        return who;
+    };
+    let reads = match between_tries {
+        true => format!(", and {WHY}"),
+        false => String::new(),
+    };
+    format!("{who}{reads}, and {KEPT_WHY}. Make the change once {once}")
+}
+
+impl crate::NetError {
+    /// The words of a [`SubnetHeld`](crate::NetError::SubnetHeld) for what keeps a subnet
+    /// once the firing that read it, or a try of it, has ended, with when the change can be
+    /// made; `None` for any other. Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn kept_subnet_words(&self) -> Option<String> {
+        match self {
+            crate::NetError::SubnetHeld {
+                place,
+                name,
+                firing,
+                between_tries,
+                kept: Some(kept),
+                ..
+            } => Some(kept_words(
+                *kept,
+                &firing_of(*firing, name),
+                place,
+                *between_tries,
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -75,6 +170,9 @@ pub struct SubnetInUse {
     /// What that firing does at the ports of the subnet, where it is why the transition
     /// waits; `None` for one in flight in the subnet and for one that reads it.
     pub holder_does: Option<PortUse>,
+    /// What keeps the subnet where that firing, or a try of it, has ended; `None` for a
+    /// firing under way that no such thing is beside.
+    pub kept: Option<KeptBy>,
     /// The net the firing is in and, where that is a net inside the subnet, the
     /// subnet, each by its id and its name; `None` for a firing of the net asked.
     pub(crate) inside: Option<InsideSubnet>,
@@ -135,6 +233,16 @@ impl SubnetInUse {
             return pieces;
         }
         let under_way = self.under_way;
+        if let Some(kept) = self.kept {
+            let firing = firing_of(holder.firing, &holder.name);
+            let between_tries = under_way == UnderWay::BetweenTries;
+            let (who, once) = kept.said(&firing, "the whole subnet", between_tries);
+            pieces.push(Piece::text(match once {
+                Some(once) => format!("{who}, and {KEPT_WHY}. Fire it again once {once}"),
+                None => who,
+            }));
+            return pieces;
+        }
         let how = match under_way {
             UnderWay::InFlight => String::new(),
             _ => format!(", {},", under_way.stage()),
@@ -165,9 +273,30 @@ struct Keeps {
     transition: usize,
     under_way: UnderWay,
     cancel_asked: bool,
+    kept: Option<KeptBy>,
+}
+
+/// What keeps a subnet read whole beside the firings under way that read it, or once they
+/// have ended ([`Net::keepers`]).
+pub(crate) struct Keeper {
+    pub(crate) since: SystemTime,
+    pub(crate) firing: FiringId,
+    pub(crate) transition: TransitionId,
+    pub(crate) by: KeptBy,
 }
 
 impl Net {
+    /// Each subnet that `transition` reads whole, by its place and its id. Hidden: for the
+    /// runner crate, which tells what an abandoned function keeps.
+    #[doc(hidden)]
+    pub fn subnets_read_whole(&self, transition: TransitionId) -> Vec<(PlaceId, NetId)> {
+        let places = (0..self.places.len()).map(|at| PlaceId(at as u32));
+        places
+            .filter(|&place| self.reads_whole(TransitionId::new(transition.0), place))
+            .filter_map(|place| Some((place, self.subnet(place)?.id())))
+            .collect()
+    }
+
     /// Whether `transition` reads the subnet of `place` whole.
     pub(crate) fn reads_whole(&self, transition: TransitionId, place: PlaceId) -> bool {
         let subnet = self.places[place.0 as usize].subnet.as_deref();
@@ -182,9 +311,55 @@ impl Net {
     }
 
     /// Whether a firing under way keeps the transition at `index` from a subnet that one
-    /// of the two reads whole and that the other changes at its ports.
+    /// of the two reads whole and that the other changes at its ports, or what is left of a
+    /// firing that read it does ([`Keeper`]).
     pub(crate) fn is_kept_from_a_subnet(&self, index: usize) -> bool {
-        self.keeps_from_a_subnet(index, true).is_some()
+        !self.transitions[index].apart.is_empty() && self.keeps_from_a_subnet(index, true).is_some()
+    }
+
+    /// What keeps the subnet of `place` once a firing of this net that read it whole, or a
+    /// try of one, has ended: each function abandoned, each loan not yet dropped and each
+    /// thread not yet done, in that order.
+    pub(crate) fn keepers(&self, place: PlaceId) -> Vec<Keeper> {
+        let wanted = (place, whole_subnet(place));
+        let functions = self.abandoned.iter().filter(|each| each.net == self.id);
+        let functions = functions
+            .filter(|each| each.held.contains(&wanted))
+            .map(|each| Keeper {
+                since: each.launched_at,
+                firing: each.firing,
+                transition: each.transition,
+                by: KeptBy::Function(each.kind),
+            });
+        let loans = self
+            .loaned
+            .iter()
+            .filter(|each| each.held.contains(&wanted));
+        let loans = loans.map(|each| (&each.watch, each.firing, each.transition, KeptBy::Loan));
+        let threads = self
+            .unreleased
+            .iter()
+            .filter(|each| each.held.contains(&wanted));
+        let threads =
+            threads.map(|each| (&each.watch, each.firing, each.transition, KeptBy::Thread));
+        let others = loans
+            .chain(threads)
+            .map(|(watch, firing, transition, by)| Keeper {
+                since: watch.launched_at().unwrap_or_else(|| self.now()),
+                firing,
+                transition: TransitionId::of(self.family(), transition.0 as usize),
+                by,
+            });
+        functions.chain(others).collect()
+    }
+
+    /// Why the function of the last try of `firing`, which is under way, was abandoned, where
+    /// that keeps the subnet of `place` beside the firing.
+    pub(crate) fn kept_beside_a_reader(&self, firing: FiringId, place: PlaceId) -> Option<KeptBy> {
+        let mut keepers = self.keepers(place).into_iter();
+        keepers
+            .find(|each| each.firing == firing)
+            .map(|each| each.by)
     }
 
     /// Whether a launched firing does so, one between tries among them, and not one that
@@ -225,8 +400,34 @@ impl Net {
                             transition: other.0 as usize,
                             under_way,
                             cancel_asked: flight.cancel_asked(),
+                            kept: None,
                         });
                     }
+                }
+            }
+            // Only one that changes the subnet waits for what is left of its readers.
+            if !changes || !subnet.is_shared() {
+                continue;
+            }
+            for each in self.keepers(place) {
+                let slot = &self.transitions[each.transition.0 as usize];
+                let flight = slot.flight(each.firing);
+                let since = flight.map_or(each.since, |flight| flight.reserved_at);
+                let order = (since, each.firing.0);
+                // A firing between tries is met with the function of its last try.
+                if first
+                    .as_ref()
+                    .is_none_or(|first| order <= (first.since, first.firing.0))
+                {
+                    first = Some(Keeps {
+                        since,
+                        place,
+                        firing: each.firing,
+                        transition: each.transition.0 as usize,
+                        under_way: flight.map_or(UnderWay::InFlight, |flight| flight.under_way()),
+                        cancel_asked: flight.is_some_and(|flight| flight.cancel_asked()),
+                        kept: Some(each.by),
+                    });
                 }
             }
         }
@@ -255,7 +456,7 @@ impl Net {
         let subnet = self.places[kept.place.0 as usize].subnet.as_deref()?;
         let does = self.port_use(kept.transition, kept.place);
         let own = TransitionId::new(index as u32);
-        let reads = does.is_some() && subnet.whole.contains(&own);
+        let reads = does.is_some() && subnet.whole.contains(&own) && kept.kept.is_none();
         Some(SubnetInUse {
             transition,
             name: self.transition_name(transition),
@@ -267,13 +468,15 @@ impl Net {
                 transition: TransitionId::of(self.family(), kept.transition),
                 name: self.transitions[kept.transition].name.clone(),
                 path: Some(Vec::new()),
-                state: match reads {
-                    true => kept.under_way.into(),
-                    false => HolderState::Reads,
+                state: match (reads, kept.kept) {
+                    (true, _) => kept.under_way.into(),
+                    (false, Some(_)) => HolderState::Keeps,
+                    (false, None) => HolderState::Reads,
                 },
                 cancel_asked: kept.cancel_asked,
             },
             holder_does: does.filter(|_| reads),
+            kept: kept.kept,
             inside: None,
             under_way: kept.under_way,
         })
@@ -308,7 +511,31 @@ impl Net {
                 cancel_asked: inside.cancel_asked,
             },
             holder_does: None,
+            kept: None,
             under_way: inside.under_way,
+        }
+    }
+
+    /// Whether the token at `place` of a firing that has ended has to wait to go back: the
+    /// place is a port of a subnet that a function, a thread or a loan of the firing still
+    /// reads whole.
+    pub(crate) fn goes_back_later(&self, place: PlaceId) -> bool {
+        let window = self.places[place.0 as usize].meta.window;
+        window.is_some_and(|window| self.is_read_whole(window.subnet))
+    }
+
+    /// Puts back what firings that have ended took from the ports of the subnets that
+    /// nothing reads any more.
+    pub(crate) fn put_back_what_waits(&mut self) {
+        if self.goes_back.is_empty() {
+            return;
+        }
+        for (place, token) in std::mem::take(&mut self.goes_back) {
+            if self.goes_back_later(place) {
+                self.goes_back.push((place, token));
+            } else {
+                self.put_back_taken(place, token);
+            }
         }
     }
 
@@ -339,5 +566,93 @@ pub(crate) fn port_use(
         (true, false) => Some(PortUse::Takes),
         (false, true) => Some(PortUse::Puts),
         (false, false) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, SystemTime};
+
+    use super::KeptBy;
+    use crate::{
+        Clock, HolderState, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing, TokenUse,
+    };
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// No firing launches while a function is abandoned, and a run fails, so what `Load`
+    /// waits for is asked here directly.
+    #[test]
+    fn a_wait_names_the_function_and_the_firing_between_tries_that_reads_the_subnet() {
+        let mut b = NetBuilder::new();
+        let hatch = b.place::<u32>("Hatch");
+        b.port(hatch);
+        let hold = b.build().unwrap();
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let hand = ManualTime::new(start);
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start).rate(0.0).source(hand.clone()));
+        let hold = b.subnet_place("Hold", hold);
+        let hatch = b.port_of::<u32>(hold, "Hatch");
+        let lorry = b.place::<u32>("Lorry");
+        b.seed(lorry, [1]);
+        let (began, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (begins, waits) = (Arc::clone(&began), Arc::clone(&gate));
+        let sail = b
+            .transition(
+                "Sail",
+                (ReadArc::new(hold).named("hold"),),
+                (),
+                move |_: &Net| {
+                    begins.wait();
+                    waits.wait();
+                },
+            )
+            .real_time_limit(MINUTE)
+            .tries(2)
+            .wait_between_tries(Timing::after(MINUTE))
+            .id();
+        let load = b
+            .transition(
+                "Load",
+                (TakeArc::new(lorry).named("crate"),),
+                (hatch.named("hatch").passing_on("crate"),),
+                |one: Lent<u32>| (one.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        net.fire(sail).unwrap();
+        began.wait();
+        hand.move_on(MINUTE);
+        net.catch_up().unwrap();
+        let kept = net.subnet_in_use(load).expect("Load waits");
+        assert_eq!(
+            kept.kept,
+            Some(KeptBy::Function(crate::FailureKind::TimedOut))
+        );
+        assert_eq!(kept.holder.state, HolderState::Keeps);
+        let words = kept.to_string();
+        assert!(
+            words.contains(
+                "was handed the whole subnet, until it returns, and the firing, between tries, \
+                 reads it, until it lands, fails for good or is cancelled, and a firing that ran \
+                 out of time"
+            ),
+            "{words}"
+        );
+        assert!(
+            words.ends_with(
+                "Fire it again once the function has returned and that firing has ended"
+            ),
+            "{words}"
+        );
+        let held = net.token_in_use(load).expect("a subnet in use");
+        let waiting = net.free_token(&net, &[], load.0 as usize, held);
+        assert_eq!(
+            (waiting.token_use, waiting.words),
+            (TokenUse::Change, words)
+        );
+        gate.wait();
     }
 }

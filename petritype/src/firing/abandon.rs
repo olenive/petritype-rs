@@ -375,6 +375,7 @@ impl Net {
         if !running && away && watch.held_by_thread() {
             let shares = flight.shares.iter().map(Arc::clone).collect();
             self.unreleased.push(Unreleased {
+                transition,
                 firing: id,
                 watch: Arc::clone(&watch),
                 held: flight.reading.clone(),
@@ -626,7 +627,7 @@ impl Net {
             );
             HeldBy::Function
         } else {
-            self.let_go_unless_held(id, watch, away, (reading, shares))
+            self.let_go_unless_held((id, transition), watch, away, (reading, shares))
         };
         self.put_back_failed(
             transition,
@@ -1403,6 +1404,7 @@ impl Net {
             for (place, _) in held {
                 self.touch(place);
             }
+            self.put_back_what_waits();
             // What its late error said goes beside it, for a caller that
             // names nets its own way.
             self.emit_said(|| {
@@ -1484,7 +1486,7 @@ impl Net {
     /// thread lets go.
     pub(crate) fn let_go_unless_held(
         &mut self,
-        firing: FiringId,
+        (firing, transition): (FiringId, TransitionId),
         watch: Arc<FunctionWatch>,
         away: bool,
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
@@ -1492,6 +1494,7 @@ impl Net {
         if away && watch.held_by_thread() {
             self.unreleased.push(Unreleased {
                 firing,
+                transition,
                 watch,
                 held: reading,
                 shares,
@@ -1521,6 +1524,7 @@ impl Net {
             drop(shares);
             self.touch_all(&held);
         }
+        self.put_back_what_waits();
     }
 
     /// Watches the loans of the try `watch` watches, of `firing` of
@@ -1581,6 +1585,7 @@ impl Net {
             drop(shares);
             self.touch_all(&held);
         }
+        self.put_back_what_waits();
     }
 
     /// Adds to what still holds the tokens of `firing`, `held_by` or any

@@ -564,7 +564,16 @@ impl Net {
         let carries = |tokens: &[(PlaceId, TokenId)]| self.any_carries(tokens, wanted);
         for (index, slot) in self.transitions.iter().enumerate() {
             for flight in &slot.flights {
-                if carries(&flight.consumed) || carries(&flight.reading) {
+                // One that reads a subnet whole is told as a firing at a port is
+                // ([`holding_subnets`](Net::holding_subnets)), but where the abandoned
+                // function of its last try keeps the subnet.
+                let of_tokens =
+                    |token: &&(PlaceId, TokenId)| !crate::place::is_whole_subnet(token.1);
+                let reads: Vec<_> = flight.reading.iter().filter(of_tokens).copied().collect();
+                if carries(&flight.consumed)
+                    || carries(&reads)
+                    || self.kept_beside(flight.id, wanted).is_some()
+                {
                     let holder = Holder {
                         firing: flight.id,
                         transition: TransitionId::of(self.family(), index),
@@ -683,13 +692,19 @@ impl Net {
     #[doc(hidden)]
     pub fn holds_net_words(&self, firing: FiringId, held: NetId, of: &str) -> Option<String> {
         let carried = |tokens: &[(PlaceId, TokenId)]| {
-            let nets = |&(place, token): &(PlaceId, TokenId)| self.nets_of(place, token);
-            let itself = tokens.iter().flat_map(nets).any(|net| net.id == held);
-            match (itself, self.any_carries(tokens, held)) {
-                (true, _) => Some("the token that carries the net"),
-                (_, true) => Some("the token that carries a net it is inside"),
-                _ => None,
-            }
+            let by = |at: &&(PlaceId, TokenId)| self.any_carries(std::slice::from_ref(at), held);
+            let &(place, token) = tokens.iter().find(by)?;
+            let itself = self.nets_of(place, token).iter().any(|net| net.id == held);
+            let whole = crate::place::is_whole_subnet(token);
+            Some(match (whole, itself) {
+                (false, true) => "the token that carries the net".to_owned(),
+                (false, false) => "the token that carries a net it is inside".to_owned(),
+                (true, true) => format!("the whole subnet of {:?}", self.place_name(place)),
+                (true, false) => {
+                    let place = self.place_name(place);
+                    format!("the whole subnet of {place:?}, which the net is inside")
+                }
+            })
         };
         let who = |transition: TransitionId| {
             crate::error::firing_of(firing, &self.transition_name(transition))
@@ -711,7 +726,7 @@ impl Net {
             };
             let who = who(TransitionId::of(self.family(), index));
             if let Some(kind) = self.kept_beside(firing, held) {
-                return Some(handed(&who, kind, what, true));
+                return Some(handed(&who, kind, &what, true));
             }
             let (stage, until) = crate::error::reads_until(flight.is_between_tries());
             return Some(format!("{who} of {of}{stage} {does} {what}, {until}"));
@@ -721,7 +736,7 @@ impl Net {
             .filter(|each| each.net == self.id && each.firing == firing)
             .find_map(|each| {
                 let what = carried(&each.held)?;
-                Some(handed(&who(each.transition), each.kind, what, false))
+                Some(handed(&who(each.transition), each.kind, &what, false))
             })
     }
 
@@ -752,6 +767,10 @@ impl Net {
     /// The nets the token `token` of `place`, in its place or taken,
     /// carries: none for one that carries none, and for one not there.
     pub(crate) fn nets_of(&self, place: PlaceId, token: TokenId) -> Vec<&Net> {
+        // A subnet that a read arc reads whole is the one net of such a token.
+        if crate::place::is_whole_subnet(token) {
+            return self.subnet(place).into_iter().collect();
+        }
         let Some(slot) = slot_of(&self.places, place) else {
             return Vec::new();
         };

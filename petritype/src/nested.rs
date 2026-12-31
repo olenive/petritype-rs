@@ -59,7 +59,7 @@ use crate::encapsulated::{self, REACH_INTO};
 use crate::error::{NetError, PathStep, StepError};
 use crate::event::Event;
 use crate::firing::{Choice, Firing, NoSeat, Outcome, Seat};
-use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, ObserverId, Observing, resume};
 use crate::outside::Found;
@@ -2237,25 +2237,26 @@ impl Net {
     /// ```
     pub fn subnet_held_by(&self, place: PlaceId) -> Option<TransitionId> {
         let subnet = self.places.get(place.0 as usize)?.subnet.as_deref()?;
-        self.reached_in_flight(subnet)
+        let under_way = self.reached_in_flight(subnet);
+        let left = || self.keepers(place).first().map(|each| each.transition);
+        let left = || subnet.is_shared().then(left).flatten();
+        under_way
+            .or_else(left)
             .map(|transition| TransitionId::of(self.family(), transition.0 as usize))
     }
 
     /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by
-    /// `firing` of `transition`, which is `under_way` so.
-    fn subnet_held(
-        &self,
-        place: PlaceId,
-        transition: TransitionId,
-        (firing, under_way): (FiringId, UnderWay),
-    ) -> NetError {
+    /// `holding`.
+    fn subnet_held(&self, place: PlaceId, holding: &Found<'_>) -> NetError {
+        let (transition, under_way) = (holding.transition, holding.state);
         let subnet = self.places[place.0 as usize].subnet.as_deref();
         NetError::SubnetHeld {
             reads: subnet.is_some_and(|subnet| subnet.whole.contains(&transition)),
             place: self.place_name(place),
             transition,
             name: self.transition_name(transition),
-            firing,
+            firing: holding.firing,
+            kept: holding.kept,
             reserved: under_way == UnderWay::Reserved,
             between_tries: under_way == UnderWay::BetweenTries,
             names_each: false,
@@ -2286,7 +2287,7 @@ impl Net {
             .into_iter()
             .map(|(which, each)| {
                 let (net, place) = at[which];
-                let held = net.subnet_held(place, each.transition, (each.firing, each.state));
+                let held = net.subnet_held(place, &each);
                 (which, held)
             })
             .collect()
@@ -2302,7 +2303,26 @@ impl Net {
                 continue;
             };
             let holding = net.under_way_of(|transition| subnet.through.contains(&transition));
-            found.extend(holding.into_iter().map(|each| (which, each)));
+            let beside = holding.into_iter().map(|each| {
+                let kept = net.kept_beside_a_reader(each.firing, place);
+                (which, Found { kept, ..each })
+            });
+            found.extend(beside);
+            // What is left of the firings that read it whole and have ended.
+            for each in net.keepers(place) {
+                let slot = &net.transitions[each.transition.0 as usize];
+                if slot.flight(each.firing).is_none() {
+                    let left = Found {
+                        transition: each.transition,
+                        name: &slot.name,
+                        firing: each.firing,
+                        state: UnderWay::InFlight,
+                        reserved_at: each.since,
+                        kept: Some(each.by),
+                    };
+                    found.push((which, left));
+                }
+            }
         }
         found.sort_by_key(|(which, each)| (each.reserved_at, *which, each.firing.0));
         found

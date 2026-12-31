@@ -1071,7 +1071,7 @@ impl NetBuilder {
             };
             refuse(Of::PerThread, refusal);
         }
-        refused.extend(async_refused(slot));
+        refused.extend(async_refused(slot, &self.places));
         refused.extend(batch_refused(slot));
     }
 
@@ -1930,6 +1930,7 @@ impl NetBuilder {
             shield: None,
             inside: false,
             abandoned: Vec::new(),
+            goes_back: Vec::new(),
             unreleased: Vec::new(),
             loaned: Vec::new(),
             elsewhere: Vec::new(),
@@ -2733,9 +2734,9 @@ fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
 
 /// Why an async function is refused when its net is built: declared
 /// inline, a `per_thread` other than 1, and each arc that reaches into the nets
-/// of the tokens it takes or cancels what is reserved there, which an async
-/// function does not do yet.
-fn async_refused(slot: &TransitionSlot) -> Refused {
+/// of the tokens it takes or cancels what is reserved there, or that reads a subnet whole
+/// whose ports the transition uses, which an async function does not do yet.
+fn async_refused(slot: &TransitionSlot, places: &[PlaceSlot]) -> Refused {
     let mut refused = Refused::new();
     if !slot.function.is_async() {
         return refused;
@@ -2761,6 +2762,17 @@ fn async_refused(slot: &TransitionSlot) -> Refused {
     refused.extend(reaching.map(|arc| {
         let why = "an async function does not yet reach into the nets of the tokens it takes, nor \
                    cancel what is reserved there";
+        (Part::Input(arc), of(Some(&slot.input_names[arc]), why))
+    }));
+    // What it took from a port, or puts there, would land while its loan of the subnet may
+    // still be read.
+    let reads_and_uses = slot.inputs.iter().enumerate().filter(|(_, (place, _))| {
+        places[place.0 as usize].meta.subnet
+            && crate::whole_subnet::port_use(slot, places, *place).is_some()
+    });
+    refused.extend(reads_and_uses.map(|(arc, _)| {
+        let why = "an async function that reads a whole subnet does not yet take from a port of \
+                   it or put into one";
         (Part::Input(arc), of(Some(&slot.input_names[arc]), why))
     }));
     refused

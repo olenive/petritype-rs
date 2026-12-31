@@ -726,6 +726,10 @@ impl Net {
                         .is_none_or(|at| is_read(&slot.tokens[at].1))
                 });
             }
+            // One read whole lands nothing either.
+            if let PathStep::Subnet { place } = &level.step {
+                held |= at.is_read_whole(*place);
+            }
             match at.step_into(&level.step).filter(|net| net.id == level.id) {
                 Some(net) => at = net,
                 None => return Along::Astray,

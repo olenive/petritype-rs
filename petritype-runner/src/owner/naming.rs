@@ -244,8 +244,23 @@ impl Loaded {
         });
         let own = subnet.and_then(|place| Some(((descend(&self.net, levels)?, place), false)));
         let (at, inside): (Vec<_>, Vec<_>) = around.chain(own).unzip();
+        // What an abandoned function keeps of a subnet around is listed among those that
+        // hold the net itself ([`Net::net_held_by`]).
+        let of_own = usize::from(subnet.is_some());
+        let around = at.len() - of_own;
+        let kept_around = |which: usize, held: &NetError| {
+            let kept = matches!(
+                held,
+                NetError::SubnetHeld {
+                    kept: Some(petritype::KeptBy::Function(_)),
+                    ..
+                }
+            );
+            kept && which < around
+        };
         Net::holding_subnets(&at)
             .into_iter()
+            .filter(|(which, held)| !kept_around(*which, held))
             .map(|(which, held)| HeldAtPort {
                 held,
                 inside: inside[which],
@@ -537,6 +552,13 @@ impl HeldAtPort {
 /// [`NetError::SubnetHeld`], which says of which place it is, whose firing
 /// holds it and what that firing is.
 pub(super) fn port_held(act: &str, net: &WireNet, held: &NetError, inside: bool) -> RpcError {
+    // What an abandoned function keeps says itself when the change can be made.
+    if let Some(words) = held.kept_subnet_words() {
+        return RpcError::new(
+            ErrorCode::HeldByFiring,
+            format!("{act} into {net} is refused: {words}"),
+        );
+    }
     RpcError::new(
         ErrorCode::HeldByFiring,
         format!(

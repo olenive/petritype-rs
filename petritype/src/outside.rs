@@ -122,6 +122,8 @@ pub(crate) struct Found<'a> {
     pub(crate) state: UnderWay,
     /// When it began, on the net's clock.
     pub(crate) reserved_at: SystemTime,
+    /// What keeps a subnet that the firing read whole once it, or a try of it, has ended.
+    pub(crate) kept: Option<crate::KeptBy>,
 }
 
 /// What carries a net a write would bring in or send away.
@@ -507,6 +509,7 @@ impl Net {
                     firing: flight.id,
                     state: flight.under_way(),
                     reserved_at: flight.reserved_at,
+                    kept: None,
                 })
             })
             .collect();

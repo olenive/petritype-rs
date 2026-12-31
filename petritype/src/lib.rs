@@ -784,7 +784,7 @@ pub use waiting::{
     SwitchWaiting, ThreadWaiting, Waiting, WaitingHolder, WaitingToken, WorkInside,
 };
 #[doc(hidden)]
-pub use whole_subnet::{PortUse, SubnetInUse};
+pub use whole_subnet::{KeptBy, PortUse, SubnetInUse};
 pub use why_ended::{EndReason, HeldBackBy, NotFiredHere, WaitedFor, WaitedForKind};
 
 /// The real-time limit of a transition that gives none of its own in a net

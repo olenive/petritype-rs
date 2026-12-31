@@ -4607,6 +4607,10 @@ pub enum NetError {
         /// Whether it reads the whole subnet
         /// ([`ReadArc`](crate::ReadArc#a-whole-subnet)).
         reads: bool,
+        /// What keeps the subnet where that firing read it whole and has ended, or is
+        /// between tries with the function of its last try still running; `None` for a
+        /// firing under way alone.
+        kept: Option<crate::KeptBy>,
         /// Whether the message names every firing of `also`, as a refused
         /// scope's does, and not the first three. Hidden: only the message
         /// reads it.
@@ -9339,7 +9343,7 @@ pub(crate) fn waits_for_a_read(takes: bool, keeps: bool, between_tries: bool) ->
 /// What has happened once a firing lets go of a token it reads, or that its
 /// abandoned function `keeps`: one `between_tries` whose last try's function is
 /// abandoned reads it after that has returned too.
-fn once_let_go(keeps: bool, between_tries: bool) -> &'static str {
+pub(crate) fn once_let_go(keeps: bool, between_tries: bool) -> &'static str {
     match (keeps, between_tries) {
         (true, true) => "the function has returned and that firing has ended",
         (true, false) => "the function has returned",
@@ -10183,6 +10187,19 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
                 )),
             ],
         },
+        NetError::SubnetHeld {
+            place,
+            name,
+            firing,
+            between_tries,
+            kept: Some(kept),
+            ..
+        } => vec![Piece::text(crate::whole_subnet::kept_words(
+            *kept,
+            &firing_of(*firing, name),
+            place,
+            *between_tries,
+        ))],
         NetError::SubnetHeld {
             place,
             transition,

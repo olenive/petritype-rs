@@ -227,6 +227,9 @@ pub(super) fn encapsulated_around<'a>(way: &[&'a Net]) -> Vec<&'a Net> {
 /// firing: where it leads, after the act refused, and where it follows
 /// another reason.
 pub(super) fn held_subnet(held: &NetError, inside: bool) -> String {
+    if let Some(words) = held.kept_subnet_words() {
+        return words;
+    }
     let NetError::SubnetHeld {
         place,
         name,

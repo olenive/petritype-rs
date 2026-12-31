@@ -154,7 +154,7 @@ fn town() -> Net {
 }
 
 /// The net that is served: `Tow` moves the town from `Field` to `Yard`, `Back` moves it back,
-/// and `Sink` takes it for good.
+/// `Sink` takes it for good, and `Found` makes another.
 fn country() -> Net {
     let mut b = exposed();
     b.clock(Clock::simulated(UNIX_EPOCH));
@@ -172,6 +172,8 @@ fn country() -> Net {
     }
     let takes = (TakeArc::new(yard).named("town"),);
     b.transition("Sink", takes, (), |_: Lent<Net>| ()).inline();
+    b.transition("Found", (), (field.named("town"),), || (town(),))
+        .inline();
     b.build().expect("a country")
 }
 
@@ -198,7 +200,7 @@ enum Act {
 }
 
 fn acts() -> impl Strategy<Value = Act> {
-    let in_the_country = vec!["Tow", "Back", "Tow", "Back", "Sink"];
+    let in_the_country = vec!["Tow", "Back", "Tow", "Back", "Sink", "Found"];
     let in_the_town = vec![
         "Look",
         "Watch",
@@ -827,38 +829,127 @@ fn a_change_of_who_holds_a_net_is_told_though_the_net_has_moved_on_or_is_gone() 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A town that is put in, used and taken for good, all in one change, is in no place once its
-/// lines are written. Each line, and the log, names its places and transitions all the same, and
-/// so do those of a net in it that is used alone, which are told by a way through the town.
+/// `said` as another program that made the same changes would be told it: each net by when it
+/// is first named, among `nets`, and no text of a token, which quotes ids, and no time.
+fn alike(said: &Value, nets: &mut Vec<Value>) -> Value {
+    match said {
+        Value::Object(fields) => {
+            let told = |key: &str| !["label", "duration_ms"].contains(&key);
+            let fields = fields.iter().filter(|(key, _)| told(key.as_str()));
+            let fields = fields.map(|(key, value)| {
+                if key != "nested_id" {
+                    return (key.clone(), alike(value, nets));
+                }
+                let at = nets.iter().position(|net| net == value);
+                let at = at.unwrap_or_else(|| {
+                    nets.push(value.clone());
+                    nets.len() - 1
+                });
+                (key.clone(), json!(at))
+            });
+            Value::Object(fields.collect())
+        }
+        Value::Array(items) => items.iter().map(|item| alike(item, nets)).collect(),
+        other => other.clone(),
+    }
+}
+
+/// How a town comes into `Field`, which has none, or one that it takes the place of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comes {
+    PutIn,
+    MadeByAFiring,
+    InPlaceOfAnother,
+    /// It was there before, and the program took it out.
+    BackAgain,
+}
+
+/// What a program does to the net served.
+type Acts = Box<dyn FnMut(&mut Net)>;
+
+/// A host of the country whose first town is gone, and what brings another in, as `comes` says.
+fn before_a_town(comes: Comes, heard: bool) -> (Host, Acts) {
+    let field = |net: &Net| net.place_ref::<Net>("Field").expect("a field");
+    let mut host = Host::new("country", country());
+    host.set_listening(heard);
+    for name in ["Tow", "Sink"] {
+        host.change(|net| does(net, Act::InTheCountry(name)));
+    }
+    if matches!(comes, Comes::InPlaceOfAnother | Comes::BackAgain) {
+        host.change(|net| does(net, Act::PutATown));
+    }
+    let brings: Acts = match comes {
+        Comes::PutIn => Box::new(|net| does(net, Act::PutATown)),
+        Comes::MadeByAFiring => Box::new(|net| does(net, Act::InTheCountry("Found"))),
+        Comes::InPlaceOfAnother => Box::new(move |net| {
+            let place = field(net);
+            let (was, _) = net.tokens(place.id()).next().expect("a town");
+            net.replace(place, was, town()).expect("at rest");
+        }),
+        Comes::BackAgain => {
+            let (mut out, _) = host.change(|net| net.take(field(net), 1));
+            Box::new(move |net| {
+                net.put(field(net), out.pop().expect("once"));
+            })
+        }
+    };
+    (host, brings)
+}
+
+/// A town that comes in, is used and is taken for good, all in one change, is in no place once
+/// its lines are written. Each line, and the log, names its places and transitions all the same,
+/// and so do those of a net in it that is used alone, which are told by a way through the town.
+/// They are the lines told where each act is a change of its own, but for the `enabled`s.
 #[test]
 fn a_net_put_in_used_and_taken_for_good_in_one_change_keeps_its_names() {
-    use Act::{InTheCountry, InTheGarage, InTheTown, Launch, PutATown};
-    let (tow, sink) = (InTheCountry("Tow"), InTheCountry("Sink"));
+    use Act::{InTheCountry, InTheGarage, InTheTown, Launch};
     let stories: [(&str, &[Act]); 4] = [
         ("Look", &[InTheTown("Look")]),
         ("Haul Bay", &[InTheTown("Haul Bay"), Launch]),
         ("Look Inside", &[InTheGarage("Look Inside")]),
         ("Drive Inside", &[InTheGarage("Drive Inside")]),
     ];
+    let ways = [
+        Comes::PutIn,
+        Comes::MadeByAFiring,
+        Comes::InPlaceOfAnother,
+        Comes::BackAgain,
+    ];
+    let told = |lines: Vec<String>| {
+        let mut lines = parsed(lines);
+        lines.retain(|line| {
+            let event = &line["params"]["event"]["method"];
+            line["method"] != "enabled" && event != "enabled"
+        });
+        alike(&json!(lines), &mut Vec::new())
+    };
     let mut wrong = Vec::new();
-    for (name, uses) in stories {
+    for ((name, uses), comes) in stories.iter().flat_map(|each| ways.map(|way| (each, way))) {
+        let then = [uses, &[InTheCountry("Tow"), InTheCountry("Sink")][..]].concat();
         for heard in [true, false] {
-            let mut host = Host::new("country", country());
-            host.set_listening(heard);
-            host.change(|net| [tow, sink].iter().for_each(|&act| does(net, act)));
-            let story = [&[PutATown], uses, &[tow, sink]].concat();
+            let case = format!("{name}, {comes:?}, heard: {heard}");
+            let (mut host, mut brings) = before_a_town(comes, heard);
             let (towns, lines) = host.change(|net| {
-                story.iter().for_each(|&act| does(net, act));
+                brings(net);
+                then.iter().for_each(|&act| does(net, act));
                 ["Field", "Yard"].map(|place| net.count(net.place_named(place).unwrap()))
             });
-            assert_eq!(towns, [0, 0], "{name}: the town is gone");
+            assert_eq!(towns, [0, 0], "{case}: the town is gone");
+            let (mut apart, mut brings) = before_a_town(comes, heard);
+            let mut each = apart.change(|net| brings(net)).1;
+            for &act in &then {
+                each.extend(apart.change(|net| does(net, act)).1);
+            }
+            if told(lines.clone()) != told(each) {
+                wrong.push(format!("{case}: not the lines of changes apart"));
+            }
             let ask = json!({"id": "1", "method": "get_log", "params": {}});
             let log = parsed(host.request(&ask.to_string()));
             for (what, said) in [("the lines", parsed(lines)), ("the log", log)] {
                 let named = json!(said).to_string().contains(&format!("{name:?}"));
                 let numbers = names_that_are_numbers(&json!(said));
                 if named != (heard || what == "the log") || !numbers.is_empty() {
-                    wrong.push(format!("{name}, {what}, heard: {heard}: {numbers:?}"));
+                    wrong.push(format!("{case}, {what}: {numbers:?}"));
                 }
             }
         }

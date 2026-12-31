@@ -302,6 +302,7 @@ impl Net {
         flight.stage = Stage::BetweenTries(Box::new(BetweenTries {
             launched,
             launched_at,
+            began: watch.began(),
             failed_at: next_try.failed_at,
             next_try_at: next_try.at,
             wait_failed: None,

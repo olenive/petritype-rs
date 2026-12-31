@@ -815,6 +815,9 @@ pub(crate) struct BetweenTries {
     pub(crate) launched: crate::firing::Launched,
     /// When its first try was launched, on the net's clock.
     pub(crate) launched_at: SystemTime,
+    /// The real time that the source of its [watch](crate::firing::FunctionWatch)
+    /// had passed as its last try was launched.
+    pub(crate) began: Option<std::time::Duration>,
     /// When its last try was found failed: the start its wait counts from.
     pub(crate) failed_at: SystemTime,
     /// When its next try is due, worked out again from the same start for

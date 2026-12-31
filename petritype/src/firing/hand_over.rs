@@ -437,11 +437,15 @@ impl FunctionWatch {
         Some(ended.saturating_sub(*self.began.get()?))
     }
 
-    /// How long ago the try was launched, on the source its limit is counted
-    /// on; none for one that waits for its launch.
-    pub(crate) fn since_launch(&self) -> Duration {
-        let now = self.source.elapsed();
-        now.saturating_sub(self.began.get().copied().unwrap_or(now))
+    /// The real time its source had passed as the try was launched; `None`
+    /// before then.
+    pub(crate) fn began(&self) -> Option<Duration> {
+        self.began.get().copied()
+    }
+
+    /// How much real time its source has passed since it had passed `began`.
+    pub(crate) fn since(&self, began: Duration) -> Duration {
+        self.source.elapsed().saturating_sub(began)
     }
 
     /// Notes that `held`, letting go of its net now, held it as its deadline

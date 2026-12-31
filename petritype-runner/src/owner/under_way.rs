@@ -161,11 +161,8 @@ impl Loaded {
     /// ended, is to say, and when its try in flight is out of time.
     fn takes_on_flight(&mut self, of: Option<NetId>, each: FiringUnderWay) {
         let now = self.net.real_time().elapsed();
-        let ran = match each.stage {
-            FiringStage::InFlight(ran) => Some(ran),
-            _ => None,
-        };
-        let started = now.saturating_sub(ran.unwrap_or_default());
+        let in_flight = each.stage == FiringStage::InFlight;
+        let started = now.saturating_sub(each.since_launch.unwrap_or_default());
         let ends_by = started.saturating_add(self.real_time_limit(of, each.transition));
         let consumed = taken(&each.tokens);
         let FiringUnderWay {
@@ -186,7 +183,7 @@ impl Loaded {
                 due_at,
                 deadline_at,
                 times,
-                ends_by: ran.map(|_| ends_by),
+                ends_by: in_flight.then_some(ends_by),
             };
             self.inner_flights.insert((id, firing), flight);
         } else if stage == FiringStage::Reserved {
@@ -207,7 +204,7 @@ impl Loaded {
                 times,
                 started,
                 deadline: ends_by,
-                between: ran.is_none(),
+                between: !in_flight,
             });
         }
     }

@@ -9,7 +9,7 @@ use crate::event::InputToken;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::limits::RoomReserved;
 use crate::net::Net;
-use crate::transition::UnderWay;
+use crate::transition::{Stage, UnderWay};
 
 use super::in_flight::tokens_of;
 
@@ -28,6 +28,9 @@ pub struct FiringUnderWay {
     pub name: String,
     /// How far it has come.
     pub stage: FiringStage,
+    /// How long ago its last try was launched, by the source of real time;
+    /// `None` for one that is reserved or has ended.
+    pub since_launch: Option<Duration>,
     /// When it took its tokens, or, of one that has ended, when it was
     /// launched: what the holders of a token are ordered by.
     pub since: SystemTime,
@@ -50,8 +53,8 @@ pub struct FiringUnderWay {
 pub enum FiringStage {
     /// Reserved, waiting for its launch.
     Reserved,
-    /// In flight, its try launched this long ago by the source of real time.
-    InFlight(Duration),
+    /// In flight.
+    InFlight,
     /// Between tries.
     BetweenTries {
         /// Whether the function of its last try, abandoned, has not returned.
@@ -87,11 +90,16 @@ impl Net {
                 name: self.transitions[index].name.clone(),
                 stage: match flight.under_way() {
                     UnderWay::Reserved => FiringStage::Reserved,
-                    UnderWay::InFlight => FiringStage::InFlight(flight.watch.since_launch()),
+                    UnderWay::InFlight => FiringStage::InFlight,
                     UnderWay::BetweenTries => FiringStage::BetweenTries {
                         abandoned: self.abandoned_of(flight.id),
                     },
                 },
+                since_launch: match &flight.stage {
+                    Stage::BetweenTries(between) => between.began,
+                    _ => flight.watch.began(),
+                }
+                .map(|began| flight.watch.since(began)),
                 since: flight.reserved_at,
                 launched_at: flight.launched_at(),
                 due_at: flight.due_at,
@@ -121,6 +129,7 @@ impl Net {
                         .copied()
                         .collect(),
                 },
+                since_launch: None,
                 since: each.launched_at,
                 launched_at: Some(each.launched_at),
                 due_at: None,

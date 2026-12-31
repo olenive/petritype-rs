@@ -27,6 +27,8 @@ use crate::gate::{Gate, PATIENCE, Wakes};
 
 const LIMIT: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
+/// What passes before the net is served, and before each step after.
+const MOMENT: Duration = Duration::from_millis(50);
 
 /// How the one transition holds a net, or, of the last, only a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,9 @@ enum Holds {
     /// passes the bus on to the port `Ramp`, where it keeps room.
     ReadsAcross,
     TakesAcross,
-    /// The same, of a transition of the garage.
+    /// It takes the bus in `Buses` and passes it on to `Ramp`, where it keeps room.
+    TakesIntoThePort,
+    /// The same as across the port, of a transition of the garage.
     ReadsInside,
     TakesInside,
     /// It takes the bus and the ferry, and keeps room on the ferry's `Deck`.
@@ -49,11 +53,12 @@ enum Holds {
     TakesANumber,
 }
 
-const HOLDS: [Holds; 9] = [
+const HOLDS: [Holds; 10] = [
     Holds::Reads,
     Holds::Takes,
     Holds::ReadsAcross,
     Holds::TakesAcross,
+    Holds::TakesIntoThePort,
     Holds::ReadsInside,
     Holds::TakesInside,
     Holds::Boards,
@@ -65,7 +70,7 @@ const HOLDS: [Holds; 9] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Reserved,
-    /// Launched after it was reserved.
+    /// Launched after it was reserved, and after another was, where one can be.
     Launched,
     InFlight,
     /// Its first try failed, that try's function returned.
@@ -105,7 +110,8 @@ fn stories(stage: Stage) -> Vec<Vec<Step>> {
     use Step::{Another, Cancel, Launch, Minute, Return};
     match stage {
         Stage::Reserved => vec![vec![Another, Launch, Return], vec![Another, Cancel]],
-        Stage::Launched | Stage::InFlight => vec![vec![Return], vec![Cancel, Return]],
+        Stage::Launched => vec![vec![Launch], vec![Return], vec![Cancel, Return]],
+        Stage::InFlight => vec![vec![Return], vec![Cancel, Return]],
         Stage::BetweenTries => vec![vec![Minute, Return], vec![Cancel]],
         Stage::SecondTry => vec![vec![Return], vec![Cancel, Return]],
         Stage::BetweenTriesAbandoned => {
@@ -199,6 +205,11 @@ fn yard(holds: Holds, stage: Stage, runs: &Runs) -> Net {
     let deck = ferry.place_nested::<Net>("Deck");
     ferry.port(deck);
     ferry.capacity(deck, 2);
+    // Enabled once a bus has boarded.
+    let bus_on_deck = (TakeArc::new(deck).named("bus"),);
+    ferry
+        .transition("Unload", bus_on_deck, (), |_: Lent<Net>| ())
+        .inline();
 
     let mut b = exposed();
     let buses = b.place_nested::<Net>("Buses");
@@ -218,6 +229,7 @@ fn yard(holds: Holds, stage: Stage, runs: &Runs) -> Net {
         Holds::Takes => holds_a_bus(&mut b, (buses, road), true, stage, &runs),
         Holds::ReadsAcross => holds_a_bus(&mut b, (bay, ramp), false, stage, &runs),
         Holds::TakesAcross => holds_a_bus(&mut b, (bay, ramp), true, stage, &runs),
+        Holds::TakesIntoThePort => holds_a_bus(&mut b, (buses, ramp), true, stage, &runs),
         Holds::ReadsInside | Holds::TakesInside => {}
         Holds::Boards => {
             let hold =
@@ -294,44 +306,73 @@ fn fires(net: &mut Net) -> Result<Option<FiringId>, NetError> {
     net.fire(hold).map(|fired| fired.map(|firing| firing.id()))
 }
 
-/// Has the firing begin and come to `stage`.
+/// What a program does to a net in one change.
+type Does<'a> = dyn FnMut(&mut Net) + 'a;
+
+/// Has the firing begin and come to `stage`, `change` making each change of the
+/// net, and a moment pass after.
 fn begins(
-    net: &mut Net,
+    change: &mut dyn FnMut(&mut Does),
     (depth, holds, stage): (usize, Holds, Stage),
     (gate, hand, returned): (&Gate, &ManualTime, &Receiver<()>),
 ) {
-    there(net, depth, holds, |net| {
-        let firing = fires(net).expect("it can begin").expect("a firing");
-        if stage == Stage::Launched {
-            net.launch(firing, ControlValue::None).expect("reserved");
-        }
+    let lands = &mut |net: &mut Net| net.catch_up_deep().map(drop).expect("a landing");
+    change(&mut |net| {
+        there(net, depth, holds, |net| {
+            let firing = fires(net).expect("it can begin").expect("a firing");
+            if stage == Stage::Launched {
+                hand.move_on(MOMENT);
+                let _ = fires(net);
+                hand.move_on(MOMENT);
+                net.launch(firing, ControlValue::None).expect("reserved");
+            }
+        });
     });
-    if stage == Stage::Reserved {
-        return;
+    if stage != Stage::Reserved {
+        gate.arrivals(1);
     }
-    gate.arrivals(1);
     match stage {
         Stage::BetweenTries | Stage::SecondTry => {
             gate.let_one();
             returned.recv_timeout(PATIENCE).expect("its function");
-            net.catch_up_deep().expect("its first try fails");
+            change(lands);
         }
         Stage::BetweenTriesAbandoned | Stage::Ended => {
             hand.move_on(LIMIT);
-            net.catch_up_deep().expect("it runs out of time");
+            change(lands);
         }
         _ => {}
     }
     if stage == Stage::SecondTry {
         hand.move_on(MINUTE);
-        net.catch_up_deep().expect("its next try");
+        change(lands);
         gate.arrivals(2);
     }
+    hand.move_on(MOMENT);
 }
 
 impl Program {
     /// With `seen`, the net is served before its firing begins.
     fn new(depth: usize, holds: Holds, stage: Stage, seen: bool) -> Program {
+        let mut program = Program::unread(depth, holds, stage, seen);
+        let stamps: Vec<(String, u64)> = program
+            .states()
+            .iter()
+            .map(|(id, state)| {
+                (
+                    id.clone(),
+                    state["marking_stamp"].as_u64().expect("a stamp"),
+                )
+            })
+            .collect();
+        for (id, stamp) in stamps {
+            program.nets.get_mut(&id).expect("a net").1 = stamp;
+        }
+        program
+    }
+
+    /// The same, of which nobody has read a state.
+    fn unread(depth: usize, holds: Holds, stage: Stage, seen: bool) -> Program {
         let (gate, hand) = (Gate::new(), ManualTime::new(UNIX_EPOCH));
         let runs = Runs {
             gate: gate.clone(),
@@ -350,13 +391,17 @@ impl Program {
         let story = (depth, holds, stage);
         let host = if seen {
             let mut host = Host::new("served", net);
-            host.change(|net| begins(net, story, (&gate, &hand, &returned)));
+            let mut change = |act: &mut Does| {
+                host.change(act);
+            };
+            begins(&mut change, story, (&gate, &hand, &returned));
             host
         } else {
-            begins(&mut net, story, (&gate, &hand, &returned));
+            let mut change = |act: &mut Does| act(&mut net);
+            begins(&mut change, story, (&gate, &hand, &returned));
             Host::new("served", net)
         };
-        let mut program = Program {
+        Program {
             host,
             depth,
             holds,
@@ -365,21 +410,7 @@ impl Program {
             hand,
             returned,
             nets: nets.into_iter().map(|(id, way)| (id, (way, 0))).collect(),
-        };
-        let stamps: Vec<(String, u64)> = program
-            .states()
-            .iter()
-            .map(|(id, state)| {
-                (
-                    id.clone(),
-                    state["marking_stamp"].as_u64().expect("a stamp"),
-                )
-            })
-            .collect();
-        for (id, stamp) in stamps {
-            program.nets.get_mut(&id).expect("a net").1 = stamp;
         }
-        program
     }
 
     fn asks(&mut self, method: &str, params: Value) -> Value {
@@ -407,6 +438,7 @@ impl Program {
 
     fn does(&mut self, step: Step) -> Vec<Value> {
         let (depth, holds) = (self.depth, self.holds);
+        self.hand.move_on(MOMENT);
         if step == Step::Return {
             self.gate.arrivals(self.calls.load(Ordering::SeqCst).max(1));
             self.gate.let_one();
@@ -423,14 +455,15 @@ impl Program {
                 let reserved = net.firings_reserved().into_iter().map(|each| each.firing);
                 let between = net.firings_between_tries();
                 let between = between.into_iter().map(|each| each.firing);
-                match reserved.chain(between).next() {
-                    Some(firing) if step == Step::Launch => {
+                match (reserved.chain(between).next(), step) {
+                    (Some(firing), Step::Launch) => {
                         net.launch(firing, ControlValue::None).expect("reserved");
                     }
-                    Some(firing) => {
+                    (None, Step::Launch) => {}
+                    (Some(firing), _) => {
                         net.cancel(firing).expect("under way");
                     }
-                    None => {
+                    (None, _) => {
                         assert_eq!(net.cancel_in_flight().len(), 1);
                     }
                 }
@@ -484,8 +517,7 @@ impl Program {
                             json!(known.unwrap_or_else(|| format!("unknown {id}")))
                         }
                         "event" => self.shared(value, inner.unwrap_or(of)),
-                        // Real time, which a program that serves late cannot tell.
-                        "duration_ms" => json!("some"),
+
                         // A line of the log by its place there.
                         "seq" => json!("some"),
                         // The text of a net quotes the ids of its process.
@@ -639,6 +671,21 @@ fn a_net_served_with_firings_under_way_is_told_as_one_whose_firings_it_saw_begin
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A net that a firing had taken before the net around was served is known from
+/// there on, whether or not a viewer has read its state: once a bus has boarded the
+/// ferry, its `Unload` is told enabled.
+#[test]
+fn a_net_a_firing_took_before_is_told_what_is_enabled_as_it_is_let_go() {
+    for seen in [true, false] {
+        let mut program = Program::unread(1, Holds::Boards, Stage::InFlight, seen);
+        let lines = program.does(Step::Return);
+        let mut events = lines.iter().map(|line| &line["params"]["event"]);
+        let told = events.find(|event| event["params"]["transitions"].get("Unload").is_some());
+        let told = told.unwrap_or_else(|| panic!("seen: {seen}: {lines:?}"));
+        assert_eq!(told["method"], "enabled");
+    }
 }
 
 /// A net whose `Look` reads the bus in `Buses`, its function run out of its limit

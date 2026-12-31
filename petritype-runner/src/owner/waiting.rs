@@ -374,7 +374,7 @@ pub(super) fn with_thread_holder(
     }
     let found = match on_a_thread(outer) {
         Some(has) => Some((outer, (None, None), has)),
-        None => super::address::find(outer, |net| on_a_thread(net).is_some()).and_then(
+        None => super::address::find_first(outer, |net| on_a_thread(net).is_some()).and_then(
             |(found, net)| {
                 let address = (Some(found.path), Some(found.nested_id.to_string()));
                 Some((net, address, on_a_thread(net)?))

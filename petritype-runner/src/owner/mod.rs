@@ -1354,7 +1354,7 @@ fn is_inside(inner: &petritype::KeyRefused, outer: &petritype::KeyRefused) -> bo
 fn carries(outer: &Net, refused: &petritype::KeyRefused, id: NetId) -> bool {
     use address::Level;
     use petritype::PathStep;
-    let Some((found, _)) = address::find(outer, |net| net.id() == id) else {
+    let Some((found, _)) = address::find(outer, id) else {
         return false;
     };
     let Some((above, [at, ..])) = found.levels.split_at_checked(refused.path.len()) else {

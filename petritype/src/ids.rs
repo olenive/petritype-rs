@@ -50,6 +50,15 @@ impl NetId {
         NetId(NEXT_NET_ID.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// A net id from its number. One that this process never minted is of no
+    /// net.
+    ///
+    /// Hidden: for the runner crate, which reads an id off a request.
+    #[doc(hidden)]
+    pub const fn new(number: u64) -> NetId {
+        NetId(number)
+    }
+
     /// The number this id is: what `Display` prints and the `serde` feature
     /// writes.
     pub const fn get(self) -> u64 {

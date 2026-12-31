@@ -12,7 +12,7 @@ use petritype::{Holder, Net, NetError, NetId, NetMention, PlaceId, ReasonKind, t
 use crate::errors::{Named, WireNet, write_code};
 use crate::protocol::{ErrorCode, OtherReason, RefusedWrite};
 
-use super::address::{Found, Level, descend, walk_all_held};
+use super::address::{Found, Level, descend};
 use super::naming::wire_of;
 use super::{ErrorData, Loaded, RpcError};
 
@@ -150,12 +150,7 @@ impl Loaded {
 
     /// The net `id` of the loaded net's tree, whoever holds it.
     pub(super) fn in_the_tree(&self, id: NetId) -> Option<&Net> {
-        if id == self.net.id() {
-            return Some(&self.net);
-        }
-        walk_all_held(&self.net, &mut |_, _, _, net| {
-            (net.id() == id).then_some(net)
-        })
+        self.net.net_in_tree(id).map(|found| found.net)
     }
 
     /// Why `act`, a write into the net `found` names, is refused for the

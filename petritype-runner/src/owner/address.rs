@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use petritype::{Does, Event, Net, NetId, PlaceId, TokenId};
+use petritype::{Does, Event, InputToken, Net, NetId, NetInTree, PlaceId, TokenId};
 
 use super::events::changed_places;
 use serde_json::Value;
@@ -184,22 +184,7 @@ fn taken_in<'a, R>(
     way: &mut Vec<Way<'a>>,
     visit: &mut Visit<'_, 'a, R>,
 ) -> Option<R> {
-    let held: Vec<petritype::InputToken> = net
-        .firings_in_flight()
-        .into_iter()
-        .flat_map(|firing| firing.tokens)
-        .chain(
-            net.firings_reserved()
-                .into_iter()
-                .flat_map(|firing| firing.tokens),
-        )
-        .chain(
-            net.firings_between_tries()
-                .into_iter()
-                .flat_map(|firing| firing.tokens),
-        )
-        .collect();
-    for token in held.iter().filter(|token| token.does == Does::Take) {
+    for token in tokens_taken(net) {
         let Some(nets) = net
             .taken_token(token.place, token.id)
             .and_then(|taken| taken.nested())
@@ -239,6 +224,19 @@ fn taken_in<'a, R>(
     None
 }
 
+/// The tokens `net`'s own firings in flight, reserved and between tries took,
+/// each with the place of `net` its arc took it from.
+fn tokens_taken(net: &Net) -> impl Iterator<Item = InputToken> {
+    let in_flight = net.firings_in_flight().into_iter();
+    let reserved = net.firings_reserved().into_iter();
+    let between_tries = net.firings_between_tries().into_iter();
+    in_flight
+        .flat_map(|firing| firing.tokens)
+        .chain(reserved.flat_map(|firing| firing.tokens))
+        .chain(between_tries.flat_map(|firing| firing.tokens))
+        .filter(|token| token.does == Does::Take)
+}
+
 /// Calls `visit` with every inner net of the loaded net `outer`, as
 /// [`walk`] does.
 pub(super) fn walk_all<'a, R>(outer: &'a Net, visit: &mut Visit<'_, 'a, R>) -> Option<R> {
@@ -252,32 +250,80 @@ pub(super) fn walk_all_held<'a, R>(outer: &'a Net, visit: &mut Visit<'_, 'a, R>)
     walk_taken(outer, &mut Vec::new(), &mut Vec::new(), visit)
 }
 
-/// The net whose id is `number`, held by a firing in flight that the marking does not hold
-/// ([`walk_taken`]), below `outer`, with its levels, its path and its name:
-/// the path the token would have in its place, which no request resolves.
-fn find_taken(outer: &Net, number: u64) -> Option<Found> {
-    walk_taken(
-        outer,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        &mut |levels, way, name, net| {
-            (net.id().get() == number).then(|| Found {
-                levels: levels.to_vec(),
-                path: path_of(way),
-                nested_id: net.id(),
-                name: name.to_owned(),
-            })
-        },
-    )
+/// The live inner net `id` below `outer`, as the library finds it by its id
+/// ([`Net::net_in_tree`]): in the marking, or held by a firing that took its
+/// token, whose levels lead there and whose path is the one its token would
+/// have in its place, which no request resolves. `None` for `outer` itself.
+fn find_live_net(outer: &Net, id: NetId) -> Option<(Found, &Net)> {
+    let found = outer.net_in_tree(id)?;
+    found_at(outer, levels_to(outer, &found)?)
 }
 
-/// The live inner net `id` below `outer`: in the marking as [`find`] finds
-/// it, else held by a firing ([`find_taken`]), whose levels lead there and
-/// whose path is the one its token would have in its place.
+/// [`find_live_net`], but for the net itself.
 pub(super) fn find_live(outer: &Net, id: NetId) -> Option<Found> {
-    find(outer, |net| net.id() == id)
-        .map(|(found, _)| found)
-        .or_else(|| find_taken(outer, id.get()))
+    find_live_net(outer, id).map(|(found, _)| found)
+}
+
+/// The levels that lead from `outer` to the net `found`, which the library
+/// found in its tree.
+fn levels_to(outer: &Net, found: &NetInTree<'_>) -> Option<Vec<Level>> {
+    let mut levels = Vec::with_capacity(found.path.len());
+    let mut at = outer;
+    // The net around `at`, where `at` is the subnet of one of its places.
+    let mut around: Option<(&Net, PlaceId)> = None;
+    for (step, id) in found.path.iter().zip(&found.nested_ids) {
+        match *step {
+            petritype::PathStep::Subnet { place } => {
+                levels.push(Level::Subnet { place });
+                around = Some((at, place));
+                at = at.subnet(place)?;
+            }
+            petritype::PathStep::Token { place, token, .. } => {
+                let resting = at.nested(place, token);
+                let taken = resting.is_none();
+                let nets = resting.or_else(|| at.taken_token(place, token)?.nested())?;
+                let (index, inner) = nets
+                    .into_iter()
+                    .map(|(_, inner)| inner)
+                    .enumerate()
+                    .find(|(_, inner)| inner.id() == *id)?;
+                if taken {
+                    // The level stays with the net whose firing took it.
+                    let window = around.and_then(|(net, subnet)| taken_through(net, subnet, token));
+                    if window.is_some() {
+                        levels.pop();
+                    }
+                    levels.push(Level::Taken {
+                        place: window.unwrap_or(place),
+                        token,
+                        index,
+                    });
+                } else {
+                    levels.push(Level::Token {
+                        place,
+                        token,
+                        index,
+                    });
+                }
+                around = None;
+                at = inner;
+            }
+            _ => return None,
+        }
+    }
+    Some(levels)
+}
+
+/// The place of `net` through which a firing of its own took `token` from a
+/// port of the subnet at `subnet`; `None` where none did.
+fn taken_through(net: &Net, subnet: PlaceId, token: TokenId) -> Option<PlaceId> {
+    let of_subnet = |place: PlaceId| {
+        net.places()
+            .any(|(id, info)| id == place && info.port_of == Some(subnet))
+    };
+    tokens_taken(net)
+        .find(|taken| taken.id == token && of_subnet(taken.place))
+        .map(|taken| taken.place)
 }
 
 /// The net each step of `path`, as [`Found`] gives it, leads to from
@@ -312,8 +358,16 @@ pub(super) fn along_path<'a>(outer: &'a Net, path: &[PathStep]) -> Vec<&'a Net> 
     nets
 }
 
-/// The first inner net below `outer`, at any depth, that `wanted` picks.
-pub(super) fn find(outer: &Net, wanted: impl Fn(&Net) -> bool) -> Option<(Found, &Net)> {
+/// The inner net `id` below `outer` in the marking, at any depth: one that a
+/// firing took with its token is not there ([`find_live`]).
+pub(super) fn find(outer: &Net, id: NetId) -> Option<(Found, &Net)> {
+    let taken = |level: &Level| matches!(level, Level::Taken { .. });
+    find_live_net(outer, id).filter(|(found, _)| !found.levels.iter().any(taken))
+}
+
+/// The first inner net below `outer` in the marking, in walk order, that
+/// `wanted` picks.
+pub(super) fn find_first(outer: &Net, wanted: impl Fn(&Net) -> bool) -> Option<(Found, &Net)> {
     walk_all(outer, &mut |levels, way, name, net| {
         wanted(net).then(|| {
             let found = Found {
@@ -339,7 +393,7 @@ pub(super) fn locate<'a>(
     id: NetId,
     last_path: Option<&[PathStep]>,
 ) -> Option<(Found, &'a Net)> {
-    at_path(outer, id, last_path).or_else(|| find(outer, |net| net.id() == id))
+    at_path(outer, id, last_path).or_else(|| find(outer, id))
 }
 
 /// [`locate`], a net that is not where `last_path` leads looked for where
@@ -355,7 +409,7 @@ pub(super) fn locate_moved<'a>(
         .or_else(|| {
             found_at(outer, roster.levels_to(id)?).filter(|(found, _)| found.nested_id == id)
         })
-        .or_else(|| find(outer, |net| net.id() == id))
+        .or_else(|| find(outer, id))
 }
 
 /// The inner net `id`, if `path` leads to it from `outer`.
@@ -365,19 +419,26 @@ fn at_path<'a>(outer: &'a Net, id: NetId, path: Option<&[PathStep]>) -> Option<(
         .filter(|(found, _)| found.nested_id == id)
 }
 
-/// The inner net `levels`, none of them [taken](Level::Taken), lead to from
-/// `outer`, with its path and its name, as a walk that came to it would give
-/// them. `None` if they lead nowhere.
+/// The inner net `levels` lead to from `outer`, with its path and its name, as a
+/// walk that came to it would give them. `None` if they lead nowhere.
 fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)> {
     let mut net = outer;
     let mut way = Vec::with_capacity(levels.len());
     for level in &levels {
         let (Level::Token { place, .. } | Level::Subnet { place } | Level::Taken { place, .. }) =
             *level;
-        let (_, info) = net.places().find(|&(id, _)| id == place)?;
+        let named = |wanted: PlaceId| net.places().find(|&(id, _)| id == wanted);
+        let (_, info) = named(place)?;
         match *level {
-            Level::Token { token, index, .. } => {
-                let (name, inner) = net.nested(place, token)?.into_iter().nth(index)?;
+            Level::Token { token, index, .. } | Level::Taken { token, index, .. } => {
+                let nets = match level {
+                    Level::Taken { .. } => net.taken_token(place, token)?.nested()?,
+                    _ => net.nested(place, token)?,
+                };
+                let (name, inner) = nets.into_iter().nth(index)?;
+                // A token taken from a port is reached through its subnet.
+                let through = info.port_of.and_then(named);
+                way.extend(through.map(|(_, subnet)| Way::Subnet { place: subnet.name }));
                 way.push(Way::Token {
                     place: info.name,
                     token,
@@ -389,7 +450,6 @@ fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)> {
                 way.push(Way::Subnet { place: info.name });
                 net = net.subnet(place)?;
             }
-            Level::Taken { .. } => return None,
         }
     }
     let name = match way.last()? {
@@ -691,20 +751,14 @@ impl Loaded {
                     .map_err(|message| RpcError::new(ErrorCode::UnknownNet, message))
             }
             (None, Some(Value::String(wanted))) => {
-                // Read once as the `u64` a `NetId` is, then compared as a
-                // number on the walk. Only the spelling `Display` gives
-                // names a net, so `"07"` and `"+7"` name none, as when the
-                // ids were compared as text (PROTOCOL.md §12.1).
+                // Only the spelling `Display` gives names a net, so `"07"` and
+                // `"+7"` name none (PROTOCOL.md §12.1).
                 let number = wanted
                     .parse::<u64>()
                     .ok()
                     .filter(|number| number.to_string() == *wanted);
                 number
-                    .and_then(|number| {
-                        find(&self.net, |net| net.id().get() == number)
-                            .map(|(found, _)| found)
-                            .or_else(|| find_taken(&self.net, number))
-                    })
+                    .and_then(|number| find_live(&self.net, NetId::new(number)))
                     .map(Target::Inner)
                     .ok_or_else(|| {
                         RpcError::new(
@@ -915,6 +969,86 @@ mod tests {
         );
     }
 
+    /// A net that a firing holds is found by its id where a walk of the
+    /// tokens that firings took comes to it: in a token taken from a place, from
+    /// a port by the net around it and by the subnet's own firing, and inside
+    /// such a net. The level of a token taken stays with the net whose firing
+    /// took it, and the path goes through the subnet all the same. A walk of
+    /// the marking alone finds none of them, and no search finds the net
+    /// asked.
+    #[test]
+    fn a_net_that_a_firing_holds_is_found_as_a_walk_comes_to_it() {
+        /// A net whose `Take` takes the oldest bin at `Berth`, waiting for its
+        /// launch, each bin with a lid inside it.
+        fn harbour() -> NetBuilder {
+            let bin = || {
+                let mut b = NetBuilder::new();
+                let lids = b.place_nested::<Net>("Lids");
+                b.seed(lids, [NetBuilder::new().build().unwrap()]);
+                b.build().unwrap()
+            };
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let berth = b.place_nested::<Net>("Berth");
+            b.port(berth);
+            b.seed(berth, [bin(), bin(), bin()]);
+            let take = (TakeArc::new(berth).named("bin"),);
+            b.transition("Take", take, (), |_: Lent<Net>| ())
+                .inline()
+                .waits_for_launch();
+            b
+        }
+        let mut b = harbour();
+        let inside = b.subnet_place("Inside", harbour().build().unwrap());
+        let theirs = b.port_of::<Net>(inside, "Berth");
+        b.transition(
+            "Take theirs",
+            (TakeArc::new(theirs).named("bin"),),
+            (),
+            |_: Lent<Net>| (),
+        )
+        .inline()
+        .waits_for_launch();
+        let mut net = b.build().unwrap();
+        net.subnet_scope(inside.id(), |inside| {
+            let take = inside.transition_named("Take").unwrap();
+            inside.fire(take).unwrap().expect("reserved");
+        })
+        .unwrap();
+        for name in ["Take", "Take theirs"] {
+            let take = net.transition_named(name).unwrap();
+            net.fire(take).unwrap().expect("reserved");
+        }
+
+        type Walked = (Vec<Level>, Vec<PathStep>, String);
+        let mut walked: HashMap<NetId, Walked> = HashMap::new();
+        walk_all_held(&net, &mut |levels, way, name, inner| {
+            let found = (levels.to_vec(), path_of(way), name.to_owned());
+            walked.entry(inner.id()).or_insert(found);
+            None::<()>
+        });
+        assert_eq!(walked.len(), 13, "a subnet, six bins and a lid in each");
+        let held = |levels: &[Level]| {
+            levels
+                .iter()
+                .any(|level| matches!(level, Level::Taken { .. }))
+        };
+        assert_eq!(
+            walked.values().filter(|(levels, ..)| held(levels)).count(),
+            6
+        );
+        for (id, walked) in &walked {
+            let found = find_live(&net, *id).expect("the walk came to it");
+            assert_eq!(found.nested_id, *id);
+            assert_eq!(&(found.levels, found.path, found.name), walked);
+            let located = locate(&net, *id, None).map(|(found, inner)| (found.levels, inner.id()));
+            let rests = (!held(&walked.0)).then(|| (walked.0.clone(), *id));
+            assert_eq!(located, rests);
+        }
+        assert!(find_live(&net, net.id()).is_none());
+        assert!(locate(&net, net.id(), None).is_none());
+    }
+
     /// A net is found by the path it was last seen at as a walk finds it:
     /// the same levels, path and name, by a path that still leads to it
     /// (the cheap way), and by a walk when the path leads to another net or
@@ -924,7 +1058,7 @@ mod tests {
     fn a_net_is_located_by_its_last_path_as_a_walk_finds_it() {
         let (mut net, ids) = yard();
         let walked = |net: &Net, id: NetId| {
-            let (found, inner) = find(net, |inner| inner.id() == id).unwrap();
+            let (found, inner) = find_first(net, |inner| inner.id() == id).unwrap();
             (found.levels, found.path, found.name, inner.id())
         };
         let located = |net: &Net, id: NetId, path: &[PathStep]| {
@@ -1040,7 +1174,7 @@ mod tests {
         let (mut net, ids) = yard();
         // As the runner asks of the net it loads.
         net.record_events(true);
-        let (found, _) = find(&net, |n| n.id() == ids[1]).unwrap();
+        let (found, _) = find(&net, ids[1]).unwrap();
         let added = descend_mut(&mut net, &found.levels, |crate_net| {
             let straw = crate_net.place_ref::<u32>("Straw").unwrap();
             crate_net.put(straw, 7)

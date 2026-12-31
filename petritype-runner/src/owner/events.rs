@@ -1043,7 +1043,7 @@ impl Loaded {
         for (id, inner) in &mut self.inner {
             let projection = inner.projection.as_mut();
             if let Some(projection) = projection.filter(|projection| projection.looks())
-                && let Some((_, net)) = find(&self.net, |net| net.id() == *id)
+                && let Some((_, net)) = find(&self.net, *id)
             {
                 projection.look(net);
             }
@@ -1106,7 +1106,7 @@ impl Loaded {
                     if !full && only.is_empty() {
                         continue;
                     }
-                    let Some((found, net)) = find(&self.net, |net| net.id() == id) else {
+                    let Some((found, net)) = find(&self.net, id) else {
                         continue;
                     };
                     let (gone, came) =
@@ -1685,7 +1685,7 @@ fn switches_off(outer: &Net, id: NetId, transition: petritype::TransitionId) -> 
     if outer.id() == id {
         return declared(outer);
     }
-    super::address::find(outer, |net| net.id() == id).is_some_and(|(_, net)| declared(net))
+    super::address::find(outer, id).is_some_and(|(_, net)| declared(net))
 }
 
 #[cfg(test)]

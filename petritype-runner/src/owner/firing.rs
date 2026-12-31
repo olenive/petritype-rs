@@ -863,7 +863,7 @@ impl Owner {
             let inner = if key.0 == net.id() {
                 Some(net)
             } else {
-                super::address::find(net, |each| each.id() == key.0).map(|(_, inner)| inner)
+                super::address::find(net, key.0).map(|(_, inner)| inner)
             };
             inner.and_then(|inner| {
                 let firing = inner
@@ -1879,7 +1879,7 @@ pub(super) fn in_flight_now(
             None => names.transition(longest.transition),
             Some(id) => inner.get(id).map_or_else(
                 || {
-                    super::address::find(outer, |net| net.id() == *id)
+                    super::address::find(outer, *id)
                         .and_then(|(_, net)| {
                             net.transitions()
                                 .nth(longest.transition.index() as usize)

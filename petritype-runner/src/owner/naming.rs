@@ -17,7 +17,7 @@ use petritype::{
 use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
 use crate::protocol::{ErrorCode, OtherReason};
 
-use super::address::{Found, Level, along, along_path, descend, find, find_live, walk_all_held};
+use super::address::{Found, Level, along, along_path, descend, find, find_live};
 use super::placed::{self, Placed};
 use super::{Inner, Loaded, RpcError};
 
@@ -122,7 +122,7 @@ impl Loaded {
         if let Some(Some(template)) = self.inner.get(&id).map(|inner| &inner.template) {
             return Some(Some(template.clone()));
         }
-        find(&self.net, |net| net.id() == id)
+        find(&self.net, id)
             .map(|(_, net)| net.template().map(str::to_owned))
             .or_else(|| self.inner.contains_key(&id).then_some(None))
     }
@@ -296,13 +296,7 @@ impl Loaded {
     /// net, and by `between tries` where the firing is.
     fn holder_words(&self, holder: &Holder) -> (String, bool) {
         let loaded = holder.net == self.net.id();
-        let net = if loaded {
-            Some(&self.net)
-        } else {
-            walk_all_held(&self.net, &mut |_, _, _, net| {
-                (net.id() == holder.net).then_some(net)
-            })
-        };
+        let net = self.in_the_tree(holder.net);
         let flying = net.is_none_or(|net| {
             net.firings_in_flight()
                 .iter()
@@ -475,11 +469,9 @@ pub(super) fn said_nets<'a>(
             .collect(),
         // A carried net with too little room for a reach, by its id.
         NetError::NotEnabled { reason, .. } => match said_first(reason) {
-            NotEnabledReason::NoRoomInCarriedNet { net, .. } => {
-                find(asked, |inner| inner.id() == *net)
-                    .map(|(_, inner)| vec![("of ", inner)])
-                    .unwrap_or_default()
-            }
+            NotEnabledReason::NoRoomInCarriedNet { net, .. } => find(asked, *net)
+                .map(|(_, inner)| vec![("of ", inner)])
+                .unwrap_or_default(),
             NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
             _ => Vec::new(),
         },
@@ -494,7 +486,7 @@ pub(super) fn said_nets<'a>(
             let around = if held.net == outer.id() {
                 Some(outer)
             } else {
-                find(outer, |net| net.id() == held.net).map(|(_, net)| net)
+                find(outer, held.net).map(|(_, net)| net)
             };
             around.map(|net| vec![("of ", net)]).unwrap_or_default()
         }

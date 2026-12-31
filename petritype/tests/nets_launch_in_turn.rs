@@ -10,14 +10,15 @@
 //! them.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, Event, ExternalState, FailureKind, Filter, Firing, Guard, InhibitorArc, Inside, Lent,
-    Nested, Net, NetBuilder, NetError, NetId, PlaceId, PlaceRef, Reach, TakeArc, Timing, TokenId,
-    TransitionBuilder, TransitionId,
+    ManualTime, Nested, Net, NetBuilder, NetError, NetId, PlaceId, PlaceRef, Reach, TakeArc,
+    Timing, TokenId, TransitionBuilder, TransitionId,
 };
 
 use crate::support;
@@ -1022,18 +1023,70 @@ fn a_net_waits_first_for_what_is_due_in_the_net_that_its_next_offer_lets_go() {
     }
 }
 
+/// The clock moves as the depot asks the guard of `Weigh`, so that `Load` comes
+/// due in van 2, which had nothing to launch as the yard's round came to it. The
+/// fire comes back to the yard for van 1 alone; van 2 has the next turn there.
+#[test]
+fn a_net_that_had_nothing_to_launch_waits_for_the_next_fire_though_something_came_due() {
+    for way in ONE_AT_A_TIME {
+        let hand = ManualTime::new(nine());
+        let armed = Arc::new(AtomicBool::new(false));
+        let van_1 = refuelling(MANY, inline);
+        let van_2 = loading(MANY, |load| {
+            load.inline().timing(Timing::after(MINUTE));
+        });
+        let bays = vec![
+            vehicle("van 2", van_2.build().unwrap()),
+            vehicle("van 1", van_1.net),
+        ];
+        let mut depot = around_a_yard(
+            [vec![], bays, vec![]],
+            |_| {},
+            |b, [bays, _]| {
+                b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+                takes_the_van(b, bays, "Scrap", "van 1");
+                let scale = b.place::<u32>("Scale");
+                b.seed(scale, [1]);
+                let arcs = (TakeArc::new(scale).named("load"),);
+                let armed = Arc::clone(&armed);
+                let passes = Guard::function("it is light", ("load",), move |_: &u32| {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        hand.move_on(MINUTE);
+                    }
+                    false
+                });
+                let mut weigh = b.transition("Weigh", arcs, (), |_: Lent<u32>| {});
+                weigh.inline().guard(passes);
+                weigh.reads_external_state(ExternalState::new().what("the scale"));
+            },
+        );
+        depot.hold("van 1", (van_1.refuel, &van_1.gate), "Scrap", 1);
+        let heard = listening(&mut depot.net);
+        armed.store(true, Ordering::SeqCst);
+        way.go(&mut depot.net, 2);
+        assert!(!armed.load(Ordering::SeqCst), "the guard was asked");
+        assert_eq!(told(&heard), ["van 1", "van 2"], "{way:?}");
+    }
+}
+
 /// `Load` is due in van 1 and lorry 1 at one instant, and in van 2 where that is
 /// `also` due. Lorry 1 had the last turn. The next offer of the depot lets go of
 /// van 1, in the subnet `Yard`, whose turn then comes after van 2's and the
 /// depot's own, and before lorry 1's.
 #[test]
 fn a_net_waits_first_for_what_is_due_two_levels_down_by_the_order_of_turns() {
-    for way in ONE_AT_A_TIME {
-        for (also, first) in [
-            (None, "van 1"),
-            (Some("van 2"), "van 2"),
-            (Some("Depot"), "Depot"),
-        ] {
+    let cases = [
+        (None, "van 1"),
+        (Some("van 2"), "van 2"),
+        (Some("Depot"), "Depot"),
+    ];
+    for (way, vans_first) in [
+        (Way::Fires, false),
+        (Way::Fires, true),
+        (Way::ARun, false),
+        (Way::ARun, true),
+    ] {
+        for (also, first) in cases {
             let timed = |load: &mut TransitionBuilder<'_>| {
                 load.inline().timing(Timing::after(MINUTE));
             };
@@ -1065,6 +1118,11 @@ fn a_net_waits_first_for_what_is_due_two_levels_down_by_the_order_of_turns() {
                 },
             );
             depot.hold("van 1", (van_1.refuel, &van_1.gate), "Scrap", 2);
+            // The vans come before the yard's own turn, or after it.
+            if vans_first {
+                let yard = depot.yard;
+                depot.net.subnet_scope(yard, Net::had_its_turn).unwrap();
+            }
             let waiting = depot.net.waiting().expect("they are due later");
             let words = waiting.words().to_owned();
             let says = if first == "Depot" { "Close" } else { first };

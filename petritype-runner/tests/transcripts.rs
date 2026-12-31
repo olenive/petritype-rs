@@ -426,7 +426,9 @@ fn replay_through(replayer: &mut Replayer, transcript: &Transcript) -> Vec<Misma
 /// exchange, the first that never came, or the line count; and a firing in
 /// flight as the transcript ends, whose lines none would compare. An exchange
 /// that goes wrong binds nothing, and the replay goes on to the next, so that one
-/// difference does not hide the rest.
+/// difference does not hide the rest; but it ends at an exchange that lacks a
+/// line, which was waited for, and which would be told among the next exchange's
+/// lines if it came late.
 fn compare(
     transcript: &Transcript,
     mut deliver: impl FnMut(Request, &Expected) -> Vec<Value>,
@@ -496,6 +498,9 @@ fn compare(
         match message {
             Some(message) => mismatches.push(Mismatch { message }),
             None => bindings = trial,
+        }
+        if actual.len() < expected.len() {
+            return mismatches;
         }
     }
     if !flying.is_empty() {
@@ -753,16 +758,17 @@ fn which_firings_a_transcripts_lines_leave_in_flight() {
 }
 
 /// The transcript stops while `Remove radio` waits at the gate, and expects it to
-/// land.
+/// land. Nothing after that line is compared, not even an exchange that differs.
 #[test]
 fn a_replay_that_expects_a_line_that_never_comes_fails_and_says_which() {
     let mut cut = transcript(SCRAPYARD);
+    expect_of(&mut cut, 3).clear();
     let landing = expect_of(&mut cut, 12)
         .iter()
         .find(|line| line["params"]["event"]["params"]["transition"] == "Remove radio")
         .expect("it lands there")
         .clone();
-    cut.exchanges.truncate(3);
+    cut.exchanges.truncate(4);
     expect_of(&mut cut, 2).push(landing);
     let found = found_in(&cut, Duration::ZERO);
     let [message] = &found[..] else {
@@ -1166,6 +1172,30 @@ fn a_capture_never_bound_is_a_mismatch() {
         "{}",
         mismatches[0].message
     );
+}
+
+/// So that a replay waits for a line that never comes once, and not in every
+/// exchange after it. The first line that differs is told before one that is
+/// lacking.
+#[test]
+fn a_replay_ends_at_an_exchange_that_lacks_a_line() {
+    let exchange = json!({"send": {"method": "describe"}, "expect": [1, 2]});
+    let transcript = Transcript {
+        file: "made_up.json".to_owned(),
+        net: "traffic-light".to_owned(),
+        exchanges: vec![exchange.clone(), exchange],
+    };
+    for (came, says) in [
+        (
+            json!(1),
+            "made_up.json, exchange 0 (describe), line 1 never came",
+        ),
+        (json!(3), "made_up.json, exchange 0 (describe), line 0:"),
+    ] {
+        let found = compare(&transcript, |_, _| vec![came.clone()]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.starts_with(says), "{}", found[0].message);
+    }
 }
 
 /// What `transition`'s output arc `arc` of `net` declares: its count, in

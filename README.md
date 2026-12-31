@@ -237,13 +237,14 @@ these that holds, its names and instants as fields and `words()` for people.
 | `Thread` | in a net inside another, a thread that a firing outside it has | run it again once that firing has ended | `firing.md` 15 |
 | `Clock` | something due at an instant, or due already in a net a firing holds | `advance` a clock that stands still; wait for that firing | `time.md` 20 |
 | `Switch` | a firing between tries, its transition switched off | `switch_on` the transition, or `cancel` the firing | `firing.md` 27, 28 |
-| `FreeToken` | a token in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved or between tries | `enabling.md` 8 |
+| `FreeToken` | a token, or a whole subnet, in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved or between tries | `enabling.md` 8 |
 | `Held` | a firing that holds a token whose net has something enabled or, for a run that ended, has a firing in flight | the same, or drop the loan of the token | `nets-inside-nets.md` 20 |
 
 A firing that has taken or reads a token holds the nets the token carries, as does an abandoned function handed it; a
-firing with an arc on a subnet's port holds the subnet. Until it lets go, nothing else changes them or fires there
-(`SubnetHeld`), and `net.net_held_by(id)` and `net.token_held_by(place, token)` name it. `NetHeld` refuses a launch in a
-net that a transition of the net around holds still while it waits for a token in use.
+firing with an arc on a subnet's port, or one that reads the whole subnet, holds the subnet. Until it lets go, nothing
+else changes them or fires there (`SubnetHeld`), and `net.net_held_by(id)` and `net.token_held_by(place, token)` name
+it. `NetHeld` refuses a launch in a net that a transition of the net around holds still while it waits for a token in
+use.
 
 ## Testing a net
 
@@ -362,6 +363,17 @@ fn main() -> Result<(), BuildError> {
 
 A firing under way never makes a net look completed: a parcel that a firing took does not count for `at_least`, and
 still counts for `at_most`. The key is absent from a token whose nets declare no criteria, and completion stops nothing.
+
+A read arc made from a subnet place's handle reads the whole subnet, and can filter on the same two keys:
+
+```rust,ignore
+b.transition(
+    "Sail",
+    (ReadArc::new(hold).filter(Filter::equal("quiescent", true)).named("hold"), TakeArc::new(orders).named("order")),
+    (),
+    |hold: &Net, order: Lent<String>| { /* nothing else changes the hold until this firing has ended */ },
+);
+```
 
 A *group* (`b.group`) is a named set of places and transitions that only drawings read: `petritype/examples/hike.rs`.
 

@@ -167,7 +167,7 @@ pub(crate) struct TransitionSlot {
     /// transition reads so or changes at a port, in declaration order: at each it waits
     /// for the firings of some transitions, and theirs for its own
     /// ([`whole_subnet`](crate::whole_subnet)). Set when the net is built.
-    pub(crate) apart: Vec<PlaceId>,
+    pub(crate) apart: Box<[PlaceId]>,
     /// The type names of the parameters the transition asks for, in
     /// declaration order: what
     /// [`TransitionInfo::params`](TransitionInfo::params) reports so that a

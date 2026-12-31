@@ -822,7 +822,7 @@ should see it. Invocation transitions, a declared form of this, are in
 `dev-docs/subnet-place-concept.md` has the reasons). A *subnet place* holds
 one net, its *subnet*, for the outer net's whole life, and holds no
 tokens. The subnet is separate and isolated: the outer
-net reaches it only through its *port places*, ordinary places of the
+net changes it only through its *port places*, ordinary places of the
 subnet that its definition marks as ports, and an arc of the outer net on
 a port is an ordinary arc. `petritype/examples/levels.rs` is a world whose
 `Level 1` and `Level 2` are built from one template, heroes entering each
@@ -847,6 +847,16 @@ by its `Lobby` and leaving by its `Exit Hall`.
 - **The in-flight rule.** While a firing of the outer net with an arc on a
   subnet's port is in flight, that subnet takes no turn (it keeps its place
   in the ring) and `subnet_scope` refuses it.
+- **A read arc may name the whole subnet** (`rules/nets-inside-nets.md` 5).
+  The outer net keeps the subnet as the one token of a place of nets, behind
+  the pointer that every token has, and only such an arc looks for it there.
+  So the search, the filters, the keys, the hold of a net in which a function
+  runs and the share that a firing takes are those of a token, and nothing
+  changes a subnet that is shared. Two things of a port do change while one
+  firing reads the subnet and another only reads at the port: which answers
+  the subnet keeps, and what is read there of an amount. Both are behind a
+  lock (`Kept`, `QuantityPlace`). `petritype/src/whole_subnet.rs` has the
+  rest.
 - **Saving.** A subnet built through a template is saved, restored and
   duplicated with the outer net, written in the marking as a list of one
   under its place; a port's tokens are written once, in the subnet's

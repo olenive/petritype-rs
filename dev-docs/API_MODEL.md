@@ -271,12 +271,11 @@ Why a subnet is held by a place, and why groups, is in
   key `completed` (`rules/nets-inside-nets.md` 25). The literature's final
   marking is the starting point. A criterion is a bound on one place, and
   not a whole marking, so that a place that no criterion names has no effect.
-- **Planned: a read arc may point at a subnet place itself** (the owner,
-  2026-12-01, asked by a game whose turn waits for its map). For reading, a
-  subnet place is a place that always holds exactly one net, with the same
-  `quiescent` key, so "End phase" reads "Map" with a filter on it and the
-  wait is drawn. Only reading: the net is never taken, since structure is
-  fixed. Not taken: a separate declared condition on the transition.
+- **A read arc may name a subnet place itself** (the owner, 2026-12-01,
+  asked by a game whose turn waits for its map; `rules/nets-inside-nets.md`
+  5). "End phase" reads "Map" with a filter on `quiescent`, and the wait is
+  drawn. Only reading: the net is never taken, since structure is fixed. Not
+  taken: a separate declared condition on the transition.
 - **A key may be worked out from the net a token carries** (the owner,
   2026-12-01): a soldier's stance, read from his net, lets "Set off" wait
   until none stands still. Not taken: any filter or guard reading a carried

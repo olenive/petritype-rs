@@ -318,7 +318,6 @@ impl Net {
             inside: false,
             abandoned: Vec::new(),
             unreleased: Vec::new(),
-            goes_back: Vec::new(),
             loaned: Vec::new(),
             elsewhere: Vec::new(),
             copied_under_way: false,

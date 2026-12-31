@@ -301,6 +301,10 @@ pub(crate) struct Subnet {
     /// Where there is one of these, those that take from a port of the subnet or put
     /// into one, in declaration order.
     pub(crate) changed_by: Vec<TransitionId>,
+    /// Each token that a firing which has ended took from a port of the subnet, and that
+    /// goes back there once nothing reads the subnet whole any more, by the place the outer
+    /// net has for the port ([`Net::put_back_what_waits`]).
+    pub(crate) goes_back: Vec<(PlaceId, TokenId)>,
 }
 
 /// The id of the subnet of the subnet place `place` as the token of its seat
@@ -334,6 +338,7 @@ impl Subnet {
             through: Vec::new(),
             whole: Vec::new(),
             changed_by: Vec::new(),
+            goes_back: Vec::new(),
         }
     }
 
@@ -348,6 +353,7 @@ impl Subnet {
             through: self.through.clone(),
             whole: self.whole.clone(),
             changed_by: self.changed_by.clone(),
+            goes_back: Vec::new(),
         }
     }
 

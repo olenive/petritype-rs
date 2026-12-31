@@ -170,10 +170,6 @@ pub struct Net {
     /// had not let go of them, not yet found done, in the order they
     /// failed. Never saved, duplicated or copied.
     pub(crate) unreleased: Vec<crate::transition::Unreleased>,
-    /// Each token that a firing which has ended took from a port of a subnet, and that goes
-    /// back there once nothing reads that subnet whole any more, by the place this net has
-    /// for the port ([`Net::put_back_what_waits`]).
-    pub(crate) goes_back: Vec<(PlaceId, TokenId)>,
     /// The tries of async functions whose loans were still out when the
     /// net was done with them, not yet found all back. Never saved,
     /// duplicated or copied.

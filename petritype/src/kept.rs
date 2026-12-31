@@ -587,7 +587,7 @@ impl Kept {
             let transition = TransitionId::new(index as u32);
             // A subnet that a read arc reads whole reaches those that change it at its
             // ports too: they wait for its readers.
-            for place in &slot.apart {
+            for place in &*slot.apart {
                 on_place[place.0 as usize].push(transition);
             }
             // A binding function reads the level of each place it is

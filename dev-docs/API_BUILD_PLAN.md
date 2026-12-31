@@ -25,7 +25,7 @@ what each part must settle when it is specified.
 |---|---|---|
 | The binding function | A transition's function that decides what a firing takes, seeing its input and output places (`API_MODEL.md`, "A transition's three functions"). One function for token places and quantitative places alike, in place of the amounts function first planned for quantitative places | Quantitative places rest on it. The firing benchmark (`BENCHMARK.md`) is taken before it, since it changes the path every firing takes |
 | 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
-| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets and a round of turns per level (built); the `quiescent` key and completion criteria (built); port directions | Rests on the firing, places and reach already built |
+| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets and a round of turns per level (built); the `quiescent` key and completion criteria (built); a read arc on a whole subnet (built); port directions | Rests on the firing, places and reach already built |
 | Weighted turns | A designer gives the nets of a round unequal shares of its turns, as fixed numbers or by a function | Changes the round that part 6 builds |
 | 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document | Needs the final shape of arcs and places |
 | 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
@@ -77,9 +77,6 @@ turns are planned after part 6 as a piece of their own (the owner,
     it carries did; Rust works such keys out before a transition
     function's writes land and again after, where a failure of the second
     reading cannot undo the firing.
-  - A read arc on a subnet place (P11 below). The Rust proofs found that
-    it holds the subnet's ports too, so every outer arc on them waits for
-    the reader, unless the ports are kept outside the share.
   - A subnet that keeps running while an outer firing holds a token of its
     port.
   - Whether Rust refuses a token whose two listings of its nets disagree,
@@ -129,8 +126,7 @@ turns are planned after part 6 as a piece of their own (the owner,
   - What a share means in a concurrent run and in a step.
   - How a drawing shows the shares.
 - **Definitions (7).**
-  - P11 (the owner, 2026-12-01, asked by a game): a read arc may point at a
-    subnet place itself and filter on `quiescent`; a place that holds nets
+  - P11 (the owner, 2026-12-01, asked by a game): a place that holds nets
     may declare keys worked out from the carried net.
   - P12 (the owner, 2026-12-04): a Rust transition function's name is stated
     by the designer, never read from the function's type, whose text Rust

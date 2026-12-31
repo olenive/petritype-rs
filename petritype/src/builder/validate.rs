@@ -1839,7 +1839,7 @@ impl NetBuilder {
             for transition in whole.iter().chain(&changed_by) {
                 let apart = &mut self.transitions[transition.0 as usize].apart;
                 if !apart.contains(&place) {
-                    apart.push(place);
+                    *apart = apart.iter().copied().chain([place]).collect();
                 }
             }
             let subnet = self.places[at].subnet.as_deref_mut();
@@ -1930,7 +1930,6 @@ impl NetBuilder {
             shield: None,
             inside: false,
             abandoned: Vec::new(),
-            goes_back: Vec::new(),
             unreleased: Vec::new(),
             loaned: Vec::new(),
             elsewhere: Vec::new(),

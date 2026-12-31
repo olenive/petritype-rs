@@ -29,7 +29,7 @@ use std::fmt;
 use crate::clock::SystemTime;
 use crate::error::{Piece, abandoned_how, firing_of, kept_until, once_let_go, own_words};
 use crate::event::FailureKind;
-use crate::ids::{FiringId, NetId, PlaceId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::place::{PlaceSlot, whole_subnet};
 use crate::transition::{TransitionSlot, UnderWay};
@@ -376,7 +376,7 @@ impl Net {
         let slot = &self.transitions[index];
         let own = TransitionId::new(index as u32);
         let mut first: Option<Keeps> = None;
-        for &place in &slot.apart {
+        for &place in &*slot.apart {
             let subnet = self.places[place.0 as usize].subnet.as_deref()?;
             let reads = subnet.whole.contains(&own);
             let changes = subnet.changed_by.contains(&own);
@@ -516,24 +516,29 @@ impl Net {
         }
     }
 
-    /// Whether the token at `place` of a firing that has ended has to wait to go back: the
-    /// place is a port of a subnet that a function, a thread or a loan of the firing still
-    /// reads whole.
-    pub(crate) fn goes_back_later(&self, place: PlaceId) -> bool {
-        let window = self.places[place.0 as usize].meta.window;
-        window.is_some_and(|window| self.is_read_whole(window.subnet))
+    /// Puts back `token`, which a firing that has ended took from `place`: at once, or, at a
+    /// port of a subnet that a function, a thread or a loan of the firing still reads whole,
+    /// once nothing does ([`put_back_what_waits`](Net::put_back_what_waits)).
+    pub(crate) fn put_back_or_wait(&mut self, place: PlaceId, token: TokenId) {
+        if let Some(window) = self.places[place.0 as usize].meta.window {
+            let subnet = self.places[window.subnet.0 as usize].subnet.as_deref_mut();
+            if let Some(subnet) = subnet.filter(|subnet| subnet.is_shared()) {
+                subnet.goes_back.push((place, token));
+                return;
+            }
+        }
+        self.put_back_taken(place, token);
     }
 
     /// Puts back what firings that have ended took from the ports of the subnets that
-    /// nothing reads any more.
+    /// nothing reads whole any more.
     pub(crate) fn put_back_what_waits(&mut self) {
-        if self.goes_back.is_empty() {
-            return;
-        }
-        for (place, token) in std::mem::take(&mut self.goes_back) {
-            if self.goes_back_later(place) {
-                self.goes_back.push((place, token));
-            } else {
+        for at in 0..self.places.len() {
+            let subnet = self.places[at].subnet.as_deref_mut();
+            let Some(subnet) = subnet.filter(|subnet| !subnet.is_shared()) else {
+                continue;
+            };
+            for (place, token) in std::mem::take(&mut subnet.goes_back) {
                 self.put_back_taken(place, token);
             }
         }

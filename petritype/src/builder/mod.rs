@@ -2056,7 +2056,7 @@ impl NetBuilder {
             capped: false,
             chosen_by_binding_function: Vec::new(),
             whole: Vec::new(),
-            apart: Vec::new(),
+            apart: Box::default(),
             params,
             param_names,
             args,

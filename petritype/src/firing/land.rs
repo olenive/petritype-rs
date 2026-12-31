@@ -1991,11 +1991,7 @@ impl Net {
         // is counted, so that the net is whole when an observer reads it at
         // the `Failed`.
         for &(place, token) in &consumed {
-            if self.goes_back_later(place) {
-                self.goes_back.push((place, token));
-            } else {
-                self.put_back_taken(place, token);
-            }
+            self.put_back_or_wait(place, token);
         }
         // What it took of an amount is free at once, whoever still holds its
         // tokens: a function is handed numbers, which are copies.

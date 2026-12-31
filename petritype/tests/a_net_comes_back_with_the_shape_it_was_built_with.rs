@@ -787,3 +787,35 @@ fn a_set_never_changed_is_not_said_to_differ_once_its_net_is_built_again() {
         assert_eq!(saved["marking"]["Hall"][0].get("built_with"), None);
     }
 }
+
+/// A list in another order counts as the same value, as a set does, so a saved form that
+/// gives one loads. The net was still built with what its template built it with, which
+/// the order of its transitions follows.
+#[test]
+fn a_net_restored_with_a_list_in_another_order_says_what_it_was_built_with() {
+    let doors = |names: [&str; 2]| names.map(str::to_owned).to_vec();
+    let mut templates = Templates::new();
+    templates.register("Hall", move |_: &Params| {
+        let mut b = NetBuilder::new();
+        for door in doors(["South", "North"]) {
+            b.transition(door, (), (), || {});
+        }
+        b.param("doors", doors(["South", "North"]));
+        b.build()
+    });
+    let hall = templates.build("Hall", &Params::new()).expect("a hall");
+    let mut form = hall.to_json().expect("a save");
+    form["params"]["doors"] = json!(["North", "South"]);
+    let restored = templates.restore(form.clone()).expect("it loads");
+    let copy = restored.duplicate().expect("a copy");
+    for net in [&restored, &copy] {
+        let transitions: Vec<_> = net.transitions().map(|(_, each)| each.name).collect();
+        assert_eq!(transitions, ["South", "North"]);
+        let built_with = net.param_built_with::<Vec<String>>("doors");
+        assert_eq!(built_with, Some(&doors(["South", "North"])));
+        let now = net.param::<Vec<String>>("doors");
+        assert_eq!(now, Some(&doors(["North", "South"])));
+        // What was never set is not said to differ.
+        assert_eq!(net.to_json().expect("a save"), form);
+    }
+}

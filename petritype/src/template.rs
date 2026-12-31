@@ -526,8 +526,8 @@ impl Net {
         }
     }
 
-    /// Takes the parameters of a net just restored from `form` as what it was
-    /// built with, where the form says no other
+    /// Has the parameters of a net just restored from `form` stand for what it
+    /// was built with, where the form says no other
     /// ([`take_as_built`](ParamSlot::take_as_built)), and so in every subnet
     /// by its own entry.
     fn take_params_as_built(&mut self, form: &Map<String, Value>) {

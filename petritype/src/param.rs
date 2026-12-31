@@ -41,8 +41,6 @@
 use std::any::{TypeId, type_name};
 use std::fmt;
 use std::marker::PhantomData;
-#[cfg(feature = "serde")]
-use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::arc::{InputArc, InputSpec, Reads, owned_token};
@@ -201,6 +199,11 @@ pub(crate) struct ParamSlot {
     /// template is handed to build the net again.
     #[cfg(feature = "serde")]
     pub(crate) built_with: ErasedToken,
+    /// Whether `value` stands for `built_with`: it was not set since the net
+    /// was built, or the net was built again for a form or a copy that says
+    /// so ([`take_as_built`](ParamSlot::take_as_built)).
+    #[cfg(feature = "serde")]
+    as_built: bool,
     /// `clone_of::<T>`: what the launch hands the transition function, and
     /// what a [`Snapshot`](crate::Snapshot) takes a copy with.
     pub(crate) clone: CloneFn,
@@ -235,6 +238,8 @@ impl ParamSlot {
             type_name,
             #[cfg(feature = "serde")]
             built_with: ErasedToken::clone(&value),
+            #[cfg(feature = "serde")]
+            as_built: true,
             value,
             clone,
             #[cfg(feature = "serde")]
@@ -259,25 +264,28 @@ impl ParamSlot {
     /// [`set`](ParamSlot::set), handing back the value that was there.
     pub(crate) fn replace(&mut self, value: ErasedToken) -> ErasedToken {
         self.key = OnceLock::new();
+        #[cfg(feature = "serde")]
+        {
+            self.as_built = false;
+        }
         std::mem::replace(&mut self.value, value)
     }
 
     /// Whether a save must say what the net was built with: whether the
-    /// value is another than that one, two lists in another order among them.
+    /// value was set since to another than that one, two lists in another
+    /// order among them.
     #[cfg(feature = "serde")]
     pub(crate) fn was_changed(&self) -> bool {
-        !Arc::ptr_eq(&self.value, &self.built_with)
-            && !(self.form.same)(&*self.value, &*self.built_with, Order::Told)
+        !self.as_built && !(self.form.same)(&*self.value, &*self.built_with, Order::Told)
     }
 
     /// Of a net just built again from one whose value was what it was built
-    /// with: the value is so here too, where the two differ in the order of
-    /// a set alone, each having been read from JSON for itself.
+    /// with: the value stands for that here too, where the two differ at most
+    /// in their order, each having been read from JSON for itself. What this
+    /// net was built with stays what its template built it with.
     #[cfg(feature = "serde")]
     pub(crate) fn take_as_built(&mut self) {
-        if (self.form.same)(&*self.value, &*self.built_with, Order::Any) {
-            self.built_with = ErasedToken::clone(&self.value);
-        }
+        self.as_built = (self.form.same)(&*self.value, &*self.built_with, Order::Any);
     }
 
     /// The kind of key a standard filter compares it as: its type's, for
@@ -321,6 +329,8 @@ impl Clone for ParamSlot {
             value: self.clone_value(),
             #[cfg(feature = "serde")]
             built_with: ErasedToken::clone(&self.built_with),
+            #[cfg(feature = "serde")]
+            as_built: self.as_built,
             clone: self.clone,
             #[cfg(feature = "serde")]
             form: self.form,

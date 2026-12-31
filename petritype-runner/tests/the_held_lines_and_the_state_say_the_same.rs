@@ -4,7 +4,8 @@
 //!
 //! `Sail` holds a ship, a net that a token carries, or reads the whole subnet of `Ships`,
 //! and has two tries. Its function goes on past its limit, so that it is abandoned, until
-//! the test lets it return. `Watch` reads the same ship beside it.
+//! the test lets it return. `Watch` reads the same ship beside it. In some stories the
+//! harbour is a net that a token carries, and `Tow` moves that token from `Field` to `Yard`.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -37,19 +38,22 @@ const HOLDS: [Holds; 4] = [
     Holds::TheWholeSubnet,
 ];
 
-/// What else `Sail` declares.
+/// What else `Sail` declares, and where the harbour is.
 #[derive(Debug, Clone, Copy, Default)]
 struct Declares {
     /// A deadline half a minute after its launch.
     deadline: bool,
     waits_for_launch: bool,
+    /// The harbour is a net that a token carries, with no `Watch`, and `Tow` moves it.
+    towed: bool,
 }
 
-/// The gates of `Sail` and `Watch`, and the source of real time.
+/// The gates of `Sail`, `Watch` and `Tow`, and the source of real time.
 #[derive(Clone)]
 struct Hands {
     sail: Gate,
     watch: Gate,
+    tow: Gate,
     source: ManualTime,
 }
 
@@ -71,19 +75,43 @@ fn ship() -> Net {
     b.build().unwrap()
 }
 
-fn harbour(holds: Holds, declares: Declares, hands: &Hands) -> Net {
+/// The harbour, or, where it is `towed`, the net that holds it.
+fn loaded(holds: Holds, declares: Declares, hands: &Hands) -> Net {
     let mut b = NetBuilder::new();
-    b.exposed();
     b.clock(Clock::real().source(hands.source.clone()));
+    if !declares.towed {
+        return harbour(b, holds, declares, hands);
+    }
+    b.exposed();
+    let field = b.place_nested::<Net>("Field");
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(field, [harbour(NetBuilder::new(), holds, declares, hands)]);
+    let tows = hands.tow.clone();
+    b.transition(
+        "Tow",
+        (TakeArc::new(field).named("harbour"),),
+        (yard.named("harbour").passing_on("harbour"),),
+        move |harbour: Lent<Net>| {
+            tows.pass();
+            (harbour.pass_on(),)
+        },
+    );
+    b.build().unwrap()
+}
+
+/// The harbour, built with `b`.
+fn harbour(mut b: NetBuilder, holds: Holds, declares: Declares, hands: &Hands) -> Net {
+    b.exposed();
     let (sails, watches) = (hands.sail.clone(), hands.watch.clone());
     let reads = move |_: &Net| sails.pass();
     let (mut sail, watched) = match holds {
         Holds::TheWholeSubnet => {
             let place = b.subnet_place("Ships", ship());
             let arc = || (ReadArc::new(place).named("ship"),);
-            let watch = b.transition("Watch", arc(), (), move |_: &Net| watches.pass());
-            let mut watch = watch;
-            watch.real_time_limit(10 * MINUTE);
+            if !declares.towed {
+                b.transition("Watch", arc(), (), move |_: &Net| watches.pass())
+                    .real_time_limit(10 * MINUTE);
+            }
             (b.transition("Sail", arc(), (), reads), None)
         }
         Holds::Takes => {
@@ -128,7 +156,7 @@ fn harbour(holds: Holds, declares: Declares, hands: &Hands) -> Net {
     if declares.waits_for_launch {
         sail.waits_for_launch();
     }
-    if let Some((ships, watches)) = watched {
+    if let Some((ships, watches)) = watched.filter(|_| !declares.towed) {
         b.transition(
             "Watch",
             (ReadArc::new(ships).named("ship"),),
@@ -155,6 +183,10 @@ struct Voyage {
     owner: Owner,
     wakes: Wakes,
     hands: Hands,
+    holds: Holds,
+    declares: Declares,
+    /// The harbour where a token carries it, else `null`.
+    harbour: Value,
     ship: Value,
     known: Known,
     /// The calls of `Sail` that have begun.
@@ -168,11 +200,12 @@ impl Voyage {
         let hands = Hands {
             sail: Gate::new(),
             watch: Gate::new(),
+            tow: Gate::new(),
             source: ManualTime::new(UNIX_EPOCH),
         };
         let has = hands.clone();
         let entry = NetEntry::new("harbour", move |_: &Params| {
-            Ok(harbour(holds, declares, &has))
+            Ok(loaded(holds, declares, &has))
         });
         let mut owner = Owner::new(vec![entry], StatusCell::default(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
@@ -180,6 +213,9 @@ impl Voyage {
             owner,
             wakes,
             hands,
+            holds,
+            declares,
+            harbour: Value::Null,
             ship: Value::Null,
             known: Known {
                 held_by: json!([]),
@@ -191,25 +227,39 @@ impl Voyage {
             told: Vec::new(),
         };
         let clock = json!({"kind": "simulated", "start": "2026-12-31T09:00:00.000Z", "rate": 0});
-        voyage.lines("load", json!({"net": "harbour", "clock": clock}));
+        let load = json!({"net": "harbour", "threads": 4, "clock": clock});
+        voyage.lines("load", load);
         // Each launches where the story says so alone.
-        if holds != Holds::Takes {
+        if declares.towed {
+            voyage.lines("switch_off", json!({"transition": "Tow"}));
+        } else if holds != Holds::Takes {
             voyage.lines("switch_off", json!({"transition": "Watch"}));
         }
-        let places = voyage.state(json!({}))["marking"]["places"].clone();
-        let of_token =
-            |places: &Value| places["Ships"]["tokens"][0]["nets"][0]["nested_id"].clone();
-        voyage.ship = match holds {
-            Holds::Reads | Holds::Takes => of_token(&places),
-            Holds::TheWholeSubnet => places["Ships"]["subnet"]["nested_id"].clone(),
-            Holds::AtAPort => {
-                let dock = places["Dock"]["subnet"]["nested_id"].clone();
-                of_token(&voyage.state(json!({"nested_id": dock}))["marking"]["places"])
-            }
-        };
-        assert!(voyage.ship.is_string(), "{places}");
-        voyage.known = voyage.says();
+        voyage.follows_the_ship();
         voyage
+    }
+
+    /// The reader takes the state of the ship, and goes by its lines from here on.
+    fn follows_the_ship(&mut self) {
+        let of_token = |places: &Value, place: &str| {
+            places[place]["tokens"][0]["nets"][0]["nested_id"].clone()
+        };
+        let mut places = self.state(json!({}))["marking"]["places"].clone();
+        if self.declares.towed {
+            self.harbour = of_token(&places, "Field");
+            let harbour = json!({"nested_id": self.harbour});
+            places = self.state(harbour)["marking"]["places"].clone();
+        }
+        if self.holds == Holds::AtAPort {
+            let dock = places["Dock"]["subnet"]["nested_id"].clone();
+            places = self.state(json!({"nested_id": dock}))["marking"]["places"].clone();
+        }
+        self.ship = match self.holds {
+            Holds::TheWholeSubnet => places["Ships"]["subnet"]["nested_id"].clone(),
+            Holds::Reads | Holds::Takes | Holds::AtAPort => of_token(&places, "Ships"),
+        };
+        assert!(self.ship.is_string(), "{places}");
+        self.known = self.says();
     }
 
     fn input(&mut self, input: Input) -> Vec<Value> {
@@ -246,9 +296,12 @@ impl Voyage {
         }
     }
 
-    /// The reader reads `lines`, and then knows what the state says.
+    /// The reader reads `lines`, and then knows what the state says. A harbour that has
+    /// moved tells no new path of the ship in it, so the path is compared where a line of the
+    /// ship has told it.
     fn reads(&mut self, lines: &[Value], step: &str) {
         let mut after = String::new();
+        let mut path_told = !self.declares.towed;
         for line in lines {
             let Some(method) = line["method"].as_str() else {
                 // A step while an abandoned function goes on lands what is due, and is
@@ -271,6 +324,7 @@ impl Voyage {
                 continue;
             }
             self.known.path = line["params"]["path"].clone();
+            path_told = true;
             if event["method"] == "enabled" {
                 continue;
             }
@@ -288,11 +342,35 @@ impl Voyage {
             }
         }
         let says = self.says();
+        if !path_told {
+            self.known.path = says.path.clone();
+        }
         assert_eq!(self.known, says, "after {step:?}: {}", json!(lines));
     }
 
     fn asks(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.lines(method, params)
+    }
+
+    /// Asks this of the harbour, wherever it is.
+    fn asks_the_harbour(&mut self, method: &str, mut params: Value) -> Vec<Value> {
+        if self.declares.towed {
+            params["nested_id"] = self.harbour.clone();
+        }
+        self.lines(method, params)
+    }
+
+    /// A `fire` names no transition of a net inside, so it leaves the choice to the net there.
+    fn fires_sail(&mut self) -> Vec<Value> {
+        let named = json!({"transition": "Sail"});
+        self.asks(
+            "fire",
+            if self.declares.towed {
+                json!({})
+            } else {
+                named
+            },
+        )
     }
 
     fn sails(&mut self) {
@@ -308,15 +386,16 @@ impl Voyage {
     fn does(&mut self, step: &str) {
         let sail = json!({"transition": "Sail"});
         let watch = json!({"transition": "Watch"});
+        let tow = json!({"transition": "Tow"});
         let lines = match step {
             "it sails" => {
-                let lines = self.asks("fire", sail);
+                let lines = self.fires_sail();
                 self.sails();
                 lines
             }
-            "it is reserved" => self.asks("fire", sail),
+            "it is reserved" => self.fires_sail(),
             "it is launched" => {
-                let lines = self.asks("launch", sail);
+                let lines = self.asks_the_harbour("launch", sail);
                 self.sails();
                 lines
             }
@@ -334,6 +413,27 @@ impl Voyage {
             "the limit passes" => {
                 self.hands.source.move_on(MINUTE);
                 self.input(Input::Tick)
+            }
+            // Nothing lands or fails in the harbour while `Tow` holds it.
+            "the limit passes on the way" => {
+                self.hands.source.move_on(MINUTE);
+                Vec::new()
+            }
+            "the harbour is towed" => {
+                let mut lines = self.asks("switch_on", tow.clone());
+                lines.extend(self.asks("fire", tow.clone()));
+                lines.extend(self.asks("switch_off", tow));
+                self.hands.tow.arrivals(1);
+                lines
+            }
+            "the harbour arrives" => {
+                self.hands.tow.open();
+                self.returned(1)
+            }
+            "the harbour is reset" => {
+                self.asks("reset", json!({}));
+                self.follows_the_ship();
+                Vec::new()
             }
             "every limit passes" => {
                 self.hands.source.move_on(10 * MINUTE);
@@ -365,10 +465,13 @@ impl Voyage {
                 lines.extend(self.asks("step", json!({})));
                 lines
             }
-            "it is cancelled" => self.asks("cancel", json!({"firing": 1})),
+            "it is cancelled" => self.asks_the_harbour("cancel", json!({"firing": 1})),
             other => panic!("no such step: {other}"),
         };
         self.reads(&lines, step);
+        if step == "the harbour arrives" {
+            assert_eq!(self.known.path[0]["place"], "Yard", "{:?}", self.known);
+        }
     }
 }
 
@@ -530,6 +633,72 @@ fn the_held_lines_and_the_state_say_the_same_beside_a_second_reader() {
              both functions return",
         ] {
             told_alike(story, holds, Declares::default());
+        }
+    }
+}
+
+#[test]
+fn a_function_of_the_net_before_a_reset_holds_no_ship_of_the_net_after_it() {
+    let story = "it sails, the limit passes, the harbour is reset, the function returns";
+    for holds in HOLDS {
+        let told = told_alike(story, holds, Declares::default());
+        let returned = |(after, ..): &(String, Value, Value)| after == "function_returned";
+        assert!(!told.iter().any(returned), "{holds:?}: {told:?}");
+    }
+}
+
+#[test]
+fn the_held_lines_and_the_state_say_the_same_as_the_net_around_the_ship_is_moved() {
+    let declares = Declares {
+        towed: true,
+        ..Declares::default()
+    };
+    for holds in HOLDS {
+        for story in [
+            "it sails, the limit passes, the function returns, the harbour is towed, \
+             the harbour arrives, the next try begins, it lands",
+            "it sails, the harbour is towed, the limit passes on the way, the harbour arrives, \
+             the function returns, the next try begins, it lands",
+            "it sails, the limit passes, the function returns, the harbour is towed, \
+             the next try is due, the harbour arrives, it lands",
+        ] {
+            told_alike(story, holds, declares);
+        }
+    }
+}
+
+/// Every `held` line gives the way to the ship from where the harbour is now, whatever
+/// brought it there while the firing held the ship.
+#[test]
+fn a_held_line_gives_the_way_through_a_harbour_that_has_moved() {
+    for holds in HOLDS {
+        for (waits_for_launch, story) in [
+            (
+                false,
+                "it sails, the limit passes, the function returns, the harbour is towed, \
+                 the harbour arrives, it is cancelled",
+            ),
+            (
+                false,
+                "it sails, the harbour is towed, the harbour arrives, the limit passes, \
+                 it is cancelled, the function returns",
+            ),
+            (
+                true,
+                "it is reserved, the harbour is towed, the harbour arrives, it is launched, \
+                 it lands",
+            ),
+            (
+                true,
+                "it is reserved, the harbour is towed, the harbour arrives, it is cancelled",
+            ),
+        ] {
+            let declares = Declares {
+                waits_for_launch,
+                towed: true,
+                ..Declares::default()
+            };
+            told_alike(story, holds, declares);
         }
     }
 }

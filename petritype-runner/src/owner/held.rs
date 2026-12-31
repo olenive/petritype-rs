@@ -40,13 +40,25 @@ pub(super) struct Holds {
 struct Held {
     /// Its holders, in the order its state lists them (PROTOCOL.md §12.3).
     grips: Vec<Grip>,
-    /// While a firing that took its token holds it: that firing's net
-    /// (`None` for the loaded net), the place and the token there, and the
-    /// net's position among the token's nets, which a walk of the marking
-    /// does not reach.
-    taken: Option<(Option<NetId>, PlaceId, TokenId, usize)>,
+    /// While a firing that took its token holds it, which a walk of the
+    /// marking does not reach.
+    taken: Option<Taken>,
     /// The path its last line was told at.
     path: Vec<PathStep>,
+}
+
+/// Where a firing that took the token of a net keeps it.
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    /// The firing's net, `None` for the loaded net.
+    by: Option<NetId>,
+    /// The place the token was taken from, and the token.
+    place: PlaceId,
+    token: TokenId,
+    /// The net's position among the token's nets.
+    index: usize,
+    /// How many steps lead from the firing's net to the net.
+    steps: usize,
 }
 
 /// One firing that holds a net.
@@ -102,6 +114,8 @@ struct Carried {
     /// The place of the firing's own net the token was in, and the token.
     place: PlaceId,
     token: TokenId,
+    /// How many steps lead from the firing's net to this one.
+    steps: usize,
 }
 
 /// What one moment of a firing changed besides its own line: the nets to
@@ -151,6 +165,7 @@ impl Loaded {
         event: &Event,
         placed: &Placed,
     ) -> Moment {
+        self.follow_the_net(of, path, event);
         let mut moment = self.change_holds(of, path, event, placed);
         self.keep_subnets(of, path, event, &mut moment);
         let (Event::Landed { firing, .. }
@@ -175,6 +190,30 @@ impl Loaded {
             }
         }
         moment
+    }
+
+    /// Has the path of each net that the firing of `event` holds begin at `path`, where the
+    /// firing's own net `of` is now: a firing of a net around may have moved that net, with
+    /// the firing under way in it, since the last line (`rules/nets-inside-nets.md` 20).
+    fn follow_the_net(&mut self, of: Option<NetId>, path: &[PathStep], event: &Event) {
+        let (Event::Launched { firing, .. }
+        | Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::TryLaunched { firing, .. }) = event
+        else {
+            // Nothing launches while an abandoned function runs, so nothing moves its net.
+            return;
+        };
+        if of.is_none() {
+            return;
+        }
+        let grasp = self.holds.firings.get(&(of, *firing));
+        for carried in grasp.into_iter().flat_map(|grasp| &grasp.nets) {
+            if let Some(held) = self.holds.nets.get_mut(&carried.id) {
+                held.path = from_net(path, &held.path, carried.steps);
+            }
+        }
     }
 
     /// Adds to `moment` each subnet that the firing of `event`, of the net `of` at `path`,
@@ -542,8 +581,15 @@ impl Loaded {
                 });
                 held.grips.push(grip);
                 held.grips.sort_by_key(Grip::order);
+                let own_steps = steps.len() - path.len();
                 if found.taken {
-                    held.taken = Some((of, token.place, token.id, index));
+                    held.taken = Some(Taken {
+                        by: of,
+                        place: token.place,
+                        token: token.id,
+                        index,
+                        steps: own_steps,
+                    });
                 }
                 held.path.clone_from(&steps);
                 moment.nets.push((id, places_of(&room), steps));
@@ -552,6 +598,7 @@ impl Loaded {
                     room,
                     place: token.place,
                     token: token.id,
+                    steps: own_steps,
                 });
             }
         }
@@ -592,8 +639,8 @@ impl Loaded {
             };
             held.grips
                 .retain(|grip| !(grip.by == of && grip.firing == firing));
-            if held.taken.is_some_and(|(by, place, token, _)| {
-                (by, place, token) == (of, carried.place, carried.token)
+            if held.taken.is_some_and(|taken| {
+                (taken.by, taken.place, taken.token) == (of, carried.place, carried.token)
             }) {
                 held.taken = None;
             }
@@ -902,18 +949,19 @@ impl Loaded {
     /// lines told it, while it does.
     fn find_taken(&self, id: NetId) -> Option<(Found, &Net)> {
         let held = self.holds.nets.get(&id)?;
-        let (by, place, token, index) = held.taken?;
-        let mut levels = match by {
-            None => Vec::new(),
+        let taken = held.taken?;
+        let (mut levels, around) = match taken.by {
+            None => Default::default(),
             Some(by) => {
                 let last = self.inner.get(&by).map(|record| &record.last_path[..]);
-                locate_moved(&self.net, by, last, &self.roster)?.0.levels
+                let (found, _) = locate_moved(&self.net, by, last, &self.roster)?;
+                (found.levels, found.path)
             }
         };
         levels.push(Level::Taken {
-            place,
-            token,
-            index,
+            place: taken.place,
+            token: taken.token,
+            index: taken.index,
         });
         let net = descend(&self.net, &levels).filter(|net| net.id() == id)?;
         let name = match held.path.last() {
@@ -922,12 +970,18 @@ impl Loaded {
         };
         let found = Found {
             levels,
-            path: held.path.clone(),
+            path: from_net(&around, &held.path, taken.steps),
             nested_id: id,
             name,
         };
         Some((found, net))
     }
+}
+
+/// The path to a net told at `told` before, the last `steps` of it made in the net that is at
+/// `around` now.
+fn from_net(around: &[PathStep], told: &[PathStep], steps: usize) -> Vec<PathStep> {
+    [around, &told[told.len() - steps..]].concat()
 }
 
 /// The subnet place and the port a place of a net is a window for, by the

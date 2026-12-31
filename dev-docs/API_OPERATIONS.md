@@ -96,8 +96,8 @@ Gone: `fired` (a firing told in one piece), `nested` (the wrapper),
 since `enabled` tells when it is due. A replacement from a control's
 command is told as `mutated` today (below).
 
-A change through a port is two events, one in each net, with the same
-firing id.
+A change through a port is two events, one in each net, that name the same
+firing by its net's id and its number there.
 
 ## Refusals
 

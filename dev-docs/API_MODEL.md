@@ -366,7 +366,8 @@ Why a subnet is held by a place, and why groups, is in
   merge.
 - **Every change to a net's places is an event in that net's own
   sequence**, whoever caused it. A change through a port is two events,
-  one in each net, linked by the firing's id.
+  one in each net, linked by the net whose firing it is and the firing's
+  number, which is unique in that net alone (`rules/firing.md` 6).
 
 ## Token types
 
@@ -542,9 +543,8 @@ deciding whether it does.
   a year of four digits.
 - Not taken: a tick at every event, which makes time an effect of a net's
   activity where the model has it as an input; a simulated clock that only
-  runs at a rate, which makes a test sleep; a run that always jumps a clock
-  that stands still, which never returns for a cadence; and firing instants
-  on the wall clock, which puts two kinds of time in one record.
+  runs at a rate, which makes a test sleep; and firing instants on the wall
+  clock, which puts two kinds of time in one record.
 - **Planned (stage 8): a save keeps the instant each waiting transition
   became enabled, and a simulated clock's reading.** A save holds facts,
   and "enabled since 10:00" is one where "180 seconds left" is true only

@@ -52,61 +52,35 @@ turns are planned after part 6 as a piece of their own (the owner,
 - **Nets inside nets (6).**
   - The final meaning of `step` (it has no turns: it launches in the net
     and in every autonomous net inside), and a started net on a runner
-    run by maximal steps. Until then a `step` launches the net's own
-    transitions only and a runner's started net fires one transition at a
-    time (the owner, 2026-12-07), since the libraries' runs treated nets inside
-    differently and a rule built then would be built twice.
-  - A firing in a net inside is an ordinary firing in flight (the
-    owner, 2026-12-30; `rules/nets-inside-nets.md` 22, `rules/firing.md`
-    2, 4 and 27). A fire that leaves the choice to the net answers at
-    launch, in the library and through a runner, and a wait asked of a
-    net serves a firing of any net of its tree. This is built.
-  - The `quiescent` key (`rules/nets-inside-nets.md` 24). This library has
-    it, and `Net::is_quiescent_deep` means the same.
-  - Completion criteria and the key `completed`
-    (`rules/nets-inside-nets.md` 25). This is built. Whether a remote
-    program can ask a net itself is planned with the operations of part 8.
-  - What a run's summary counts at every depth, and what it counts while
-    a firing holds a token that carries a net.
+    run by maximal steps. Until then `rules/nets-inside-nets.md` 22 and
+    `rules/firing.md` 4 hold (the owner, 2026-12-07), since the libraries'
+    runs treated nets inside differently and a rule built then would be
+    built twice.
   - How far a net's refusal to launch reaches while an abandoned function
     runs: the whole tree for now (`rules/firing.md` 19), looked at again
-    here (the owner, 2026-12-06). After a `reset` or `load`, a function still
-    running in a net inside the old tree refuses launches and is counted
-    by the heartbeat but listed nowhere.
+    here (the owner, 2026-12-06).
+  - After a `reset` or `load`, a function still running in a net inside the
+    old tree refuses launches and is counted by the heartbeat, but nothing
+    lists it.
   - The event that tells a viewer a token's keys changed because the net
-    it carries did; Rust works such keys out before a transition
-    function's writes land and again after, where a failure of the second
-    reading cannot undo the firing.
+    it carries did.
   - A subnet that keeps running while an outer firing holds a token of its
     port.
   - Whether Rust refuses a token whose two listings of its nets disagree,
     such as one that keeps a net behind a lock, which a transition function
     can then change unseen; until then the documentation of `Nested` states
     the contract (the owner, 2026-12-05).
-  - A transition function writes only in the net its own token carries,
-    never in one inside it: decided for now (the owner, 2026-12-05) and looked
-    at again here (the owner, 2026-12-06). Meanwhile what goes deeper is put at
-    a port and moved on by the carried net's own transitions. A window of a
-    carried net is not found by name by a reach.
   - A failure on the other side of a port, logged there as a removal and
     an addition, so that net's history shows the token at the back.
-  - A launch that fails before taking anything, in a net inside a net,
-    after that net's turn in the round has moved on (found in Python).
-  - Finding the net an event names. Python has it by path
-    (`NestedNets.resolve`, which goes stale once the carrying token
-    moves) and by id (`NestedNets.find`); a Rust program walks one level
-    at a time. Rust gets both here, once the shape of a path step is
-    settled (the owner, 2026-12-06).
+  - Finding a net by its location. Python has it (`NestedNets.resolve`),
+    and a Rust program walks one level at a time. Rust gets it once the
+    shape of a step is settled (the owner, 2026-12-06).
   - A run of the outermost net, with no instant, that moves a clock
     that stands still as far as anything is due anywhere in its tree.
     In a net with a recurring timed transition it never ends by itself;
     the designer may bound it by a limit on launches or an instant, and
     need not (the owner, 2026-12-30). Until then a clock that stands
     still is moved as `rules/time.md` 4 says.
-  - With transition functions on threads the order of turns between a net and
-    the nets inside it is fixed only at the start, then follows which
-    function returns first (the owner asked that the order of events follow
-    the net's logic, not time, 2026-12-07).
 - **Weighted turns (after 6).** Every member of a round has an equal share
   unless the designer says otherwise, and the default costs nothing more.
   - The name. "Weight" is an arc's word here; `turns` is proposed.
@@ -180,6 +154,8 @@ turns are planned after part 6 as a piece of their own (the owner,
   - Whether Python's drawing lists the parameters a transition function is
     handed by name, `<paused>`, as Rust's does.
 - **Operations (8).**
+  - Whether a remote program can ask if a net itself is completed
+    (`rules/nets-inside-nets.md` 25).
   - What a save keeps: the clock's kind, reading and rate, the instant
     each waiting transition became enabled (`API_MODEL.md`, "Timed
     transitions") and the firings reserved. Built so far: none of these; a

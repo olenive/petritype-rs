@@ -354,7 +354,6 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **Stage 4, places:** the viewer's drawing of limits; which further limit mechanics get a recording.
 - **The binding function and stage 5:** quantitative places, with the planned example of a reaction.
 - **Stage 6, nets inside nets:**
-  - a read arc on a subnet place;
   - keys declared from a carried net, as a place's declaration;
   - port directions.
 - **Stage 7, definitions:** definitions as data, registered names, templates and instances as data, the JSON Schema of a type.
@@ -397,6 +396,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - A selector reading parameters, round robin, a run's thread limit: unit tests only (`test_priority_and_the_selector.py`, Rust `tests/priority.rs`).
 - A tie-break other than first declared (also the Rust transit example's own tests).
 - A net moved into a carried net's port (Rust `carried_nets.rs`, `passing_on.rs`).
+- A read arc that reads a whole subnet (Rust `a_read_arc_names_a_whole_subnet.rs`, and over the wire `a_read_arc_names_a_whole_subnet_on_the_wire.rs`).
 - An inhibitor arc that counts a token its own firing takes.
 - Takers that pass over a token being read (Rust `readers_and_takers.rs`, `reset_and_survey_arcs.rs`, `deep_concurrent.rs`): a taker that cannot launch, a reset arc waiting for a reader, what a survey holds, the program refused on a token being read, a net a reader holds passed over. Roll-call [17] has two readers of one token in flight at once; no net has a reader in flight beside a taker.
 - A whole list passed on at once (Rust `PassOnAll`), and a loan compared as its token (Rust `passing_on.rs`).

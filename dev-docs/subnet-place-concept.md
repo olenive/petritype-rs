@@ -97,7 +97,6 @@ place, which is dashed.
 | A net inside a transition, one run per firing | Models a step that starts and ends, not state that lasts; it is the invocation transition of `FUTURE.md`, a different feature |
 | A module pasted into the same net (the literature's substitution transition) | No isolation and no round of its own |
 | Folding name-prefix clusters in the drawing | Looks like nesting without being it; groups replaced it |
-| Entry places and exit places as two kinds | Direction is a matter of arcs |
 | Turn counts, or a firing that hands control over, in the engine | The same is modelled with tokens through port places, in plain sight |
 | A port place that is itself a subnet place | Only saves a forwarding transition, and hides the path |
 

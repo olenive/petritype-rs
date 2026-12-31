@@ -112,6 +112,7 @@ mod outcome;
 mod selection;
 mod task;
 mod tries;
+mod under_way;
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -144,6 +145,7 @@ pub(crate) use task::Unseated;
 pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
 pub(crate) use tries::{Went, held_by_switch};
+pub use under_way::{FiringStage, FiringUnderWay};
 
 use hand_over::Returned;
 #[cfg(test)]

@@ -725,6 +725,8 @@ pub use firing::{
     Outcome, Outranker, Reservation, SpawnRefused, Spawner, TakenToken, TieBreak, TransitionStatus,
     Waited,
 };
+#[doc(hidden)]
+pub use firing::{FiringStage, FiringUnderWay};
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};
 pub use ids::{

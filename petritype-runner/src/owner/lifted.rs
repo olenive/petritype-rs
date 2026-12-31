@@ -187,6 +187,10 @@ impl Loaded {
         let path = self.lifted_path(&lifted);
         let nested_id = lifted.nested_id();
         let running = self.running;
+        let returned = match lifted.event {
+            Event::FunctionReturned { firing, net, .. } => self.carried_return(*net, *firing),
+            _ => None,
+        };
         self.touch(nested_id);
         // The inner net's own projection, if `set_filter` named it, and its
         // subnets' for its windows: its events are told through them,
@@ -211,7 +215,7 @@ impl Loaded {
             lifted.event,
             inner.marking_stamp,
             took,
-            None,
+            returned,
         );
         self.restore(Some(nested_id), lens);
         // The quiet path (`note_lifted`) raises stamps by this rule
@@ -281,14 +285,7 @@ impl Loaded {
     /// transition's real-time limit from now, a little after the core's own
     /// reckoning, so that the core finds it out of time then.
     fn ends_by(&self, nested_id: NetId, transition: petritype::TransitionId) -> Duration {
-        let limit = self
-            .inner
-            .get(&nested_id)
-            .and_then(|record| record.topology.as_ref())
-            .and_then(|topology| topology.transitions.get(transition.index() as usize))
-            .map_or(petritype::DEFAULT_REAL_TIME_LIMIT, |each| {
-                each.real_time_limit
-            });
+        let limit = self.real_time_limit(Some(nested_id), transition);
         self.net.real_time().elapsed().saturating_add(limit)
     }
 

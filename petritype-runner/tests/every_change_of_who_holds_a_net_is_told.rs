@@ -2,7 +2,8 @@
 //! observer of the served net finds it at each event (PROTOCOL.md §7.1, §12.3).
 //!
 //! The lines of a change are written once the whole change has been made. By then a net may
-//! have been taken again, passed on into another net or taken for good.
+//! have been taken again, passed on into another net or taken for good. The net may be served
+//! while firings of it are under way.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -581,22 +582,27 @@ fn states(host: &mut Host) -> BTreeMap<String, (u64, Value, String)> {
     says
 }
 
-/// The program makes `changes` in a net that a viewer listens to, and in one like it that
-/// nobody listens to. Each `held` line says what the observer found at the event before the
-/// line, and none is missing. The state of each net agrees with the last line about it, and
-/// each stamp is what it is where nobody listens.
-fn told_as_it_was(changes: &[Vec<Act>]) -> Result<(), TestCaseError> {
+/// The program does what `before` says and then serves the net. It makes `changes` in it as a
+/// viewer listens, and in one like it that nobody listens to. Each `held` line says what the
+/// observer found at the event before the line, and none is missing. The state of each net
+/// agrees with the last line about it, and each stamp is what it is where nobody listens.
+fn told_as_it_was(before: &[Act], changes: &[Vec<Act>]) -> Result<(), TestCaseError> {
     let mut net = country();
     net.check_kept_answers(true);
     let found = Arc::new(Mutex::new(Found::new(&net)));
     let hears = Arc::clone(&found);
     net.observe(move |event, way, net| hears.lock().unwrap().hears(event, way, net));
     let served = net.id();
-    let mut heard = Host::new("country", net);
-    let mut unheard = Host::new("country", country());
+    let [mut heard, mut unheard] = [net, country()].map(|mut net| {
+        before.iter().for_each(|&act| does(&mut net, act));
+        Host::new("country", net)
+    });
     unheard.set_listening(false);
-    // Who holds each net, by the last line about it.
-    let mut known: HashMap<String, Value> = HashMap::new();
+    found.lock().unwrap().changes.clear();
+    // Who holds each net, by its state as it was served and then by the last line about it.
+    let as_served = states(&mut heard).into_values();
+    let mut known: HashMap<String, Value> =
+        as_served.map(|(_, held_by, id)| (id, held_by)).collect();
     for change in changes {
         let all = |net: &mut Net| change.iter().for_each(|&act| does(net, act));
         let lines = parsed(heard.change(all).1);
@@ -627,9 +633,10 @@ proptest! {
 
     #[test]
     fn every_change_of_who_holds_a_net_is_told_as_it_was_at_its_event(
+        before in prop::collection::vec(acts(), 0..7),
         changes in prop::collection::vec(prop::collection::vec(acts(), 1..7), 1..5),
     ) {
-        told_as_it_was(&changes)?;
+        told_as_it_was(&before, &changes)?;
     }
 }
 
@@ -798,7 +805,8 @@ fn a_line_lists_the_holders_on_both_sides_of_a_port_as_the_state_does() {
         Act::InTheTown("Watch Bay"),
     );
     for acts in [[inside, around], [around, inside]] {
-        told_as_it_was(&[acts.to_vec()]).unwrap();
-        told_as_it_was(&acts.map(|act| vec![act])).unwrap();
+        told_as_it_was(&[], &[acts.to_vec()]).unwrap();
+        told_as_it_was(&[], &acts.map(|act| vec![act])).unwrap();
+        told_as_it_was(&acts, &[vec![Act::Launch], vec![Act::Launch]]).unwrap();
     }
 }

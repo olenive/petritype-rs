@@ -262,13 +262,7 @@ impl Loaded {
                     }
                 };
                 let started = self.net.real_time().elapsed();
-                let limit = self
-                    .topology
-                    .transitions
-                    .get(transition.index() as usize)
-                    .map_or(petritype::DEFAULT_REAL_TIME_LIMIT, |each| {
-                        each.real_time_limit
-                    });
+                let limit = self.real_time_limit(None, *transition);
                 self.flights.push(Flight {
                     firing: *firing,
                     consumed,
@@ -294,13 +288,7 @@ impl Loaded {
                 firing, transition, ..
             } => {
                 let started = self.net.real_time().elapsed();
-                let limit = self
-                    .topology
-                    .transitions
-                    .get(transition.index() as usize)
-                    .map_or(petritype::DEFAULT_REAL_TIME_LIMIT, |each| {
-                        each.real_time_limit
-                    });
+                let limit = self.real_time_limit(None, *transition);
                 if let Some(flight) = self.flights.iter_mut().find(|f| f.firing == *firing) {
                     flight.between = false;
                     flight.started = started;

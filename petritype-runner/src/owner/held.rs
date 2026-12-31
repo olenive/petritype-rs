@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use petritype::{
-    Does, Event, FiringId, InputToken, Net, NetId, PlaceId, PlaceInfo, PlacedToken, RoomReserved,
-    SystemTime, TokenId, TransitionId,
+    Does, Event, FiringId, FiringStage, FiringUnderWay, InputToken, Net, NetId, PlaceId, PlaceInfo,
+    PlacedToken, RoomReserved, SystemTime, TokenId, TransitionId,
 };
 
 use crate::protocol::{self, HeldPlace, Notification, PathStep};
@@ -180,6 +180,7 @@ impl Holds {
                 ..
             } => {
                 let grip = grip(firing, transition, reserved_at, true);
+                let tokens = tokens.iter().map(held_token);
                 self.take_hold(net, grip, tokens, room_reserved, heard)
             }
             Event::Launched {
@@ -191,6 +192,7 @@ impl Holds {
                 ..
             } => {
                 let grip = grip(firing, transition, launched_at, false);
+                let tokens = tokens.iter().map(held_token);
                 self.take_hold(net, grip, tokens, room_reserved, heard)
             }
             // A net whose firings hold no net, a flat one among them.
@@ -264,26 +266,64 @@ impl Holds {
         }
     }
 
+    /// Takes on what `each`, a firing of `net` that began before the net was
+    /// watched, holds now, as its events would have left it.
+    pub(super) fn take_on(&mut self, net: &Net, each: &FiringUnderWay) {
+        // A function taken on from a net that this one replaced holds nothing.
+        if each.net != net.id() {
+            return;
+        }
+        let between_tries = matches!(each.stage, FiringStage::BetweenTries { .. });
+        let grip = Grip {
+            by: net.id(),
+            firing: each.firing,
+            transition: each.transition,
+            reserved: each.stage == FiringStage::Reserved,
+            between_tries,
+            cancel_asked: false,
+            since: each.since,
+            around: false,
+        };
+        let room = &each.room_reserved;
+        match &each.stage {
+            FiringStage::Ended { keeps, .. } => {
+                let kept = keeps.iter().map(|&(place, token)| (place, token, false));
+                self.take_hold(net, grip, kept, room, false);
+                if let Some(grasp) = self.firings.get_mut(&(net.id(), each.firing)) {
+                    grasp.failed = true;
+                }
+            }
+            _ => {
+                self.take_hold(net, grip, each.tokens.iter().map(held_token), room, false);
+            }
+        }
+        if matches!(
+            each.stage,
+            FiringStage::Ended { .. } | FiringStage::BetweenTries { abandoned: true }
+        ) {
+            self.keep_subnets(net, each.firing, each.transition, between_tries);
+        }
+    }
+
     /// A firing's first moment, its reservation or its direct launch, `grip`:
-    /// it holds each net that `tokens` carry, with the room of `room` that is
-    /// in that net.
+    /// it holds each net that `tokens` carry, each by its place, its id and
+    /// whether the firing took it, with the room of `room` that is in that net.
     fn take_hold(
         &mut self,
         net: &Net,
         grip: Grip,
-        tokens: &[InputToken],
+        tokens: impl Iterator<Item = (PlaceId, TokenId, bool)>,
         room: &[RoomReserved],
         heard: bool,
     ) -> Vec<HeldNote> {
         let mut grasp = Grasp::default();
         let mut notes = Vec::new();
-        for token in tokens {
-            let taken = token.does != Does::Read;
+        for (place, token, taken) in tokens {
             let nets = if taken {
-                net.taken_token(token.place, token.id)
+                net.taken_token(place, token)
                     .and_then(|taken| taken.nested())
             } else {
-                net.nested(token.place, token.id)
+                net.nested(place, token)
             };
             for (index, (name, inner)) in nets.into_iter().flatten().enumerate() {
                 let id = inner.id();
@@ -295,19 +335,19 @@ impl Holds {
                 }
                 let held = self.nets.entry(id).or_default();
                 held.grips.push(Grip {
-                    around: info(net, token.place).is_some_and(|at| at.port_of.is_some()),
+                    around: info(net, place).is_some_and(|at| at.port_of.is_some()),
                     ..grip
                 });
                 held.grips.sort_by_key(Grip::order);
                 if taken {
                     held.taken = Some(Taken {
                         by: grip.by,
-                        place: token.place,
-                        token: token.id,
+                        place,
+                        token,
                         index,
                     });
                 }
-                let steps = heard.then(|| steps_to(net, token.place, token.id, name));
+                let steps = heard.then(|| steps_to(net, place, token, name));
                 notes.push(HeldNote {
                     coming: coming(Some(inner), &places, heard),
                     ..note_of(id, steps)
@@ -315,8 +355,8 @@ impl Holds {
                 grasp.nets.push(Carried {
                     id,
                     room: places,
-                    place: token.place,
-                    token: token.id,
+                    place,
+                    token,
                     taken,
                 });
             }
@@ -489,6 +529,11 @@ impl Carried {
     }
 }
 
+/// A token of a firing by its place, its id and whether the firing took it.
+fn held_token(token: &InputToken) -> (PlaceId, TokenId, bool) {
+    (token.place, token.id, token.does != Does::Read)
+}
+
 /// Whether `event` says that a function was abandoned, which may keep a
 /// subnet that its firing read whole.
 fn abandons(event: &Event) -> bool {
@@ -609,6 +654,19 @@ pub(super) struct Reading {
     between_tries: bool,
     /// Whether it failed, its function abandoned.
     failed: bool,
+}
+
+impl Reading {
+    /// Of a firing whose events were not heard, or, where it `failed`, of its
+    /// abandoned function, which keeps tokens in `reads`.
+    pub(super) fn of(reads: Vec<PlaceId>, between_tries: bool, failed: bool) -> Reading {
+        Reading {
+            reads,
+            put_back: Vec::new(),
+            between_tries,
+            failed,
+        }
+    }
 }
 
 impl Loaded {

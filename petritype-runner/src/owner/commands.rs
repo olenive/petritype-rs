@@ -720,7 +720,7 @@ impl Owner {
                             net: each.net,
                             firing: each.firing,
                             name: before.names.transition(each.transition),
-                            generation: self.generation,
+                            generation: Some(self.generation),
                         });
                     }
                     before
@@ -733,7 +733,12 @@ impl Owner {
         }
         self.install(entry, params, threads, net);
         let loaded = self.loaded_mut();
-        loaded.carried = carried;
+        // Of those the net took on here, this says the generation too.
+        loaded.carried.retain(|own| {
+            let mut known = carried.iter();
+            !known.any(|each| (each.net, each.firing) == (own.net, own.firing))
+        });
+        loaded.carried.extend(carried);
         loaded.whole_rate = clock.whole_rate;
         loaded.clock = clock;
         let running = loaded.running;
@@ -881,6 +886,12 @@ impl Owner {
             watched,
         };
         loaded.know_new();
+        // A function that returned before the net had this runner's wake to
+        // call is told at the next input, which only a wake brings.
+        let returned = loaded.take_on_under_way();
+        if let Some(wake) = self.wake.as_ref().filter(|_| returned && !self.hosted) {
+            wake();
+        }
         self.loaded = Some(loaded);
         self.read_in_flight();
     }

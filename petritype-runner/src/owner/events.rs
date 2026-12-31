@@ -524,7 +524,7 @@ impl Telling<'_> {
         event: &Event,
         at: u64,
         took: Option<Duration>,
-        carried: Option<(String, u64)>,
+        carried: Option<(String, Option<u64>)>,
     ) -> Notification {
         let (names, net, running) = (self.names, self.net, self.running);
         let stamp = at + 1;
@@ -703,7 +703,7 @@ impl Telling<'_> {
                 ..
             } => {
                 let (transition, generation) = match carried {
-                    Some((name, generation)) => (name, Some(generation)),
+                    Some((name, generation)) => (name, generation),
                     None => (names.transition(*transition), None),
                 };
                 Notification::FunctionReturned {
@@ -1602,10 +1602,14 @@ impl Loaded {
     }
 
     /// The transition's name and the generation of the firing `firing` of
-    /// the net `net` whose function returned, when the loaded net took it on
-    /// from `net`, a net it replaced; `None` for one of its own. Forgotten
-    /// once told.
-    fn carried_return(&mut self, net: NetId, firing: FiringId) -> Option<(String, u64)> {
+    /// the net `net` whose function returned, when the net that lists it took
+    /// it on from `net`, a net it replaced; `None` for one of its own.
+    /// Forgotten once told.
+    pub(super) fn carried_return(
+        &mut self,
+        net: NetId,
+        firing: FiringId,
+    ) -> Option<(String, Option<u64>)> {
         let at = self
             .carried
             .iter()

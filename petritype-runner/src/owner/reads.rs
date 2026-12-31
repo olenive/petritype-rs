@@ -767,7 +767,7 @@ impl Owner {
                         })
                         .flatten();
                     let (transition, generation) = match carried {
-                        Some(carried) => (carried.name.clone(), Some(carried.generation)),
+                        Some(carried) => (carried.name.clone(), carried.generation),
                         None => (view.names.transition(each.transition), None),
                     };
                     protocol::AbandonedFiring {

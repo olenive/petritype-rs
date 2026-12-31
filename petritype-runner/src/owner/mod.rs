@@ -31,6 +31,7 @@ mod reads;
 mod refused;
 mod room;
 mod roster;
+mod under_way;
 mod waiting;
 
 use std::collections::{HashMap, VecDeque};
@@ -340,9 +341,9 @@ struct Loaded {
     /// excepted, whoever launched the firing: its net, its id there and
     /// its words. It stops the run ([`drive`](Owner::drive)).
     failed_while_running: Option<((NetId, FiringId), String)>,
-    /// The functions this net took on from the nets it replaced, still
-    /// running: what an entry of `abandoned` and a `function_returned` of
-    /// one name, which the library cannot, the nets being gone.
+    /// The functions this net, or a net inside it, took on from the nets it
+    /// replaced, still running: what an entry of `abandoned` and a
+    /// `function_returned` of one name, the nets being gone.
     carried: Vec<Carried>,
     /// The keys that what a request found to land failed while the net ran,
     /// on which the run stops once the request is answered
@@ -603,13 +604,14 @@ struct Logged {
 /// A function the loaded net took on from a net it replaced, not yet
 /// returned:
 /// that net, the firing's id there, its transition's name there, and the
-/// generation that net was (PROTOCOL.md §6.3).
+/// generation that net was (PROTOCOL.md §6.3), `None` where the program
+/// replaced it and not the runner.
 #[derive(Debug, Clone)]
 struct Carried {
     net: NetId,
     firing: FiringId,
     name: String,
-    generation: u64,
+    generation: Option<u64>,
 }
 
 /// A firing of the loaded net told launched and not yet landed or failed.

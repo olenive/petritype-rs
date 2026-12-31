@@ -152,6 +152,16 @@ fn a_room_whose_steps_pass_the_range_is_worked_out() {
     );
 }
 
+/// The capacity less what is present is twice the end of the range, and what is
+/// out leaves the end of it: only the room itself is cut to the range
+/// (`rules/quantitative-places.md` 6).
+#[test]
+fn a_room_is_not_less_because_a_step_passed_the_range() {
+    let made = Level::of(f64::MIN).out(f64::MAX).capacity(f64::MAX);
+    let room = made.build().expect("its figures agree").room;
+    assert_eq!(room, Some(f64::MAX));
+}
+
 /// A refusal is of a figure that was stated, and never of one worked out
 /// from it.
 #[test]

@@ -609,11 +609,9 @@ proptest! {
                 prop_assert!(!blamed, "{refused}");
             }
             Ok(level) => {
-                let within = |figure: f64| figure.clamp(f64::MIN, f64::MAX);
                 let floor = reading.map_or(minimum, |reading| reading.max(minimum));
-                prop_assert_eq!(level.available, within(amount - floor).max(0.0));
-                let room = capacity
-                    .map(|capacity| within(within(within(capacity - amount) - out) - coming).max(0.0));
+                prop_assert_eq!(level.available, f64::less(amount, &[floor]));
+                let room = capacity.map(|capacity| f64::less(capacity, &[amount, out, coming]));
                 prop_assert_eq!(level.room, room);
                 prop_assert_eq!(steps!(made.available(level.available), room: room).build(), Ok(level));
             }

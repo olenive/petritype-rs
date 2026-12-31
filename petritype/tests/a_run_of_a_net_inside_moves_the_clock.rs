@@ -246,7 +246,7 @@ fn a5_it_fires_what_is_due_in_a_net_inside_its_own() {
 /// A run of the outermost net ends there too, which
 /// `what_is_due_where_no_step_goes_holds_a_run_given_until` holds.
 #[test]
-fn a6_it_ends_at_what_is_due_in_a_passive_place_s_net_inside_its_own() {
+fn a6_it_ends_at_what_is_due_in_a_driven_place_s_net_inside_its_own() {
     for mode in MODES {
         let mut b = car_builder(&[8]);
         let boot = b.place_nested::<Net>("Boot");

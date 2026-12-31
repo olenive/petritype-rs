@@ -1118,8 +1118,6 @@ fn a_transition_that_waits_for_a_restless_net_s_token_holds_that_net_still_until
     let deck = Arc::new(Deck::default());
     let mut b = NetBuilder::new();
     let harbour = b.place_nested::<Net>("Harbour");
-    // Inner first would never let the net around a restless net take its
-    // turn at all.
     b.seed(harbour, [restless_ship(&deck)]);
     let desk = b.place::<u32>("Desk");
     let orders = b.place::<u32>("Orders");

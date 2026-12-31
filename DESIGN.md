@@ -126,9 +126,10 @@ A transition function runs on a thread, inline, or, declared with
   is a place of the subnet that its definition marks, which the net
   around it reaches by the pair of the subnet place and the port's name
   (§6.7). A subnet is an inner net too.
-- **Stepping rule**: how the nets in one place that holds nets take their
-  turns beside the outer net: inner first (the default), take turns,
-  outer first or passive (§6.6).
+- **Autonomous** and **driven**: a net inside another fires on its own, or
+  only when the program fires it, as its place declares (§6.6).
+- **Round**: the turns that a net shares with the autonomous nets directly
+  inside it, its **members** being those nets and the net itself (§6.6).
 - **Group**: a named set of places and transitions of one net that only
   drawings read (§6.8).
 - **Key**: a named attribute a place derives from each token with a
@@ -146,7 +147,7 @@ textbook, kept in order of arrival. An inner net is the literature's *nets
 within nets* (object nets). A subnet place is nearest to the *substitution
 place* of the hierarchical coloured nets, joined to the net around it
 through port places as there, with the difference that the inside is a net
-of its own with its own stepping (§6.7). A token's display colour, given
+of its own with a round of its own (§6.7). A token's display colour, given
 by its place's `style`, is its fill.
 
 ## 4. Representation
@@ -579,7 +580,7 @@ blocking, and `fire_with(t, Launch::WAIT)` launches and waits in one call.
 ### 6.3 Sequential
 
 `net.fire(None)` is one firing of the net's choice, in this net or a net
-inside it, in the order the stepping rules give (§6.6); `net.fire(t)` is
+inside it, whichever has the turn (§6.6); `net.fire(t)` is
 named, ignores the selector and is refused, nothing changed, with the
 first reason that holds; `net.step()` is a maximal step of the net's own
 transitions (§6.4). Deterministic given the selectors: the basis for tests
@@ -718,41 +719,22 @@ carried nets and subnet places in one store, which a handle is close to;
 or transition functions that often change a carrier's own data, if
 building it round a stand-in net (`carry_on`, §7) proves awkward.
 
-**The stepping rule** (2026-11-21; `rules/nets-inside-nets.md`, and
-`dev-docs/subnet-place-concept.md` for the reasons).
-Each place that holds nets has one rule, `Stepping`, set at build or with
-`Net::set_stepping`. One deep step of a net `N`, an unnamed `fire`, tries
-in this order and stops at the first firing:
+**Turns** (the owner, 2026-12-30; `rules/nets-inside-nets.md` 1, 20 to 23).
+A place that holds nets, a subnet place among them, says whether its nets are
+autonomous or driven, and a net has one round of turns with the autonomous
+nets directly inside it. The reasons are in `dev-docs/API_MODEL.md`, "Nets
+inside nets". What the engine keeps for it:
 
-1. every net in a place of `N` whose rule is inner first, in walk order: a
-   deep step of that net;
-2. the *ring*: `N` itself and every net in a place of `N` whose rule is
-   take turns, starting after the member that fired last and going round
-   once; `N`'s turn is one firing of its own choice, another member's a
-   deep step of that net;
-3. every net in a place of `N` whose rule is outer first.
-
-A passive place is in no band; only the program steps its nets, through
-`nested_scope`, and what is enabled in them does not count against
-quiescence. Walk order is
-places in declaration order, a place's tokens oldest first, a token's nets
-in `nets()` order. Each level follows the rules of its own places, and one
-deep step fires at most one transition in the whole tree. Why each rule:
-inner first means that whenever the outer net fires, the inside has nothing
-to launch (a net there that always has stops the net around it, and its
-place takes turns or is passive instead); take turns means that no live
-member waits longer than one round, however busy the others are; outer
-first is the order every deep step had before 2026-11-21, and starves the
-inner nets of an outer net that can always fire, so a net meant to run so
-gives its outer transitions guards that wait on what is inside, as the
-transit city waits on its vehicles' doors. The rule replaced a deep policy
-set per net and a passive mark per place: the rule is per place and holds
-at every level, where the policy of the outermost net governed the whole
-tree. With outer first on every place the transit city fires exactly what
-the old default walk fired, which a test beside the example compares
-under each tie-break. The ring's cursor lives in memory only, like the
-tie-break's. Planned (stage 6 of `dev-docs/API_BUILD_PLAN.md`): autonomous
-and driven nets and a round of turns per level in place of the four rules.
+- **One record in each net**, the member that last took a turn
+  (`Net::last_turn`), by its net's id, since the token that carries it can
+  move. A net held still keeps its place in the round, and one that has left
+  has none. The record lives in memory only, as the tie-break's cursor does.
+- **A fire goes round once**: the members before the net's own turn, the net's
+  own choice, the nets that this choice's offer let go, and the members after
+  it. A member that is known to have nothing to do is not asked.
+- **A round of a concurrent run goes over the tree in passes**, each net's
+  order worked out as the round first comes to it and kept for every pass, so
+  that no net has a second turn before another has had its first (§13).
 
 - **An inner firing is in flight like any other** (the owner,
   2026-12-30). An unnamed `fire` answers at launch whichever net its firing
@@ -787,11 +769,11 @@ and driven nets and a round of turns per level in place of the four rules.
 
 **Saving and duplicating** (`serde`). The saved form of a net is
 `{"template"?, "marking", "params", "built_with"?, "switched_on",
-"stepping", "counts", "highest_firing"}` (PROTOCOL.md §12.5): the template
+"autonomous", "counts", "highest_firing"}` (PROTOCOL.md §12.5): the template
 that built it, its marking, every parameter, the value each had as the net
-was built where one has changed since, every transition's switch, the
-stepping rule of every place that holds nets, the landed and failed counts,
-and the highest number the net has given a firing. A template is a factory
+was built where one has changed since, every transition's switch, whether
+the nets of each place that holds nets are autonomous, the landed and failed
+counts, and the highest number the net has given a firing. A template is a factory
 of the runner's shape registered by name; a net built through it is stamped with its name, its `Params` and
 an `Arc` of the factory, so that saving and `duplicate` need no registry.
 A duplicate of a net that no template built is made from the definition,
@@ -851,8 +833,8 @@ by its `Lobby` and leaving by its `Exit Hall`.
   guards, the read API and external input name it as any place; every
   function that touches tokens finds the port in the subnet and works on
   the port's queue, the subnet's index and ids. What a port is beyond its
-  tokens (keys, style, serialiser, stepping rule) is the subnet's to
-  declare, so the per-place options of the builder refuse a window.
+  tokens (keys, style, serialiser, whether its nets are autonomous) is the
+  subnet's to declare, so the per-place options of the builder refuse a window.
 - **Considered and set aside: moving the queue.** The spec first had a
   firing borrow a port's queue into the window for the length of the
   firing. A spike showed it does not hold: the two nets' counts differ
@@ -880,7 +862,7 @@ by its `Lobby` and leaving by its `Exit Hall`.
 **Built 2026-11-21** with the Python library
 (`dev-docs/subnet-place-concept.md` has the reasons). A *group* is a named
 set of places and transitions of one net, stated in the net's definition,
-that only drawings read. The engine never does: firing, stepping, ids,
+that only drawings read. The engine never does: firing, turns, ids,
 saving and the events are those of the same net with no groups. A net
 whose rules all read and change one shared place
 cannot be split into subnets without moving those rules to the outer net,
@@ -953,8 +935,8 @@ judged by the holding net's rule first; this is the strict, literal
 reading the owner asked for. A transition function writes at no window of a
 net it holds: the subnet is a net inside the one it holds.
 
-**Knobs stay with the program.** Setting a parameter, a switch or a
-stepping rule, firing, pressing a control, importing a marking and
+**Knobs stay with the program.** Setting a parameter or a switch, making
+nets autonomous or driven, firing, pressing a control, importing a marking and
 draining events stay with the program, its drivers and the runner,
 whatever the net, and are never a transition function's on a net it holds:
 it holds a carried net only as `CarriedNet`, a `&Net`, so the compiler
@@ -1356,10 +1338,8 @@ while the outer net's ran in parallel. Each pass of the concurrent driver
 goes over the whole tree, every net launching its own sweep within the
 tree's one thread limit, a firing landed in its net by its way down.
 
-- **The rules order launches** (§6.6), and make no net wait for a function
-  that is running (`rules/nets-inside-nets.md` 23): the nets of a band go
-  together, and a later band launches only where the earlier ones have
-  launched nothing in that round.
+- **The turns order launches** (§6.6), and make no net wait for a function
+  that is running (`rules/nets-inside-nets.md` 23).
 - **Busy tokens.** A token one of whose nets has a firing in flight, at
   any depth, is busy until every one has landed: an arc that takes or reads
   passes it over, and a reset arc waits until none is busy. This keeps a
@@ -1370,8 +1350,7 @@ tree's one thread limit, a firing landed in its net by its way down.
 - **A waiting transition holds the nets of its tokens still**: one firable
   but for busy tokens holds the nets of every token its oldest binding
   would use, so nothing new launches inside them until it has had its
-  turn. Why: without the hold, a reset arc on a take-turns or outer-first
-  place whose nets never come to rest by themselves found a token busy at
+  turn. Why: without the hold, a reset arc on a place whose nets never come to rest by themselves found a token busy at
   every sweep and waited for as long as they ran, where the sequential
   driver fires it between their steps. The hold lapses once the
   transition has been offered, chosen or not, so a selector that never
@@ -1388,11 +1367,11 @@ tree's one thread limit, a firing landed in its net by its way down.
   transition with two such places, only the one whose tokens are busy: the
   other's nets could keep it waiting in turn. Keeping a hold past an offer
   the selector declined: a selector that never chooses the transition
-  would stop those nets for good. Limiting a ring member's turn to one
+  would stop those nets for good. Limiting a member's turn to one
   launch: every net would then wait for every other's landings. A lock per
   inner net or per token: a launch takes its tokens at once on the
   driver's thread, which is the whole of the conflict resolution. A switch
-  back to the old inline stepping: `ConcurrentWith { threads: MIN }` keeps
+  back to functions that run on the calling thread: `ConcurrentWith { threads: MIN }` keeps
   the functions from overlapping and `Sequential` keeps a fixed order.
 
 ## 14. Crate layout
@@ -1739,10 +1718,10 @@ runner's `enabled` follows the library's: nothing of its own changed.
 A path is a list of steps, never text, so a name holding `/` or `#` is
 addressed as any other; progress is per net.
 
-#### 19.3.16 The stepping rule on the wire, 2026-11-21
+#### 19.3.16 Autonomous and driven nets on the wire, 2026-12-31
 
-Every place that holds nets carries its `stepping`; no request changes one,
-and a net injected has the rules its saved form gives.
+Every place that holds nets carries `autonomous`, true or false; no request
+changes one, and a net injected has what its saved form gives.
 
 #### 19.3.17 Subnet places on the wire, 2026-11-21
 

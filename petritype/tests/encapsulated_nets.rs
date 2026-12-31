@@ -2689,7 +2689,7 @@ fn a_new_net_in_a_token_a_transition_function_puts_out_is_told_as_a_new_net() {
         panic!("one round");
     };
     let restart = net.transition_named("Restart").expect("Restart");
-    // Restart, then the new round's File, the round stepped inner first.
+    // Restart, the depot's own turn, then the new round's File.
     let step = net
         .fire_choice_and_wait()
         .expect("Restart")
@@ -2847,7 +2847,7 @@ fn why(error: &NetError) -> (EncapsulatedRefusal, Option<String>, String) {
 }
 
 /// An office around `unit`: `Letters` holding one letter, `Posts` holding
-/// the unit (passive), `Done`, and `Use`, which takes the letter and the
+/// the unit (driven), `Done`, and `Use`, which takes the letter and the
 /// unit through a take arc reaching `reach`; the transition function does
 /// `act` to the unit and passes both on. Declared exposed when `exposed`
 /// is.
@@ -2887,7 +2887,7 @@ fn failure(net: &mut Net) -> (EncapsulatedRefusal, Option<String>, String) {
     why(refusal(&failed))
 }
 
-/// A unit holding `sack` in `Sacks` (passive), `Inbox` its port.
+/// A unit holding `sack` in `Sacks` (driven), `Inbox` its port.
 fn holding(sack: Net, exposed: bool) -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<String>("Inbox");
@@ -3339,7 +3339,7 @@ fn an_exposed_net_takes_the_function_s_write_at_any_place_its_arc_names_and_nowh
 
 // ----- an encapsulated net shields the nets inside it ------------------------
 
-/// A sorting office: `Desk`, its port; `Sacks`, a port of nets (passive)
+/// A sorting office: `Desk`, its port; `Sacks`, a port of nets (driven)
 /// holding a post with `"Waiting"` in its inbox; and the subnet place
 /// `Branch` holding another such post. Declared exposed when `exposed` is.
 fn sorting_office(exposed: bool) -> Net {
@@ -3722,7 +3722,7 @@ fn the_engine_s_own_deposit_into_a_subnet_s_port_lands_in_a_deep_step_too() {
 
 #[test]
 fn a_function_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed() {
-    /// A builder: `Orders` holding one order, `Built` (passive), and
+    /// A builder: `Orders` holding one order, `Built` (driven), and
     /// `Build`, whose transition function builds a sorting office and
     /// writes it.
     fn builder(exposed: bool, reach: &'static str) -> Net {

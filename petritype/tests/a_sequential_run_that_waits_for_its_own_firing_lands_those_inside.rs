@@ -1,5 +1,5 @@
 //! While a sequential run waits for its own firing, the return of a
-//! function in a net inside, at any depth, a passive place's included, wakes
+//! function in a net inside, at any depth, a driven place's included, wakes
 //! it, and that firing lands then, as in a run's round (`rules/firing.md`
 //! 4), rather than once the run's own firing has ended. No test sleeps:
 //! each function waits at a gate, which a landing opens.
@@ -37,7 +37,7 @@ fn at(b: &mut NetBuilder, name: &str, gate: &Gate, opens: Option<&Gate>) {
 /// only where the return of each wakes it.
 #[test]
 fn a_function_inside_that_returns_wakes_the_run_that_waits_for_its_own_firing() {
-    for passive in [false, true] {
+    for driven in [false, true] {
         let [first, second, mix] = [(); 3].map(|()| Gate::new());
         let mut b = NetBuilder::new();
         b.exposed();
@@ -49,7 +49,7 @@ fn a_function_inside_that_returns_wakes_the_run_that_waits_for_its_own_firing() 
             middle.exposed();
             middle.subnet_place("Inner", inner.build().unwrap());
             let seat = b.subnet_place(format!("Shed {name}"), middle.build().unwrap());
-            b.autonomous(seat, !passive);
+            b.autonomous(seat, !driven);
         }
         at(&mut b, "Mix", &mix, Some(&second));
         let mut net = b.build().unwrap();
@@ -83,9 +83,9 @@ fn a_function_inside_that_returns_wakes_the_run_that_waits_for_its_own_firing() 
             drivers::run(net, Mode::Sequential, Limits::default())
         })
         .unwrap();
-        assert!(summary.quiesced, "passive {passive}");
-        assert_eq!(summary.counts.landed, 3, "passive {passive}");
+        assert!(summary.quiesced, "driven {driven}");
+        assert_eq!(summary.counts.landed, 3, "driven {driven}");
         let landed = landed.lock().unwrap();
-        assert_eq!(*landed, ["Second", "First", "Mix"], "passive {passive}");
+        assert_eq!(*landed, ["Second", "First", "Mix"], "driven {driven}");
     }
 }

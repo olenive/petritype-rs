@@ -712,7 +712,7 @@ fn count(net: &Net, place: &str) -> usize {
     net.count(net.place_named(place).expect("the place"))
 }
 
-/// `Yard`, a take-turns place of one worker net with a job to do, and
+/// `Yard`, a place of one worker net with a job to do, and
 /// `Look`, which reads it, its transition function waiting at `gate`.
 fn yard(gate: Gate) -> (Net, PlaceRef<Net>, TransitionId) {
     let mut b = NetBuilder::new();
@@ -1093,7 +1093,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
     assert_eq!(nets[0].1.count(cargo.id()), 0, "the cargo removed");
 }
 
-/// Two worker nets in a passive yard, the older with its one job launched
+/// Two worker nets in a driven yard, the older with its one job launched
 /// by the program and held: a read arc passes it over for the other, a
 /// survey leaves it out of its list, a reset arc waits for it, and an
 /// inhibitor arc counts it, as `enabled` does. Once the job has returned,
@@ -1207,7 +1207,7 @@ fn arcs_that_read_and_one_that_says_how_many_it_passes_on_pass_over_a_carrier_at
     assert_eq!(net.count(swept.id()), 2);
 }
 
-/// Workers with 1, 3 and 2 jobs in a passive yard, `Work` launched by the
+/// Workers with 1, 3 and 2 jobs in a driven yard, `Work` launched by the
 /// program, taking a job, in the first, and in the second where it is `busy`
 /// too. `Sweep`'s reset arc has a filter over all that returns the workers
 /// with two jobs to do: its filter is handed no token in use, so it cannot
@@ -1331,7 +1331,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
     }
 }
 
-/// Workers with 1, 3 and 2 jobs in a passive yard, `Work` reserved in the
+/// Workers with 1, 3 and 2 jobs in a driven yard, `Work` reserved in the
 /// first. `Sweep`'s reset arc, which passes on nothing, has a filter over
 /// all that returns those with two to do: it is handed no token in use, so
 /// it waits for the first, refused for the firing reserved there, saying
@@ -1435,7 +1435,7 @@ fn letter_post(gate: Gate) -> Net {
     b.build().expect("a post")
 }
 
-/// The net around `count` posts in a passive place, and its handles.
+/// The net around `count` posts in a driven place, and its handles.
 struct PostRoom {
     net: Net,
     posts: PlaceRef<Net>,
@@ -1443,7 +1443,7 @@ struct PostRoom {
     more: Vec<TransitionId>,
 }
 
-/// `count` posts in the passive place `Posts`, each `File` waiting at
+/// `count` posts in the driven place `Posts`, each `File` waiting at
 /// `release`; `Look`, which reads a post and takes `G`'s token, one where
 /// `look`, its transition function waiting at `release`; and the
 /// transitions `more` declares, handed `Posts` and `Out`.

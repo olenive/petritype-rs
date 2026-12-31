@@ -489,7 +489,7 @@ fn quiescence_is_deep_and_enabled_stays_shallow() {
 }
 
 #[test]
-fn a_passive_place_is_stepped_only_by_the_program() {
+fn a_driven_place_s_net_is_fired_only_by_the_program() {
     let mut b = NetBuilder::new();
     let machines = b.place_nested::<Net>("Machines");
     b.autonomous(machines, false);
@@ -509,7 +509,7 @@ fn a_passive_place_is_stepped_only_by_the_program() {
     );
 
     // Left alone: the inner net has work, and nothing does it.
-    assert!(net.is_quiescent_deep(), "a passive place does not count");
+    assert!(net.is_quiescent_deep(), "a driven place does not count");
     assert_eq!(net.fire_choice_and_wait().expect("nothing fails"), None);
     let summary =
         drivers::run(&mut net, Mode::Sequential, Limits::default()).expect("nothing fails");
@@ -850,7 +850,7 @@ fn an_unnamed_fire_gives_an_inner_net_its_turn_and_never_fires_a_driven_one() {
     assert_eq!(
         net.fire(None).unwrap(),
         None,
-        "the passive bin is never stepped"
+        "the driven bin is never fired"
     );
 }
 

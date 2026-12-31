@@ -29,7 +29,7 @@ fn taking<'b>(b: &'b mut NetBuilder, name: &str) -> petritype::TransitionBuilder
     taking
 }
 
-fn passive(b: &mut NetBuilder, name: &str, net: NetBuilder) -> petritype::PlaceRef<Net> {
+fn driven(b: &mut NetBuilder, name: &str, net: NetBuilder) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
     b.autonomous(place, false);
     b.seed(place, [net.build().unwrap()]);
@@ -72,7 +72,7 @@ fn declared(works: bool) -> (NetBuilder, Gate) {
         taking(&mut van, "Work");
     }
     let mut b = exposed();
-    let vans = passive(&mut b, "Vans", van);
+    let vans = driven(&mut b, "Vans", van);
     let gate = Gate::new();
     let held = gate.clone();
     let read = (ReadArc::new(vans).named("van"),);
@@ -167,7 +167,7 @@ fn a_later_reservation_whose_cancel_was_not_asked_is_the_one_named() {
     let town = b.subnet_place("Town", city.build().unwrap()).id();
     let mut yard = exposed();
     taking(&mut yard, "Load").waits_for_launch();
-    passive(&mut b, "Yards", yard);
+    driven(&mut b, "Yards", yard);
     let mut net = b.build().unwrap();
     within(&mut net, "Yards", |yard| fire(yard, "Load"));
     let hold = net.subnet_scope(town, |city| begin(city, &gate)).unwrap();

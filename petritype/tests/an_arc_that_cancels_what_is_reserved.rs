@@ -57,7 +57,7 @@ fn carrier(depth: usize) -> Net {
 }
 
 /// The net around: `Dock`, holding `carriers`, and `Yard`, both of nets and
-/// passive, and `Gone`, of numbers; exposed. `declare` declares its
+/// driven, and `Gone`, of numbers; exposed. `declare` declares its
 /// transitions and gives the one a test fires.
 struct Around {
     net: Net,

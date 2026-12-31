@@ -236,44 +236,6 @@ fn a_fire_that_panics_before_it_launches_inside_takes_no_turn() {
     assert!(!own_is_next(&mut net));
 }
 
-/// A firing in an inner-first net is no turn among those that take turns,
-/// an observer's panic or not: after `Own`, `Ring` is next.
-#[test]
-fn an_inner_first_net_whose_firing_an_observer_panics_at_moves_no_turn() {
-    let mut desk = NetBuilder::new();
-    let tray = desk.place::<u32>("Tray");
-    desk.port(tray);
-    desk.transition(
-        "File",
-        (TakeArc::new(tray).named("x"),),
-        (),
-        |_: Lent<u32>| {},
-    )
-    .inline();
-    let mut ring = NetBuilder::new();
-    working(&mut ring, "Work", Fails::Nothing, When::Launched);
-    let mut b = NetBuilder::new();
-    b.exposed();
-    let desk = b.subnet_place("Desk", desk.build().unwrap());
-    let tray = b.port_of::<u32>(desk, "Tray");
-    b.subnet_place("Ring", ring.build().unwrap());
-    working(&mut b, "Own", Fails::Nothing, When::Launched);
-    let mut net = b.build().unwrap();
-    assert!(own_is_next(&mut net), "the net around begins");
-    net.put(tray, 1);
-    let seen = net.observe_with(
-        |event, _, _| assert!(!matches!(event, Event::Launched { .. }), "not today"),
-        Observing {
-            inside: Inside::Yes,
-            stop_on_failure: true,
-        },
-    );
-    catch_unwind(AssertUnwindSafe(|| net.fire(None))).expect_err("File launched");
-    net.unobserve(seen);
-    assert_eq!(net.count(tray.id()), 0);
-    assert!(!own_is_next(&mut net), "Ring is next");
-}
-
 /// An observer attached to stop, which panics as it is told that a firing of
 /// the net around, or of the net inside, launched or was reserved, in either
 /// mode of a run and in a fire.

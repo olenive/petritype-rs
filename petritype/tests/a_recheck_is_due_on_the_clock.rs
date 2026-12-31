@@ -447,7 +447,7 @@ fn a_recheck_inside_is_due_too() {
 }
 
 /// What is due is looked for across the whole tree: a net a step does not
-/// enter, in a passive place, and a net a firing holds, taken by a firing
+/// enter, in a driven place, and a net a firing holds, taken by a firing
 /// reserved, hold `advance` back as any other.
 #[test]
 fn a_recheck_where_no_step_goes_is_due_too() {
@@ -490,7 +490,7 @@ fn a_recheck_where_no_step_goes_is_due_too() {
     net.cancel_in_flight();
     ask(&mut net, desk.id());
     assert_eq!(net.advance().unwrap(), start() + secs(11));
-    assert_eq!(refused(&mut net), on_the_shelf, "in a passive place");
+    assert_eq!(refused(&mut net), on_the_shelf, "in a driven place");
 }
 
 /// Among things due at one instant, the net's own comes first, then those

@@ -282,8 +282,8 @@ fn a_fuse_that_blows_once_the_held_car_was_offered_lets_it_go() {
             let case = format!("{mode:?}, {fuse}");
             let mut yard = held(beside, || {});
             yard.net.put(yard.extras, 1);
-            // Rest is the car's, which is inner first: switched off, it
-            // leaves the choice to the net around.
+            // Rest, the car's, is switched off, so that the choice is the net
+            // around's.
             let (at, rest) = (yard.yard, yard.rest);
             in_the_car(&mut yard.net, at, |car| car.switch_off(rest)).unwrap();
             let limits = Limits {
@@ -398,7 +398,7 @@ fn a_selector_that_fails_as_it_is_offered_the_held_car_lets_it_go() {
                 },
                 || {},
             );
-            // Inner first: Rest switched off, the net around has its turn.
+            // Rest, the car's, switched off, the net around has its turn.
             let (at, rest) = (yard.yard, yard.rest);
             in_the_car(&mut yard.net, at, |car| car.switch_off(rest)).unwrap();
             let call = |yard: &mut Yard| match act {

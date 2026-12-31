@@ -25,7 +25,7 @@ enum Held {
     BetweenTries,
 }
 
-/// A place holding `net`, which a step enters first, a port where `port`.
+/// A place holding `net`, a port where `port`.
 fn bay(b: &mut NetBuilder, name: &str, net: Net, port: bool) -> petritype::PlaceRef<Net> {
     let bay = b.place_nested::<Net>(name);
     b.seed(bay, [net]);

@@ -665,7 +665,7 @@ fn without_a_thread_inside_the_net_s_choice_is_refused_and_a_run_stops() {
     );
 }
 
-/// A net whose place `Desk`, inner-first, holds a kiln, its `Dry` held at
+/// A net whose place `Desk` holds a kiln, which has the first turn, its `Dry` held at
 /// `gate` and of the real-time limit [`LIMIT`], and whose own `Other`
 /// takes the one token of `OtherIn` at once: each on a thread, real time
 /// read from `hand`.
@@ -776,7 +776,7 @@ fn the_wake_tells_the_return_of_a_function_abandoned_inside() {
 /// What [`drying_office`]'s try in flight inside runs into, and where.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Drying {
-    /// Its real-time limit, [`LIMIT`], in the net at `Desk`, inner-first,
+    /// Its real-time limit, [`LIMIT`], in the net at `Desk`,
     /// on a net clock that stands still.
     Limit,
     /// The same, in the net at `Shelf`, a driven place.

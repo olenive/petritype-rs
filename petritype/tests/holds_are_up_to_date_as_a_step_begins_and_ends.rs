@@ -45,7 +45,7 @@ type Declares<'m> = &'m dyn Fn(&mut TransitionBuilder<'_>, Places);
 struct Shape<'m> {
     /// Whether car 1, idle, stands in the yard, before car 2, busy.
     idle_car: bool,
-    /// Whether car 2 stands on the street instead, a passive place then.
+    /// Whether car 2 stands on the street instead, a driven place then.
     busy_on_the_street: bool,
     /// The operators, by number.
     operators: &'m [u32],
@@ -88,8 +88,7 @@ impl Default for Shape<'_> {
 /// A scrapyard. Each car in `Yard`, or on `Street`, is a token that carries
 /// its own net of jobs: `Remove radio`, whose function waits at the gate, and
 /// `Drain oil`, inline. `Crush` consumes a car and an operator, and may fire
-/// twice at once. The places of cars let the yard and the cars take turns,
-/// the yard first. Car 2 is busy: `Remove radio` runs there.
+/// twice at once. The yard has the first turn. Car 2 is busy: `Remove radio` runs there.
 struct Yard {
     net: Net,
     at: Places,

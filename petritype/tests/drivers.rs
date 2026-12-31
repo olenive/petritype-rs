@@ -2722,7 +2722,7 @@ fn ship(cargo: &[u32], reserved: bool) -> (Net, TransitionId) {
     (b.build().unwrap(), unload)
 }
 
-/// A net whose passive place `name` holds `inner`.
+/// A net whose driven place `name` holds `inner`.
 fn holding(name: &str, inner: Net) -> (Net, PlaceRef<Net>) {
     let mut b = NetBuilder::new();
     let place = b.place_nested::<Net>(name);
@@ -2731,7 +2731,7 @@ fn holding(name: &str, inner: Net) -> (Net, PlaceRef<Net>) {
     (b.build().unwrap(), place)
 }
 
-/// A breaker's yard: `Scrap` takes a ship from the passive `Yard`, holding
+/// A breaker's yard: `Scrap` takes a ship from the driven `Yard`, holding
 /// `vessel`, cancelling what is reserved in it, into `Scrap heap`.
 fn breakers(vessel: Net) -> (Net, PlaceRef<Net>, PlaceRef<u32>) {
     let mut b = NetBuilder::new();
@@ -2749,7 +2749,7 @@ fn breakers(vessel: Net) -> (Net, PlaceRef<Net>, PlaceRef<u32>) {
 }
 
 /// A cancel an arc declares ends no run, and the run counts it failed:
-/// `Scrap` takes a ship from the passive `Yard`, cancelling what is
+/// `Scrap` takes a ship from the driven `Yard`, cancelling what is
 /// reserved in it (rule nets-inside-nets 20). The program reserves `Unload`
 /// in the ship before the run; the run fires `Scrap`, whose landing cancels
 /// the reservation, and comes to rest with no error. So it goes with the
@@ -2816,7 +2816,7 @@ fn an_arc_that_cancels_what_is_reserved_ends_no_run_and_is_counted() {
 
 /// A failure in a net inside a net inside the run's ends the run, whoever
 /// launched the firing: here `each_round` reaches a ship two levels down,
-/// in passive places the run never steps, and fires `Unload`, which fails,
+/// in driven places the run never steps, and fires `Unload`, which fails,
 /// waited for or left in flight for the run to land. The run's error is
 /// that failure, with the way down to its net.
 #[test]

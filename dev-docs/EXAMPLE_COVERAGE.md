@@ -66,7 +66,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Output back to a place the transition takes from or reads | parcel-distribution [04], traffic-light [08], levels [09], transit [05], post-office (?3) | traffic-light, transit, match-lengths, levels | traffic-light, transit, parcel-distribution, match-up, levels | parcel-v, traffic-light |
 | Placement function, naming arcs by name (Python) or by handle (Rust), listed on the wire and drawn | wildlife [06] (?10), transit [05], kitchen [31] (`Line Up`, and a placement an arc's number refuses) | wildlife, transit, match-lengths, rooms | wildlife, transit | |
 | Several tokens along one arc (a list) | parcel-distribution [04], shop [07], trays [18], depot [23], kiln [28] | shop, traffic-light, empty-list, match-lengths | shop, traffic-light, parcel-distribution, match-up | parcel-v |
-| A token passed on, its id kept and the newest in its place (Python from round 5b, at the same transitions) | traffic-light, stepping-rules, levels, groups, cellar, harbour, odd-names | | levels, parcel-distribution, transit, hike | |
+| A token passed on, its id kept and the newest in its place (Python from round 5b, at the same transitions) | traffic-light, turns, levels, groups, cellar, harbour, odd-names | | levels, parcel-distribution, transit, hike | |
 | A token passed on back to its own place, its id and position kept | trays [18], post-office [19], transit [05], kiln [28] (its id; the crate is last either way), kitchen [30] (`Taste`, two at once) | transit | transit | |
 | Output arcs of one transition sharing a place, each carrying something else, their tokens arriving in the order declared or interleaved in a placement's | kitchen [30] (`Plate Up`: a token passed on, then a new one; `Taste`: two passed back), [31] (`Line Up`: soup, salad, soup) | | | |
 | A token changed: taken, and a new one put back in its place | cellar [13], couriers [16], wildlife [06] | hike, wildlife | hike, wildlife | |
@@ -206,7 +206,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
 | Seeds (initial marking) | all but shop, workshop, depot (empty at load) | most | most | all |
-| Port places | all but stepping-rules, ballroom, slow-function | shop, traffic-light, levels, wildlife, transit, traffic-monitor | shop, traffic-light, wildlife, transit, levels | levels-v, traffic-light |
+| Port places | all but turns, ballroom, slow-function | shop, traffic-light, levels, wildlife, transit, traffic-monitor | shop, traffic-light, wildlife, transit, levels | levels-v, traffic-light |
 | Exposed net | workshop [12], cellar [13], post-office [19] (also a carried net) | | | *post-office* |
 | A write refused by an encapsulated net | levels [09], transit [05], post-office [19] | | traffic-light (tests only) | *post-office* |
 | Subnet places | levels [09], groups [11], workshop [12], cellar [13], harbour [14], odd-names [15] | levels | levels | levels-v, *levels*, ~levels |
@@ -227,9 +227,9 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
-| A token that carries a net | stepping-rules [10], harbour [14], roll-call [17], trays [18], post-office [19], transit [05] | transit | transit, two-branch (`Yard`), slow-office | *transit*, *harbour*, *trays*, *post-office*, ~transit |
+| A token that carries a net | turns [10], harbour [14], roll-call [17], trays [18], post-office [19], transit [05] | transit | transit, two-branch (`Yard`), slow-office | *transit*, *harbour*, *trays*, *post-office*, ~transit |
 | A token of the designer's type with a net in it | transit [05] | transit | transit | |
-| Templates registered by name | stepping-rules, levels, harbour, roll-call, trays, post-office, transit, kiln | transit, levels | transit, levels | |
+| Templates registered by name | turns, levels, harbour, roll-call, trays, post-office, transit, kiln | transit, levels | transit, levels | |
 | Net stamped with a template name, not registered | groups, workshop, cellar, odd-names | | | |
 | One template, instances with different parameters | levels [09] | levels | levels | |
 | A net instance injected as JSON (its template's saved form) | transit [05], post-office [36] | | | |
@@ -240,8 +240,8 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A transition function moves a token its firing took into a carried net's port | trays [18], post-office [19], transit [05] | transit | transit | |
 | A carrier's data changed by a new token that carries its net on | transit [05] (`Depart`, `Arrive`) | transit | transit | |
 | A token passed on back to its own place keeps its position | | | | |
-| Stepping rules (to be removed) | stepping-rules [10] (all four), transit [05] (outer first) | transit (outer first) | transit (outer first) | |
-| Two levels of nesting | stepping-rules [10], harbour [14] | | | *harbour* |
+| Turns, and a place whose nets are driven | turns [10], transit [05] (turns), levels [09] (turns) | transit (turns) | transit (turns) | |
+| Two levels of nesting | turns [10], harbour [14] | | | *harbour* |
 | A subnet inside a carried net | harbour [14] | | | *harbour* |
 | A reservation in a carried net's subnet, launched by nested id | harbour [14] | | | |
 | A carrier moved with a reservation standing in its nets (`Sail`), then consumed by an arc that cancels what is reserved (`Scrap`), the cancel told before the landing | harbour [14] | | | |
@@ -253,7 +253,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
 | One firing (`fire`) | all | most | most | all |
-| Run until nothing is enabled | parcel-distribution [04], stepping-rules [10], ballroom [21] | quickstart, two-branch, hike, levels, transit | quickstart, two-branch, parcel-distribution, match-up, web-scrape, wildlife, transit, levels | *parcel-distribution* |
+| Run until nothing is enabled | parcel-distribution [04], turns [10], ballroom [21] | quickstart, two-branch, hike, levels, transit | quickstart, two-branch, parcel-distribution, match-up, web-scrape, wildlife, transit, levels | *parcel-distribution* |
 | Concurrent mode | | two-branch (`02_concurrent`) | two-branch | |
 | Stop after n firings or a budget | | most notebooks, levels, transit | transit, levels | |
 | A net that never quiesces | traffic-light [08] | traffic-light, traffic-monitor | traffic-light | traffic-light |
@@ -272,7 +272,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `load`, with factory parameters | slow-function Py, slow-office Rs (process tests only) | | | remote |
 | `get_state` and `get_place_tokens` (paged) | parcel-distribution [01, 02, 04], wildlife [06], and most others | | | all remote tests |
 | `get_token` | [02], [04]–[09], [13], [15], [22], [24], [30], [36] | | | |
-| `start` and `execution_stopped` | parcel-distribution [04], levels [09], stepping-rules [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
+| `start` and `execution_stopped` | parcel-distribution [04], levels [09], turns [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
 | `stop` | shop [07], workshop [12] | | | test-server |
 | `reset`, `reloaded` | [03], [05], [09]–[12], [14], [19], [31] | | | remote |
 | `shutdown` | parcel-distribution [03] | | | |
@@ -375,7 +375,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **roll-call:** a read arc on a place of nets; a key worked out from a carried net; a number priority, and a transition firable while it waits for a free token; a `step` of several firings; an inline transition function.
 - **harbour:** a subnet inside a carried net; `launch` by `nested_id`.
 - **groups:** a group inside a subnet.
-- **stepping-rules:** the stepping rules take-turns and passive.
+- **turns:** the turns of a place's tokens, and a driven net.
 - **odd-names:** names that hold odd characters.
 - **cellar:** a filter on an inner net by path; a query by port pair; a token held from the other side of a port.
 - **ballroom:** a failure stopping a running net.
@@ -418,12 +418,12 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 |---|---|---|---|---|
 | **Conformance nets** | | | | |
 | parcel-distribution | Py `tests/protocol_nets/parcel_distribution.py` + Rs `examples/parcel_distribution/net.rs`, which the example, the runner and the viewer include | 4/4 | reset arcs with leasts 2 and 1, two inhibitor arcs that hold the last truck back, two outputs by name, output back to its place, list and empty list, a port, seeds; [01]–[04] | — |
-| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/13; Cabin 6/6, Deck 6/6, Pod 5/4 | read, survey, many inhibitors, take with reach, passed on to its own place, a placement function, sinks, guards on the carried net and its parameters, a transition function reads a parameter, load parameter, templates, outer-first stepping, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
+| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/17; Cabin 7/6, Deck 7/6, Pod 6/4 | read, survey, many inhibitors, take with reach, passed on to its own place, a placement function, sinks, guards on the carried net and its parameters, a transition function reads a parameter, load parameter, templates, turns, with a "go on" token that a transition of the lowest priority puts into a cabin, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
 | wildlife | Py `examples/token_view_filtering/wildlife.py` (+ `wildlife_filter`) + Rs `examples/wildlife/net.rs` | 6/6 | filtered takes putting a species back changed, `equal`, `greater_than`, `all_of`, a parameter in a filter, a guard asking a parameter only, a placement function (?10), text and whole keys as functions, a function priority asking a token and a parameter, query and `distinct` in code, sinks, ports; [06] | query in code (with its Rust twin) |
 | shop | Py `examples/arcs_on_empty_places/shop.py` (+ `shop_day`, with an inbox) + Rs `examples/shop.rs` with `examples/shop/net.rs`, which the runner's example includes | 4/1 | a survey of all with least 0 on a place usually empty, two outputs by name (Rs: wiring structs `Pricing` and `Priced` round a library function that names no place and no arc), a list along one arc and nothing along it, ports, no seed, hosted 24/7 with `start`, `idle`, an `inject` while running and `stop`; [07] | Rust wiring by struct fields; `idle`, `stop`, 24/7 hosting |
 | traffic-light | Py `examples/arcs_on_empty_places/traffic_light.py` (+ `traffic_light_junction`) + Rs `examples/traffic_light/net.rs`; also viewer `traffic_light.rs` | 4/3 | reset arc with no least (?1), a read arc of one, a guard on two arcs, a self-loop, controls, fill, never quiesces, a read that waits for its launch, a launch value, a launch control, `not_reserved`, a run stopping `waiting_for_launch`, a step that reserves beside a launch; [08] | reset arc with no least; `press`; fill; a launch value; a launch control; `not_reserved`; a run stopping for a launch; a step reserving beside a launch |
-| stepping-rules | Py `tests/protocol_nets/stepping_rules.py` + Rs runner | 6/1; Worker 2/1, Team 3/1 | all four stepping rules, two levels, registered templates; [10] | take-turns and passive stepping |
-| levels | Py `examples/subnet_places/levels.py` (+ `levels_journey`), which `tests/protocol_nets/levels.py` imports, + Rs `examples/levels.rs` with `examples/levels/net.rs`, which the runner's example and the viewer's `levels.rs` include | 4/3; Level 3/3 | subnet places, arcs from and into ports, a registered template building two levels with different `reward` parameters, a transition function reading `reward`, a token passed on into a port (`Enter`) and a new one (`Climb`), designer's filters, a self-loop, injects refused by pair and by path, a stated run in each library; Rs: saved part of the way and loaded; [09] | template instances with different parameters |
+| turns | Py `tests/protocol_nets/turns.py` + Rs runner | 5/1; Worker 2/1, Team 3/1 | turns of two nets in one place, of two levels, a driven place, registered templates; [10] | the turns of a place's tokens; a driven net |
+| levels | Py `examples/subnet_places/levels.py` (+ `levels_journey`), which `tests/protocol_nets/levels.py` imports, + Rs `examples/levels.rs` with `examples/levels/net.rs`, which the runner's example and the viewer's `levels.rs` include | 4/3; Level 4/3 | subnet places, arcs from and into ports, a registered template building two levels with different `reward` parameters, a transition function reading `reward`, a token passed on into a port (`Enter`) and a new one (`Climb`), designer's filters, a self-loop, a token at a port (`Gate`) that says who waits, an inhibitor arc and a read arc on a port (`Climb`), injects refused by pair and by path, a stated run in each library; Rs: saved part of the way and loaded; [09] | template instances with different parameters |
 | groups | Py + Rs runner | 3/2; Box 2/1 | groups in the net and in a subnet, output into a port; [11] | a group in a subnet |
 | workshop | Py + Rs runner | 8/7; Kiln 1/0 | failing transition functions whose tokens come back, a failure from a port place, an exposed net, inject by path, switch off, the real clock on a source of its own, `Dry`'s function abandoned past its limit and, for a cracked pot, panicking once abandoned, told as `function_returned`'s `error`, a firing tried again and a failure that switches its transition off; `Ship`, an async function (`runs` `"async"`): a launch with no change of `threads`, a landing, and a lost pot stopped at its limit, `failed` with no `abandoned`; [12] | declared tries; a failure that switches a transition off; an async function; an abandoned function's late error |
 | cellar | Py + Rs runner | 2/2; Cellar 1/0 | a take and a new token back on a subnet port, a read arc at a port that waits for its launch, a sink, a whole key, exposed, filter and query on an inner port; [13] | a filter on an inner net by path; a token held from the other side of a port |
@@ -483,7 +483,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
   - exposed nets;
   - subnets inside carried nets;
   - a key from a carried net.
-- **The viewer's tests use real runner nets for most checks.** They never load stepping-rules, workshop, cellar or odd-names. Stepping rules are compared there only on a hand-made net.
+- **The viewer's tests use real runner nets for most checks.** They never load turns, workshop, cellar or odd-names.
 
 - **Leftovers in example code**, found while the stale text was corrected on 2026-12-04 and left for the tidy:
   - Rust `wildlife` (`Settle`) and `transit` (`Board`, `Alight`, `Arrive`) return errors that cannot happen; removing them removes their error types, and the runner includes both files.

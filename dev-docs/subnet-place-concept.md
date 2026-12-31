@@ -59,12 +59,8 @@ place.
 - **A port place is never a subnet place**, so no arc crosses two borders.
   Each level hands things inward with a transition of its own, which keeps
   the path visible in the drawing and the log.
-- **One stepping rule per place that holds nets**, inner first by default.
-  Inner first gives nesting a meaning that fits in one line: whenever the
-  outer net fires, the inside has nothing to launch. An inside that always
-  has stops the outer net under inner first, so such a place is set to
-  take turns or passive. The rule per place replaced one policy for a whole
-  tree, with nothing kept of the old one.
+- **A subnet launches in turn with the outer net**, unless its place says
+  that it is driven (`API_MODEL.md`, "Nets inside nets").
 - **In Rust, a port is a window**: the outer net has a slot and a `PlaceId`
   for each port, whose tokens live in the subnet, so every id minted into a
   port place is the subnet's. A first design had an outer firing borrow
@@ -89,7 +85,7 @@ and is read by gathering its parts under names.
 A group is part of the definition, so a duplicate or a template carries it
 and a marking does not. Declaring a group never changes the order in which
 places and transitions are declared, since that order has meaning for
-stepping and ties. A shared place is best left in no group: hidden in a
+turns and ties. A shared place is best left in no group: hidden in a
 closed group, its arcs out are drawn from the box. A group's open frame is
 dotted so that it does not read as a subnet place or an exposed net's
 place, which is dashed.
@@ -99,7 +95,7 @@ place, which is dashed.
 | Form | Why not |
 |---|---|
 | A net inside a transition, one run per firing | Models a step that starts and ends, not state that lasts; it is the invocation transition of `FUTURE.md`, a different feature |
-| A module pasted into the same net (the literature's substitution transition) | No isolation and no stepping of its own |
+| A module pasted into the same net (the literature's substitution transition) | No isolation and no round of its own |
 | Folding name-prefix clusters in the drawing | Looks like nesting without being it; groups replaced it |
 | Entry places and exit places as two kinds | Direction is a matter of arcs |
 | Turn counts, or a firing that hands control over, in the engine | The same is modelled with tokens through port places, in plain sight |
@@ -115,4 +111,4 @@ read a few hub places stays a flat net.
 In the literature's terms, tokens that carry nets are *nets within nets*
 (object nets). A subnet place is nearest to the *substitution place* of
 hierarchical coloured nets, with port places as there, and with the
-difference that the inside here is a net of its own with its own stepping.
+difference that the inside here is a net of its own with a round of its own.

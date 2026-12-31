@@ -287,7 +287,7 @@ fn an_enabled_transition_in_a_driven_place_does_not_count() {
     net.wait(&[firing]).unwrap();
     assert_eq!(keys(&net, "Cars"), [true]);
 
-    // The same for a trailer in a passive place of the car.
+    // The same for a trailer in a driven place of the car.
     let gate = Gate::new();
     let trailer = car_with(1, &gate, |_| {});
     let mut net = yard(vec![towing(trailer, false)]);
@@ -305,10 +305,10 @@ fn an_enabled_transition_in_a_driven_place_does_not_count() {
 }
 
 /// The key is judged from the place in which the token stands and the places
-/// deeper down, so a passive place further out changes nothing for a token
+/// deeper down, so a driven place further out changes nothing for a token
 /// inside, and counts for the token that stands in it.
 #[test]
-fn a_passive_place_further_out_does_not_change_the_key() {
+fn a_driven_place_further_out_does_not_change_the_key() {
     let mut b = still();
     b.exposed();
     let yards = b.place_nested::<Net>("Yards");

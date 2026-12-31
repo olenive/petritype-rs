@@ -466,8 +466,8 @@ fn without_reaches() -> Vec<(String, Vec<f32>)> {
 /// `Ship` (2026-12-18), the kitchen's since it gained `Line Up`
 /// (2026-12-19), the depot's since it gained `pick`, `scan`,
 /// `consolidate` and `send_back` (2026-12-22), and the levels' and the turns'
-/// since the first gained their gates and the second took the place of the net
-/// of the stepping rules (2026-12-31), each as its Python twin did:
+/// since the first gained their gates and the second took the place of an
+/// older net (2026-12-31), each as its Python twin did:
 /// nets without a reach still.
 const BEFORE: [(&str, usize, u64); 59] = [
     ("parcel-distribution, down", 105, 0xcf9f940e3fa818a4),

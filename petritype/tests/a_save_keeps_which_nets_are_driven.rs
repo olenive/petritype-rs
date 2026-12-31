@@ -538,7 +538,7 @@ fn a_place_that_holds_no_nets_is_told_with_every_other_name_that_is_not_there() 
 fn what_is_neither_true_nor_false_is_malformed() {
     for (given, shown) in [
         (json!("sideways"), "\"sideways\""),
-        (json!("passive"), "\"passive\""),
+        (json!("driven"), "\"driven\""),
         (json!("true"), "\"true\""),
         (json!(null), "null"),
         (json!(0), "0"),

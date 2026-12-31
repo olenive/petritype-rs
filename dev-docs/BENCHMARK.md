@@ -112,7 +112,7 @@ and what a firing cost, in microseconds.
 
 What a call pays to look through the nets inside its own, in Rust; Python
 has no such case yet. The echo net, inline, from 1 000 tokens, with one more
-place, Desks, of the default stepping, which holds nets. Each has a place
+place, Desks, which holds autonomous nets. Each has a place
 Forms, holding R tokens, and Sign, which takes one, waits for its launch and
 has an auto-concurrency of R, so that a step reserves R firings and leaves
 nothing enabled. Building and reserving are not timed. After each run the
@@ -146,9 +146,9 @@ back. Only `Wheel 0` holds a token, 1.
 | `step-large` | `large` | `Turn 0` to `Turn 2999`, no place of nets |
 | `step-at-rest` | `at-rest` | the yard: 99 cars at `Lot`, one at `Bay`, no operator |
 | `step-held` | `held` | the same with one operator, and the car at `Bay` busy, so that `Crush` waits for it and holds it still |
-| `step-deep` | `deep` | the yard with one operator and no car at `Lot`; at `Bay` a net whose one place, `Hold`, passive, holds a net, and so on, the fourth a car, busy |
+| `step-deep` | `deep` | the yard with one operator and no car at `Lot`; at `Bay` a net whose one place, `Hold`, driven, holds a net, and so on, the fourth a car, busy |
 
-- **The yard:** `Lot` and `Bay`, passive, whose tokens are nets;
+- **The yard:** `Lot` and `Bay`, driven, whose tokens are nets;
   `Operators` and `Scrap`, whole numbers; `Crush`, inline, which takes the
   net at `Bay` as `car` and an `operator`, and puts 1 into `Scrap`; then
   `Turn 0`.
@@ -169,8 +169,8 @@ runner's crate because half its cases are served). Any call here should cost
 nearly the same among 3 000 nets as among 3: a tick that reaches each of N
 nets would otherwise cost N times N, as it once did.
 
-The outer net, declared exposed, has a port Nets, of the stepping
-`TakeTurns`, whose tokens each carry one net; Tick, which takes a number;
+The outer net, declared exposed, has a port Nets, whose tokens each carry
+one net, autonomous; Tick, which takes a number;
 and Go round, which takes a net and passes it back. A carried net has a
 port In and Work, which takes a number from it. Every function is inline and
 nothing is left to fire in any carried net.

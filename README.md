@@ -288,11 +288,11 @@ impl Nested for Vehicle {
     fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> { vec![("cabin", &mut self.cabin)] }
 }
 let depot = b.place_nested::<Vehicle>("Depot");   // run by `net.fire(None)` and the drivers, read by `net.nested(place, token)`
-b.stepping(depot, Stepping::TakeTurns);           // or InnerFirst (the default), OuterFirst, Passive
+b.autonomous(depot, false);                       // only where the program alone is to fire the place's nets
 ```
 
-Inner events arrive in the outer record as `Event::Nested`, and the stepping rule of each place says how its nets take
-turns beside the outer net (`petritype/examples/transit.rs`, a city of buses and ferries). With `serde`, a net built by
+Inner events arrive in the outer record as `Event::Nested`. The outer net and the nets directly inside it launch in
+turn, and an arc says where one must wait for another (`petritype/examples/transit.rs`, a city of buses and ferries). With `serde`, a net built by
 a registered template saves and loads as JSON, inside its token too. A net of no
 template saves too, and `net.load_saved(&saved)` loads its save into a net built by the same code. `net.duplicate()`
 copies either, and a handle of the original means the copy's own place when it is given to the copy.

@@ -1,7 +1,7 @@
 //! A waiting reset arc holds every net its filter would be handed
 //! (`rules/nets-inside-nets.md` 21; `arcs.md` 6 and 11).
 //!
-//! `Yard`, passive, holds worker nets: each has jobs at its port `Todo`, and
+//! `Yard`, driven, holds worker nets: each has jobs at its port `Todo`, and
 //! `Work` takes one into `Done`. `Sweep` takes all of `Yard` with a filter
 //! over all, `two_to_do`, which returns the workers with two jobs to do.
 //! With a firing of `Work` in flight in the first worker, `Sweep` waits for
@@ -115,10 +115,10 @@ struct Depot {
     benched: Option<(PlaceId, TokenId)>,
 }
 
-/// `Yard -(Sweep)-> Swept`, `Yard` passive and holding `carried`, so that
+/// `Yard -(Sweep)-> Swept`, `Yard` driven and holding `carried`, so that
 /// only the program drives the workers; `Sweep`, inline, takes all of
 /// `Yard` as `sweeping` says and puts how many it took into `Swept`. With
-/// `bench`, `Sweep` takes the worker at `Bench`, passive too, first, and
+/// `bench`, `Sweep` takes the worker at `Bench`, driven too, first, and
 /// counts it. With `look`, `Inspect` reads the oldest worker at `Yard` and
 /// takes the one ticket, its transition function waiting at `look`.
 /// Exposed, so that the program may write into the workers.

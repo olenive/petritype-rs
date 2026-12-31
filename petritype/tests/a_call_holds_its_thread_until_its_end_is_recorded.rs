@@ -1281,10 +1281,10 @@ fn a_wait_for_a_try_tells_the_return_of_a_function_abandoned_inside_that_holds_i
     assert!(net.threads_in_use().is_empty());
 }
 
-/// [`office`], its place `Desk` passive, and `Work`'s function, abandoned in
+/// [`office`], its place `Desk` driven, and `Work`'s function, abandoned in
 /// the net at `Desk`, returned, its return not yet told: the thread it
 /// holds is the tree's one.
-fn office_with_a_return_untold_in_a_passive_net() -> Office {
+fn office_with_a_return_untold_in_a_driven_net() -> Office {
     let mut office = office();
     let (net, desk, work, gate) = (&mut office.net, office.desk, office.work, &office.gate);
     net.set_autonomous(desk.id(), false).unwrap();
@@ -1302,17 +1302,17 @@ fn office_with_a_return_untold_in_a_passive_net() -> Office {
 }
 
 /// An unnamed fire tells the return of a function abandoned in any net
-/// inside, before it judges a choice, a passive place's net included, which
+/// inside, before it judges a choice, a driven place's net included, which
 /// no deep step enters: with one thread, it then launches `Other` on the
 /// thread the return frees.
 #[test]
-fn an_unnamed_fire_tells_a_return_in_a_passive_place_s_net_before_it_chooses() {
+fn an_unnamed_fire_tells_a_return_in_a_driven_place_s_net_before_it_chooses() {
     let Office {
         mut net,
         desk,
         other,
         ..
-    } = office_with_a_return_untold_in_a_passive_net();
+    } = office_with_a_return_untold_in_a_driven_net();
     let fired = net.fire_with(None, limited(1)).unwrap();
     assert_eq!(fired.map(|firing| firing.transition()), Some(other));
     let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
@@ -1320,11 +1320,11 @@ fn an_unnamed_fire_tells_a_return_in_a_passive_place_s_net_before_it_chooses() {
 }
 
 /// A run tells the return of a function abandoned in any net inside before
-/// its round launches, a passive place's net included, which its passes
+/// its round launches, a driven place's net included, which its passes
 /// never enter: with one thread, `Other` fires on the thread the return
 /// frees, and the run comes to rest with it landed.
 #[test]
-fn a_run_tells_a_return_in_a_passive_place_s_net_before_it_launches() {
+fn a_run_tells_a_return_in_a_driven_place_s_net_before_it_launches() {
     for mode in [
         Mode::Sequential,
         Mode::ConcurrentWith {
@@ -1336,7 +1336,7 @@ fn a_run_tells_a_return_in_a_passive_place_s_net_before_it_launches() {
             desk,
             other_in,
             ..
-        } = office_with_a_return_untold_in_a_passive_net();
+        } = office_with_a_return_untold_in_a_driven_net();
         let ran = drivers::run(&mut net, mode, drivers::Limits::default()).unwrap();
         assert!(ran.quiesced, "{mode:?}: {ran:?}");
         assert_eq!(net.count(other_in.id()), 0, "{mode:?}: Other fired");

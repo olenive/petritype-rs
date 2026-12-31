@@ -71,15 +71,15 @@ impl Lack {
 }
 
 /// Where `Work` is: the net asked, the subnet of its place `Till`, or the
-/// net of the one token of its passive place `Tills`.
+/// net of the one token of its driven place `Tills`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Where {
     Own,
     Subnet,
-    Passive,
+    Driven,
 }
 
-const WHERE: [Where; 3] = [Where::Own, Where::Subnet, Where::Passive];
+const WHERE: [Where; 3] = [Where::Own, Where::Subnet, Where::Driven];
 
 /// `Jobs [1] -Work-> Worked`, `Work` on a thread, or async, its first try
 /// declined and its second, `WAIT` later, done.
@@ -120,8 +120,8 @@ fn inside<R>(net: &mut Net, at: Where, act: impl FnOnce(&mut Net) -> R) -> R {
             let till = net.place_named("Till").expect("a subnet place");
             net.subnet_scope(till, act).expect("the subnet")
         }
-        Where::Passive => {
-            let tills = net.place_named("Tills").expect("a passive place");
+        Where::Driven => {
+            let tills = net.place_named("Tills").expect("a driven place");
             let (token, _) = net.tokens(tills).next().expect("a net there");
             net.nested_scope(tills, token, |nets| act(&mut *nets[0].1))
                 .expect("its net")
@@ -147,7 +147,7 @@ fn provide(net: &mut Net, at: Where, lack: Lack, pool: Option<&Pool>) {
 fn a_try_due(at: Where, lack: Lack) -> (Net, Firing, Firing, Pool) {
     let mut b = match at {
         Where::Own => retried(lack),
-        Where::Subnet | Where::Passive => {
+        Where::Subnet | Where::Driven => {
             let mut b = NetBuilder::new();
             b.exposed();
             if at == Where::Subnet {
@@ -263,7 +263,7 @@ fn every_call_that_would_launch_a_try_due_that_gets_no_thread_is_refused() {
                     let within = format!(" in net \"{id:?}\", the subnet of place \"Till\",");
                     (vec![PathStep::Subnet { place }], within)
                 }
-                Where::Passive => {
+                Where::Driven => {
                     let place = net.place_named("Tills").unwrap();
                     let (token, _) = net.tokens(place).next().unwrap();
                     let within = format!(

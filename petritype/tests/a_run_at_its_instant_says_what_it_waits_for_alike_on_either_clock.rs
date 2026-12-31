@@ -5,7 +5,7 @@
 //! round at the instant is its last, and it then asks whether a round more
 //! would launch something: counting priority and the order things came
 //! due, a hold the next step of the net around ends (`nets-inside-nets.md`
-//! 21), a try due now in the nets it fires in and in those of passive
+//! 21), a try due now in the nets it fires in and in those of driven
 //! places, and a timed transition due. Where one would, it ends as a limit
 //! ends it; where none would, it says what it waits for, naming what came
 //! due by its instant that it could not bring about, the instant at or
@@ -60,15 +60,15 @@ fn open() -> NetBuilder {
 }
 
 /// Where the net the test acts on is: the net run, the subnet of its place
-/// `Till`, or the net of the one token of its passive place `Tills`.
+/// `Till`, or the net of the one token of its driven place `Tills`.
 #[derive(Debug, Clone, Copy)]
 enum Where {
     Own,
     Subnet,
-    Passive,
+    Driven,
 }
 
-const WHERE: [Where; 3] = [Where::Own, Where::Subnet, Where::Passive];
+const WHERE: [Where; 3] = [Where::Own, Where::Subnet, Where::Driven];
 
 /// The net a run goes through, on a clock at nine: `inner` itself, or a net
 /// holding it where `at` says.
@@ -97,8 +97,8 @@ fn inside<R>(net: &mut Net, at: Where, act: impl FnOnce(&mut Net) -> R) -> R {
             let till = net.place_named("Till").expect("a subnet place");
             net.subnet_scope(till, act).expect("the subnet")
         }
-        Where::Passive => {
-            let tills = net.place_named("Tills").expect("a passive place");
+        Where::Driven => {
+            let tills = net.place_named("Tills").expect("a driven place");
             let (token, _) = net.tokens(tills).next().expect("a net there");
             net.nested_scope(tills, token, |nets| act(&mut *nets[0].1))
                 .expect("its net")
@@ -213,9 +213,8 @@ fn ringing(b: &mut NetBuilder, bells: PlaceRef<u32>) {
 }
 
 /// `Kick`, inline, which takes the one token of `Start` and does nothing
-/// else, in the net of the one token of the inner-first place `Kicker` of
-/// the net run, so that a round takes its turn before any other; and an
-/// observer of the net run that opens a gate as `Kick` lands, in the round
+/// else, in the net of the one token of the place `Kicker` of the net
+/// run; and an observer of the net run that opens a gate as `Kick` lands, in the round
 /// that launches it. Seeded with no token: [`arm`](Kick::arm) puts it in.
 struct Kick {
     kicker: PlaceRef<Net>,
@@ -569,13 +568,13 @@ fn a_try_due_at_once_after_an_inline_landing_lands_before_the_run_ends() {
     }
 }
 
-/// `Charge`, in a passive place's net and on a thread, declines its first
+/// `Charge`, in a driven place's net and on a thread, declines its first
 /// try as the run lands it at its end ([`Hook`]), its next try due at
 /// once. On a clock that stands still the run launches that try
 /// and it lands; on one that moves the run ends naming the try, due by its
 /// instant, though a round more would launch it.
 #[test]
-fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
+fn a_try_due_at_once_in_a_driven_net_counts_as_a_launch_to_come() {
     for mode in MODES {
         for moving in CLOCKS {
             let case = format!("{mode:?}, moving {moving}");
@@ -589,7 +588,7 @@ fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
             b.autonomous(tills, false);
             let hook = Hook::declare(&mut b, mode, &gate);
             let mut net = b.build().unwrap();
-            let charging = inside(&mut net, Where::Passive, |inner| inner.fire(charge))
+            let charging = inside(&mut net, Where::Driven, |inner| inner.fire(charge))
                 .unwrap()
                 .expect("named");
             assert!(!charging.is_reserved(), "{case}");
@@ -598,14 +597,14 @@ fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
             let summary = at_nine(&mut net, mode).expect(&case);
             if moving {
                 assert_eq!(ended(&summary), (false, Some("clock")), "{case}");
-                assert_eq!(count(&mut net, Where::Passive, "Paid"), 0, "{case}");
-                let between = inside(&mut net, Where::Passive, |inner| {
+                assert_eq!(count(&mut net, Where::Driven, "Paid"), 0, "{case}");
+                let between = inside(&mut net, Where::Driven, |inner| {
                     inner.in_flight_summary().between_tries
                 });
                 assert_eq!(between, 1, "{case}");
             } else {
                 assert_eq!(ended(&summary), (true, None), "{case}");
-                assert_eq!(count(&mut net, Where::Passive, "Paid"), 1, "{case}");
+                assert_eq!(count(&mut net, Where::Driven, "Paid"), 1, "{case}");
             }
         }
     }
@@ -718,11 +717,11 @@ fn a_timed_transition_due_at_the_instant_that_cannot_launch_is_named_beside_the_
     }
 }
 
-/// `Ring` is due at nine in a passive place's net, where the run fires
+/// `Ring` is due at nine in a driven place's net, where the run fires
 /// nothing: the run waits for the clock, `Ring` due since nine, on either
 /// clock.
 #[test]
-fn a_timed_transition_due_at_the_instant_in_a_passive_net_is_named_as_the_clock() {
+fn a_timed_transition_due_at_the_instant_in_a_driven_net_is_named_as_the_clock() {
     for mode in MODES {
         for moving in CLOCKS {
             let case = format!("{mode:?}, moving {moving}");
@@ -730,7 +729,7 @@ fn a_timed_transition_due_at_the_instant_in_a_passive_net_is_named_as_the_clock(
             let bells = inner.place::<u32>("Bells");
             inner.seed(bells, [1]);
             ringing(&mut inner, bells);
-            let mut net = placed(inner, Where::Passive, moving);
+            let mut net = placed(inner, Where::Driven, moving);
 
             let summary = at_nine(&mut net, mode).expect(&case);
             assert_eq!(ended(&summary), (false, Some("clock")), "{case}");
@@ -747,7 +746,7 @@ fn a_timed_transition_due_at_the_instant_in_a_passive_net_is_named_as_the_clock(
                 format!("{SINCE} (in the net of token 0 of place \"Tills\")"),
                 "{case}"
             );
-            assert_eq!(count(&mut net, Where::Passive, "Rung"), 0, "{case}");
+            assert_eq!(count(&mut net, Where::Driven, "Rung"), 0, "{case}");
         }
     }
 }

@@ -96,7 +96,7 @@ fn exposed() -> NetBuilder {
     b
 }
 
-/// A place of nets, passive, holding `nets`.
+/// A place of nets, driven, holding `nets`.
 fn nets(b: &mut NetBuilder, name: &str, nets: Vec<Net>) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
     b.autonomous(place, false);

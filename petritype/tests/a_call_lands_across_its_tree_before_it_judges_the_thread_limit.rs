@@ -536,7 +536,7 @@ fn a_run_s_last_round_lands_across_the_tree_before_it_launches() {
 
 /// A round's first landing goes from the outermost net down, a net before
 /// the nets inside it, whatever order the run took its firings over in, in
-/// either way of running. With two threads, the place `Desk` passive,
+/// either way of running. With two threads, the place `Desk` driven,
 /// `each_round` launches `Work` in the net at `Desk`, and after the next
 /// round `Spin` in the net around; then it lets both go and hears them
 /// return, and the next round lands `Spin` first.

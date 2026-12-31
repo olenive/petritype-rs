@@ -69,7 +69,7 @@ fn fire(net: &mut Net, name: &str) {
 }
 
 /// The run waits for `Own`, its own, as `Bad`, launched by the program in
-/// the passive subnet `Shed`, fails: told of that, an observer moves the
+/// the driven subnet `Shed`, fails: told of that, an observer moves the
 /// time on, so that `Charge`'s next try is due, and lets `Own` go. The run
 /// lands `Own` and ends with `Bad`'s failure, `Charge` still between tries;
 /// where the failure switches `Bad` off it ends no run, and the run goes on
@@ -187,7 +187,7 @@ fn a_try_that_fails_for_good_in_a_run_is_followed_by_no_other() {
     }
 }
 
-/// A passive bay in `Bays`, in which `Mix` waits at `gate`; its key counts
+/// A driven bay in `Bays`, in which `Mix` waits at `gate`; its key counts
 /// what `Mix` takes, and fails once that is used up.
 fn bay(b: &mut NetBuilder, gate: &Gate) -> PlaceRef<Net> {
     let mut inner = NetBuilder::new();

@@ -1515,7 +1515,7 @@ fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool)
 
 /// The `watched` net, whose every transition function looks at the status
 /// cell: `Work` in the net on the `Desk`, `Climb` in the subnet `Level`,
-/// `Stow` in the subnet `Hold` of the ship on the `Quay`, all inner first,
+/// `Stow` in the subnet `Hold` of the ship on the `Quay`,
 /// and the outer `Tally`, which reads `Count` through a read arc and looks
 /// once it has passed `gate`. With `fails`, `Work` fails.
 ///
@@ -2343,7 +2343,7 @@ fn workshop_rules(gate: Gate) -> Result<Net, LoadError> {
 }
 
 /// A post office whose counter shares a thread among four calls and
-/// takes turns, with a subnet `Back Room` that has a selector of its own.
+/// breaks ties by round robin, with a subnet `Back Room` that has a selector of its own.
 fn post_office(_: &Params) -> Result<Net, LoadError> {
     let mut inner = NetBuilder::new();
     let parcels = inner.place::<u32>("Parcels");
@@ -2668,8 +2668,8 @@ impl Nested for Truck {
 /// bin and passes the truck on, where it stood; `Drive` moves a truck from
 /// `Lot` to `Gate` (its id kept, the same bin), and `Crush` consumes one at
 /// `Gate`, and its bin with it.
-/// `Lot` and `Gate` are outer first, so the net's choice drives a truck
-/// before its bin moves anything. The depot is declared exposed, since the tests inject
+/// The first turn is the depot's, so the net's choice drives a truck before
+/// its bin moves anything. The depot is declared exposed, since the tests inject
 /// into its bins by path and by nested id: an encapsulated net shields the nets
 /// inside it.
 fn depot(_: &Params) -> Result<Net, LoadError> {

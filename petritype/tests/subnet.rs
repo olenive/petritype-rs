@@ -988,8 +988,7 @@ fn a_firing_in_flight_on_a_port_holds_its_subnet_still() {
 
     let firing = net.fire_with(enter, TWO).expect("Enter is enabled");
     let firing = firing.expect("named");
-    // The level has work (Ada in its lobby), and the rule is inner first,
-    // but Enter is airborne with a token for the lobby: nothing fires.
+    // The level has work (Ada in its lobby), but Enter is airborne with a token for the lobby: nothing fires.
     assert_eq!(net.fire_with(None, TWO).expect("nothing fails"), None);
     assert!(!net.is_quiescent_deep(), "something is in flight");
     let refused = net

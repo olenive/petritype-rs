@@ -2389,17 +2389,17 @@ fn a_run_launches_a_try_in_a_net_no_step_enters() {
 /// Where the till is in the net around a run on a clock that moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Within {
-    /// The net of a token at rest in the passive place `Tills`.
-    PassivePlace,
-    /// The subnet of the passive subnet place `Desk`.
-    PassiveSubnet,
+    /// The net of a token at rest in the driven place `Tills`.
+    DrivenPlace,
+    /// The subnet of the driven subnet place `Desk`.
+    DrivenSubnet,
     /// The net of a token at rest in `Tills`, a place a step enters.
     Place,
     /// The subnet of `Desk`, a subnet place a step enters.
     Subnet,
     /// The net of a token at rest in `Tills`, a place a step enters, of the
-    /// net `Yard` carried by a token at rest in the passive place `Shelf`.
-    InsidePassive,
+    /// net `Yard` carried by a token at rest in the driven place `Shelf`.
+    InsideDriven,
 }
 
 /// How the run on a clock that moves is driven.
@@ -2460,13 +2460,13 @@ fn with_till<R>(
 ) -> R {
     let first = |net: &Net, place| net.tokens(place).next().unwrap().0;
     match within {
-        Within::PassiveSubnet | Within::Subnet => net.subnet_scope(place, f).unwrap(),
-        Within::PassivePlace | Within::Place => {
+        Within::DrivenSubnet | Within::Subnet => net.subnet_scope(place, f).unwrap(),
+        Within::DrivenPlace | Within::Place => {
             let token = first(net, place);
             net.nested_scope(place, token, |nets| f(&mut *nets[0].1))
                 .unwrap()
         }
-        Within::InsidePassive => {
+        Within::InsideDriven => {
             let token = first(net, place);
             net.nested_scope(place, token, |nets| {
                 let yard = &mut *nets[0].1;
@@ -2493,11 +2493,11 @@ fn with_till<R>(
 #[test]
 fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
     let places = [
-        Within::PassivePlace,
-        Within::PassiveSubnet,
+        Within::DrivenPlace,
+        Within::DrivenSubnet,
         Within::Place,
         Within::Subnet,
-        Within::InsidePassive,
+        Within::InsideDriven,
     ];
     let runs = [Driven::Ends, Driven::Until, Driven::Endless];
     for (within, driven, mode) in places.into_iter().flat_map(|within| {
@@ -2515,22 +2515,22 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
         b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         let looked = look(&mut b);
         let place = match within {
-            Within::PassivePlace | Within::Place => {
+            Within::DrivenPlace | Within::Place => {
                 let tills = b.place_nested::<Net>("Tills");
-                if within == Within::PassivePlace {
+                if within == Within::DrivenPlace {
                     b.autonomous(tills, false);
                 }
                 b.seed(tills, [till.net]);
                 tills.id()
             }
-            Within::PassiveSubnet | Within::Subnet => {
+            Within::DrivenSubnet | Within::Subnet => {
                 let desk = b.subnet_place("Desk", till.net);
-                if within == Within::PassiveSubnet {
+                if within == Within::DrivenSubnet {
                     b.autonomous(desk, false);
                 }
                 desk.id()
             }
-            Within::InsidePassive => {
+            Within::InsideDriven => {
                 let mut yard = NetBuilder::new();
                 let tills = yard.place_nested::<Net>("Tills");
                 yard.seed(tills, [till.net]);
@@ -2616,13 +2616,13 @@ type FailedAt = Option<(FailureKind, SystemTime)>;
 
 /// Where the till of [`late_till`] is: the net run where `None`, else as
 /// [`Within`] says.
-const LATE_TILLS: [Option<Within>; 3] = [None, Some(Within::Subnet), Some(Within::PassivePlace)];
+const LATE_TILLS: [Option<Within>; 3] = [None, Some(Within::Subnet), Some(Within::DrivenPlace)];
 
 /// A net run on `clock`, with `Look` ([`look`]), and a till in it whose
 /// `Charge` has two inline tries, its next try ten seconds after one fails
 /// and its deadline a second after its launch: the net run itself where
 /// `within` is `None`, else its subnet `Desk` or the net of a token in its
-/// passive place `Tills`. `Charge` is fired, its first try failing at
+/// driven place `Tills`. `Charge` is fired, its first try failing at
 /// nine, and then switched off where `switched_off`. With what `Look`
 /// says.
 struct LateTill {
@@ -2909,7 +2909,7 @@ fn ended_so(ended: &Result<drivers::RunSummary, DriverError>) -> String {
 /// there, past its deadline, its transition switched on or off; with
 /// `until` at its next try, or past it, it launches the try, which lands,
 /// and the run ends at rest. For a till in the net run, in a subnet and in
-/// a passive place's net, in either mode. As the run's round asks `Look`,
+/// a driven place's net, in either mode. As the run's round asks `Look`,
 /// the test moves the clock's source on to `until` in one step, so that
 /// the run next looks there.
 #[test]
@@ -3078,22 +3078,22 @@ fn left_till(
             b.clock(clock);
             looked = Some(around(&mut b));
             let place = match within {
-                Within::PassivePlace | Within::Place => {
+                Within::DrivenPlace | Within::Place => {
                     let tills = b.place_nested::<Net>("Tills");
-                    if within == Within::PassivePlace {
+                    if within == Within::DrivenPlace {
                         b.autonomous(tills, false);
                     }
                     b.seed(tills, [till.net]);
                     tills.id()
                 }
-                Within::PassiveSubnet | Within::Subnet => {
+                Within::DrivenSubnet | Within::Subnet => {
                     let desk = b.subnet_place("Desk", till.net);
-                    if within == Within::PassiveSubnet {
+                    if within == Within::DrivenSubnet {
                         b.autonomous(desk, false);
                     }
                     desk.id()
                 }
-                Within::InsidePassive => {
+                Within::InsideDriven => {
                     let mut yard = NetBuilder::new();
                     let tills = yard.place_nested::<Net>("Tills");
                     yard.seed(tills, [till.net]);
@@ -3134,14 +3134,14 @@ fn said_where(net: &Net, within: Option<Within>) -> String {
     };
     match within {
         None => String::new(),
-        Some(Within::Subnet | Within::PassiveSubnet) => {
+        Some(Within::Subnet | Within::DrivenSubnet) => {
             " (in the net of the subnet place \"Desk\")".to_owned()
         }
-        Some(Within::Place | Within::PassivePlace) => format!(
+        Some(Within::Place | Within::DrivenPlace) => format!(
             " (in the net of token {} of place \"Tills\")",
             token(net, "Tills")
         ),
-        Some(Within::InsidePassive) => {
+        Some(Within::InsideDriven) => {
             let shelf = net.place_named("Shelf").unwrap();
             let carried = token(net, "Shelf");
             let yard = net.nested(shelf, carried).unwrap()[0].1;
@@ -3177,14 +3177,14 @@ fn waits_for(net: &Net, within: Option<Within>, left: Left) -> String {
 const LEFT_TILLS: [Option<Within>; 5] = [
     None,
     Some(Within::Subnet),
-    Some(Within::PassivePlace),
-    Some(Within::PassiveSubnet),
-    Some(Within::InsidePassive),
+    Some(Within::DrivenPlace),
+    Some(Within::DrivenSubnet),
+    Some(Within::InsideDriven),
 ];
 
 /// What a net says it waits for, and when it is next due, is what a run
 /// does there, for a firing between tries anywhere in the tree it launches
-/// tries in, a passive place's net included (`rules/time.md` 20, 21): with
+/// tries in, a driven place's net included (`rules/time.md` 20, 21): with
 /// its next try or its deadline left, the net waits for the clock, and
 /// where its transition is switched off, for its switch as well, its
 /// deadline said; `next_due` is that instant. On a clock that stands still
@@ -3473,7 +3473,7 @@ fn a_try_due_in_a_subnet_held_at_a_port_waits_until_the_hold_ends() {
 /// A try due in a net held still for a firable transition of the net around
 /// that waits for its token waits until a choice of the net around ends the
 /// hold, as everything new there does. `Move` takes the till from `Yard` to
-/// `Moved`, both passive, and waits while `Work` is in flight there, since
+/// `Moved`, both driven, and waits while `Work` is in flight there, since
 /// it has two tries; an
 /// unnamed fire that finds it waiting holds the till. A run of the net
 /// around fires `Move` once `Work` has landed and launches the try only
@@ -3608,7 +3608,7 @@ enum Slow {
 /// it or in the net around it, as everything new in the tree does
 /// (`rules/firing.md` 19, 27): `catch_up_deep` of the net around leaves it
 /// until the function has returned and launches it then, and a run ends
-/// naming the function. The net around's passive place `Tills` holds the
+/// naming the function. The net around's driven place `Tills` holds the
 /// till `W`, whose `Charge` has failed once and is between tries, and,
 /// `Beside`, the net `X`; the clock is moved by hand to the try's due
 /// instant.

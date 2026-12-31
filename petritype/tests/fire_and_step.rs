@@ -594,7 +594,7 @@ fn a_thread_the_system_refuses_is_a_wait_or_an_error() {
 }
 
 /// Where a choice was made and the launch was then refused a thread, the
-/// round robin's cursor and the ring's turn are put back, so that the
+/// round robin's cursor and the net's turn are put back, so that the
 /// refused choice is the next one offered.
 #[test]
 fn a_choice_refused_a_thread_is_the_next_one_offered() {
@@ -624,8 +624,7 @@ fn a_choice_refused_a_thread_is_the_next_one_offered() {
         "the round robin's cursor was put back"
     );
 
-    // The ring: this net's own turn, refused, comes before the net in a
-    // take-turns place.
+    // This net's own turn, refused, comes before the turn of the net inside.
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
     let done = inner.place::<u32>("Done");
@@ -650,7 +649,7 @@ fn a_choice_refused_a_thread_is_the_next_one_offered() {
     assert_eq!(
         (next.transition(), next.path()),
         (spin, &[][..]),
-        "the ring's turn was put back"
+        "the net's turn was put back"
     );
 }
 

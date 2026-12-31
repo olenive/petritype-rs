@@ -43,7 +43,7 @@ impl std::fmt::Display for NotDone {
 
 impl std::error::Error for NotDone {}
 
-/// The box, on `Boxes`, inner first: `Work`, on a thread, fails its first
+/// The box, on `Boxes`, which has the first turn: `Work`, on a thread, fails its first
 /// try and tries again `WAIT` later, its second try waiting at the gate, so
 /// that the call that launches that try returns with it in flight; `Note`, inline, takes
 /// from `Notes`, asking what `note` says. `Check`, reserved, reads the
@@ -147,7 +147,7 @@ enum Note {
     PanickingGuard,
 }
 
-/// A box on `Boxes`, inner first, whose `Fades` and `Goes`, inline, are
+/// A box on `Boxes`, which has the first turn, whose `Fades` and `Goes`, inline, are
 /// enabled from the first and due once `WAIT` and twice `WAIT` have passed.
 /// Each reads external state, its guard saying yes only until it is due:
 /// the turn in which it comes due, having asked it before, reads that a

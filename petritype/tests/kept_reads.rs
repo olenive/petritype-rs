@@ -47,19 +47,19 @@ fn a_nested_place_empty_at_build_is_stepped_into_once_a_net_arrives() {
     assert_eq!(net.fire_choice_and_wait().unwrap(), None, "done");
 }
 
-/// A passive place's nets are stepped once its rule says they may be: the
-/// rule is read at each step, whatever it was when the net was built.
+/// A driven place's nets have turns once the place is made autonomous: what it
+/// says is read at each fire, whatever it said when the net was built.
 #[test]
-fn a_passive_place_made_inner_first_later_is_stepped_into() {
+fn a_driven_place_made_autonomous_later_has_turns() {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<petritype::Net>("Desk");
     b.autonomous(desk, false);
     b.seed(desk, [worker(1)]);
-    let mut net = b.build().expect("a passive desk");
+    let mut net = b.build().expect("a driven desk");
     assert_eq!(
         net.fire_choice_and_wait().unwrap(),
         None,
-        "a passive place is left alone"
+        "a driven place is left alone"
     );
 
     net.set_autonomous(desk.id(), true).unwrap();

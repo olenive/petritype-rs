@@ -447,8 +447,7 @@ impl Fails {
 /// key function recording `Bays(n)` or `Yards(n)` and panicking while its
 /// place is among `fails`. The bay's `Load` moves a crate from its
 /// `Crates`, which holds two, to `Loaded`, inline unless on a thread, and
-/// panics while `Load` is among `fails`; the nets inside take their turns
-/// inner first.
+/// panics while `Load` is among `fails`.
 struct Port {
     net: Net,
     yards: PlaceRef<Net>,

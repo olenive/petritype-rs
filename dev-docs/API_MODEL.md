@@ -144,7 +144,7 @@ is in `API_DEFINITION.md`, the operations and events in
   before anything lower is considered, and a firing that takes time must be
   treated the same, or "End phase" would launch while "Apply change" was
   still in flight. Its scope is one net; work in a net inside is waited for
-  by reading that net's `quiescent` key (planned, stage 6). A priority is a
+  by reading that net's `quiescent` key. A priority is a
   number or a function, since it may need to change with the tokens or a
   setting.
 - **The selector is handed only what can launch now**, by name, and the
@@ -237,40 +237,34 @@ literature.
 Why a subnet is held by a place, and why groups, is in
 `subnet-place-concept.md`.
 
-- **Planned (stage 6): a place that holds nets declares one thing, that
-  its nets are autonomous (the default) or driven**, in place of today's
-  four stepping rules. An autonomous net fires on its own, the
+- **A place that holds nets declares one thing, that its nets are autonomous
+  (the default) or driven.** An autonomous net fires on its own, the
   literature's word for a net inside a token that does so; a driven net
   fires only when the program fires it, and no transition function may
-  (the owner, 2026-12-04). The four rules go: between nets only cause
-  before effect is promised, a `step` has no turns, a net hosted elsewhere
-  cannot be held to an order, and "inner first" let a net that never rests
-  starve the net around it.
-- **Planned: firing one at a time, nets take turns in one round per level**
+  (the owner, 2026-12-04). Not taken: an order chosen for each place, such
+  as the nets inside before the net around. Between nets only cause before
+  effect is promised, a `step` has no turns, a net hosted elsewhere cannot
+  be held to an order, and a net inside that never rests would starve the
+  net around it.
+- **Firing one at a time, nets launch in turn, in one round per level**
   (the owner, 2026-12-30). Each net shares turns with the autonomous nets
   directly inside it, and a net inside that receives a turn uses its own
   round to pass the turn on. So a net's share of the turns around it does
   not shrink when more nets are put inside it. The order is fixed so that a
   run repeats; a net may not lean on it. Not taken: one flat round over
-  every depth, in which each net inside a group takes turns from the nets
+  every depth, in which each net inside a group shares turns with the nets
   outside the group. Turns in unequal shares are a later piece
   (`API_BUILD_PLAN.md`, "Weighted turns").
-- **Planned: "finish the inner net first" is a condition on an arc, not an
-  order.** Every place that holds nets gives each token a built-in key,
+- **"Finish the inner net" is a condition on an arc, not an order.** Every
+  place that holds nets gives each token a built-in key,
   `quiescent`. An arc filters on it like any key, so it holds in every way
   of firing, is drawn where it matters, shows on the wire and can be
   queried. A turn-based game: characters wait in a driven place, act in an
   autonomous place of capacity 1, and "End turn" takes only a quiescent
   one. A whole turn as one outer firing waits for invocation transitions
   (`FUTURE.md`).
-- **Planned: quiescent means that no work is outstanding** (the owner,
-  2026-12-30). In the net and in every net inside it, no transition is
-  enabled and no firing is under way. A firing is under way while it is in
-  flight, reserved or between tries, and while a function that it abandoned
-  is still running. A timed transition that is not yet due is enabled, so
-  its net is not quiescent. In a driven place an enabled transition does
-  not count, since only the program fires it; a firing under way there
-  does.
+- **Quiescent means that no work is outstanding** (the owner,
+  2026-12-30; `rules/nets-inside-nets.md` 24).
 - **Quiescent does not mean finished** (the owner, 2026-12-30). A net that
   is stuck short of its goal is quiescent too. Successful completion is to
   be told separately, in a way that is still to be designed. Until then a
@@ -589,8 +583,6 @@ Rust conventions, are in `NAMING_CONVENTIONS.md`.
 | body | transition function | Named as its peers are; a body is the code inside a function |
 | capacity, of threads | thread limit | Capacity is a place's, as in the literature |
 | amounts function (planned) | binding function (planned) | Binding is the literature's term for what a firing takes |
-| stepping rule: inner first, take turns, outer first (planned, stage 6) | removed | One round per level; an arc filters on the `quiescent` key |
-| stepping rule: passive (planned, stage 6) | driven (the default is autonomous) | "Autonomous" is the literature's word for a net in a token firing on its own |
 | path, where an inner net sits (planned, stage 6) | location | "Path" keeps the literature's meaning, a route along arcs; a location describes where a net sits now and is never its address |
 
 Kept: launched and in flight; value and type (the literature's colour and

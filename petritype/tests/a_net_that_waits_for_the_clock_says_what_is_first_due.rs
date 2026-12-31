@@ -154,11 +154,11 @@ enum Where {
     Subnet,
     /// The net of a token at rest in `Tills`, a place a step enters.
     Token,
-    /// The net of a token at rest in `Shelf`, a passive place.
-    Passive,
+    /// The net of a token at rest in `Shelf`, a driven place.
+    Driven,
 }
 
-const WHERE: [Where; 4] = [Where::Own, Where::Subnet, Where::Token, Where::Passive];
+const WHERE: [Where; 4] = [Where::Own, Where::Subnet, Where::Token, Where::Driven];
 
 impl Where {
     /// Where, in the words, innermost first.
@@ -167,7 +167,7 @@ impl Where {
             Where::Own => "",
             Where::Subnet => " (in the net of the subnet place \"Desk\")",
             Where::Token => " (in the net of token 0 of place \"Tills\")",
-            Where::Passive => " (in the net of token 0 of place \"Shelf\")",
+            Where::Driven => " (in the net of token 0 of place \"Shelf\")",
         }
     }
 }
@@ -195,14 +195,14 @@ fn placed(
         Where::Subnet => {
             b.subnet_place("Desk", held);
         }
-        Where::Token | Where::Passive => {
+        Where::Token | Where::Driven => {
             let name = if place == Where::Token {
                 "Tills"
             } else {
                 "Shelf"
             };
             let tokens = b.place_nested::<Net>(name);
-            if place == Where::Passive {
+            if place == Where::Driven {
                 b.autonomous(tokens, false);
             }
             b.seed(tokens, [held]);
@@ -225,7 +225,7 @@ fn inside<R>(net: &mut Net, place: Where, f: impl FnOnce(&mut Net) -> R) -> R {
             let desk = net.place_named("Desk").unwrap();
             net.subnet_scope(desk, f).unwrap()
         }
-        Where::Token | Where::Passive => {
+        Where::Token | Where::Driven => {
             let (place, token) = first(
                 net,
                 if place == Where::Token {
@@ -312,10 +312,10 @@ impl Kind {
         (format!("{what} {}", at(seconds)), seconds)
     }
 
-    /// Whether a run wakes for it in a passive place's net: a run launches
+    /// Whether a run wakes for it in a driven place's net: a run launches
     /// the tries and fails the firings past their deadline there, though it
     /// fires nothing and asks nothing again there.
-    fn wakes_a_run_in_a_passive_net(self) -> bool {
+    fn wakes_a_run_in_a_driven_net(self) -> bool {
         !matches!(self, Kind::Timed | Kind::Recheck)
     }
 }
@@ -330,11 +330,11 @@ fn net_with(kind: Kind, place: Where, clock: Clock) -> Net {
 }
 
 /// For each kind of thing due, in the net run, a subnet, a token's net
-/// and a passive place's net: the net says it waits for the clock for it,
+/// and a driven place's net: the net says it waits for the clock for it,
 /// when, and where, and `next_due` is that instant; a run that ends says
 /// the same, at rest on a clock that stands still and at its `until` on
 /// one that moves, in either mode. In a
-/// passive place's net, a timed transition or a recheck wakes no run, and
+/// driven place's net, a timed transition or a recheck wakes no run, and
 /// the net does not wait.
 #[test]
 fn a_net_names_what_is_first_due_and_when_and_where() {
@@ -361,7 +361,7 @@ fn names_what_is_first_due(kind: Kind, place: Where, mode: Mode, moving: bool) {
     };
     let mut net = net_with(kind, place, clock);
     let (what, seconds) = kind.first_due();
-    let words = (place != Where::Passive || kind.wakes_a_run_in_a_passive_net())
+    let words = (place != Where::Driven || kind.wakes_a_run_in_a_driven_net())
         .then(|| due(&format!("{what}{}", place.words())));
     let waiting = net.waiting();
     assert_eq!(said(&waiting), words, "{case}");
@@ -629,7 +629,7 @@ fn a_try_due_with_a_timed_transition_is_named_since_the_round_launches_it_first(
 /// before its choice fires anything.
 #[test]
 fn a_try_due_inside_with_a_timed_transition_around_is_named_and_where() {
-    for place in [Where::Subnet, Where::Token, Where::Passive] {
+    for place in [Where::Subnet, Where::Token, Where::Driven] {
         for mode in MODES {
             let mut net = placed(
                 place,
@@ -835,7 +835,7 @@ fn a_recheck_is_named_only_where_it_comes_sooner() {
 fn what_holds_a_run_given_until_is_named() {
     for mode in MODES {
         let mut net = placed(
-            Where::Passive,
+            Where::Driven,
             Clock::simulated(nine()),
             |b| {
                 ping(b, "Ping", 4);
@@ -853,7 +853,7 @@ fn what_holds_a_run_given_until_is_named() {
             Some(due(&format!(
                 "transition \"Ping\" has been due to fire since {}{}",
                 at(4),
-                Where::Passive.words()
+                Where::Driven.words()
             ))),
             "{mode:?}"
         );

@@ -66,8 +66,8 @@ The words the two libraries share. Each rename and its reason is in
 | How a conflict is settled | selector, tie-break | |
 | No work outstanding in a net or in any net inside it: no transition enabled and no firing under way | quiescent | It does not say that the net reached its goal |
 
-Still in today's words, to change in the stage named: the stepping rules,
-`path` and `nested` (6), the operations' names (8).
+Still in today's words, to change in the stage named: `path` and `nested`
+(6), the operations' names (8).
 
 Kept on purpose, each in another sense: "edge" for a graph that is not a
 net, in another library's names (DOT's `edge`) and for the edge of a box;

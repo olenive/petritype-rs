@@ -101,7 +101,7 @@ fn carried<'n>(net: &'n Net, place: &str) -> &'n Net {
     net.taken_token(place, token).unwrap().nested().unwrap()[0].1
 }
 
-fn passive(b: &mut NetBuilder, name: &str, net: Net) -> petritype::PlaceRef<Net> {
+fn driven(b: &mut NetBuilder, name: &str, net: Net) -> petritype::PlaceRef<Net> {
     let place = b.place_nested::<Net>(name);
     b.autonomous(place, false);
     b.seed(place, [net]);
@@ -120,7 +120,7 @@ impl City {
     fn of(depot: NetBuilder) -> City {
         let mut b = exposed();
         b.clock(Clock::simulated(nine()));
-        let vans = passive(&mut b, "Vans", depot.build().unwrap());
+        let vans = driven(&mut b, "Vans", depot.build().unwrap());
         let gate = Gate::new();
         let held = gate.clone();
         let read = (ReadArc::new(vans).named("van"),);
@@ -199,7 +199,7 @@ fn one_in_a_net_a_firing_left_there_has_taken_says_so_too() {
     let mut car = exposed();
     charging(&mut car, false);
     let mut depot = exposed();
-    let cars = passive(&mut depot, "Cars", car.build().unwrap());
+    let cars = driven(&mut depot, "Cars", car.build().unwrap());
     let take = (TakeArc::new(cars).cancels_reserved().named("car"),);
     depot
         .transition("Tow", take, (), |_: Lent<Net>| {})

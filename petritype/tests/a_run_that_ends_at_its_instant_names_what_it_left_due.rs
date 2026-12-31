@@ -44,13 +44,13 @@ enum Due {
 }
 
 /// Where the net the test acts on is: the net run, the subnet of its place
-/// `Till`, or the net of the one token of its passive place `Tills`, beside
+/// `Till`, or the net of the one token of its driven place `Tills`, beside
 /// `Hold`, which waits for its launch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Where {
     Own,
     Subnet,
-    Passive,
+    Driven,
 }
 
 /// `Work`, on a thread, whose function waits at `gate` past its real-time
@@ -166,8 +166,8 @@ fn inside<R>(net: &mut Net, at: Where, act: impl FnOnce(&mut Net) -> R) -> R {
             let till = net.place_named("Till").expect("a subnet place");
             net.subnet_scope(till, act).expect("the subnet")
         }
-        Where::Passive => {
-            let tills = net.place_named("Tills").expect("a passive place");
+        Where::Driven => {
+            let tills = net.place_named("Tills").expect("a driven place");
             let (token, _) = net.tokens(tills).next().expect("a net there");
             net.nested_scope(tills, token, |nets| act(&mut *nets[0].1))
                 .expect("its net")
@@ -275,16 +275,16 @@ fn a_run_an_abandoned_function_holds_up_ends_at_until_naming_what_is_due() {
     }
 }
 
-/// A try in the net of a passive place, held up by a function abandoned
+/// A try in the net of a driven place, held up by a function abandoned
 /// there, is the clock beside the reservation the run names.
 #[test]
-fn a_try_held_up_in_a_passive_net_is_named_beside_a_reservation() {
+fn a_try_held_up_in_a_driven_net_is_named_beside_a_reservation() {
     for mode in MODES {
         let (hand, gate) = (ManualTime::new(nine()), Gate::new());
-        let mut net = placed(desk(&gate, Due::Try), Where::Passive, moving(&hand));
+        let mut net = placed(desk(&gate, Due::Try), Where::Driven, moving(&hand));
         let hold = net.transition_named("Hold").unwrap();
         assert!(net.fire(hold).unwrap().expect("named").is_reserved());
-        abandoned(&mut net, Where::Passive, Due::Try, &hand, &gate);
+        abandoned(&mut net, Where::Driven, Due::Try, &hand, &gate);
         hand.move_on(secs(4));
 
         let summary = run_to(&mut net, mode, 10);

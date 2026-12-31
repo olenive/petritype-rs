@@ -66,7 +66,7 @@ struct Places {
     out: PlaceRef<u32>,
 }
 
-/// A net where the players wait, with a lobby, both passive.
+/// A net where the players wait, with a lobby, both driven.
 fn hall(players: Vec<Net>, declare: impl FnOnce(&mut NetBuilder, Places)) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();

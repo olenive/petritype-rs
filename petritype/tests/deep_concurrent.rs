@@ -1992,9 +1992,8 @@ fn mill(name: &str, log: &Log) -> Net {
 }
 
 /// A confluent net three levels deep: eight jobs fed through the ports of
-/// two mills (take turns, outer first), even ones to one and odd to the
-/// other, and collected; a take-turns crew of three equipped workers, two
-/// inner-first workers and two outer-first ones.
+/// two mills, even ones to one and odd to the other, and collected; a crew of
+/// three equipped workers; and two workers in each of `Early` and `Late`.
 fn factory(log: &Log) -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");

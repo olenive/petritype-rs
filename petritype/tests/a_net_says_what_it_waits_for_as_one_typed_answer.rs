@@ -1645,12 +1645,12 @@ fn a_net_whose_next_choice_ends_a_hold_waits_for_nothing_where_that_lets_a_launc
     }
 }
 
-/// `Charge`'s next try is due in the net of a passive place, which a run
+/// `Charge`'s next try is due in the net of a driven place, which a run
 /// launches though it fires nothing new there: the net waits for nothing,
 /// `Hold` reserved beside it, until the try has landed; the run then waits
 /// for `Hold`'s launch, and so does the net.
 #[test]
-fn a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_reservation() {
+fn a_net_with_a_try_due_in_a_driven_net_waits_for_nothing_beside_a_reservation() {
     for mode in MODES {
         let mut lot = NetBuilder::new();
         let charge = till(&mut lot, 20, None);
@@ -1729,7 +1729,7 @@ fn a_run_says_what_the_net_waits_for() {
 }
 
 /// A run given `until` on a clock that stands still that cannot bring
-/// about something due, a timed transition in a passive place's net, waits
+/// about something due, a timed transition in a driven place's net, waits
 /// for the clock for that, at or before the reading, beside a reservation
 /// where there is one, as `waiting_at_rest` says; `waiting` does not say
 /// it, since nothing due is later.
@@ -1831,12 +1831,12 @@ fn what_a_run_at_rest_waits_for_is_asked_by_the_runner_and_hidden_from_the_docum
     }
 }
 
-/// What a net waits for leaves out what a passive place's net has enabled,
+/// What a net waits for leaves out what a driven place's net has enabled,
 /// since no run fires it (`rules/time.md` 20): while a firing reads the token
 /// that carries it, and a timed transition not yet due. Of an autonomous net
 /// both are told.
 #[test]
-fn what_a_passive_place_s_net_has_enabled_is_waited_for_by_nobody() {
+fn what_a_driven_place_s_net_has_enabled_is_waited_for_by_nobody() {
     for autonomous in [false, true] {
         for timed in [false, true] {
             let mut inner = NetBuilder::new();

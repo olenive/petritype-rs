@@ -556,7 +556,7 @@ fn on_a_moving_clock_a_run_with_until_sleeps_at_rest_until_then() {
 
 /// A run that ends, on a clock that moves and with no `until`, sleeps only
 /// while a timed transition is due later in a net its step enters: one due
-/// in a passive place's net keeps it no longer.
+/// in a driven place's net keeps it no longer.
 #[test]
 fn a_run_that_ends_does_not_sleep_for_a_net_no_step_enters() {
     for mode in MODES {
@@ -1167,20 +1167,20 @@ enum Drying {
     Here,
     /// In the subnet of `Desk`.
     Subnet,
-    /// In the net of a token at rest in the passive place `Kilns`,
+    /// In the net of a token at rest in the driven place `Kilns`,
     /// launched there before the run.
-    Passive,
+    Driven,
 }
 
 /// A transition function still running once its real-time limit has passed
 /// when a run reaches `until` fails its firing, timed out, on a clock that moves
 /// as on one that stands still: `Dry`, on a thread, of a limit of 10 ms,
 /// waits at a gate; the test moves the source of real time, the clock's,
-/// on a second, to `until`. In the net run, in a subnet and in a passive
+/// on a second, to `until`. In the net run, in a subnet and in a driven
 /// place's net, in either mode.
 #[test]
 fn a_function_past_its_limit_at_until_fails_on_either_clock() {
-    for drying in [Drying::Here, Drying::Subnet, Drying::Passive] {
+    for drying in [Drying::Here, Drying::Subnet, Drying::Driven] {
         for mode in MODES {
             for moves in [false, true] {
                 let case = format!("{drying:?}, {mode:?}, moves {moves}");
@@ -1213,7 +1213,7 @@ fn a_function_past_its_limit_at_until_fails_on_either_clock() {
                         b.subnet_place("Desk", kiln.build().unwrap());
                         b.build().unwrap()
                     }
-                    Drying::Passive => {
+                    Drying::Driven => {
                         let mut kiln = NetBuilder::new();
                         let id = dry(&mut kiln);
                         let kilns = b.place_nested::<Net>("Kilns");

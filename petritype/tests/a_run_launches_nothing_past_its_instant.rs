@@ -653,8 +653,8 @@ fn a_firing_that_runs_out_of_its_limit_past_the_instant_held_the_run() {
 #[test]
 fn the_last_round_launches_only_a_try_that_was_due_by_the_instant() {
     for mode in MODES {
-        for passive in [false, true] {
-            let case = format!("{mode:?}, passive {passive}");
+        for driven in [false, true] {
+            let case = format!("{mode:?}, driven {driven}");
             let hand = ManualTime::new(nine());
             let mut till = NetBuilder::new();
             till.exposed();
@@ -664,7 +664,7 @@ fn the_last_round_launches_only_a_try_that_was_due_by_the_instant() {
             b.exposed();
             b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
             let place = b.subnet_place("Till", till.build().unwrap());
-            if passive {
+            if driven {
                 b.autonomous(place, false);
             }
             let moves = hand.clone();
@@ -722,7 +722,7 @@ fn a_function_that_returned_past_the_instant_leaves_the_run_no_last_round() {
     }
 }
 
-/// `Look`, in the passive net, was to be asked again at 4, before `Bake`
+/// `Look`, in the driven net, was to be asked again at 4, before `Bake`
 /// came due: a recheck launches nothing, and the run names `Bake`.
 #[test]
 fn a_recheck_that_passed_meanwhile_does_not_stand_in_for_what_was_due() {

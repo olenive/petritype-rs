@@ -195,7 +195,7 @@ fn a_timer_due_at_the_rounded_instant_is_launched() {
     }
 }
 
-/// `Ring` is due in the net of a passive place, where no run fires it.
+/// `Ring` is due in the net of a driven place, where no run fires it.
 #[test]
 fn a_timer_due_at_the_rounded_instant_that_cannot_launch_is_named() {
     for mode in MODES {

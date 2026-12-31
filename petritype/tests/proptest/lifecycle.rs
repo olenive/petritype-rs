@@ -682,13 +682,23 @@ impl Audit {
                     })?;
                     prop_assert_eq!(rec.transition, *transition);
                     match rec.phase {
-                        FiringPhase::Reserved | FiringPhase::BetweenTries { .. } => {
-                            prop_assert!(
-                                !*abandoned,
-                                "{}: non-in-flight firing {:?} failed with abandoned=true",
-                                step_label,
-                                firing
-                            );
+                        FiringPhase::Reserved => prop_assert!(
+                            !*abandoned,
+                            "{}: reserved firing {:?} failed with abandoned=true",
+                            step_label,
+                            firing
+                        ),
+                        // Its last try has failed already, and said whether its function was
+                        // abandoned: that one runs on or has returned.
+                        FiringPhase::BetweenTries { .. } => prop_assert_eq!(
+                            *abandoned,
+                            self.abandoned_functions.contains_key(&fid),
+                            "{}: firing {:?} failed between tries",
+                            step_label,
+                            firing
+                        ),
+                        FiringPhase::InFlight { .. } if *abandoned => {
+                            *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                         }
                         FiringPhase::InFlight { .. } => {}
                         other => {
@@ -705,9 +715,6 @@ impl Audit {
                         firing
                     );
                     failed_this_step.insert(fid);
-                    if *abandoned {
-                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
-                    }
 
                     // Release read shares held by this firing.
                     self.release_reads(fid);

@@ -1841,8 +1841,9 @@ impl NetBuilder {
     /// declared [inline](crate::TransitionBuilder::inline), one whose
     /// [`per_thread`](crate::TransitionBuilder::per_thread) is not 1, and
     /// one with an arc that reaches into the nets of the tokens it takes or
-    /// cancels what is reserved there, which an async function does not do
-    /// yet.
+    /// cancels what is reserved there, or with a read arc on a whole subnet
+    /// that the transition changes at its ports, which an async function
+    /// does not do yet.
     ///
     /// # Panics
     ///

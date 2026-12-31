@@ -883,8 +883,9 @@ pub enum BuildError {
     /// A transition whose function is async
     /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
     /// declares what such a function cannot be: inline, a `per_thread` other than
-    /// 1, or an arc that reaches into the nets of the tokens it takes or cancels
-    /// what is reserved there.
+    /// 1, an arc that reaches into the nets of the tokens it takes or cancels
+    /// what is reserved there, or a read arc on a whole subnet that the transition
+    /// changes at its ports.
     #[error("transition {transition:?} is async, and {why}{}", told_also(self))]
     AsyncRefused {
         /// The transition.

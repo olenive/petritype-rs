@@ -57,6 +57,7 @@ use std::sync::Arc;
 use crate::amount_arcs::Amounts;
 use crate::amount_given::Position;
 use crate::arc::{InputArcs, InputSpec, OutputSpec};
+use crate::completion::{CompletionCriterion, CriterionBuilder, CriterionHandle};
 use crate::control::Control;
 use crate::erased::Function;
 use crate::erased::RoutingProblem;
@@ -131,6 +132,8 @@ pub struct NetBuilder {
     /// without ids: ids are minted by [`build`](NetBuilder::build) so that a
     /// half-built net never hands out ids the net will not have.
     seeds: Vec<Vec<ErasedToken>>,
+    /// The completion criteria, in the order declared.
+    criteria: Vec<CompletionCriterion>,
     /// What resolving each transition's routed outputs found, parallel to
     /// `transitions`, and nothing for the transitions that had nothing to
     /// resolve.
@@ -228,6 +231,7 @@ impl NetBuilder {
             places: Vec::new(),
             transitions: Vec::new(),
             seeds: Vec::new(),
+            criteria: Vec::new(),
             routing: Vec::new(),
             declared: Vec::new(),
             shapes: Vec::new(),
@@ -1129,8 +1133,8 @@ impl NetBuilder {
     /// # Errors
     ///
     /// [`BuildError::ReservedKeyName`] from [`build`](NetBuilder::build) for a
-    /// key named `quiescent` at a place that holds nets, whose tokens have the
-    /// library's own key of that name ([`filter`](crate::filter));
+    /// key named `quiescent` or `completed` at a place that holds nets, whose tokens
+    /// have the library's own keys of those names ([`filter`](crate::filter));
     /// [`BuildError::DuplicateKeyName`] from [`build`](NetBuilder::build) if
     /// the place already has a key of this name; the first stands until
     /// then. [`BuildError::EmptyName`] if `name` is the empty string; such a
@@ -1163,7 +1167,7 @@ impl NetBuilder {
             self.faults.add(at, empty_name(what));
             return;
         }
-        if meta.gives_quiescent(name) {
+        if meta.net_key(name).is_some() {
             let problem = BuildError::ReservedKeyName {
                 place,
                 name: name.to_owned(),
@@ -1284,6 +1288,60 @@ impl NetBuilder {
         if self.own_place(index, "place_style") {
             self.places[index].meta.place_style = Some(style);
         }
+    }
+
+    /// Declares a completion criterion: what one place holds when the net has reached
+    /// its goal. The net is [completed](Net::completed) while it meets every one that it
+    /// declares, and a token that carries it says so by its key `completed`
+    /// ([`filter`](crate::filter)).
+    ///
+    /// `place` is a place of the net, or a port of one of its subnets as
+    /// [`port_of`](NetBuilder::port_of) gives it. The criterion declares
+    /// [`at_least`](CriterionBuilder::at_least), [`at_most`](CriterionBuilder::at_most)
+    /// or both, in a number of tokens, or at a
+    /// [quantitative place](NetBuilder::quantitative_place) in its amount, which is
+    /// compared with the place's tolerances. With a
+    /// [`filter`](CriterionBuilder::filter) it counts only the tokens that the filter
+    /// accepts. Several criteria may name one place.
+    ///
+    /// ```
+    /// use petritype::{Filter, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let delivered = b.place::<String>("Delivered");
+    /// b.port(delivered);
+    /// let returned = b.place::<String>("Returned");
+    /// b.key(returned, "mark", String::clone);
+    /// b.completion_criterion(delivered).at_least(1);
+    /// b.completion_criterion(returned).at_most(0).filter(Filter::equal("mark", "lost"));
+    /// b.seed(returned, ["refused".to_owned()]);
+    /// let mut net = b.build()?;
+    ///
+    /// assert_eq!(net.completed(), Some(false));
+    /// net.put(delivered, "a book".to_owned());
+    /// assert_eq!(net.completed(), Some(true), "no parcel is lost");
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::CompletionCriterionRefused`] from [`build`](NetBuilder::build) for a
+    /// criterion that declares neither limit, whose least is above its most or whose
+    /// limit is no finite number, and for a filter that cannot be asked of the
+    /// place's tokens one at a time.
+    ///
+    /// # Panics
+    ///
+    /// If `place` came from a different builder.
+    pub fn completion_criterion<H: CriterionHandle>(
+        &mut self,
+        place: H,
+    ) -> CriterionBuilder<'_, H> {
+        let (place, net) = place.handle();
+        self.index_of_erased(place, net, "completion_criterion");
+        self.criteria.push(CompletionCriterion::at(place));
+        let criterion = self.criteria.last_mut().expect("just pushed");
+        CriterionBuilder::of(criterion)
     }
 
     /// Declares a *group*: a named set of this net's places and
@@ -2011,6 +2069,7 @@ impl NetBuilder {
             limited: false,
             frees_room: false,
             frees_levels: false,
+            tells_subnets: false,
             // The one place where both the typed function and the erased
             // engine are in scope, so the one place the wrapper can be built.
             function,

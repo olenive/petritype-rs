@@ -113,8 +113,8 @@ pub struct TakenToken<'a> {
     meta: &'a PlaceMeta,
     taken: &'a Taken,
     label_limit: usize,
-    /// Whether a state of the net asked shows the token's key `quiescent`.
-    shows_quiescent: bool,
+    /// Which of the library's keys of the token a state of the net asked shows.
+    shows: crate::keys::ShownNetKeys,
 }
 
 impl<'a> TakenToken<'a> {
@@ -148,7 +148,7 @@ impl<'a> TakenToken<'a> {
     /// once, as its keys are first read: one that fails there gives no keys,
     /// and is met by the call that ends the firing.
     pub fn keys(&self) -> Option<Keys> {
-        if self.meta.keys.is_none() && !self.shows_quiescent {
+        if self.meta.keys.is_none() && self.shows.is_none() {
             return None;
         }
         let kept = self.meta.keys.as_ref().and_then(|keys| {
@@ -156,14 +156,13 @@ impl<'a> TakenToken<'a> {
             Some(keys.keys_of(values))
         });
         let keys = kept.unwrap_or_default();
-        if !self.shows_quiescent {
+        if self.shows.is_none() {
             return Some(keys);
         }
         let nets = self.nested().unwrap_or_default();
         // One piece of work of the tree the nets are in.
         let _work = nets.first().map(|(_, net)| net.begin_need());
-        let quiescent = crate::quiescent::all_quiescent(self.meta, self.erased());
-        Some(keys.with_quiescent(quiescent))
+        Some(keys.with_net_keys(self.shows, self.meta, self.erased()))
     }
 
     /// The nets it carries, as [`Net::nested`] gives them for a token in
@@ -392,7 +391,8 @@ impl Net {
             meta: &slot.meta,
             taken: &slot.taken[at],
             label_limit: self.label_limit,
-            shows_quiescent: self.places[place.0 as usize].meta.shows_quiescent.is_some(),
+            shows: (self.places[place.0 as usize].meta.shows_net_keys.as_ref())
+                .map_or_else(Default::default, |shown| shown.which),
         })
     }
 

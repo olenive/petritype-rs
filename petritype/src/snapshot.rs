@@ -169,6 +169,7 @@ impl Net {
             subnets,
             transitions,
             amount_arcs: self.amount_arcs().collect(),
+            criteria: self.criteria.clone(),
             groups: self.groups.clone(),
             exposed: self.exposed,
             tie_break: self.tie_break,
@@ -288,7 +289,7 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
 
 /// Notes on each net of `copy`, a copy of `token`, whether the net it is a
 /// copy of has a firing under way, which a copy does not carry
-/// ([`Net::copied_under_way`]).
+/// ([`Net::copied_under_way`]), and whether it was then completed.
 #[cfg(feature = "serde")]
 fn note_under_way(
     nested: crate::nested::NestedVtable,
@@ -298,6 +299,9 @@ fn note_under_way(
     let copied = (nested.nets_mut)(copy).into_iter();
     for ((_, copy), (_, net)) in copied.zip((nested.nets)(token)) {
         copy.copied_under_way = net.is_under_way();
+        if copy.copied_under_way {
+            copy.copied_completion = net.completed();
+        }
     }
 }
 
@@ -432,6 +436,7 @@ pub struct Snapshot {
     amount_arcs: Vec<AmountArcInfo>,
     /// The net's group names, in declared order: part of the definition,
     /// carried so that the snapshot reads and draws as the net does.
+    criteria: Arc<[crate::CompletionCriterion]>,
     groups: Vec<String>,
     /// Whether the net's definition declared it exposed, carried for the same
     /// reason.
@@ -466,6 +471,11 @@ impl Snapshot {
     #[doc(hidden)]
     pub fn amount_arcs(&self) -> impl Iterator<Item = AmountArcInfo> + '_ {
         self.amount_arcs.iter().cloned()
+    }
+
+    /// The completion criteria the net declares: [`Net::completion_criteria`].
+    pub fn completion_criteria(&self) -> &[crate::CompletionCriterion] {
+        &self.criteria
     }
 
     /// The names of the net's groups, in declared order: [`Net::groups`].
@@ -553,6 +563,7 @@ impl Snapshot {
             self.places(),
             self.transitions(),
             self.arcs(),
+            &self.criteria,
             self.groups(),
             (self.tie_break, self.selector.clone()),
             self.topology_counter,
@@ -858,6 +869,7 @@ impl Clone for Snapshot {
                     switched_off_when_failed: slot.switched_off_when_failed,
                 })
                 .collect(),
+            criteria: self.criteria.clone(),
             groups: self.groups.clone(),
             exposed: self.exposed,
             tie_break: self.tie_break,

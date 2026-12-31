@@ -18,6 +18,8 @@ pub(crate) enum At {
     Place(u32, OfPlace),
     /// A transition, by its index, and what of it.
     Transition(u32, OfTransition),
+    /// A completion criterion, by its index.
+    Criterion(u32),
     /// The net's cycle, where it is declared to have none.
     Cycle,
 }

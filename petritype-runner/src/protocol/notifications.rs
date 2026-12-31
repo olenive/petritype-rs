@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     Amount, Does, FailureInside, FiringAmount, HeldBack, Holder, LeftBehind, Level, PathStep,
-    RoomReserved, WorkInside, to_line,
+    RoomReserved, WaitingToken, WorkInside, to_line,
 };
 
 /// A notification line: `{"method": ..., "params": {...}}`.
@@ -1088,6 +1088,12 @@ pub struct Enabling {
     /// of the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_inside: Option<FailureInside>,
+    /// The first token that keeps an arc from being met as it lacks the key
+    /// `completed`, no net it carries declaring completion criteria, where the
+    /// transition has no binding; absent otherwise. A change of it alone is a change
+    /// of the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_completion_criteria: Option<WaitingToken>,
 }
 
 /// The loaded net's thread limit and threads in use, as the state and an
@@ -2030,6 +2036,7 @@ mod tests {
                 held_back: None,
                 waiting_for_work_inside: None,
                 failure_inside: None,
+                no_completion_criteria: None,
             };
         let n = Notification::Enabled {
             transitions: EnabledTransitions(vec![

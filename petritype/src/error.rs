@@ -1025,6 +1025,25 @@ pub enum BuildError {
         /// [the faults of a net](BuildError#the-faults-of-a-net).
         also: Box<Vec<BuildError>>,
     },
+    /// A completion criterion that could not be judged, or that nothing meets: see
+    /// [`CriterionRefusal`], which says why.
+    #[error(
+        "completion criterion on {}{refusal}{}",
+        crate::completion::on_place(place, subnet.as_deref()),
+        told_also(self)
+    )]
+    CompletionCriterionRefused {
+        /// The place it names, for a port the port's name.
+        place: String,
+        /// For a port, its subnet place.
+        subnet: Option<String>,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<CriterionRefusal>,
+        /// The other faults of the net, in the order declared: see
+        /// [the faults of a net](BuildError#the-faults-of-a-net).
+        also: Box<Vec<BuildError>>,
+    },
     /// A transition's guard asks what cannot be asked of its arcs: see
     /// [`GuardRefusal`], which says what.
     #[error("the guard of transition {transition:?}: {refusal}{}", told_also(self))]
@@ -1149,9 +1168,10 @@ pub enum BuildError {
         also: Box<Vec<BuildError>>,
     },
     /// A place that holds nets declares, with
-    /// [`key`](crate::NetBuilder::key), a key named `quiescent`: the library
-    /// gives each token of such a place a key of that name, which says whether
-    /// the nets it carries are [quiescent](crate::Net::is_quiescent_deep). A
+    /// [`key`](crate::NetBuilder::key), a key named `quiescent` or `completed`: the
+    /// library gives each token of such a place keys of those names, which say whether
+    /// the nets it carries are [quiescent](crate::Net::is_quiescent_deep) and
+    /// [completed](crate::Net::completed). A
     /// place that holds no nets may declare one.
     #[error(
         "place {place:?} declares a key {name:?}, a name that the library keeps at a place that \
@@ -1589,6 +1609,11 @@ pub enum Named {
         /// The transition, by its name.
         transition: String,
     },
+    /// A designer's filter of a completion criterion.
+    CriterionFunction {
+        /// What the criterion is on, in words: its place, or a port of a subnet place.
+        on: String,
+    },
     /// A transition's placement function
     /// ([`PlacementFunction::placement_function`](crate::PlacementFunction::placement_function)).
     PlacementOf {
@@ -1657,6 +1682,12 @@ impl std::fmt::Display for Named {
             Named::Key { place } => write!(f, "a key of place {place:?}"),
             Named::Transition => f.write_str("a transition"),
             Named::Arc { transition } => write!(f, "an arc of transition {transition:?}"),
+            Named::CriterionFunction { on } => {
+                write!(
+                    f,
+                    "a designer's function of the completion criterion on {on}"
+                )
+            }
             Named::Function { transition } => {
                 write!(f, "a filter or guard of transition {transition:?}")
             }
@@ -1704,6 +1735,13 @@ pub enum FunctionUse {
         transition: String,
         /// The input arc, by its name.
         arc: String,
+    },
+    /// The filter of a completion criterion, or one within it.
+    FilterOfCriterion {
+        /// The place the criterion names, for a port the port's name.
+        place: String,
+        /// For a port, its subnet place.
+        subnet: Option<String>,
     },
     /// A transition's guard, or one within its
     /// [`all_of`](crate::Guard::all_of).
@@ -1755,7 +1793,7 @@ impl FunctionUse {
     /// and a wait between tries are timings.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            FunctionUse::FilterOf { .. } => "filter",
+            FunctionUse::FilterOf { .. } | FunctionUse::FilterOfCriterion { .. } => "filter",
             FunctionUse::GuardOf { .. } => "guard",
             FunctionUse::PriorityOf { .. } => "priority",
             FunctionUse::NetSelector => "selector",
@@ -1777,6 +1815,10 @@ impl std::fmt::Display for FunctionUse {
             } => {
                 return write!(f, "input arc {arc:?} of transition {transition:?}");
             }
+            FunctionUse::FilterOfCriterion { place, subnet } => {
+                let on = crate::completion::on_place(place, subnet.as_deref());
+                return write!(f, "the completion criterion on {on}");
+            }
             FunctionUse::NetSelector => return f.write_str("the net's selector"),
             FunctionUse::NetWait => return f.write_str("the net's wait between tries"),
             FunctionUse::GuardOf { transition } => ("guard", transition),
@@ -1794,7 +1836,9 @@ impl std::fmt::Display for FunctionUse {
 /// The words of a [`BuildError::DuplicateFunctionName`].
 fn one_name_words(name: &str, given: &FunctionUse, first: &FunctionUse, why: &str) -> String {
     let named = match given {
-        FunctionUse::FilterOf { .. } => "has a filter named",
+        FunctionUse::FilterOf { .. } | FunctionUse::FilterOfCriterion { .. } => {
+            "has a filter named"
+        }
         _ => "is named",
     };
     format!(
@@ -1967,8 +2011,8 @@ pub enum GuardRefusal {
         /// The key.
         key: String,
     },
-    /// `same_key` names the key `quiescent` of a place that holds nets, which
-    /// changes with no token changed: only the filter of an arc and a query
+    /// `same_key` names the key `quiescent` or `completed` of a place that holds nets,
+    /// which changes with no token changed: only the filter of an arc and a query
     /// read it.
     #[error(
         "guard \"same_key\" pairs by key {key:?} of place {place:?}, which only the filter of an \
@@ -3190,6 +3234,55 @@ pub enum FilterRefusal {
     },
 }
 
+/// Why a [completion criterion](crate::NetBuilder::completion_criterion) is refused
+/// when its net is built ([`BuildError::CompletionCriterionRefused`]).
+///
+/// A criterion that names no place, a subnet place or a place inside a subnet that is
+/// no port, and a filter at a quantitative place, are refused by the types.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CriterionRefusal {
+    /// It declares no limit.
+    #[error(" declares neither at_least nor at_most; declare one of them, or both")]
+    NoLimit,
+    /// A limit of a real place that is an infinity or not a number.
+    #[error(": its {limit} is {given}: a real number is finite")]
+    NotFinite {
+        /// The limit, `at_least` or `at_most`.
+        limit: &'static str,
+        /// What was given, as text.
+        given: String,
+    },
+    /// Its least is above its most.
+    #[error(" has at_least {at_least} above its at_most {at_most}, so no number meets it")]
+    LeastAboveMost {
+        /// The least.
+        at_least: crate::AnyAmount,
+        /// The most.
+        at_most: crate::AnyAmount,
+    },
+    /// It has the filter over all of this name, taken from an arc.
+    #[error(
+        " has the filter over all {name:?}; a criterion counts the tokens its filter accepts one \
+         by one. Give it a filter of one token, Filter::function"
+    )]
+    FilterOverAll {
+        /// The filter's name.
+        name: String,
+    },
+    /// It has the filter
+    /// [`nothing_in_flight_inside`](crate::Filter::nothing_in_flight_inside), for which
+    /// a transition waits.
+    #[error(" has the filter \"nothing_in_flight_inside\", which only an arc has")]
+    NothingInFlightInside,
+    /// Its filter cannot be asked of the place.
+    #[error(": {0}")]
+    Filter(FilterRefusal),
+}
+
+// The amounts of a refusal are finite, and so equal to themselves.
+impl Eq for CriterionRefusal {}
+
 /// A [`Control`](crate::control::Control) no widget can show, refused as
 /// it is made: a slider whose numbers are not finite, whose `start` is above its
 /// `stop` or whose `step` is not above zero; a select with no option; an initial
@@ -3532,6 +3625,20 @@ pub enum NetError {
         /// Its most, likewise; `None` too where it declares none.
         at_most: Option<crate::AnyAmount>,
         /// Why, in words.
+        why: Box<str>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
+    /// A value given for a parameter with which the filter of a completion criterion
+    /// of the net could not be asked. The parameter keeps its value.
+    #[error("{}", refusal_words(self))]
+    ParamBreaksCriterion {
+        /// The parameter.
+        name: String,
+        /// The place that the criterion names.
+        place: PlaceId,
+        /// Why, in words: boxed, to keep the error small.
         why: Box<str>,
         /// The other reasons the write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
@@ -5446,8 +5553,8 @@ pub enum NotEnabledReason {
         why: Box<str>,
     },
     /// It has no binding, and the filter of an arc of it refused a token whose
-    /// key `quiescent` is false because a designer's function failed in a net
-    /// the token carries.
+    /// key `quiescent` or `completed` is false because a designer's function failed
+    /// in a net the token carries.
     FailureInside {
         /// Why it is not enabled, as it would be told were the key false for
         /// any other cause: [`NoBinding`](NotEnabledReason::NoBinding), or that
@@ -5455,6 +5562,15 @@ pub enum NotEnabledReason {
         reason: Box<NotEnabledReason>,
         /// The failure.
         failure: Box<crate::FailureInside>,
+    },
+    /// It has no binding, and the filter of an arc of it refused a token that lacks
+    /// the key `completed`, since the nets it carries declare no completion criteria.
+    NoCompletionCriteria {
+        /// Why it is not enabled, as it would be told were the token refused for any
+        /// other cause.
+        reason: Box<NotEnabledReason>,
+        /// The token.
+        token: Box<crate::WaitingToken>,
     },
     /// Its [binding function](crate::binding_function) answered more tokens
     /// for an arc than the arc's own
@@ -5702,6 +5818,13 @@ impl std::fmt::Display for NotEnabledReason {
             NotEnabledReason::FailureInside { reason, failure } => {
                 write!(f, "{reason}; {failure}")
             }
+            NotEnabledReason::NoCompletionCriteria { reason, token } => write!(
+                f,
+                "{reason}; key \"completed\" of token {} at {} is absent: its nets declare no \
+                 completion criteria",
+                token.id,
+                crate::waiting::said_at(&token.name, token.subnet.as_deref()),
+            ),
             NotEnabledReason::NoRoomForAmount { why, .. }
             | NotEnabledReason::AmountAtMost { why, .. }
             | NotEnabledReason::AmountOwnRead { why, .. }
@@ -9356,6 +9479,7 @@ macro_rules! also_of {
             BuildError::TimingRefused { also, .. } => Some(also),
             BuildError::DeadlineRefused { also, .. } => Some(also),
             BuildError::FilterRefused { also, .. } => Some(also),
+            BuildError::CompletionCriterionRefused { also, .. } => Some(also),
             BuildError::GuardRefused { also, .. } => Some(also),
             BuildError::BindingFunctionRefused { also, .. } => Some(also),
             BuildError::SeedKeyRefused { also, .. } => Some(also),
@@ -9856,7 +9980,8 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         NetError::ParamNotSerializable { name, why, .. } => {
             vec![Piece::text(param_not_kept_words(name, why))]
         }
-        NetError::ParamBreaksLimits { name, why, .. } => {
+        NetError::ParamBreaksLimits { name, why, .. }
+        | NetError::ParamBreaksCriterion { name, why, .. } => {
             vec![Piece::text(format!("parameter {name:?} is refused: {why}"))]
         }
         NetError::NetsShareName { place, name, .. } => {
@@ -10441,6 +10566,7 @@ impl NetError {
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
             | NetError::ParamBreaksLimits { also, .. }
+            | NetError::ParamBreaksCriterion { also, .. }
             | NetError::KeyRefused { also, .. } => Some(also),
             #[cfg(feature = "serde")]
             NetError::ParamNotSerializable { also, .. }
@@ -10504,6 +10630,7 @@ impl NetError {
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
             | NetError::ParamBreaksLimits { also, .. }
+            | NetError::ParamBreaksCriterion { also, .. }
             | NetError::KeyRefused { also, .. } => **also = reasons.collect(),
             #[cfg(feature = "serde")]
             NetError::ParamNotSerializable { also, .. }

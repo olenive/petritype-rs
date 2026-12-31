@@ -178,7 +178,7 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
         assert_eq!(
             crush["failure_inside"],
             json!({
-                "place": "Cars", "token": token["id"], "path": path, "nested_id": nested_id,
+                "key": "quiescent", "place": "Cars", "token": token["id"], "path": path, "nested_id": nested_id,
                 "transition": "Drain oil", "error_type": "panic", "message": BROKEN,
             })
         );
@@ -222,7 +222,7 @@ fn an_inhibitor_arc_that_a_failure_inside_closes_names_it() {
     assert_eq!(
         close["failure_inside"],
         json!({
-            "place": "Cars", "token": token["id"],
+            "key": "quiescent", "place": "Cars", "token": token["id"],
             "path": [{"place": "Cars", "token": token["id"], "net": ""}],
             "nested_id": token["nets"][0]["nested_id"],
             "transition": "Drain oil", "error_type": "panic", "message": BROKEN,

@@ -285,7 +285,7 @@ impl Net {
             .map(TransitionSlot::of_a_copy)
             .collect();
         let params = self.params.clone();
-        let kept = crate::kept::Kept::new(&places, &transitions, &params);
+        let kept = crate::kept::Kept::new(&places, &transitions, &params, &self.criteria);
         let takes = self.takes.of_a_copy();
         Net {
             id: takes.own(),
@@ -321,10 +321,12 @@ impl Net {
             loaned: Vec::new(),
             elsewhere: Vec::new(),
             copied_under_way: false,
+            copied_completion: None,
             around: None,
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),
             controls: self.controls.clone(),
+            criteria: self.criteria.clone(),
             groups: self.groups.clone(),
             index: KeyIndex::new(),
             keys_due: crate::one_call::KeysDue::default(),
@@ -563,6 +565,7 @@ impl TransitionSlot {
             limited: self.limited,
             frees_room: self.frees_room,
             frees_levels: self.frees_levels,
+            tells_subnets: self.tells_subnets,
             function: self.function.clone(),
             flights: Vec::new(),
             auto_concurrency: self.auto_concurrency,

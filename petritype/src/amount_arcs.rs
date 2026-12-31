@@ -2386,7 +2386,10 @@ impl Moving<'_> {
         for at in self.at {
             of_its_type!(at, at => if let Some(hold) = at.hold {
                 let by = (held_from(places, at.place), by.get());
-                at.place_mut(places).hold(by, hold);
+                let place = at.place_mut(places);
+                let left = at.left.is_some_and(|left| left.limits.most.is_none());
+                let any = left && place.limits().capacity.is_none();
+                place.hold(by, QuantityHold { any, ..hold });
             });
         }
     }

@@ -789,7 +789,7 @@ fn why_a_transition_is_not_enabled_names_a_failure_inside() {
             net: String::new(),
         };
         assert_eq!(failure.path[0], own);
-        assert_eq!(failure.name, "Drain oil");
+        assert_eq!(failure.what.to_string(), "transition \"Drain oil\"");
         assert_eq!(failure.error.message, BROKEN);
         let refused = try_fire(&mut net, "Crush").unwrap_err();
         let words = format!(

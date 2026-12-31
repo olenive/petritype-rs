@@ -40,8 +40,15 @@
 //! # Ok::<(), petritype::BuildError>(())
 //! ```
 //!
-//! The library works the key out as a filter, a query or a reader of the
-//! net's state comes to the token. A state shows it at a place only where an
+//! Such a token has the key `completed` too: true when every net it carries that
+//! declares [completion criteria](crate::NetBuilder::completion_criterion) meets
+//! them all ([`Net::completed`](crate::Net::completed)), false when one does not,
+//! and absent when none declares any. Where a transition is not enabled because the
+//! key is absent, its status names the token
+//! ([`TransitionStatus::no_completion_criteria`](crate::TransitionStatus::no_completion_criteria)).
+//!
+//! The library works either key out as a filter, a query or a reader of the
+//! net's state comes to the token. A state shows one at a place only where an
 //! arc of the net filters on it ([`PlaceInfo::keys`](crate::PlaceInfo::keys)).
 //! Where a guard, a filter or a binding function fails in a net the token
 //! carries, the key is false, and the status of the transition whose filter
@@ -108,9 +115,9 @@ use crate::error::FilterRefusal;
 use crate::ids::PlaceId;
 use crate::keys::{KeyKind, KeyValue, Keys, compare_whole};
 use crate::nested::NestedVtable;
+use crate::net_keys::{NetKey, Takes};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceMeta;
-use crate::quiescent::QUIESCENT;
 
 // ----- the standard filters' parts ---------------------------------------------
 
@@ -861,11 +868,11 @@ impl Filter {
         refused
     }
 
-    /// Whether this filter reads the key `quiescent` that the library gives
-    /// the tokens of the place `meta` describes.
-    pub(crate) fn reads_quiescent(&self, meta: &PlaceMeta) -> bool {
+    /// Whether this filter reads one of the keys that the library gives the tokens
+    /// of the place `meta` describes.
+    pub(crate) fn reads_a_net_key(&self, meta: &PlaceMeta) -> bool {
         let mut keys = self.keys().into_iter();
-        keys.any(|key| meta.gives_quiescent(key))
+        keys.any(|key| meta.net_key(key).is_some())
     }
 
     /// Whether this filter is asked of a place at all in a query: the
@@ -1035,7 +1042,7 @@ impl Filter {
 
     /// The filter with every parameter read from `params`: the form it is
     /// asked in of the tokens of a place that carry nets where `nested`, and
-    /// whose key `quiescent` is then the library's.
+    /// whose keys `quiescent` and `completed` are then the library's.
     pub(crate) fn resolve_in<'f>(&'f self, params: &[ParamSlot], nested: bool) -> Resolved<'f> {
         Resolved {
             node: Node::of(self, params, nested),
@@ -1325,12 +1332,11 @@ enum Node<'f> {
     AllOf(Vec<Node<'f>>),
     Absent(&'f str),
     Present(&'f str),
-    /// A part that names the key `quiescent` the library gives a token that
-    /// carries nets: whether it accepts one that is quiescent, and one that is
-    /// not.
-    Quiescent {
-        quiescent: bool,
-        not: bool,
+    /// A part that names a key the library gives a token that carries nets: which
+    /// of its values it accepts.
+    NetKey {
+        key: NetKey,
+        takes: Takes,
     },
     Function(&'f FilterFunction),
     /// Asked of all the tokens at once ([`Resolved::over_all`]), never of
@@ -1354,23 +1360,25 @@ impl<'f> Node<'f> {
             Node::Absent(key) | Node::Present(key) => key,
             _ => return Some(node),
         };
-        if !nested || key != QUIESCENT {
+        let Some(key) = NetKey::named(key).filter(|_| nested) else {
             return Some(node);
-        }
-        // The key has two values, so what the part says of each is all it
-        // says.
-        let says = |value: bool| {
-            let keys = [(QUIESCENT, KeyValue::Bool(value))].into_iter().collect();
+        };
+        // The key is true, false or absent, so what the part says of each is all
+        // it says.
+        let says = |value: Option<bool>| {
+            let keys = value.map(|value| (key.name(), KeyValue::Bool(value)));
             let mut asked = Asked {
                 function: &mut |_| false,
-                quiescent: &mut |_| false,
+                net_key: &mut |_, _| false,
             };
-            node.accepts(&keys, &mut asked)
+            node.accepts(&keys.into_iter().collect(), &mut asked)
         };
-        Some(Node::Quiescent {
-            quiescent: says(true),
-            not: says(false),
-        })
+        let takes = Takes {
+            yes: says(Some(true)),
+            no: says(Some(false)),
+            absent: says(None),
+        };
+        Some(Node::NetKey { key, takes })
     }
 
     /// [`of`](Node::of), each key read as one that the place declares.
@@ -1406,7 +1414,7 @@ impl<'f> Node<'f> {
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
-    /// designer's filter and for its key `quiescent`.
+    /// designer's filter and for the keys the library gives it.
     fn accepts(&self, keys: &Keys, ask: &mut Asked<'_>) -> bool {
         match self {
             Node::Compare {
@@ -1426,9 +1434,7 @@ impl<'f> Node<'f> {
             Node::AllOf(nodes) => nodes.iter().all(|node| node.accepts(keys, ask)),
             Node::Absent(key) => keys.get(key).is_none(),
             Node::Present(key) => keys.get(key).is_some(),
-            // Where both answers are the same, the key is not worked out.
-            Node::Quiescent { quiescent, not } if quiescent == not => *not,
-            Node::Quiescent { quiescent, .. } => (ask.quiescent)(*quiescent),
+            Node::NetKey { key, takes } => (ask.net_key)(*key, *takes),
             Node::Function(function) => (ask.function)(function),
             Node::OverAll => false,
             Node::Pin { key, value } => value
@@ -1475,8 +1481,8 @@ impl<'f> Node<'f> {
 pub(crate) struct Asked<'a> {
     /// Whether a designer's filter accepts the token.
     pub(crate) function: &'a mut dyn FnMut(&FilterFunction) -> bool,
-    /// Whether the token's key `quiescent` has this value.
-    pub(crate) quiescent: &'a mut dyn FnMut(bool) -> bool,
+    /// Whether this key of the token has one of these values.
+    pub(crate) net_key: &'a mut dyn FnMut(NetKey, Takes) -> bool,
 }
 
 /// How a key compares with a value: by value within a kind, and a whole
@@ -1498,19 +1504,22 @@ impl<'f> Resolved<'f> {
     }
 
     /// Whether a token with these keys and this value, of the place `meta`
-    /// describes, passes, each designer's filter asked and its key
-    /// `quiescent` worked out where the filter comes to it.
+    /// describes, passes, each designer's filter asked and each of the library's
+    /// keys worked out where the filter comes to it.
     pub(crate) fn accepts(&self, keys: &Keys, value: &dyn Any, meta: &PlaceMeta) -> bool {
         let mut asked = Asked {
             function: &mut |function| function.accepts(value),
-            quiescent: &mut |wanted| crate::quiescent::all_quiescent(meta, value) == wanted,
+            net_key: &mut |key, takes| {
+                let at = (PlaceId(0), crate::ids::TokenId(0));
+                takes.takes(key.read(meta, value, at, takes).value)
+            },
         };
         self.accepts_by(keys, &mut asked)
             && !(self.asks_inside && in_flight_inside(meta.nested, value))
     }
 
     /// Whether a token with these keys passes, `ask` answering for each
-    /// designer's filter and for its key `quiescent`, in the order an arc asks
+    /// designer's filter and for the keys the library gives it, in the order an arc asks
     /// them, nothing asked once one part refuses: but for whether its nets
     /// have a firing in flight, which is asked last
     /// ([`asks_inside`](Resolved::asks_inside)).

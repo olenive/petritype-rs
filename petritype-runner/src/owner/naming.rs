@@ -424,6 +424,16 @@ pub(super) fn wire_of(
     }
 }
 
+/// The reason that `reason` says first: that of a key of the library's follows another
+/// one.
+fn said_first(reason: &NotEnabledReason) -> &NotEnabledReason {
+    match reason {
+        NotEnabledReason::FailureInside { reason, .. }
+        | NotEnabledReason::NoCompletionCriteria { reason, .. } => said_first(reason),
+        reason => reason,
+    }
+}
+
 /// The nets the words of `error`, a refusal of the core's to a request made
 /// of `asked`, a net of the tree `outer` heads, name by the core's name for
 /// each, in the order they name them, each with the words just before it:
@@ -449,17 +459,13 @@ pub(super) fn said_nets<'a>(
             .flat_map(|each| way_nets(asked, &each.path))
             .collect(),
         // A carried net with too little room for a reach, by its id.
-        NetError::NotEnabled { reason, .. } => match &**reason {
+        NetError::NotEnabled { reason, .. } => match said_first(reason) {
             NotEnabledReason::NoRoomInCarriedNet { net, .. } => {
                 find(asked, |inner| inner.id() == *net)
                     .map(|(_, inner)| vec![("of ", inner)])
                     .unwrap_or_default()
             }
             NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
-            NotEnabledReason::FailureInside { reason, .. } => match &**reason {
-                NotEnabledReason::WorkInside { work, .. } => super::waiting::work_nets(asked, work),
-                _ => Vec::new(),
-            },
             _ => Vec::new(),
         },
         NetError::BeingRead { path, .. } => way_nets(asked, path),

@@ -5,19 +5,23 @@ use std::collections::HashSet;
 
 use crate::amount_arcs::{AmountArcDoes, DeclaredAmount};
 use crate::arc::{ArcKind, Count, Does};
+use crate::completion::CompletionCriterion;
 use crate::erased::RoutingProblem;
 use crate::error::{
-    BindingFunctionRefusal, BuildError, FunctionRefusal, FunctionUse, GuardRefusal, Named, NetError,
+    BindingFunctionRefusal, BuildError, CriterionRefusal, FunctionRefusal, FunctionUse,
+    GuardRefusal, Named, NetError,
 };
-use crate::filter::Comparison;
+use crate::filter::{Comparison, Filter};
 use crate::guard::GuardInfo;
 use crate::ids::{FiringId, PlaceId, TransitionId};
 use crate::index::KeyIndex;
+use crate::keys::{ShownNetKeys, ShowsNetKeys};
 use crate::nested::forget_inner_events;
 use crate::net::Net;
+use crate::net_keys::NetKey;
 use crate::place::{ErasedToken, PlaceSlot, Window};
 use crate::priority::PriorityInfo;
-use crate::quiescent::QUIESCENT_KEY;
+use crate::quantity_place::AnyAmount;
 use crate::transition::{Amount, ArgSource, Batch, OutputRule, TransitionSlot};
 
 use super::faults::{At, Faults, OfNet, OfPlace, OfTransition, Part};
@@ -30,7 +34,8 @@ impl NetBuilder {
     /// another: the selector, the priorities, the timings, the net-time
     /// deadlines, the waits between tries, the placement functions and the
     /// binding functions, each in transition order, then transition by transition
-    /// its guards and its arcs' filters. Of two under one name the refusal names
+    /// its guards and its arcs' filters, and last the filters of the completion
+    /// criteria. Of two under one name the refusal names
     /// the later here first, so the order is the Python library's.
     fn designers(&self) -> Vec<(&str, FunctionUse, At, Designed<'_>)> {
         use OfTransition as Of;
@@ -128,6 +133,21 @@ impl NetBuilder {
                     let at = At::Transition(index, Of::Input(at));
                     found.push((name, given, at, Designed::Filter(function)));
                 }
+            }
+        }
+        for (index, criterion) in (0u32..).zip(&self.criteria) {
+            let filters = criterion.filter.iter().flat_map(Filter::designers);
+            for (name, function) in filters {
+                let given = FunctionUse::FilterOfCriterion {
+                    place: self.places[criterion.place.0 as usize].meta.name.clone(),
+                    subnet: self.subnet_of(criterion.place),
+                };
+                found.push((
+                    name,
+                    given,
+                    At::Criterion(index),
+                    Designed::Filter(function),
+                ));
             }
         }
         found
@@ -252,7 +272,9 @@ impl NetBuilder {
     ///      that passes on, and [`BuildError::AmbiguousOutput`] and
     ///      [`BuildError::UnreachableOutput`] of a function that
     ///      [routes](crate::RoutedOutput) its outputs by type.
-    /// 6. Last, only if it was asked for, [`BuildError::Cycle`] from
+    /// 6. Then its completion criteria, and for each, in this order, its limits and its
+    ///    filter: [`BuildError::CompletionCriterionRefused`].
+    /// 7. Last, only if it was asked for, [`BuildError::Cycle`] from
     ///    [`assert_acyclic`](NetBuilder::assert_acyclic).
     ///
     /// Nothing is judged by what is refused for itself: an arc by a place that is
@@ -284,6 +306,7 @@ impl NetBuilder {
                 }
             }
         }
+        self.check_criteria(&mut faults);
         if self.assert_acyclic
             && let Some(path) = self.find_cycle()
         {
@@ -296,6 +319,96 @@ impl NetBuilder {
         }
         self.settle_transitions(checked);
         Ok(self.make(seeds))
+    }
+
+    /// What is wrong with each completion criterion. None is judged by a place that is
+    /// not there, which is told of the place.
+    fn check_criteria(&self, faults: &mut Faults) {
+        for (index, criterion) in (0u32..).zip(&self.criteria) {
+            if self.stand_ins.contains(&criterion.place) {
+                continue;
+            }
+            let mut refuse = |refusal| {
+                faults.add(
+                    At::Criterion(index),
+                    self.criterion_refused(criterion, refusal),
+                );
+            };
+            let CompletionCriterion {
+                place,
+                at_least,
+                at_most,
+                filter,
+            } = criterion;
+            if at_least.is_none() && at_most.is_none() {
+                refuse(CriterionRefusal::NoLimit);
+            }
+            let limits = [("at_least", *at_least), ("at_most", *at_most)];
+            let mut finite = true;
+            for (limit, given) in limits {
+                if let Some(AnyAmount::Real(real)) = given
+                    && !real.is_finite()
+                {
+                    finite = false;
+                    let given = AnyAmount::Real(real).to_string();
+                    refuse(CriterionRefusal::NotFinite { limit, given });
+                }
+            }
+            if let (true, Some(at_least), Some(at_most)) = (finite, *at_least, *at_most)
+                // Both are of the place's own type.
+                && match (at_least, at_most) {
+                    (AnyAmount::Whole(least), AnyAmount::Whole(most)) => least > most,
+                    (AnyAmount::Real(least), AnyAmount::Real(most)) => least > most,
+                    _ => false,
+                }
+            {
+                refuse(CriterionRefusal::LeastAboveMost { at_least, at_most });
+            }
+            let Some(filter) = filter else {
+                continue;
+            };
+            if let Some(over_all) = filter.over_all() {
+                let name = over_all.name().to_owned();
+                refuse(CriterionRefusal::FilterOverAll { name });
+                continue;
+            }
+            if filter.asks_inside() {
+                refuse(CriterionRefusal::NothingInFlightInside);
+                continue;
+            }
+            let meta = &self.places[place.0 as usize].meta;
+            let refusals = filter.refusals(false).into_iter();
+            for refusal in refusals.chain(filter.refusals_on(meta, &self.params)) {
+                refuse(CriterionRefusal::Filter(refusal));
+            }
+            if filter.designers().iter().any(|(name, _)| name.is_empty()) {
+                let on = crate::completion::on_place(&meta.name, self.subnet_of(*place).as_deref());
+                faults.add(
+                    At::Criterion(index),
+                    empty_name(Named::CriterionFunction { on }),
+                );
+            }
+        }
+    }
+
+    /// `refusal` of `criterion`, as a fault of the net.
+    fn criterion_refused(
+        &self,
+        criterion: &CompletionCriterion,
+        refusal: CriterionRefusal,
+    ) -> BuildError {
+        BuildError::CompletionCriterionRefused {
+            place: self.places[criterion.place.0 as usize].meta.name.clone(),
+            subnet: self.subnet_of(criterion.place),
+            refusal: Box::new(refusal),
+            also: Box::default(),
+        }
+    }
+
+    /// The name of the subnet place whose port `place` is, if it is one.
+    fn subnet_of(&self, place: PlaceId) -> Option<String> {
+        let window = self.places[place.0 as usize].meta.window?;
+        Some(self.places[window.subnet.0 as usize].meta.name.clone())
     }
 
     /// Whether arcs of tokens may stand on the place at `place`: one that is
@@ -1661,6 +1774,15 @@ impl NetBuilder {
                     && meta.capacity.is_none()
                     && (meta.window.is_some() || meta.port || levels_read.contains(&place))
             });
+            slot.tells_subnets = slot.outputs.iter().any(|place| {
+                let window = self.places[place.0 as usize].meta.window;
+                window.is_some_and(|Window { subnet, port }| {
+                    let subnet = self.places[subnet.0 as usize].subnet.as_deref();
+                    let criteria =
+                        subnet.map_or(&[][..], |subnet| subnet.net.completion_criteria());
+                    criteria.iter().any(|criterion| criterion.place == port)
+                })
+            });
         }
     }
 
@@ -1737,12 +1859,32 @@ impl NetBuilder {
                 })
             })
             .collect();
-        let kept = crate::kept::Kept::new(&self.places, &self.transitions, &params);
+        let criteria: std::sync::Arc<[_]> = self.criteria.into();
+        let kept = crate::kept::Kept::new(&self.places, &self.transitions, &params, &criteria);
         for (index, slot) in self.places.iter_mut().enumerate() {
-            let shown = kept.reads_quiescent_at(PlaceId(index as u32));
-            slot.meta.shows_quiescent = shown.then(|| {
+            // The library's keys that an arc of the net filters on there.
+            let arcs = self
+                .transitions
+                .iter()
+                .flat_map(|each| each.inputs.iter().zip(&each.filters));
+            let here = arcs.filter(|((place, _), _)| place.0 as usize == index);
+            let read = here
+                .filter_map(|(_, filter)| filter.as_ref())
+                .flat_map(Filter::keys);
+            let mut which = ShownNetKeys::default();
+            for key in read.filter_map(|name| slot.meta.net_key(name)) {
+                match key {
+                    NetKey::Quiescent => which.quiescent = true,
+                    NetKey::Completed => which.completed = true,
+                }
+            }
+            slot.meta.shows_net_keys = (!which.is_none()).then(|| {
                 let own = slot.meta.keys.iter().flat_map(|keys| &keys.declared);
-                own.copied().chain([QUIESCENT_KEY]).collect()
+                let own = own.copied();
+                ShowsNetKeys {
+                    listed: own.chain(which.keys().map(|key| *key.info())).collect(),
+                    which,
+                }
             });
         }
         let mut net = Net {
@@ -1759,6 +1901,7 @@ impl NetBuilder {
             loaned: Vec::new(),
             elsewhere: Vec::new(),
             copied_under_way: false,
+            copied_completion: None,
             around: None,
             stand_in: false,
             places: self.places,
@@ -1784,6 +1927,7 @@ impl NetBuilder {
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),
             controls: self.controls,
+            criteria,
             groups: self.groups,
             // Filled by the seeds below, which go in through the one
             // insertion path like every other token.

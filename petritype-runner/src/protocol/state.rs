@@ -333,12 +333,14 @@ pub struct WorkInside {
 }
 
 /// Why the filter of an arc of a transition with no binding refused a token
-/// for its key `quiescent`: a guard, a filter or a binding function failed as
-/// the nets the token carries were judged, so the key is false (PROTOCOL.md
-/// §5.2): `{place, port?, token, path, nested_id, transition, error_type,
-/// message}`.
+/// for its key `quiescent` or `completed`: a guard, a filter or a binding function
+/// failed as the nets the token carries were judged, so the key is false (PROTOCOL.md
+/// §5.2): `{key, place, port?, token, path, nested_id, transition?, criterion?,
+/// error_type, message}`, one of `transition` and `criterion`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureInside {
+    /// The key, by its name.
+    pub key: String,
     /// The place of the first token so refused, a port's by its subnet place.
     pub place: String,
     /// The port, for a token at a port of a subnet.
@@ -354,12 +356,26 @@ pub struct FailureInside {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
     /// The transition that could not be judged, by its name in its net.
-    pub transition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    /// The place that the completion criterion names which could not be judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion: Option<CriterionPlace>,
     /// The kind of error the function failed with; this library's is
     /// `"panic"`.
     pub error_type: String,
     /// What the function failed with, in words.
     pub message: String,
+}
+
+/// The place that a completion criterion names: `{place, port?}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriterionPlace {
+    /// The place, a port's by its subnet place.
+    pub place: String,
+    /// The port, for one of a subnet place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
 }
 
 /// The firing that holds a token a [`Waiting`] names, has the thread one
@@ -596,6 +612,11 @@ pub struct TransitionState {
     /// ([`FailureInside`]); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_inside: Option<FailureInside>,
+    /// The first token that keeps an arc from being met as it lacks the key
+    /// `completed`, no net it carries declaring completion criteria, where the
+    /// transition has no binding; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_completion_criteria: Option<WaitingToken>,
 }
 
 /// Why a transition that has the tokens for a firing is not enabled, when
@@ -1416,6 +1437,7 @@ mod tests {
             held_back: None,
             waiting_for_work_inside: None,
             failure_inside: None,
+            no_completion_criteria: None,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(

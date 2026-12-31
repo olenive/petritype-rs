@@ -19,8 +19,9 @@ use crate::firing::{Held, held_by_switch};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
+use crate::net_keys::NetKey;
 use crate::quantity_place::AnyAmount;
-use crate::search::{held_back_by_not_judged, waits_inside};
+use crate::search::{ForAKey, held_back_for_a_key, waits_inside};
 use crate::summary::InFlight;
 use crate::thread_limit::{Call, InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
@@ -294,13 +295,14 @@ pub struct WorkInside {
 }
 
 /// Why the filter of an arc refused a token that carries nets for its key
-/// `quiescent`, or, for an inhibitor arc, counted it for that: a guard, a
-/// filter or a binding function failed as the transitions in those nets were
-/// judged, so the key is false
+/// `quiescent` or `completed`, or, for an inhibitor arc, counted it for that: a
+/// designer's function failed as those nets were judged, so the key is false
 /// ([`TransitionStatus::failure_inside`](crate::TransitionStatus::failure_inside)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FailureInside {
+    /// The key, by its name.
+    pub key: &'static str,
     /// The token refused, or counted by an inhibitor arc.
     pub token: WaitingToken,
     /// The way down, from the net of the transition that lacks a binding, to
@@ -308,17 +310,15 @@ pub struct FailureInside {
     pub path: Vec<PathStep>,
     /// The net in which the function failed.
     pub net: NetId,
-    /// The transition of that net that could not be judged.
-    pub transition: TransitionId,
-    /// That transition's name.
-    pub name: String,
+    /// What of that net could not be judged.
+    pub what: crate::Unjudged,
     /// What the function failed with.
     pub error: crate::Panicked,
 }
 
 /// The place called `place`, or the port of that name of the subnet place
 /// `subnet`, in a message.
-fn said_at(place: &str, subnet: Option<&str>) -> String {
+pub(crate) fn said_at(place: &str, subnet: Option<&str>) -> String {
     match subnet {
         Some(subnet) => format!("port {place:?} of subnet place {subnet:?}"),
         None => format!("place {place:?}"),
@@ -329,12 +329,12 @@ impl std::fmt::Display for FailureInside {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "key {:?} of token {} at {} is false because transition {:?} in its net could not be \
+            "key {:?} of token {} at {} is false because {} in its net could not be \
              judged: {}",
-            crate::quiescent::QUIESCENT,
+            self.key,
             self.token.id,
             said_at(&self.token.name, self.token.subnet.as_deref()),
-            self.name,
+            self.what,
             self.error,
         )
     }
@@ -2191,34 +2191,54 @@ impl Net {
     }
 
     /// Why the first token on account of which the transition at `index` has no
-    /// binding has its key `quiescent` false, where a designer's function failed
-    /// in a net it carries: one that the filter of an arc refused for that, the
-    /// arc lacking a token, or one that an inhibitor arc counts for that, where
-    /// that closes it ([`held_back_by_not_judged`]). `None` for a transition with
-    /// a binding, or that a place's limit alone holds back, and where a
-    /// designer's filter fails of a token that no search came to, as nothing says
-    /// then whether the first is the reason. Read from the notes of its answer,
-    /// and what failed fails again with nothing asked in the piece of work under
-    /// way.
+    /// binding has one of the library's keys false, where a designer's function
+    /// failed in a net it carries ([`held_back_for_a_key`](Net::held_back_for_a_key)).
+    /// What failed fails again with nothing asked in the piece of work under way.
     pub(crate) fn failure_inside(&self, index: usize) -> Option<FailureInside> {
-        if !self.kept.reads_quiescent() || self.kept_enabled(index) {
-            return None;
-        }
-        let slot = &self.transitions[index];
-        let found = || self.with_notes(index, |notes| held_back_by_not_judged(self, slot, notes));
-        let (arc, at) = catch_unwind(AssertUnwindSafe(found)).ok().flatten()?;
-        let (place, _) = self.transitions[index].inputs[arc];
-        let holder = crate::net::slot_of(&self.places, place)?;
-        let (token, _) = holder.tokens.get(at)?;
-        let failure = crate::quiescent::of_token(holder, at, place).failure?;
+        let (place, holder, at, key) = self.held_back_for_a_key(index, ForAKey::NotJudged)?;
+        let (token, value) = holder.tokens.get(at)?;
+        let verdict = key.of_value(&holder.meta, &**value, (place, *token));
+        let failure = verdict.failure?;
         Some(FailureInside {
+            key: key.name(),
             token: self.waiting_token(place, *token),
             path: self.way_by_ports(failure.path),
             net: failure.net,
-            transition: failure.transition,
-            name: failure.name,
+            what: failure.what,
             error: failure.error,
         })
+    }
+
+    /// The first token on account of which the transition at `index` has no binding,
+    /// as it lacks the key `completed`: its nets declare no completion criteria
+    /// ([`held_back_for_a_key`](Net::held_back_for_a_key)).
+    pub(crate) fn no_completion_criteria(&self, index: usize) -> Option<WaitingToken> {
+        let (place, holder, at, _) = self.held_back_for_a_key(index, ForAKey::Absent)?;
+        let (token, _) = holder.tokens.get(at)?;
+        Some(self.waiting_token(place, *token))
+    }
+
+    /// The first token on account of which the transition at `index` has no binding,
+    /// for one of the library's keys and `why`: one that the filter of an arc refused
+    /// for that, the arc lacking a token, or one that an inhibitor arc counts for
+    /// that, where that closes it ([`held_back_for_a_key`]); as its place, the slot
+    /// that holds it, its position there and the key. `None` for a transition with a
+    /// binding, or that a place's limit alone holds back, and where a designer's
+    /// filter fails of a token that no search came to, as nothing says then whether
+    /// the first is the reason. Read from the notes of its answer.
+    fn held_back_for_a_key(
+        &self,
+        index: usize,
+        why: ForAKey,
+    ) -> Option<(PlaceId, &crate::place::PlaceSlot, usize, NetKey)> {
+        if !self.kept.reads_net_keys() || self.kept_enabled(index) {
+            return None;
+        }
+        let slot = &self.transitions[index];
+        let found = || self.with_notes(index, |notes| held_back_for_a_key(self, slot, notes, why));
+        let (arc, at, key) = catch_unwind(AssertUnwindSafe(found)).ok().flatten()?;
+        let (place, _) = slot.inputs[arc];
+        Some((place, crate::net::slot_of(&self.places, place)?, at, key))
     }
 
     /// The token `id` of this net's `place`, as a [`Waiting`] names it.

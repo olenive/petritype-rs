@@ -8,18 +8,38 @@ use petritype::{
 /// What a quantitative place's label says under its name, a line each: its
 /// kind, `whole` or `real`; with `limits`, `capacity 2.0` and `keeps 0.5`, each
 /// only where declared, and `absolute tolerance 0.01` and
-/// `relative tolerance 1e-06`, each only where it is other than its default; and with `number`, the number present, or, at a
+/// `relative tolerance 1e-06`, each only where it is other than its default; `criteria`, the
+/// lines of the completion criteria on it; and with `number`, the number present, or, at a
 /// place with a capacity where firings hold some out or have room coming,
 /// `1.2 here, 0.5 out, 0.3 coming`, a part that is 0 left out.
-pub(crate) fn lines(level: &AnyLevel, limits: bool, number: bool) -> Vec<String> {
+pub(crate) fn lines(
+    level: &AnyLevel,
+    limits: bool,
+    criteria: Vec<String>,
+    number: bool,
+) -> Vec<String> {
     match level {
         AnyLevel::Whole(level) => {
             let text = |number: i64| number.to_string();
-            lines_of("whole", level, 0, text, (limits, number), Vec::new())
+            lines_of(
+                "whole",
+                level,
+                0,
+                text,
+                (limits, number),
+                (Vec::new(), criteria),
+            )
         }
         AnyLevel::Real(level) => {
             let (tolerances, shown) = (tolerances(level), (limits, number));
-            lines_of("real", level, 0.0, text_of_a_real, shown, tolerances)
+            lines_of(
+                "real",
+                level,
+                0.0,
+                text_of_a_real,
+                shown,
+                (tolerances, criteria),
+            )
         }
     }
 }
@@ -55,7 +75,7 @@ fn lines_of<Q: Copy + PartialEq>(
     zero: Q,
     text: impl Fn(Q) -> String,
     (limits, number): (bool, bool),
-    tolerances: Vec<String>,
+    (tolerances, criteria): (Vec<String>, Vec<String>),
 ) -> Vec<String> {
     let mut lines = vec![kind.to_owned()];
     if limits {
@@ -67,6 +87,7 @@ fn lines_of<Q: Copy + PartialEq>(
         }
         lines.extend(tolerances);
     }
+    lines.extend(criteria);
     if number {
         let held = level.out != zero || level.coming != zero;
         lines.push(if level.capacity.is_some() && held {
@@ -391,7 +412,7 @@ mod tests {
 
     #[test]
     fn its_lines_are_its_kind_its_limits_and_its_number() {
-        let said = |level: AnyLevel| lines(&level, true, true).join("\n");
+        let said = |level: AnyLevel| lines(&level, true, Vec::new(), true).join("\n");
         assert_eq!(
             said(real(1.2, 0.5, Some(2.0))),
             "real\ncapacity 2.0\nkeeps 0.5\n1.2"
@@ -406,7 +427,7 @@ mod tests {
 
     #[test]
     fn what_is_out_and_coming_is_told_at_a_capacity_alone() {
-        let last = |level: AnyLevel| lines(&level, true, true).pop().expect("a line");
+        let last = |level: AnyLevel| lines(&level, true, Vec::new(), true).pop().expect("a line");
         let some_out = Level::of(1.25).out(0.5).capacity(4.0);
         let water = AnyLevel::Real(level(some_out.coming(0.25).build()));
         assert_eq!(last(water), "1.25 here, 0.5 out, 0.25 coming");
@@ -420,9 +441,9 @@ mod tests {
     #[test]
     fn its_limits_and_its_number_are_left_out_where_they_are_not_asked_for() {
         let keg = real(1.5, 0.5, Some(2.0));
-        assert_eq!(lines(&keg, false, true), ["real", "1.5"]);
+        assert_eq!(lines(&keg, false, Vec::new(), true), ["real", "1.5"]);
         assert_eq!(
-            lines(&keg, true, false),
+            lines(&keg, true, Vec::new(), false),
             ["real", "capacity 2.0", "keeps 0.5"]
         );
     }

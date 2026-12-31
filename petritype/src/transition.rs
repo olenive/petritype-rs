@@ -208,6 +208,10 @@ pub(crate) struct TransitionSlot {
     /// level a net inside or around may read: only then does its landing
     /// mark the readers of those levels ([`Net::touch_levels`](crate::Net)).
     pub(crate) frees_levels: bool,
+    /// Whether an output arc of it is at a port that a completion criterion of the
+    /// subnet names: only then is the subnet told what each of its firings may put
+    /// there ([`Net::tell_subnets`](crate::Net)).
+    pub(crate) tells_subnets: bool,
     /// The erased function, called on a thread or inline, or async. It
     /// stays here while a firing runs: the launch carries a share of it to
     /// wherever it is called.
@@ -331,6 +335,7 @@ impl fmt::Debug for TransitionSlot {
             .field("limited", &self.limited)
             .field("frees_room", &self.frees_room)
             .field("frees_levels", &self.frees_levels)
+            .field("tells_subnets", &self.tells_subnets)
             .field("flights", &self.flights)
             .field("auto_concurrency", &self.auto_concurrency)
             .field("batch", &self.batch)

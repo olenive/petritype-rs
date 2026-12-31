@@ -556,6 +556,25 @@ impl<Q: Quantity> QuantityPlace<Q> {
 }
 
 impl AnyQuantity {
+    /// Whether what stands here meets a completion criterion of these limits
+    /// ([`QuantityStanding::meets`]). A firing that may put any amount leaves no
+    /// `at_most` met.
+    pub(crate) fn meets(&self, at_least: Option<AnyAmount>, at_most: Option<AnyAmount>) -> bool {
+        fn meets<Q: Quantity>(
+            place: &QuantityPlace<Q>,
+            at_least: Option<AnyAmount>,
+            at_most: Option<AnyAmount>,
+        ) -> bool {
+            let any = at_most.is_some() && place.holds().any(|hold| hold.any);
+            let [at_least, at_most] = [at_least, at_most].map(|limit| limit.and_then(Q::of_any));
+            !any && place.standing().meets(at_least, at_most)
+        }
+        match self {
+            AnyQuantity::Whole(place) => meets(place, at_least, at_most),
+            AnyQuantity::Real(place) => meets(place, at_least, at_most),
+        }
+    }
+
     pub(crate) fn new<Q: Quantity>() -> AnyQuantity {
         Q::kept(QuantityPlace::new())
     }

@@ -2134,6 +2134,7 @@ impl Net {
             self.share_given_back();
         }
         self.lets_go(flight.held(), (id, transition), None);
+        self.tell_subnets_of_the_end(transition, id);
         Some(flight)
     }
 

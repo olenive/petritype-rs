@@ -79,7 +79,7 @@ identically.
 | `quantity` | `"whole"` or `"real"`: a quantitative place, holding a number in place of tokens; `capacity` and `minimum` are then its limits, and `minimum` may be below zero | A place of tokens |
 | `port` | `"in"`, `"out"` or `"in_out"` | Not a port |
 | `keys` | Named values worked out from each token | None |
-| `holds_nets` | Its tokens carry nets; gives the built-in `quiescent` key | They do not |
+| `holds_nets` | Its tokens carry nets; gives the built-in `quiescent` and `completed` keys | They do not |
 | `templates` | For a place that holds nets, the templates its nets are built from (decided in principle, 2026-12-12) | Any |
 | `subnet` | The place stands for one net: `{"template": name}`, with values for its parameters and an initial marking if wanted | An ordinary place |
 | `autonomous` | For a place with nets: the engine fires them | `true`; `false` is driven |

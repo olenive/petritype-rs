@@ -159,20 +159,27 @@ pub struct TransitionStatus {
     /// `None` where another part of the filter is a designer's and the search
     /// for a binding did not come to the arc.
     pub waiting_for_work_inside: Option<crate::WorkInside>,
-    /// Where it has no binding, the failure that makes the key `quiescent`
-    /// false of the first token that the filter of an arc of it refused for
-    /// that, where the filter accepted fewer tokens than the arc needs, or that
+    /// Where it has no binding, the failure that makes the key `quiescent` or
+    /// `completed` false of the first token that the filter of an arc of it refused
+    /// for that, where the filter accepted fewer tokens than the arc needs, or that
     /// an inhibitor arc counts for that, where the arc would be met without such
     /// tokens. What failed is a guard, a filter or a binding function, as the nets
     /// the token carries were judged
-    /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep)). `None`
-    /// where something else also keeps those nets from being quiescent.
+    /// ([`Net::is_quiescent_deep`](crate::Net::is_quiescent_deep),
+    /// [`Net::completed`](crate::Net::completed)). `None`
+    /// where something else also keeps those nets from being so.
     ///
     /// Of an arc that a [`same_key`](crate::Guard::same_key) pairs, only the
     /// tokens that have one to pair with count as accepted. What the arcs with the
     /// same filter at one place need is counted together. Two filters of a function
     /// that captures something are the same where one is a clone of the other.
     pub failure_inside: Option<crate::FailureInside>,
+    /// Where it has no binding, the first token that the filter of an arc of it
+    /// refused, or that an inhibitor arc counts, as it lacks the key `completed`: the
+    /// nets it carries declare no completion criteria
+    /// ([`completion_criterion`](crate::NetBuilder::completion_criterion)). Judged
+    /// as [`failure_inside`](Self::failure_inside) is.
+    pub no_completion_criteria: Option<crate::WaitingToken>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
     /// tokens in use; `None` for a transition with no binding, and for one
@@ -236,6 +243,7 @@ impl TransitionStatus {
             held_back: None,
             waiting_for_work_inside: None,
             failure_inside: None,
+            no_completion_criteria: None,
             priority: None,
             firable: false,
             outranked_by: None,
@@ -260,6 +268,7 @@ type Described = (
         Option<NotEnabledReason>,
         Option<crate::WorkInside>,
         Option<crate::FailureInside>,
+        Option<crate::WaitingToken>,
     ),
     Option<bool>,
 );
@@ -719,6 +728,7 @@ impl Net {
                         held_back: why.0,
                         waiting_for_work_inside: why.1,
                         failure_inside: why.2,
+                        no_completion_criteria: why.3,
                         priority,
                         firable: ranking.is_firable(index),
                         outranked_by: outranker.filter(|_| outranked),
@@ -811,6 +821,7 @@ impl Net {
             held_back: why.0,
             waiting_for_work_inside: why.1,
             failure_inside: why.2,
+            no_completion_criteria: why.3,
             priority,
             firable,
             outranked_by,
@@ -907,19 +918,22 @@ impl Net {
             let enabled = self.kept_enabled(index);
             let (degree, stopped) = self.kept_degree(index);
             let why = if enabled {
-                (None, None, None)
+                (None, None, None, None)
             } else {
                 let held_back = self
                     .answer(index, Part::HeldBack, |answer| {
                         answer.held_back.clone().flatten().map(|reason| *reason)
                     })
                     .expect("what holds it back asks no priority");
-                let failure = match held_back {
-                    None => self.failure_inside(index),
-                    Some(_) => None,
+                let (failure, absent) = match held_back {
+                    None => (
+                        self.failure_inside(index),
+                        self.no_completion_criteria(index),
+                    ),
+                    Some(_) => (None, None),
                 };
                 let work = self.work_inside(index).map(|(work, _)| work);
-                (held_back, work, failure)
+                (held_back, work, failure, absent)
             };
             (enabled, degree, why, stopped)
         }))
@@ -1681,11 +1695,18 @@ impl Net {
                         why: why.into(),
                     }
                 });
-                match self.failure_inside(transition.0 as usize) {
+                let reason = match self.failure_inside(transition.0 as usize) {
                     None => reason,
                     Some(failure) => NotEnabledReason::FailureInside {
                         reason: Box::new(reason),
                         failure: Box::new(failure),
+                    },
+                };
+                match self.no_completion_criteria(transition.0 as usize) {
+                    None => reason,
+                    Some(token) => NotEnabledReason::NoCompletionCriteria {
+                        reason: Box::new(reason),
+                        token: Box::new(token),
                     },
                 }
             })

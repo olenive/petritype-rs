@@ -1224,6 +1224,8 @@ pub(crate) struct QuantityHold<Q> {
     /// Whether its take was made before the place's number was last set, so
     /// that the number no longer counts it.
     pub(crate) before_set: bool,
+    /// Whether it may put any amount, for which no room is kept.
+    pub(crate) any: bool,
 }
 
 impl<Q: Quantity> QuantityHold<Q> {
@@ -1237,6 +1239,7 @@ impl<Q: Quantity> QuantityHold<Q> {
             coming: Q::within(reserved(take, put)),
             read,
             before_set: false,
+            any: false,
         }
     }
 
@@ -1498,6 +1501,26 @@ impl<Q: Quantity> QuantityStanding<Q> {
         let half = self.halves();
         let whole = Q::half(value) + half.out + half.coming;
         whole + whole
+    }
+
+    /// Whether a completion criterion is met: what is present is `at_least` so much,
+    /// and with what is out and what is coming `at_most` so much, each `None` for no
+    /// such limit. Each is compared as a number that is set here is with the place's
+    /// own limits: it moves no amount, so what is allowed helps a number of any size.
+    pub(crate) fn meets(&self, at_least: Option<Q>, at_most: Option<Q>) -> bool {
+        let present = Q::within(self.amount).reckoned();
+        let enough = at_least.is_none_or(|least| {
+            let least = least.reckoned();
+            let numbers = [least, self.amount, self.out];
+            self.limits.no_more(least, present, numbers, None)
+        });
+        enough
+            && at_most.is_none_or(|most| {
+                let most = most.reckoned();
+                let numbers = [self.amount, self.out, self.coming, most];
+                self.limits
+                    .no_more(self.comes_to(self.amount), most, numbers, None)
+            })
     }
 
     /// The figures as they are handed on, one that would pass the range as
@@ -2811,7 +2834,8 @@ mod tests {
                     take: out,
                     coming,
                     read: being_read,
-                    before_set: false
+                    before_set: false,
+                    any: false,
                 }
             );
         }
@@ -5266,6 +5290,7 @@ mod vectors {
             coming: fields.number("coming"),
             read: fields.some("read"),
             before_set: fields.flag("before_set"),
+            any: false,
         };
         fields.end();
         hold

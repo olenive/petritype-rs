@@ -299,6 +299,22 @@ impl Hold {
         Some((&reaches[at], self.reach.rules[arc][at]))
     }
 
+    /// The most the transition function may put at `place` of a net that the input
+    /// arc at `arc` lent it, `None` for any number, and the least it removes there.
+    /// `None` where the arc's reach does not name the place, and once the firing has
+    /// ended.
+    pub(crate) fn may_put(&self, arc: usize, place: &str) -> Option<(Option<u32>, u32)> {
+        if self.ended.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let (reach, rule) = self.entry(arc, place)?;
+        let took = |arc: usize| self.reach.took.get(arc).copied().unwrap_or(0);
+        Some((
+            rule.at_most.map(|most| most.of(took)),
+            reach.removes_least(),
+        ))
+    }
+
     /// The room the firing reserved at `place` of the net `net`, which that
     /// place counts as coming.
     pub(crate) fn reserved(&self, net: NetId, place: PlaceId) -> u32 {

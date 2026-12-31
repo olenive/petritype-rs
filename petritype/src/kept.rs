@@ -75,6 +75,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::aside::Aside;
 use crate::clock::SystemTime;
+use crate::completion::{KeptCompletion, owned};
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
 use crate::filter_answers::FilterAnswers;
@@ -132,7 +133,7 @@ pub(crate) struct Answer {
     /// For a transition that reads external state, the piece of work it
     /// was worked out in, the only one it holds for
     /// ([`Work`](crate::clock::Work)); for one whose filter read a key
-    /// `quiescent` that holds for a piece of work alone
+    /// of the library's that holds for a piece of work alone
     /// ([`Notes::of_this_work`]); and for one whose search for bindings
     /// failed, whatever it declares ([`Answer::failed`]).
     pub(crate) work: Option<u64>,
@@ -372,13 +373,16 @@ pub(crate) struct Kept {
     /// tokens as it landed since the net around last lifted it: what the
     /// readers of a window on them in the net around are told.
     level_ports: Vec<PlaceId>,
-    /// Each arc whose filter reads the key `quiescent` of the tokens of its
+    /// Each arc whose filter reads one of the library's keys of the tokens of its
     /// place, as the place and the transition: whose answers a change of the
     /// key marks that no other change tells ([`Net::quiescence_changed`]).
-    on_quiescent: Vec<(PlaceId, TransitionId)>,
-    /// The ports of this net at which the key changed so since the net
+    on_net_keys: Vec<(PlaceId, TransitionId)>,
+    /// The ports of this net at which a key changed so since the net
     /// around last lifted it.
-    quiescent_ports: Vec<PlaceId>,
+    net_key_ports: Vec<PlaceId>,
+    /// What it keeps of its completion criteria
+    /// ([`completion`](crate::completion)); `None` for a net that declares none.
+    pub(crate) completion: crate::completion::MayKeepCompletion,
     /// Whether every choice and reading checks what is kept against answers
     /// worked out afresh ([`Net::check_kept_answers`]).
     pub(crate) check: bool,
@@ -562,6 +566,7 @@ impl Kept {
         places: &[crate::place::PlaceSlot],
         transitions: &[TransitionSlot],
         params: &[crate::param::ParamSlot],
+        criteria: &[crate::completion::CompletionCriterion],
     ) -> Kept {
         let mut on_place: Vec<Vec<TransitionId>> = vec![Vec::new(); places.len()];
         let mut on_param: Vec<Vec<TransitionId>> = vec![Vec::new(); params.len()];
@@ -614,8 +619,9 @@ impl Kept {
             changed_at_ports: (0, Vec::new()),
             ports: Vec::new(),
             level_ports: Vec::new(),
-            on_quiescent: on_quiescent(places, transitions),
-            quiescent_ports: Vec::new(),
+            on_net_keys: on_net_keys(places, transitions),
+            net_key_ports: Vec::new(),
+            completion: KeptCompletion::of(criteria, params),
             check: cfg!(feature = "check-kept-answers"),
             external: transitions
                 .iter()
@@ -716,6 +722,9 @@ impl Kept {
     /// Marks every answer.
     #[cfg(feature = "serde")]
     pub(crate) fn mark_all(&mut self) {
+        if let Some(completion) = owned(&mut self.completion) {
+            completion.all_changed();
+        }
         self.filter_answers.clear();
         self.shared_answers.clear();
         self.answers_mut()
@@ -742,9 +751,17 @@ impl Kept {
         self.forget_summary();
     }
 
-    /// Marks the summary: something in the net, or in a net inside it,
-    /// changed.
+    /// Marks whether the net is completed.
+    pub(crate) fn forget_completion(&mut self) {
+        if let Some(completion) = owned(&mut self.completion) {
+            completion.changed();
+        }
+    }
+
+    /// Marks the summary, and whether the net is completed: something in the net,
+    /// or in a net inside it, changed.
     pub(crate) fn forget_summary(&mut self) {
+        self.forget_completion();
         *self
             .summary
             .get_mut()
@@ -823,6 +840,9 @@ impl Kept {
                 Kept::pend(timed, waits, transition.0 as usize);
             }
         }
+        if let Some(completion) = owned(&mut self.completion) {
+            completion.place_changed(place);
+        }
         // The place may hold nets: what they hold is summed up afresh.
         self.forget_summary();
     }
@@ -840,6 +860,9 @@ impl Kept {
             }
         }
         drop((answers, waits));
+        if let Some(completion) = &self.completion {
+            crate::completion::locked(completion).changed();
+        }
         *self.summary.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self
             .readiness
@@ -868,6 +891,9 @@ impl Kept {
                 }
                 Kept::pend(timed, waits, transition.0 as usize);
             }
+        }
+        if let Some(completion) = owned(&mut self.completion) {
+            completion.param_changed(index);
         }
         self.forget_summary();
     }
@@ -910,19 +936,23 @@ impl Kept {
     }
 
     /// Marks the answers of the transitions with an arc on `place` whose
-    /// filter reads the key `quiescent`, and the summary, which sums up what
-    /// the nets there hold.
-    pub(crate) fn mark_quiescent(&mut self, place: PlaceId) {
+    /// filter reads one of the library's keys, what the filter of a completion
+    /// criterion answered there, and the summary, which sums up what the nets there
+    /// hold.
+    pub(crate) fn mark_net_keys(&mut self, place: PlaceId) {
+        if let Some(completion) = owned(&mut self.completion) {
+            completion.place_changed(place);
+        }
         let Kept {
             answers,
-            on_quiescent,
+            on_net_keys,
             timed,
             waits,
             ..
         } = self;
         let answers = answers.get_mut().unwrap_or_else(PoisonError::into_inner);
         let waits = waits.get_mut().unwrap_or_else(PoisonError::into_inner);
-        for &(_, transition) in on_quiescent.iter().filter(|(on, _)| *on == place) {
+        for &(_, transition) in on_net_keys.iter().filter(|(on, _)| *on == place) {
             answers[transition.0 as usize] = None;
             Kept::pend(timed, waits, transition.0 as usize);
         }
@@ -930,23 +960,17 @@ impl Kept {
     }
 
     /// Notes the port `place` for the net around, which marks the
-    /// transitions of its own whose filter reads the key `quiescent` there
+    /// transitions of its own whose filter reads one of the library's keys there
     /// when it next lifts this net.
-    pub(crate) fn note_quiescent_port(&mut self, place: PlaceId) {
-        if !self.quiescent_ports.contains(&place) {
-            self.quiescent_ports.push(place);
+    pub(crate) fn note_net_key_port(&mut self, place: PlaceId) {
+        if !self.net_key_ports.contains(&place) {
+            self.net_key_ports.push(place);
         }
     }
 
-    /// Whether the filter of an arc of this net reads the key `quiescent`.
-    pub(crate) fn reads_quiescent(&self) -> bool {
-        !self.on_quiescent.is_empty()
-    }
-
-    /// Whether the filter of an arc of this net on `place` reads the key
-    /// `quiescent`.
-    pub(crate) fn reads_quiescent_at(&self, place: PlaceId) -> bool {
-        self.on_quiescent.iter().any(|(on, _)| *on == place)
+    /// Whether the filter of an arc of this net reads one of the library's keys.
+    pub(crate) fn reads_net_keys(&self) -> bool {
+        !self.on_net_keys.is_empty()
     }
 
     /// Whether the answer kept of the transition at `index` holds for one
@@ -957,18 +981,18 @@ impl Kept {
             .is_some_and(|answer| answer.work.is_some())
     }
 
-    /// Whether the answer kept of any transition whose filter reads the key
-    /// `quiescent` holds for one piece of work alone.
+    /// Whether the answer kept of any transition whose filter reads one of the
+    /// library's keys holds for one piece of work alone.
     pub(crate) fn any_of_this_work(&self) -> bool {
-        let mut readers = self.on_quiescent.iter();
+        let mut readers = self.on_net_keys.iter();
         readers.any(|(_, transition)| self.is_of_one_work(transition.0 as usize))
     }
 
     /// The transitions, by index, asked again in each piece of work: each
-    /// that reads external state, and each whose filter read a key `quiescent`
+    /// that reads external state, and each whose filter read a key of the library's
     /// that holds for one alone.
     pub(crate) fn asked_each_work(&self) -> Vec<usize> {
-        let readers = self.on_quiescent.iter();
+        let readers = self.on_net_keys.iter();
         let readers = readers.map(|(_, transition)| transition.0 as usize);
         let of_a_key = readers.filter(|&index| self.is_of_one_work(index));
         self.external.iter().copied().chain(of_a_key).collect()
@@ -981,9 +1005,9 @@ pub(crate) fn panicked(payload: Box<dyn std::any::Any + Send>) -> crate::error::
     crate::error::Panicked::from_payload(crate::binding_function::unmarked(payload).0)
 }
 
-/// The arcs of `transitions` whose filter reads the key `quiescent` of the
+/// The arcs of `transitions` whose filter reads one of the library's keys of the
 /// tokens of their place, each as its place and its transition.
-fn on_quiescent(
+fn on_net_keys(
     places: &[crate::place::PlaceSlot],
     transitions: &[TransitionSlot],
 ) -> Vec<(PlaceId, TransitionId)> {
@@ -991,7 +1015,7 @@ fn on_quiescent(
     for (index, slot) in transitions.iter().enumerate() {
         for ((place, _), filter) in slot.inputs.iter().zip(&slot.filters) {
             let meta = &places[place.0 as usize].meta;
-            let reads = |filter: &crate::filter::Filter| filter.reads_quiescent(meta);
+            let reads = |filter: &crate::filter::Filter| filter.reads_a_net_key(meta);
             let each = (*place, TransitionId::new(index as u32));
             if filter.as_ref().is_some_and(reads) && !found.contains(&each) {
                 found.push(each);
@@ -1137,7 +1161,7 @@ impl Net {
         };
         let ports = subnet.net.kept.take_ports();
         let level_ports = subnet.net.kept.take_level_ports();
-        let quiescent_ports = std::mem::take(&mut subnet.net.kept.quiescent_ports);
+        let net_key_ports = std::mem::take(&mut subnet.net.kept.net_key_ports);
         for token in std::mem::take(&mut subnet.net.kept.changed_at_ports.1) {
             self.kept.shared_answers.forget(Some(place), token);
         }
@@ -1163,9 +1187,9 @@ impl Net {
                 self.kept.mark_levels(window);
             }
         }
-        for port in quiescent_ports {
+        for port in net_key_ports {
             for window in windows(&self.places, port) {
-                self.kept.mark_quiescent(window);
+                self.kept.mark_net_keys(window);
             }
         }
     }
@@ -1325,7 +1349,7 @@ impl Net {
             }
         };
         let failed = self.complete(index, &mut answer, part).err();
-        // A key `quiescent` its filter read may hold for this piece of work
+        // A key of the library's its filter read may hold for this piece of work
         // alone, and the answer then does too.
         if answer.work.is_none()
             && let Some(notes) = &answer.notes
@@ -1892,7 +1916,7 @@ impl Net {
     }
 
     /// Notes again whether each timed transition that reads external state,
-    /// itself or by a key `quiescent`, is enabled, at the next reading: in a new piece of work it is asked
+    /// itself or by a key of the library's, is enabled, at the next reading: in a new piece of work it is asked
     /// again, and may answer otherwise. Its answer is not marked: it holds
     /// for the piece of work it was asked in alone ([`Answer::work`]). The
     /// change of an event, which does not reach it, notes it not, so that a

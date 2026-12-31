@@ -314,6 +314,7 @@ impl Net {
         let slot = &mut self.transitions[index];
         let at = slot.flights.partition_point(|each| each.id.0 < id.0);
         slot.flights.insert(at, flight);
+        self.tell_subnets(transition, id);
         self.mark_transition(transition);
         let told = TransitionId::of(self.family(), index);
         self.emit_said(|| {

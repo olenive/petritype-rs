@@ -1148,6 +1148,18 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
         // for a net inside a net as for the net loaded.
         tie_break: protocol::TieBreak::of(topology.tie_break),
         selector: topology.selector.clone(),
+        completion_criteria: (topology.completion_criteria.iter())
+            .map(|criterion| {
+                let (place, port) = names.split(criterion.place);
+                protocol::TopologyCriterion {
+                    place,
+                    port,
+                    at_least: criterion.at_least,
+                    at_most: criterion.at_most,
+                    filter: criterion.filter.as_ref().map(filter_to_wire),
+                }
+            })
+            .collect(),
     }
 }
 

@@ -653,7 +653,7 @@ fn pin(
         } else if !kind.gives_one() {
             return Err(GuardRefusal::NotOneToken { arc: arc_name() });
         }
-        if meta.gives_quiescent(&side.key) {
+        if meta.net_key(&side.key).is_some() {
             return Err(GuardRefusal::KeyOfFiltersAlone {
                 place: meta.name.clone(),
                 key: side.key.clone(),

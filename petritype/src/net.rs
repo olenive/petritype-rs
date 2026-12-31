@@ -182,6 +182,9 @@ pub struct Net {
     /// the net this is a copy of had a firing under way, which the copy does
     /// not carry, so that the token's key `quiescent` says what it said.
     pub(crate) copied_under_way: bool,
+    /// In such a copy, whether the net was completed as it was copied, for one that
+    /// declares criteria and had such a firing: so its key `completed` does too.
+    pub(crate) copied_completion: Option<bool>,
     /// The functions abandoned in the nets around this one, while a scope
     /// has lent it: a [`Weak`](std::sync::Weak) to what the scope keeps,
     /// which lapses when it ends, as [`shield`](Net::shield) does. Never
@@ -197,6 +200,10 @@ pub struct Net {
     /// [`control`](crate::control) module). Never saved: a net rebuilt from
     /// its template declares them again.
     pub(crate) controls: Vec<crate::control::Control>,
+    /// The completion criteria the builder declared, in the order declared
+    /// ([`completion_criteria`](Net::completion_criteria)). Part of the definition,
+    /// never saved.
+    pub(crate) criteria: Arc<[crate::completion::CompletionCriterion]>,
     /// The names of the groups the builder declared, in declared order (see
     /// [`groups`](Net::groups)). Part of the definition, never saved: a net
     /// rebuilt from its template declares them again.
@@ -327,9 +334,9 @@ pub struct PlaceInfo<'a> {
     pub autonomous: Option<bool>,
     /// The keys the place derives from each of its tokens, each with its
     /// kind ([`KeyInfo`]), in the order
-    /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; and last the
-    /// library's own `quiescent` ([`filter`](crate::filter)), for a place that
-    /// holds nets where an arc of this net filters on it. Empty for
+    /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; and last each of
+    /// the library's own, `quiescent` and `completed` ([`filter`](crate::filter)),
+    /// at a place that holds nets where an arc of this net filters on it. Empty for
     /// a place without keys. What a viewer lists in a filter bar, before any
     /// token is there to ask. Borrowed from the net, so that `PlaceInfo`
     /// stays `Copy`.
@@ -606,6 +613,7 @@ impl Net {
             self.places(),
             self.transitions(),
             self.arcs(),
+            &self.criteria,
             self.groups(),
             (
                 self.tie_break,
@@ -2284,8 +2292,8 @@ pub(crate) fn places_of<'a>(
             serializable: false,
             nested: slot.meta.nested.is_some(),
             autonomous: slot.meta.holds_nets().then_some(slot.meta.autonomous),
-            keys: match (&slot.meta.shows_quiescent, &slot.meta.keys) {
-                (Some(shown), _) => shown,
+            keys: match (&slot.meta.shows_net_keys, &slot.meta.keys) {
+                (Some(shown), _) => &shown.listed,
                 (None, Some(keys)) => &keys.declared,
                 (None, None) => &[],
             },

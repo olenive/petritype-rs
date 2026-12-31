@@ -18,11 +18,11 @@ use crate::AnyAmount;
 use crate::arc::{Count, OutputCount};
 use crate::binding_function::BindingBound;
 use crate::builder::faults::Part;
-use crate::error::{ArcLimit, BuildError, FilterRefusal, NetError};
+use crate::error::{ArcLimit, BuildError, CriterionRefusal, FilterRefusal, NetError};
 use crate::ids::TransitionId;
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
-use crate::place::ErasedToken;
+use crate::place::{ErasedToken, PlaceSlot};
 use crate::transition::TransitionSlot;
 
 /// Why an arc of a transition can have no such limits: the parameters that
@@ -341,10 +341,28 @@ fn limits_reading<'v>(
 }
 
 impl Net {
+    /// Each completion criterion whose standard filter compares a key with a parameter
+    /// of which `holds_none` is so, with the place it names and the refusal.
+    fn unfit_criteria(
+        &self,
+        holds_none: impl Fn(&str) -> bool,
+    ) -> Vec<(&crate::CompletionCriterion, &PlaceSlot, FilterRefusal)> {
+        let mut found = Vec::new();
+        for criterion in self.criteria.iter() {
+            let on = &self.places[criterion.place.0 as usize];
+            let holder = slot_of(&self.places, criterion.place);
+            if let (Some(filter), Some(holder)) = (&criterion.filter, holder) {
+                let refused = filter.refusals_of_none(&holder.meta, &holds_none);
+                found.extend(refused.into_iter().map(|refusal| (criterion, on, refusal)));
+            }
+        }
+        found
+    }
+
     /// Why the parameters may not hold `values`, given together by index: each
     /// arc of this net that would then have no such limits as it declares, by
     /// the first of them to blame, or whose standard filter could compare a key
-    /// with no such value.
+    /// with no such value, and then each completion criterion with such a filter.
     pub(crate) fn unfit_for_arcs(&self, values: &[(usize, &ErasedToken)]) -> Vec<NetError> {
         let given = |name: &str| {
             let mut given = values.iter();
@@ -420,6 +438,27 @@ impl Net {
                     }),
             );
             refused.extend(of_filters);
+        }
+        let holds_none =
+            |name: &str| given(name).is_some_and(|&(at, value)| self.params[at].is_none(&**value));
+        for (criterion, place, refusal) in self.unfit_criteria(holds_none) {
+            let FilterRefusal::ParameterHoldsNone { parameter, .. } = &refusal else {
+                continue;
+            };
+            let name = parameter.clone();
+            refused.push(NetError::ParamBreaksCriterion {
+                name,
+                place: criterion.place,
+                why: BuildError::CompletionCriterionRefused {
+                    place: place.meta.name.clone(),
+                    subnet: (place.meta.window).map(|window| self.place_name(window.subnet)),
+                    refusal: Box::new(CriterionRefusal::Filter(refusal)),
+                    also: Box::default(),
+                }
+                .to_string()
+                .into(),
+                also: Box::default(),
+            });
         }
         refused
     }

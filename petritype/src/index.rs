@@ -747,8 +747,8 @@ impl Net {
     /// the places asked about, ordered by place and then by where it stands
     /// in its place.
     pub(crate) fn distinct_indexed(&self, key: &str, only: Option<&[PlaceId]>) -> Vec<KeyValue> {
-        // No index holds the key the library works out as it is read.
-        if key == crate::quiescent::QUIESCENT {
+        // No index holds a key that the library works out as it is read.
+        if crate::net_keys::NetKey::named(key).is_some() {
             return crate::keys::distinct_scan(&self.places, key, only);
         }
         // A token whose keys are to be worked out again is in no posting:

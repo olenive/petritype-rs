@@ -319,6 +319,50 @@ transition enabled and no firing under way in them at any depth, put `.filter(Fi
 arc: the library gives every token of a place that holds nets the key `quiescent`, which a query reads too
 (`rules/nets-inside-nets.md` 24). `net.is_quiescent_deep()` says the same of a whole net.
 
+A net that is stuck for want of a token is quiescent too. Where the work must have succeeded, the net can declare
+**completion criteria**, which say what its places hold once it has reached its goal, and the arc filters on the key
+`completed` (`rules/nets-inside-nets.md` 25):
+
+```rust
+use petritype::{BuildError, Filter, Lent, Net, NetBuilder, TakeArc};
+
+fn van(parcels: u32) -> Result<Net, BuildError> {
+    let mut b = NetBuilder::new();
+    let to_deliver = b.place::<u32>("To deliver");
+    let delivered = b.place::<u32>("Delivered");
+    b.seed(to_deliver, 0..parcels);
+    b.transition(
+        "Deliver",
+        (TakeArc::new(to_deliver).named("parcel"),),
+        (delivered.named("parcel").passing_on("parcel"),),
+        |parcel: Lent<u32>| (parcel.pass_on(),),
+    );
+    b.completion_criterion(delivered).at_least(4);
+    b.completion_criterion(to_deliver).at_most(0);
+    b.build()
+}
+
+fn main() -> Result<(), BuildError> {
+    let mut b = NetBuilder::new();
+    let vans = b.place_nested::<Net>("Vans");
+    let first = van(4)?;
+    assert_eq!(first.completed(), Some(false));
+    b.seed(vans, [first]);
+    b.transition(
+        "Park",
+        (TakeArc::new(vans).filter(Filter::equal("completed", true)).named("van"),),
+        (),
+        |_van: Lent<Net>| (),
+    );
+    let depot = b.build()?;
+    assert!(depot.enabled().is_empty(), "the van is still to deliver");
+    Ok(())
+}
+```
+
+A firing under way never makes a net look completed: a parcel that a firing took does not count for `at_least`, and
+still counts for `at_most`. The key is absent from a token whose nets declare no criteria, and completion stops nothing.
+
 A *group* (`b.group`) is a named set of places and transitions that only drawings read: `petritype/examples/hike.rs`.
 
 ## Controls and token styles

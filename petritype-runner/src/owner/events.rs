@@ -244,6 +244,10 @@ pub(super) fn enabling(
             .failure_inside
             .as_ref()
             .map(|failure| super::waiting::failure_inside(net, path, failure)),
+        no_completion_criteria: status
+            .no_completion_criteria
+            .as_ref()
+            .map(super::waiting::token),
     }
 }
 

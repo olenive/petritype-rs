@@ -419,7 +419,7 @@ pub(super) fn work_inside(
 }
 
 /// `failure`, why the filter of an arc of a transition of `asked` refused a
-/// token for its key `quiescent`, as the wire carries it, `prefix` the path
+/// token for one of the library's keys, as the wire carries it, `prefix` the path
 /// from the loaded net to `asked` (PROTOCOL.md §5.2).
 pub(super) fn failure_inside(
     asked: &Net,
@@ -428,13 +428,27 @@ pub(super) fn failure_inside(
 ) -> protocol::FailureInside {
     let protocol::WaitingToken { place, port, id } = token(&failure.token);
     let (path, nested_id) = way(asked, prefix, &failure.path);
+    let (transition, criterion) = match &failure.what {
+        petritype::Unjudged::Transition { name, .. } => (Some(name.clone()), None),
+        petritype::Unjudged::Criterion { name, subnet, .. } => {
+            let (place, port) = match subnet {
+                Some(subnet) => (subnet.clone(), Some(name.clone())),
+                None => (name.clone(), None),
+            };
+            (None, Some(protocol::CriterionPlace { place, port }))
+        }
+        // What a later core cannot judge, which a reader knows by neither.
+        _ => (None, None),
+    };
     protocol::FailureInside {
+        key: failure.key.to_owned(),
         place,
         port,
         token: id,
         path,
         nested_id,
-        transition: failure.name.clone(),
+        transition,
+        criterion,
         error_type: "panic".to_owned(),
         message: failure.error.message.clone(),
     }
@@ -477,7 +491,7 @@ fn on_a_thread(net: &Net) -> Option<(u64, String, bool)> {
 pub(super) type Address = (Option<Vec<PathStep>>, Option<String>);
 
 /// A token, by its place, a port's by its pair, and its id as a string.
-fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
+pub(super) fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
     let (place, port) = match &token.subnet {
         Some(subnet) => (subnet.clone(), Some(token.name.clone())),
         None => (token.name.clone(), None),

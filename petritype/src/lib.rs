@@ -419,7 +419,9 @@
 //!   whether the net is quiescent, with no transition enabled and no firing
 //!   under way at any depth, and a token's key `quiescent` says it of the nets
 //!   the token carries, for the filter of an arc and a query
-//!   ([`filter`]). [`Net::nested_scope`] is the
+//!   ([`filter`]). [`Net::completed`] asks whether the net has reached the goal
+//!   that it declares ([`NetBuilder::completion_criterion`]), and a token's key
+//!   `completed` says it of those nets. [`Net::nested_scope`] is the
 //!   reach inside for a caller that is not a transition function; a net
 //!   inside is held still while a firable transition of the net around
 //!   waits for the token that carries it ([`NetHeld`]). What an inner net
@@ -589,6 +591,7 @@ mod builder;
 mod carried;
 mod clock;
 mod command;
+mod completion;
 pub mod control;
 mod deep;
 pub mod drivers;
@@ -623,6 +626,7 @@ mod loan;
 mod marking;
 mod nested;
 mod net;
+mod net_keys;
 mod observe;
 mod one_call;
 mod outside;
@@ -632,7 +636,6 @@ mod placement;
 pub mod priority;
 mod quantity;
 mod quantity_place;
-mod quiescent;
 mod reach;
 #[cfg(feature = "serde")]
 mod read_back;
@@ -693,17 +696,18 @@ pub use clock::{Clock, DueKind, HorizonForRunsInside, ManualTime, RealTime};
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
+pub use completion::{CompletionCriterion, CriterionBuilder, CriterionHandle};
 #[doc(hidden)]
 pub use error::{AmountReadBy, ReasonKind, told_together};
 pub use error::{
     ArcLimit, BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError,
-    DeadlineFailed, DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed,
-    FiringOutOfReach, FunctionRefusal, FunctionStillRunning, FunctionUse, GuardRefusal, KeyFault,
-    KeyRefused, LaterFailure, LevelRefusal, LevelRefused, Named, NetError, NetHeld, NoSpawner,
-    NotDue, NotEnabledReason, NotReserved, OutOfReach, OutputFault, OutputRefused, Outranked,
-    Panicked, PassOnFault, PassOnRefused, PathStep, PressError, ReachRefused, ResultRefusal,
-    SelectionFailed, SelectionFault, ThreadUnavailable, TimedOut, TokenUse, WaitFailed,
-    WaitWouldBlock, WaitingForThread,
+    CriterionRefusal, DeadlineFailed, DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal,
+    FiringFailed, FiringOutOfReach, FunctionRefusal, FunctionStillRunning, FunctionUse,
+    GuardRefusal, KeyFault, KeyRefused, LaterFailure, LevelRefusal, LevelRefused, Named, NetError,
+    NetHeld, NoSpawner, NotDue, NotEnabledReason, NotReserved, OutOfReach, OutputFault,
+    OutputRefused, Outranked, Panicked, PassOnFault, PassOnRefused, PathStep, PressError,
+    ReachRefused, ResultRefusal, SelectionFailed, SelectionFault, ThreadUnavailable, TimedOut,
+    TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
@@ -733,6 +737,7 @@ pub use nested::Nested;
 #[doc(hidden)]
 pub use nested::SubnetObservers;
 pub use net::{Net, PlaceInfo};
+pub use net_keys::Unjudged;
 pub use observe::{Inside, ObserverId, Observing};
 #[doc(hidden)]
 pub use one_call::FailedKey;

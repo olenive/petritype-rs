@@ -55,9 +55,9 @@ pub use results::{
     TokenValue,
 };
 pub use state::{
-    AbandonedFiring, Clock, ClockKind, Counts, EndReason, FailureInside, HeldBack, HeldBackBy,
-    HeldBackByKind, Holder, InFlightFiring, InFlightToken, InnerNet, LeftBehind, Limit, Marking,
-    NotFiredHere, PlaceEntry, PlaceMarking, PortEntry, Progress, Rate, ReservedFiring,
+    AbandonedFiring, Clock, ClockKind, Counts, CriterionPlace, EndReason, FailureInside, HeldBack,
+    HeldBackBy, HeldBackByKind, Holder, InFlightFiring, InFlightToken, InnerNet, LeftBehind, Limit,
+    Marking, NotFiredHere, PlaceEntry, PlaceMarking, PortEntry, Progress, Rate, ReservedFiring,
     RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState, WaitedFor,
     WaitedForKind, Waiting, WaitingDue, WaitingHolder, WaitingHolderState, WaitingKind,
     WaitingToken, WaitingUse, WorkInside,
@@ -66,7 +66,7 @@ pub use timing::{Timing, TimingArgument};
 pub use topology::{
     AtMost, BatchAtMost, Control, ControlConfig, Count, Direction, Does, ExternalState, Fill, Key,
     KeyKind, ListOf, Place, PlaceStyle, PlacementFunction, Priority, Reach, TieBreak, Topology,
-    TopologyArc, Transition, TransitionDetail,
+    TopologyArc, TopologyCriterion, Transition, TransitionDetail,
 };
 
 #[cfg(test)]

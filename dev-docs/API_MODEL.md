@@ -266,10 +266,11 @@ Why a subnet is held by a place, and why groups, is in
 - **Quiescent means that no work is outstanding** (the owner,
   2026-12-30; `rules/nets-inside-nets.md` 24).
 - **Quiescent does not mean finished** (the owner, 2026-12-30). A net that
-  is stuck short of its goal is quiescent too. Successful completion is to
-  be told separately, in a way that is still to be designed. Until then a
-  designer can declare a key of their own that is worked out from the
-  carried net.
+  is stuck short of its goal is quiescent too. A net tells successful
+  completion separately, by the completion criteria that it declares and the
+  key `completed` (`rules/nets-inside-nets.md` 25). The literature's final
+  marking is the starting point. A criterion is a bound on one place, and
+  not a whole marking, so that a place that no criterion names has no effect.
 - **Planned: a read arc may point at a subnet place itself** (the owner,
   2026-12-01, asked by a game whose turn waits for its map). For reading, a
   subnet place is a place that always holds exactly one net, with the same

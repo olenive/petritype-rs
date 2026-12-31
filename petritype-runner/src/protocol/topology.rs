@@ -70,6 +70,107 @@ pub struct Topology {
     /// for a net with one, which then does not use its tie-break.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+    /// The completion criteria the net declares, in the order declared (§5.1); written
+    /// only when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completion_criteria: Vec<TopologyCriterion>,
+}
+
+/// A completion criterion in [`Topology`] (§5.1): what one place holds when the net
+/// has reached its goal.
+///
+/// Read, one is refused that no net declares: one with neither limit or a least above
+/// its most, one whose limit is no number of tokens or none of its quantitative
+/// place's kind, and one with a filter at such a place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopologyCriterion {
+    /// The place, a port's by its subnet place.
+    pub place: String,
+    /// The port, for one of a subnet place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The least it holds: a whole number of tokens, or an amount in a number of its
+    /// place's kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<Amount>,
+    /// The most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<Amount>,
+    /// The filter of the tokens it counts, as an arc's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
+}
+
+impl TopologyCriterion {
+    /// This criterion on a place that holds `holds`, `None` where the topology lists
+    /// none, its limits in numbers of the place's kind; or why no net declares it.
+    fn fitted_to(
+        mut self,
+        holds: Option<Option<QuantityKind>>,
+    ) -> Result<TopologyCriterion, Vec<String>> {
+        let on = match &self.port {
+            Some(port) => format!("port {port:?} of {:?}", self.place),
+            None => format!("{:?}", self.place),
+        };
+        let mut found = Vec::new();
+        let mut refuse = |why: &str| found.push(format!("completion criterion on {on}{why}"));
+        if self.at_least.is_none() && self.at_most.is_none() {
+            refuse(" declares neither at_least nor at_most; declare one of them, or both");
+        }
+        let mut sound = true;
+        for (name, limit) in [
+            ("at_least", &mut self.at_least),
+            ("at_most", &mut self.at_most),
+        ] {
+            let Some(given) = *limit else {
+                continue;
+            };
+            let why = match (holds, given) {
+                (Some(Some(kind)), _) => match given.spelt_for(kind, &format!("its {name}")) {
+                    Ok(fitted) => {
+                        *limit = Some(fitted);
+                        None
+                    }
+                    Err(why) => Some(format!(": {why}")),
+                },
+                (Some(None), Amount::Real(_)) => Some(format!(
+                    " has {name} {given}; a number of tokens is a whole number"
+                )),
+                (Some(None), Amount::Whole(count)) if count < 0 => Some(format!(
+                    " has {name} {count}; a number of tokens is 0 or more"
+                )),
+                _ => None,
+            };
+            if let Some(why) = why {
+                sound = false;
+                refuse(&why);
+            }
+        }
+        if let (true, Some(least), Some(most)) = (sound, self.at_least, self.at_most) {
+            let above = match (least, most) {
+                (Amount::Whole(least), Amount::Whole(most)) => least > most,
+                (Amount::Real(least), Amount::Real(most)) => least > most,
+                // At a place the topology does not list, which says no kind.
+                _ => false,
+            };
+            if above {
+                refuse(&format!(
+                    " has at_least {least} above its at_most {most}, so no number meets it"
+                ));
+            }
+        }
+        if matches!(holds, Some(Some(_))) && self.filter.is_some() {
+            refuse(
+                " has a filter, but a quantitative place holds an amount and no tokens for it \
+                 to choose among",
+            );
+        }
+        if found.is_empty() {
+            Ok(self)
+        } else {
+            Err(found)
+        }
+    }
 }
 
 impl Serialize for Topology {
@@ -102,19 +203,36 @@ impl<'de> Deserialize<'de> for Topology {
         }
         let shape = Shape {
             least: json!({"places": [], "transitions": [], "arcs": [], "tie_break": "last_declared"}),
-            order: &["places", "transitions", "arcs", "groups", "controls"],
+            order: &[
+                "places",
+                "transitions",
+                "arcs",
+                "groups",
+                "controls",
+                "completion_criteria",
+            ],
             read: |written| Topology::deserialize(written),
         };
         match shape.read(Value::Object(written), |_| "the topology".to_owned()) {
-            Ok(read) if faults.is_empty() => {
-                return Ok(Topology {
-                    places,
-                    transitions,
-                    arcs: fitted,
-                    ..read
-                });
+            Ok(mut read) => {
+                let mut criteria = Vec::with_capacity(read.completion_criteria.len());
+                for criterion in std::mem::take(&mut read.completion_criteria) {
+                    let on = (criterion.place.clone(), criterion.port.clone());
+                    match criterion.fitted_to(holding.at(&on)) {
+                        Ok(criterion) => criteria.push(criterion),
+                        Err(refused) => faults.extend(refused),
+                    }
+                }
+                if faults.is_empty() {
+                    return Ok(Topology {
+                        places,
+                        transitions,
+                        arcs: fitted,
+                        completion_criteria: criteria,
+                        ..read
+                    });
+                }
             }
-            Ok(_) => {}
             Err(misshapen) => {
                 faults.splice(0..0, misshapen.lacks);
                 faults.extend(misshapen.wrong.into_iter().map(|(_, why)| why));
@@ -174,7 +292,12 @@ impl Holding {
     /// What the place of `arc` holds; `None` where the topology lists no such
     /// place.
     fn get(&self, arc: &TopologyArc) -> Option<Option<QuantityKind>> {
-        self.0.get(&(arc.place.clone(), arc.port.clone())).copied()
+        self.at(&(arc.place.clone(), arc.port.clone()))
+    }
+
+    /// The same of the place, or the port of a subnet place, of these names.
+    fn at(&self, place: &(String, Option<String>)) -> Option<Option<QuantityKind>> {
+        self.0.get(place).copied()
     }
 }
 
@@ -1986,6 +2109,7 @@ mod tests {
             arcs: Vec::new(),
             groups: Vec::new(),
             controls: Vec::new(),
+            completion_criteria: Vec::new(),
             exposed: false,
             tie_break: TieBreak::FirstDeclared,
             selector: None,
@@ -2265,6 +2389,7 @@ mod tests {
             arcs: Vec::new(),
             groups: Vec::new(),
             controls: Vec::new(),
+            completion_criteria: Vec::new(),
             exposed: false,
             tie_break: TieBreak::FirstDeclared,
             selector: None,
@@ -2503,6 +2628,7 @@ mod tests {
             places: vec![sorted.clone()],
             transitions: vec![sort.clone()],
             arcs: Vec::new(),
+            completion_criteria: Vec::new(),
             groups: vec!["Sorting".into(), "Packing".into()],
             controls: Vec::new(),
             exposed: false,

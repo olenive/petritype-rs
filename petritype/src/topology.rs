@@ -68,6 +68,10 @@ pub struct Topology {
     /// Every arc, in the order [`Net::arcs`](crate::Net::arcs) gives
     /// them.
     pub arcs: Vec<ArcInfo>,
+    /// The completion criteria the net declares, in the order declared
+    /// ([`Net::completion_criteria`](crate::Net::completion_criteria)).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub completion_criteria: Vec<crate::CompletionCriterion>,
     /// The names of the net's groups, in declared order:
     /// [`Net::groups`](crate::Net::groups). With `serde`, written only when
     /// there are some, so that the shape of a net with no groups is what it
@@ -372,6 +376,7 @@ impl Topology {
         places: impl Iterator<Item = (PlaceId, PlaceInfo<'a>)>,
         transitions: impl Iterator<Item = (TransitionId, TransitionInfo<'a>)>,
         arcs: impl Iterator<Item = ArcInfo>,
+        completion_criteria: &[crate::CompletionCriterion],
         groups: impl Iterator<Item = &'a str>,
         (tie_break, selector): (TieBreak, Option<String>),
         topology_counter: u64,
@@ -423,6 +428,7 @@ impl Topology {
                 })
                 .collect(),
             arcs: arcs.collect(),
+            completion_criteria: completion_criteria.to_vec(),
             groups: groups.map(str::to_owned).collect(),
             tie_break,
             selector,

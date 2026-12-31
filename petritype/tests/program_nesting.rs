@@ -22,6 +22,7 @@ mod a_token_says_whether_its_nets_are_quiescent;
 mod an_amount_stands_at_a_port;
 mod an_observer_is_attached_to_a_held_subnet;
 mod carried_nets;
+mod completion;
 mod deep_concurrent;
 mod encapsulated_nets;
 mod holds_are_up_to_date_as_a_step_begins_and_ends;

@@ -1,0 +1,106 @@
+error[E0277]: a completion criterion names a place of tokens or a quantitative place, not `SubnetRef`
+  --> tests/ui/fail_completion_criterion.rs:13:28
+   |
+13 |     b.completion_criterion(trailer).at_least(1);
+   |       -------------------- ^^^^^^^ names no place that holds tokens or an amount
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `CriterionHandle` is not implemented for `SubnetRef`
+   = note: a subnet place holds no tokens of its own; name one of its ports, as `port_of` gives it
+help: the following other types implement trait `CriterionHandle`
+  --> src/completion.rs
+   |
+   | impl<T> CriterionHandle for PlaceRef<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `PlaceRef<T>`
+   | impl<T> crate::sealed::HoldsTokensSealed for PlaceRef<T> {}
+   | impl<Q: crate::quantity::Quantity> CriterionHandle for QuantityRef<Q> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `QuantityRef<Q>`
+note: required by a bound in `NetBuilder::completion_criterion`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn completion_criterion<H: CriterionHandle>(
+   |                                    ^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::completion_criterion`
+
+error[E0599]: the method `at_least` exists for struct `CriterionBuilder<'_, SubnetRef>`, but its trait bounds were not satisfied
+  --> tests/ui/fail_completion_criterion.rs:13:37
+   |
+13 |     b.completion_criterion(trailer).at_least(1);
+   |                                     ^^^^^^^^ method cannot be called on `CriterionBuilder<'_, SubnetRef>` due to unsatisfied trait bounds
+   |
+  ::: src/ids.rs
+   |
+   | pub struct SubnetRef {
+   | -------------------- doesn't satisfy `SubnetRef: CriterionHandle`
+   |
+   = note: the following trait bounds were not satisfied:
+           `SubnetRef: CriterionHandle`
+
+error[E0600]: cannot apply unary operator `-` to type `u32`
+  --> tests/ui/fail_completion_criterion.rs:15:48
+   |
+15 |     b.completion_criterion(delivered).at_least(-1);
+   |                                                ^^ cannot apply unary operator `-`
+   |
+   = note: unsigned values cannot be negated
+help: you may have meant the maximum value of `u32`
+   |
+15 -     b.completion_criterion(delivered).at_least(-1);
+15 +     b.completion_criterion(delivered).at_least(u32::MAX);
+   |
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_completion_criterion.rs:16:47
+   |
+16 |     b.completion_criterion(delivered).at_most(2.5);
+   |                                       ------- ^^^ expected `u32`, found floating-point number
+   |                                       |
+   |                                       arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/completion.rs
+   |
+   | impl<'b, H: CriterionHandle> CriterionBuilder<'b, H> {
+...
+   |     pub fn at_most(self, at_most: H::Number) -> Self {
+   |            ^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_completion_criterion.rs:18:42
+   |
+18 |     b.completion_criterion(tank).at_most(2.5);
+   |                                  ------- ^^^ expected `i64`, found floating-point number
+   |                                  |
+   |                                  arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/completion.rs
+   |
+   | impl<'b, H: CriterionHandle> CriterionBuilder<'b, H> {
+...
+   |     pub fn at_most(self, at_most: H::Number) -> Self {
+   |            ^^^^^^^
+
+error[E0277]: a completion criterion on a quantitative place has no filter
+  --> tests/ui/fail_completion_criterion.rs:20:45
+   |
+20 |     b.completion_criterion(tank).at_most(0).filter(Filter::absent("mark"));
+   |                                             ^^^^^^ a quantitative place holds an amount and no tokens for a filter to choose among
+   |
+   = help: the trait `petritype::sealed::HoldsTokensSealed` is not implemented for `QuantityRef<i64>`
+help: the trait `petritype::sealed::HoldsTokensSealed` is implemented for `PlaceRef<T>`
+  --> src/completion.rs
+   |
+   | impl<T> crate::sealed::HoldsTokensSealed for PlaceRef<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `CriterionBuilder::<'b, H>::filter`
+  --> src/completion.rs
+   |
+   | impl<'b, H: CriterionHandle> CriterionBuilder<'b, H> {
+...
+   |     pub fn filter(self, filter: Filter) -> Self
+   |     where
+   |         H: crate::sealed::HoldsTokensSealed,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `CriterionBuilder::<'b, H>::filter`

@@ -25,7 +25,7 @@ what each part must settle when it is specified.
 |---|---|---|
 | The binding function | A transition's function that decides what a firing takes, seeing its input and output places (`API_MODEL.md`, "A transition's three functions"). One function for token places and quantitative places alike, in place of the amounts function first planned for quantitative places | Quantitative places rest on it. The firing benchmark (`BENCHMARK.md`) is taken before it, since it changes the path every firing takes |
 | 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
-| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets and a round of turns per level (built); the `quiescent` key (built); port directions | Rests on the firing, places and reach already built |
+| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets and a round of turns per level (built); the `quiescent` key and completion criteria (built); port directions | Rests on the firing, places and reach already built |
 | Weighted turns | A designer gives the nets of a round unequal shares of its turns, as fixed numbers or by a function | Changes the round that part 6 builds |
 | 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document | Needs the final shape of arcs and places |
 | 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
@@ -63,9 +63,9 @@ turns are planned after part 6 as a piece of their own (the owner,
     net serves a firing of any net of its tree. This is built.
   - The `quiescent` key (`rules/nets-inside-nets.md` 24). This library has
     it, and `Net::is_quiescent_deep` means the same.
-  - How a net tells successful completion, apart from `quiescent` (the
-    owner, 2026-12-30). The literature's final marking is the starting
-    point.
+  - Completion criteria and the key `completed`
+    (`rules/nets-inside-nets.md` 25). This is built. Whether a remote
+    program can ask a net itself is planned with the operations of part 8.
   - What a run's summary counts at every depth, and what it counts while
     a firing holds a token that carries a net.
   - How far a net's refusal to launch reaches while an abandoned function

@@ -1861,6 +1861,9 @@ impl Net {
         if slot.meta.nested.is_some() {
             holder.kept.forget_summary();
         }
+        // It is out no more, whichever net's criterion counts it.
+        holder.kept.forget_completion();
+        self.kept.forget_completion();
         if let Some(refused) = taken.keys.untold_failure() {
             self.key_failed_in_hold(place, token, refused);
         }

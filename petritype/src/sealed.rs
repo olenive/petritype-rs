@@ -376,6 +376,14 @@ pub trait PlaceHandleSealed {
 )]
 pub trait PortHandleSealed: PlaceHandleSealed {}
 
+/// A handle whose place holds tokens, which a completion criterion's filter chooses
+/// among.
+#[diagnostic::on_unimplemented(
+    message = "a completion criterion on a quantitative place has no filter",
+    label = "a quantitative place holds an amount and no tokens for a filter to choose among"
+)]
+pub trait HoldsTokensSealed {}
+
 /// The engine half of [`GuardFn`](crate::GuardFn): the function erased.
 pub trait GuardFnSealed<Names, Args> {
     /// Wraps the function, once, when the guard is made: the wrapper takes

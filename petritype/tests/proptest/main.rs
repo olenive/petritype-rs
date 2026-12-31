@@ -8,6 +8,7 @@ mod arriving;
 mod asynchronous;
 mod clock;
 mod common;
+mod completion;
 mod lifecycle;
 mod nested;
 mod quantities;

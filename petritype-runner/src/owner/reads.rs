@@ -612,6 +612,7 @@ impl Owner {
                         held_back: enabling.held_back,
                         waiting_for_work_inside: enabling.waiting_for_work_inside,
                         failure_inside: enabling.failure_inside,
+                        no_completion_criteria: enabling.no_completion_criteria,
                     },
                 )
             })

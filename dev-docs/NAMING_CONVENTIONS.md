@@ -65,6 +65,7 @@ The words the two libraries share. Each rename and its reason is in
 | A widget a net declares, and running it | control, press | |
 | How a conflict is settled | selector, tie-break | |
 | No work outstanding in a net or in any net inside it: no transition enabled and no firing under way | quiescent | It does not say that the net reached its goal |
+| What a place of a net holds when the net has reached its goal, as the net declares it, and a net that meets all it declares | completion criterion, completed | The literature's final marking gives every place's tokens; a criterion bounds one place |
 
 Still in today's words, to change in the stage named: `path` and `nested`
 (6), the operations' names (8).

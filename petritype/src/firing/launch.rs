@@ -487,6 +487,7 @@ impl Net {
             shape,
             asked: std::sync::OnceLock::new(),
         });
+        self.tell_subnets(transition, id);
         // Told once the firing is kept and its tokens taken: an observer
         // reads the net as the firing left it.
         let amounts = self.amounts_told(transition, moves.as_ref(), None);

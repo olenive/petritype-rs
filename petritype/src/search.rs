@@ -82,7 +82,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -100,10 +100,10 @@ use crate::ids::{PlaceId, TokenId};
 use crate::index::{KeyIndex, matching};
 use crate::keys::{KeyValue, key_at, keys_at};
 use crate::net::{Net, slot_of};
+use crate::net_keys::{NetKey, Takes, Verdict};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::quantity_place::AnyAmount;
-use crate::quiescent::{Quiescence, of_token};
 use crate::sealed::{Answered, BindingInput, GuardInput};
 use crate::shared_answers::{Given, GivenPart, Part};
 use crate::transition::{Batch, TransitionSlot};
@@ -226,13 +226,12 @@ pub(crate) struct Notes {
     /// ([`Filter::nothing_in_flight_inside`]).
     inside: Vec<Option<usize>>,
     /// Per input arc, the positions in its place of the tokens its filter
-    /// refused, or, for an inhibitor arc, counts, for their key `quiescent`,
-    /// false because a designer's function failed in one of the nets the token
-    /// carries.
-    not_judged: Vec<BTreeSet<usize>>,
-    /// Whether a filter read a key `quiescent` that holds for the piece of
+    /// refused, or, for an inhibitor arc, counts, for one of the library's keys,
+    /// which key that is and why: the first of each reason.
+    for_a_key: Vec<BTreeMap<(ForAKey, usize), NetKey>>,
+    /// Whether a filter read a key of the library's that holds for the piece of
     /// work under way alone
-    /// ([`Quiescence::of_this_work`](crate::quiescent::Quiescence)): then so
+    /// ([`Verdict::of_this_work`](crate::net_keys::Verdict)): then so
     /// do these.
     pub(crate) of_this_work: bool,
     /// Where one designer's filter stands twice among those of the arcs on
@@ -323,31 +322,46 @@ fn note_first(noted: &mut Vec<Option<usize>>, arc: usize, at: usize) {
     *first = at.min(*first);
 }
 
+/// Why a key of the library's is one that a filter refuses a token for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ForAKey {
+    /// It is false because a designer's function failed in a net the token
+    /// carries.
+    NotJudged,
+    /// It is absent, the nets the token carries declaring no completion criteria.
+    Absent,
+}
+
 /// The first token on account of which `transition` has no binding, as the
-/// searches `notes` keep asked the filters of its input arcs, for its key
-/// `quiescent`, false because a designer's function failed in a net the token
-/// carries: the arc, the first in the order declared, and the token's position
-/// in the arc's place. It is one that the filter refused for that, where the arc
-/// is short of tokens ([`Search::short_by_not_judged`]), or one that an inhibitor
-/// arc counts for that, where the arc would be met without such tokens
-/// ([`Search::closed_by_not_judged`]). The filter is asked of the tokens that no
+/// searches `notes` keep asked the filters of its input arcs, for one of the
+/// library's keys, and `why`: the arc, the first in the order declared, the token's
+/// position in the arc's place, and the key. It is one that the filter refused for
+/// that, where the arc is short of tokens ([`Search::short_for_a_key`]), or one that
+/// an inhibitor arc counts for that, where the arc would be met without such tokens
+/// ([`Search::closed_for_a_key`]). The filter is asked of the tokens that no
 /// search came to, until that is known.
-pub(crate) fn held_back_by_not_judged(
+pub(crate) fn held_back_for_a_key(
     net: &Net,
     transition: &TransitionSlot,
     notes: &RefCell<Notes>,
-) -> Option<(usize, usize)> {
+    why: ForAKey,
+) -> Option<(usize, usize, NetKey)> {
     let aside = Aside::default();
     let search = Search::new(net, transition, Busy::enabling(), &aside, false, notes);
     let mut inputs = transition.inputs.iter().enumerate();
     inputs.find_map(|(arc, (_, kind))| {
-        let not_judged = notes.borrow().not_judged.get(arc)?.clone();
+        let found = notes.borrow().for_a_key.get(arc)?.clone();
+        let there: BTreeSet<usize> = found
+            .keys()
+            .filter(|(for_it, _)| *for_it == why)
+            .map(|(_, at)| *at)
+            .collect();
         let at = if kind.inhibits() {
-            search.closed_by_not_judged(arc, &not_judged)
+            search.closed_for_a_key(arc, &there, why)
         } else {
-            search.short_by_not_judged(arc, &not_judged)
+            search.short_for_a_key(arc, &there)
         };
-        at.map(|at| (arc, at))
+        at.map(|at| (arc, at, found[&(why, at)]))
     })
 }
 
@@ -1012,19 +1026,36 @@ impl<'s> Search<'s> {
             return kept;
         }
         let plain = self.plain(arc);
-        // Worked out once, however many parts of the filter read it.
-        let mut read: Option<Quiescence> = None;
-        let mut not_judged = false;
+        // Each worked out once, however many parts of the filter read it.
+        let mut read: Vec<(NetKey, Takes, Verdict)> = Vec::new();
+        let mut for_a_key: Vec<(ForAKey, NetKey)> = Vec::new();
         let accepted = plain.accepts_by(
             &keys_at(slot, at),
             &mut Asked {
                 function: &mut |function| self.accepted_by(function, arc, slot, at),
-                quiescent: &mut |wanted| {
+                net_key: &mut |key, takes| {
                     let (place, kind) = self.transition.inputs[arc];
-                    let read = read.get_or_insert_with(|| of_token(slot, at, place));
-                    let accepts = read.quiescent == wanted;
+                    let known = read
+                        .iter()
+                        .position(|(of, taken, _)| (*of, *taken) == (key, takes));
+                    let known = known.unwrap_or_else(|| {
+                        let (token, value) = &slot.tokens[at];
+                        let verdict = key.read(&slot.meta, &**value, (place, *token), takes);
+                        read.push((key, takes, verdict));
+                        read.len() - 1
+                    });
+                    let verdict = &read[known].2;
+                    let accepts = takes.takes(verdict.value);
+                    let why = match (&verdict.failure, verdict.value) {
+                        (Some(_), _) => Some(ForAKey::NotJudged),
+                        (None, None) => Some(ForAKey::Absent),
+                        (None, Some(_)) => None,
+                    };
                     // What an inhibitor arc's filter accepts closes the arc.
-                    not_judged = accepts == kind.inhibits() && read.failure.is_some();
+                    for_a_key.extend(
+                        why.filter(|_| accepts == kind.inhibits())
+                            .map(|why| (why, key)),
+                    );
                     accepts
                 },
             },
@@ -1034,15 +1065,17 @@ impl<'s> Search<'s> {
             && in_flight_inside(slot.meta.nested, &*slot.tokens[at].1);
         let kept = accepted && !busy;
         let mut notes = self.notes.borrow_mut();
-        notes.of_this_work |= read.is_some_and(|read| read.of_this_work);
+        notes.of_this_work |= read.iter().any(|(_, _, verdict)| verdict.of_this_work);
         if busy {
             note_first(&mut notes.inside, arc, at);
         }
-        if not_judged && kept == self.transition.inputs[arc].1.inhibits() {
-            if notes.not_judged.len() <= arc {
-                notes.not_judged.resize(arc + 1, BTreeSet::new());
+        if !for_a_key.is_empty() && kept == self.transition.inputs[arc].1.inhibits() {
+            if notes.for_a_key.len() <= arc {
+                notes.for_a_key.resize(arc + 1, BTreeMap::new());
             }
-            notes.not_judged[arc].insert(at);
+            for (why, key) in for_a_key {
+                notes.for_a_key[arc].entry((why, at)).or_insert(key);
+            }
         }
         if notes.filtered.len() <= arc {
             notes
@@ -1187,31 +1220,36 @@ impl<'s> Search<'s> {
         }))
     }
 
-    /// The first of `not_judged`, the positions of the tokens that the inhibitor
-    /// arc at `arc` counts for a failure inside, where the arc finds its count and
+    /// The first of `for_it`, the positions of the tokens that the inhibitor
+    /// arc at `arc` counts for one of the library's keys, where the arc finds its count and
     /// would not without them.
-    fn closed_by_not_judged(&self, arc: usize, not_judged: &BTreeSet<usize>) -> Option<usize> {
-        let first = *not_judged.first()?;
+    fn closed_for_a_key(
+        &self,
+        arc: usize,
+        for_it: &BTreeSet<usize>,
+        why: ForAKey,
+    ) -> Option<usize> {
+        let first = *for_it.first()?;
         let (place, kind) = self.transition.inputs[arc];
         let closes = closes_at(kind);
         let mut accepted = self.tokens(arc, place, self.plain(arc));
-        let (mut for_it, mut others) = (0, 0);
+        let (mut of_these, mut others) = (0, 0);
         while others < closes
             && let Some((at, _)) = accepted.next()
         {
             // The filter is asked as the tokens are come to, and notes more.
-            let counted_for_it = self.notes.borrow().not_judged[arc].contains(&at);
+            let counted_for_it = self.notes.borrow().for_a_key[arc].contains_key(&(why, at));
             *(if counted_for_it {
-                &mut for_it
+                &mut of_these
             } else {
                 &mut others
             }) += 1;
         }
-        (others < closes && others + for_it >= closes).then_some(first)
+        (others < closes && others + of_these >= closes).then_some(first)
     }
 
-    /// The first of `not_judged`, the positions of the tokens that the filter of the
-    /// arc at `arc`, which takes or reads, refused for a failure inside, where the
+    /// The first of `for_it`, the positions of the tokens that the filter of the
+    /// arc at `arc`, which takes or reads, refused for one of the library's keys, where the
     /// filter accepts fewer tokens than the arc needs, or than it needs together with
     /// the other arcs that have the same filter at its place: no token serves two.
     ///
@@ -1220,8 +1258,8 @@ impl<'s> Search<'s> {
     /// it. The later arc of the pair was asked of those alone. Of the earlier one a
     /// token refused that has none to pair with is passed over, unless none of them
     /// has: then the other arc is short too, and this one is judged by itself.
-    fn short_by_not_judged(&self, arc: usize, not_judged: &BTreeSet<usize>) -> Option<usize> {
-        let first = *not_judged.first()?;
+    fn short_for_a_key(&self, arc: usize, for_it: &BTreeSet<usize>) -> Option<usize> {
+        let first = *for_it.first()?;
         let (inputs, pins) = (&self.transition.inputs, &self.transition.pins);
         let (place, _) = inputs[arc];
         let needs = tokens_needed(self.transition, arc);
@@ -1262,7 +1300,7 @@ impl<'s> Search<'s> {
         let pairs =
             |at: usize| later().all(|pin| self.paired_with((arc, at), pin.arc).next().is_some());
         if later().next().is_some()
-            && let Some(&refused) = not_judged.iter().find(|&&at| pairs(at))
+            && let Some(&refused) = for_it.iter().find(|&&at| pairs(at))
         {
             // How many there are with each key of an arc that reads, which has one
             // token for every time of a batch firing.

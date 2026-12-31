@@ -26,7 +26,7 @@
 //!   keeps its id.
 //! - `Change`, unguarded, takes the light and writes the next colour back
 //!   to `Light`. It is always enabled: the light cycles by itself and the
-//!   net never quiesces, as a real junction does not.
+//!   net never comes to rest, as a real junction does not.
 //! - `Hold`, an officer holding the light at its colour, *reads* `Light` and
 //!   [waits for its launch](petritype::TransitionBuilder::waits_for_launch):
 //!   a firing chosen for it is reserved, not launched, and holds the light it

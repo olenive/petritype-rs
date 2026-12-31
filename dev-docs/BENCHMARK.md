@@ -1,8 +1,8 @@
 # The firing benchmark
 
 What one firing costs, measured alike in both libraries: one small net
-that uses what an ordinary net uses at every firing, run from N tokens to
-quiescence; what a run and a firing of a tiny net cost, from many short
+that uses what an ordinary net uses at every firing, run from N tokens until
+nothing is left to do; what a run and a firing of a tiny net cost, from many short
 runs; what a firing costs in a net that carries other nets; and what a step
 pays for the nets held still. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
 Python library builds the same nets and cases from this description.
@@ -52,7 +52,7 @@ behind to be searched past, which is a cost of another kind.
 
 - **Firings:** Shift, Scale and Sort N times each, Pair and Halve N / 2
   times each: 4N, four for each token of Source. The cost of one firing is
-  the time to quiescence divided by 4N.
+  the time until the net is at rest divided by 4N.
 - **Final marking:** Settings holds 3; Done holds 6i − 2 for i from 1 to
   N / 2, oldest first (4, 10, 16, …, 3N − 2), which sum to N(3N + 2) / 4;
   every other place is empty. Shift makes 1 to N and Scale 3 to 3N, whose
@@ -79,7 +79,7 @@ most nanoseconds per firing.
 
 | Case | How the net is driven |
 |---|---|
-| `run`, the main figure | a sequential run to quiescence, every function inline, nothing observing or recording |
+| `run`, the main figure | a sequential run until nothing is left to do, every function inline, nothing observing or recording |
 | `step` | `step` in a loop until it launches nothing, inline |
 | `fire` | `fire` naming each transition, in the order the sequential run fires them (Shift N times, Scale N, Sort N, Pair N / 2, Halve N / 2), inline |
 | `concurrent` | a concurrent run, inline |
@@ -96,7 +96,7 @@ acyclic: Inputs, holding 0, 1, …; Outputs; and Echo, which takes one number
 from Inputs and gives it back as a list along its arc of any number to
 Outputs. A sample is R sequential runs (200 unless `--runs` says), each of
 a fresh net from 1 token, or from 5, timed from just before the run to its
-end and checked after it: quiesced, a firing landed for each token and none
+end and checked after it: the net at rest, a firing landed for each token and none
 failed, nothing left in flight, and Outputs holding the tokens in order.
 The straight line through the medians at 1 and 5 firings gives what a run
 and what a firing cost, in microseconds.

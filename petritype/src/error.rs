@@ -1328,7 +1328,7 @@ pub enum BuildError {
     ///
     /// Such a *source* transition takes no token out of any place when it
     /// fires, so having fired changes nothing about whether it can fire
-    /// again, and the net never quiesces. Non-consuming arcs do not count,
+    /// again, and the net never comes to rest. Non-consuming arcs do not count,
     /// since the read and survey arcs leave their places as
     /// they found them, and a [`Param<T>`](crate::Param) is not a place at all; nor
     /// does a [`ResetArc`](crate::ResetArc) with no least, which takes

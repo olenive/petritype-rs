@@ -501,7 +501,7 @@ impl Net {
     /// function has returned or whose time is up. A transition is in flight
     /// until its last firing in flight lands or fails. The list is what a
     /// visualiser highlights, and what a driver waits on before it decides
-    /// that a net is quiescent: nothing is enabled and nothing is airborne.
+    /// that a net is at rest: nothing is enabled and nothing is airborne.
     pub fn in_flight(&self) -> Vec<TransitionId> {
         self.transitions
             .iter()

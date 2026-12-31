@@ -20,7 +20,7 @@
 //! the net runs out of things to do.
 //!
 //! Each alone proves less. An acyclic net with a source transition never
-//! quiesces, because the source's firing leaves every place it reads as it
+//! comes to rest, because the source's firing leaves every place it reads as it
 //! found them and it is immediately enabled again. A net where every
 //! transition consumes can still run for ever around a cycle, since the
 //! tokens a firing consumes come back to where they started.

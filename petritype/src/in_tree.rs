@@ -30,6 +30,11 @@ pub struct NetInTree<'a> {
     /// [`Loan`](crate::Loan) hold what they keep in the same way, a loan until
     /// its net finds it dropped.
     /// [`Net::net_held_by`] names the firings that took or read such a token.
+    ///
+    /// It judges the way from the net asked. Where a firing of a net around
+    /// holds the net asked itself, as it may one that another search gave to
+    /// read, this says nothing of it: a net holds no reference to the nets
+    /// around it. Ask the outermost net.
     pub held_by_firing: bool,
 }
 

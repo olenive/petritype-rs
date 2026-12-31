@@ -542,3 +542,21 @@ fn a_scope_by_id_leaves_the_nets_around_as_a_walk_does() {
         .unwrap()
         .expect("no shield is left on it");
 }
+
+/// A van that a firing of the town took or reads is asked itself, as a search
+/// gave it: it cannot see that firing, which the town tells.
+#[test]
+fn a_held_net_that_is_asked_itself_does_not_say_that_it_is_held() {
+    for holds in ["Drive", "Watch"] {
+        let mut town = quiet_town();
+        let ((_, van), (_, cabin)) = van_and_cabin(&town);
+        reserve(&mut town, holds);
+        for id in [van, cabin] {
+            let of_the_town = town.net_in_tree(id).expect("inside the town");
+            assert!(of_the_town.held_by_firing, "{holds}");
+            let van = town.net_in_tree(van).expect("inside the town").net;
+            let of_the_van = van.net_in_tree(id).expect("the van or its cabin");
+            assert!(!of_the_van.held_by_firing, "{holds}");
+        }
+    }
+}

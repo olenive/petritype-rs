@@ -27,7 +27,7 @@ use crate::thread_limit::{Call, InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
 
 /// What a net waits for where a run that went on would launch nothing
-/// ([`Net::waiting`]), and it is not quiescent: the first of these kinds
+/// ([`Net::waiting`]), though the nets are not at rest: the first of these kinds
 /// that holds, in this order, but for the net asked itself held, which goes
 /// before them all ([`Held`](Waiting::Held)). Each carries [`words`](Waiting::words), the
 /// sentence for people, and every value the sentence names as a field, each
@@ -589,7 +589,7 @@ impl Net {
     /// firing holds still, a driven place's included, unless all of it waits
     /// for a thread as below; where a choice
     /// there cannot be made, which a step meets rather than waits for; and
-    /// where the net is quiescent at every depth. Else the first kind that
+    /// where the net and the nets inside it are at rest. Else the first kind that
     /// holds, in this order:
     ///
     /// - a firing reserved, here or in a net inside, waits for its
@@ -1026,12 +1026,12 @@ impl Net {
 
     /// How a run given an instant to go `until`, on a clock that moves, ends
     /// there (`time.md` 21), nothing of it in flight: whether a round more is
-    /// taken to launch something, whether this net quiesced, and what it waits
+    /// taken to launch something, whether the nets are at rest, and what it waits
     /// for. The first thing due by the instant
     /// that did not launch, whether or not a round more would launch it;
     /// with none, nothing where its limit on launches is spent, `capped`, or
     /// a round more would launch something once nothing holds it up
-    /// ([`would_launch`](Net::would_launch)), not quiesced then, unless it all
+    /// ([`would_launch`](Net::would_launch)), not at rest then, unless it all
     /// waits for a thread of a net around; and else as
     /// [`waiting`](Net::waiting) says.
     ///

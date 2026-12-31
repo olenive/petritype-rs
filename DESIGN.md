@@ -1306,7 +1306,7 @@ rounds. A run takes over the firings already in flight on its net and
 lands them, and a failure anywhere in the tree while it goes ends it,
 whoever launched the firing, a cancel excepted.
 
-- `run` goes until quiescent or a limit; `quiesced == false` means work
+- `run` goes until nothing is left to do or to a limit; `quiesced == false` means work
   may remain or the run went as far as it could. The summary says why it
   ended, `ended_because` and every one of its `reasons`, and names
   everything it waits for, `waits_for`; `waiting` is the first of that, as

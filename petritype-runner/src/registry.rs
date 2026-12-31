@@ -77,8 +77,8 @@ impl From<ControlError> for LoadError {
 /// How a host should run a net: `describe`'s `mode` and `schedule`.
 ///
 /// A hint for a host that schedules; the runner itself only looks at
-/// [`Continuous`](Hosting::Continuous), which idles at quiescence instead of
-/// stopping.
+/// [`Continuous`](Hosting::Continuous), which idles once nothing is left to do
+/// instead of stopping.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Hosting {
     /// Run when someone asks: `"manual"`.

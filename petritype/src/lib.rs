@@ -107,7 +107,7 @@
 //! net.fire_with(None, Launch::WAIT)?;
 //! assert_eq!(net.count(heavy.id()), 1);
 //!
-//! // Inbox is empty now, so nothing is enabled: the net is quiescent.
+//! // Inbox is empty now, so nothing is enabled: the net is at rest.
 //! assert!(net.enabled().is_empty());
 //! assert_eq!(net.fire(None)?, None);
 //! assert_eq!(net.counts().landed, 2);
@@ -534,7 +534,7 @@
 //!   [`NetBuilder::assert_no_source_transitions`] are the two opt-in checks
 //!   [`NetBuilder::build`] makes: no loop in the token flow, and every
 //!   transition consuming at least one token. The pair is a static proof
-//!   that the net quiesces ([`BuildError::Cycle`],
+//!   that the net comes to rest ([`BuildError::Cycle`],
 //!   [`BuildError::SourceTransition`]); each alone proves less, and their
 //!   docs say how much.
 //!

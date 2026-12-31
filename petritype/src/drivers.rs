@@ -1,4 +1,4 @@
-//! Loops that drive a net: run it to quiescence, or until it is stopped.
+//! Loops that drive a net: run it until it has nothing left to do, or until it is stopped.
 //!
 //! A driver is *thin*. It owns no state of its own and adds no
 //! semantics: it is a loop over what [`Net`] already does (an unnamed
@@ -477,7 +477,7 @@ pub enum Mode {
 
 /// Limits on one call of [`run`]. Both count launches, not successes.
 ///
-/// `Default` is no limit at all: run until the net quiesces. See the
+/// `Default` is no limit at all: run until the net has nothing left to do. See the
 /// [module docs](self#the-firing-limit-and-the-fuse) for why a limit is per call
 /// rather than per net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -504,7 +504,7 @@ pub struct Limits {
     /// or is not due never launches.
     ///
     /// `Some(0)` trips at the first firing the run is about to launch. A
-    /// net that quiesces at exactly the limit does not trip at all, because
+    /// net that comes to rest at exactly the limit does not trip at all, because
     /// nothing was about to launch past it.
     pub error_after_n_firings: Option<u64>,
     /// An instant on the net's clock to run to, rounded up to a whole
@@ -591,8 +591,8 @@ pub struct Limits {
 pub struct RunSummary {
     /// True: there was nothing left to fire when the call returned, and
     /// nothing that it waited for: [`EndReason::AtRest`] is among the
-    /// [`reasons`](RunSummary::reasons). The net
-    /// is quiescent, inner nets included ([`Net::is_quiescent_deep`]); a
+    /// [`reasons`](RunSummary::reasons). The net and the nets inside it are
+    /// at rest; a
     /// firing reserved, waiting for its launch, makes it false, which
     /// [`waiting`](RunSummary::waiting) says.
     ///
@@ -629,8 +629,8 @@ pub struct RunSummary {
     /// that the run lands: the four counts say everything that happened
     /// while the run went on, whoever made it.
     pub counts: Counts,
-    /// What the call ended waiting for, short of quiescence with nothing of
-    /// its own in flight and nothing left it could launch
+    /// What the call ended waiting for, though the nets were not at rest, with
+    /// nothing of its own in flight and nothing left it could launch
     /// ([`Waiting`](crate::Waiting)): a firing reserved
     /// waits for its launch, which a run does not make; the net
     /// waits for the clock; a firing between tries waits for its transition
@@ -647,8 +647,8 @@ pub struct RunSummary {
     /// waits for the clock, for that, beside a reservation
     /// where there is one, on either clock: also where that is in a net around
     /// the run's, whose name [`words`](crate::Waiting::words) then give, its
-    /// path empty. `None` otherwise: the call
-    /// quiesced, a limit, the fuse or the signal's stop ended it, or it failed.
+    /// path empty. `None` otherwise: the nets
+    /// were at rest, a limit, the fuse or the signal's stop ended it, or it failed.
     /// A summary carried by
     /// a [`DriverError`] has none.
     ///

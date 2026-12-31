@@ -192,7 +192,7 @@ pub mod traffic_light_net;
 
 /// The light as loaded: red (`"red"` on the wire) in `Light`, nobody
 /// waiting, `Waiting` the one place a host may `inject` a car's name into,
-/// its port. No parameters of either kind. The net never quiesces: `Change`
+/// its port. No parameters of either kind. The net never comes to rest: `Change`
 /// is always enabled.
 pub fn traffic_light(_: &petritype_runner::Params) -> Result<Net, LoadError> {
     traffic_light_net::build_traffic_light()
